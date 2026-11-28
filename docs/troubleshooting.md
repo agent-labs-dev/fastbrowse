@@ -357,7 +357,7 @@ Both messages end with Chrome's complete diagnostic output, which names the caus
 ## unverified (exit 10)
 
 **What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, nothing read
-answers what the task asks, or a step the task asks for was not carried out because the site does not allow it. Treat the result as unconfirmed.
+answers what the task asks. Treat the result as unconfirmed.
 
 **Common causes.**
 
@@ -367,9 +367,6 @@ answers what the task asks, or a step the task asks for was not carried out beca
   task.
 - The output schema has a field the run cannot fill. A run fills a flat object of required string, number,
   integer and boolean fields; with any other field it ends `unverified` with no data.
-- The site refused a requested step, for example an option it marks unavailable or a control it shows disabled. The
-  run ends with its answer, which says what was and was not done, and the error says a requested step was not carried
-  out because the site does not allow it.
 
 **Next step.**
 

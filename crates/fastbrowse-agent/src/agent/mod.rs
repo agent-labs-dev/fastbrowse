@@ -721,7 +721,6 @@ impl Agent {
                     // forth over pages it had read held such an answer too, and came back stuck under "Partial
                     // evidence only": when the task asks only to be told, the stop was over navigation, not the
                     // answer. A task asking for something done is not done because what was read holds.
-                    // A step the site refused is still not carried out, however well the answer holds (#779).
                     let told = matches!(
                         state.output_intent,
                         state::OutputIntent::Text | state::OutputIntent::Image | state::OutputIntent::TextAndImage

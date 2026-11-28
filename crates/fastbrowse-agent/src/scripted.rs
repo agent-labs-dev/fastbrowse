@@ -120,7 +120,7 @@ impl DecisionClient for ScriptedJev {
                     );
                 }
                 Question::Noul(_) => {
-                    let holds = matches!(key.as_str(), "coverage" | "exact" | "carried");
+                    let holds = matches!(key.as_str(), "coverage" | "exact");
                     let probability = f64::from(u8::from(holds));
                     answers.insert(key.clone(), Answer::Noul(NoulAnswer { kind: NoulTag, probability }));
                 }

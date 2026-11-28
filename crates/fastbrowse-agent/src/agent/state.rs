@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use super::recovery::{Idle, Withheld};
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes, address, fact_id};
-use crate::policy::{Form, HistoryEntry, Look};
+use crate::policy::{Form, HistoryEntry};
 use crate::retrieval::ComposedAnswer;
 use crate::retrieval::whole_page_facts;
 
@@ -350,8 +350,8 @@ pub(crate) struct RunState {
     /// The task step a click Jev placed inside a drawn surface, or an action on a pictured control, was for, until the
     /// next observation says what it did.
     pub sighted: Option<String>,
-    /// The card of the pictured control the decision chose, for its history entry.
-    pub look: Option<Look>,
+    /// The decision chose a pictured control, for its history entry.
+    pub pictured: bool,
     /// The gate let the step go as a change the site keeps, such as a save, so the text the page adds in reply is what
     /// records it: an editor's "Saved." read as "only the page text changed", and the save was judged never made.
     pub keeping: bool,
@@ -809,7 +809,7 @@ impl RunState {
             drawn_changed: None,
             sighted: None,
             keeping: false,
-            look: None,
+            pictured: false,
             replied: false,
             sent_text: Vec::new(),
             downloads_forbidden: None,

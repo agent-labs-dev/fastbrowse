@@ -191,8 +191,7 @@ pub(super) const NOT_AUTHORIZED: &str = "needs confirmation: this run is not aut
 pub(super) const NOT_ASKED: &str = "needs confirmation: it cannot be undone and the task, as judged, does not ask for it, so the run stopped before taking it.";
 
 /// Whether the page reports that the site failed. The chat driver named Google Flights' "Oops, something went wrong.
-/// Reload" panel an error and still ended the run complete on it, and the steps question judged the search carried
-/// out, so a finish asks this of the page itself.
+/// Reload" panel an error and still ended the run complete on it, so a finish asks this of the page itself.
 fn site_failure_question() -> NoulQuestion {
     NoulQuestion::new(
         format!(
@@ -1406,12 +1405,12 @@ impl Agent {
     /// showing "Loading..." beside the stock count it was asked for a failure at 0.72.
     fn verdict_context(&self, state: &RunState) -> Map<String, JsonValue> {
         // Masked here, as the task is: a secret typed after the run opened its first page can sit in that address.
-        let mut history = JsonValue::Array(state.actions_taken().map(HistoryEntry::seen).collect());
+        let mut history = JsonValue::Array(state.actions_taken().map(HistoryEntry::shown).collect());
         self.mask_strings(&mut history);
         Map::from_iter([("task".to_string(), self.caller_task(state).into()), ("recent_actions".to_string(), history)])
     }
 
-    /// Whether this page reports that the site failed, for a finish that asks nothing about steps.
+    /// Whether this page reports that the site failed.
     pub(super) async fn site_failed(&self, state: &mut RunState, observation: &Observation) -> Step<bool> {
         let questions = IndexMap::from([("site_failure".to_string(), Question::Noul(site_failure_question()))]);
         let context = self.verdict_context(state);

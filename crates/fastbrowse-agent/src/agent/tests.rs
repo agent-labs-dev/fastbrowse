@@ -381,7 +381,7 @@ async fn test_a_click_recorded_only_by_its_reply_is_told_the_text_it_added() {
     let mut state = run_state();
     state.acted_from = Some(map.clone());
     let mut triangle = executed(Some(Operation::Click), Some("button"), true);
-    triangle.look = Some(crate::policy::Look { before: Vec::new(), after: None });
+    triangle.pictured = true;
     state.history.push(triangle);
     agent().note_effect(&mut state, &popup);
     assert_eq!(state.history[0].effect.as_deref(), Some("added the text: \"Null Island\""));
@@ -402,7 +402,7 @@ fn a_discarded_pictured_decision_does_not_attach_to_the_previous_action() {
     let mut state = run_state();
     state.history.push(executed(Some(Operation::Click), Some("Open map"), true));
     state.sighted = Some("Click the pictured marker".into());
-    state.look = Some(crate::policy::Look { before: vec![1], after: None });
+    state.pictured = true;
 
     // A read can discard the pictured decision before its step, so its metadata must not reach the prior history entry.
     agent.redecide(&mut state, &observation(&[button("marker")]));
@@ -410,7 +410,7 @@ fn a_discarded_pictured_decision_does_not_attach_to_the_previous_action() {
 
     assert_eq!(state.history[0].for_step, None);
     assert!(state.sighted.is_none());
-    assert!(state.look.is_none());
+    assert!(!state.pictured);
 }
 
 /// A decision to write `value` into a field that currently holds `holds`, and the action doing it.

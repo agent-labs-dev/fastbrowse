@@ -58,11 +58,11 @@ pub struct HistoryEntry {
     /// withheld and counted by.
     #[serde(skip)]
     pub for_step: Option<String>,
-    /// The card of the pictured control the step acted on, as its option showed it. Such a control is named only by
-    /// its place, so without it an editor's Bold and Save read as "button (2 of 5)" and "button (5 of 5)": the run was
-    /// judged not to have made the text bold, and pressed Bold again.
+    /// The step acted on a control told apart only by its pixels: its controls alone do not record what it did, so the
+    /// text the page adds in reply does. Leaflet's unnamed triangle swapped one popup for another, read as one "Close
+    /// popup" shown and one removed, and was clicked again.
     #[serde(skip)]
-    pub look: Option<Look>,
+    pub pictured: bool,
     /// The form the step submitted, kept out of what models are shown but for a question about another submission.
     #[serde(skip)]
     pub submitted: Option<Submitted>,
@@ -217,16 +217,6 @@ impl Submitted {
     }
 }
 
-/// What the place a step acted on looked like: the card the decision saw and, for a click placed in pixels, the same
-/// place after it. A click inside a drawn surface changes nothing but its picture, and the card from before shows the
-/// map's Library pin unselected: shown that card alone, the step after the right click put done at 0.2 and clicked the
-/// map again; shown the pin turned from red to blue, it put done at 0.9.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Look {
-    pub before: Vec<u8>,
-    pub after: Option<Vec<u8>>,
-}
-
 impl HistoryEntry {
     pub fn new(operation: Option<Operation>, target: Option<&str>, outcome: StepOutcome, page_changed: bool) -> Self {
         HistoryEntry {
@@ -244,7 +234,7 @@ impl HistoryEntry {
             set: Vec::new(),
             before: None,
             for_step: None,
-            look: None,
+            pictured: false,
             submitted: None,
             commit: None,
             form: None,
@@ -292,20 +282,6 @@ impl HistoryEntry {
             }
         }
         Value::Object(kept)
-    }
-
-    /// The entry as shown with its control's card, for a question that sends the card among its images.
-    pub fn seen(&self) -> Value {
-        let mut shown = self.shown();
-        match &self.look {
-            Some(Look { before, after: None }) => shown["looks_like"] = screenshot_reference(before).into(),
-            Some(Look { before, after: Some(after) }) => {
-                shown["looked_like_before"] = screenshot_reference(before).into();
-                shown["looks_like_after"] = screenshot_reference(after).into();
-            }
-            None => {}
-        }
-        shown
     }
 
     pub(crate) fn has_unperformed_actions(history: &[HistoryEntry]) -> bool {
