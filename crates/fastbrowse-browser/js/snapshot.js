@@ -873,6 +873,9 @@
   const innerTextOf = e => renderFact('text', e);
 
   const safe = e => nativeProperty(e, 'type') !== 'hidden';
+  // The screen-high band a position is in. A viewport 0 high has no bands, and dividing by it sent null for a
+  // control's screen, which failed the whole read.
+  const band = (y, height) => (height > 0 ? Math.floor(y / height) : 0);
   // Password and agent-typed secret values never leave the page: only their length is observed.
   const secret = e => nativeProperty(e, 'type') === 'password' || nativeProperty(nativeProperty(e, 'dataset'), 'fastbrowseSecret') === '1';
   const reveal = e => (typeof nativeProperty(e, 'value') !== 'string' ? null : secret(e) ? '•'.repeat(nativeProperty(e, 'value').length) : nativeProperty(e, 'value'));
@@ -1568,7 +1571,7 @@
       // A nameless drawn surface is named for what it is: called by its role, an OpenLayers map read as a "button".
       label: named || fallbackLabel(e) || DRAWN_KINDS[e.tagName] || rname,
       offscreen: y < 0 || y >= innerHeight,
-      screen: Math.floor(y / innerHeight),
+      screen: band(y, innerHeight),
       distance: y < 0 || y >= innerHeight ? 1 + Math.abs(y - innerHeight / 2) : 0,
       sensitive: secret(source),
       // The root's own active element, so a field inside a shadow root reads as focused where the document names
@@ -1918,7 +1921,7 @@
       role,
       label,
       offscreen: y < 0 || y >= innerHeight,
-      screen: Math.floor(y / innerHeight),
+      screen: band(y, innerHeight),
       distance: y < 0 || y >= innerHeight ? 1 + Math.abs(y - innerHeight / 2) : 0,
       sensitive: false,
       input_type: null,
@@ -2554,9 +2557,8 @@
       if (e.shadowRoot) scrollAreas(e.shadowRoot);
       if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
         const inner = childDocument(e);
-        // A frame with an empty viewport shows none of its content, so nothing in it can be scrolled into view; its
-        // areas' screen bands divided by that height of 0 and sent null, which failed the whole read.
-        const shown = inner?.defaultView && inner.defaultView.innerHeight > 0 && inner.defaultView.innerWidth > 0;
+        // A frame 0 high shows none of its content, so nothing in it can be scrolled into view.
+        const shown = inner?.defaultView?.innerHeight > 0;
         if (inner?.body && shown && granted(inner)) scrollAreas(inner);
       }
       if (!safe(e) || !visible(e) || e.closest('[inert]')) continue;
@@ -2610,8 +2612,8 @@
           frame_path: framePath(e.ownerDocument),
           offscreen: rect.bottom <= 0 || rect.top >= view.innerHeight,
           // The band its nearest edge is in, as the area is in view while any of it is.
-          screen: rect.bottom <= 0 ? Math.floor((rect.bottom - 1) / view.innerHeight)
-            : rect.top >= view.innerHeight ? Math.floor(rect.top / view.innerHeight) : 0,
+          screen: rect.bottom <= 0 ? band(rect.bottom - 1, view.innerHeight)
+            : rect.top >= view.innerHeight ? band(rect.top, view.innerHeight) : 0,
           distance: rect.bottom <= 0 || rect.top >= view.innerHeight ? 1 + Math.abs(rect.top) : 0,
         });
       }
