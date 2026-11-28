@@ -1414,8 +1414,18 @@ impl Agent {
     pub(super) async fn site_failed(&self, state: &mut RunState, observation: &Observation) -> Step<bool> {
         let questions = IndexMap::from([("site_failure".to_string(), Question::Noul(site_failure_question()))]);
         let context = self.verdict_context(state);
+        // The whole page, not only what is in view: an error panel below the fold reports the failure as plainly as one
+        // at the top, and the check this replaced read both.
+        let page = Observation {
+            viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ..observation.clone()
+        };
         let state_json = page_verdict_state(
-            observation,
+            &page,
             &Notes::default(),
             &self.config.tokens,
             &questions.values().map(Dump::dump_json).collect::<Vec<_>>(),

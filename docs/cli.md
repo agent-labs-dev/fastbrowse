@@ -257,7 +257,7 @@ The exit code is the status. Only `complete` exits 0; configuration refusals exi
 | Status | Exit | Meaning |
 |:--|--:|:--|
 | `complete` | 0 | the driver ended the run with an answer that the pages it read back |
-| `unverified` | 10 | the driver finished, but the requested data could not be filled from the page, nothing read answers the task's question, or the site refused a requested step |
+| `unverified` | 10 | the driver finished, but the requested data could not be filled from the page, nothing read answers the task's question |
 | `needs_confirmation` | 3 | stopped before an irreversible action; re-run with `--authorize` |
 | `needs_login` | 4 | a sign-in wall that no `--secret` covers |
 | `blocked` | 6 | a bot check (a CAPTCHA) that did not clear; not a sign-in, so no secret passes it |

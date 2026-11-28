@@ -14,7 +14,7 @@ what to do next. The full table is in [Results](cli.md#results).
 | [budget_exceeded](#budget_exceeded-exit-7) | 7 | a limit you set was reached |
 | [unavailable](#unavailable-exit-8) | 8 | a model or browser provider stayed down |
 | [stuck](#stuck-exit-9) | 9 | the run found no way forward |
-| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, nothing read answers a question the task asks, or the site refused a requested step |
+| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, nothing read answers a question the task asks |
 | [observation_limit](#observation_limit-exit-11) | 11 | the page does not fit the prompt budget |
 | [cancelled](#cancelled-exit-12) | 12 | you stopped an `--extension` run in your browser |
 
