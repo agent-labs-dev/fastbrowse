@@ -2554,7 +2554,10 @@
       if (e.shadowRoot) scrollAreas(e.shadowRoot);
       if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
         const inner = childDocument(e);
-        if (inner?.body && granted(inner)) scrollAreas(inner);
+        // A frame with an empty viewport shows none of its content, so nothing in it can be scrolled into view; its
+        // areas' screen bands divided by that height of 0 and sent null, which failed the whole read.
+        const shown = inner?.defaultView && inner.defaultView.innerHeight > 0 && inner.defaultView.innerWidth > 0;
+        if (inner?.body && shown && granted(inner)) scrollAreas(inner);
       }
       if (!safe(e) || !visible(e) || e.closest('[inert]')) continue;
       const view = e.ownerDocument.defaultView;
