@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- Whether a task's steps are done is the driver's call. Jev's finish check, which could refuse a `done` as a step left undone, is gone: it ended runs `stuck` that had done the task, and its refusal named no fact the driver could act on. A `done` whose answer fails its checks on a page the site failed, such as an HTTP 404, still ends as that failure.
+
 ## [0.12.1] - 2026-11-28
 
 - A failed send at the start address stays with the start address alone, and a later successful send clears it. The start address took a failure the site sent elsewhere as its own, so a run whose later send succeeded could still end `unavailable` on the earlier one, and a page that answered 404 lost its own failure when another send went through.

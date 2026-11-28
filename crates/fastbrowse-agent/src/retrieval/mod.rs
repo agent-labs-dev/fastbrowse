@@ -5,11 +5,11 @@
 //! extraction and `answers` the answer built from what Jev read.
 
 mod answers;
+#[cfg(test)]
+pub(crate) use answers::SCREENSHOT_ATTACHED;
 pub(crate) use answers::{
     Draft, Screenshot, WrittenAnswer, WrittenClaim, compose_reviewed, draft_reviewed, noticed, review_written,
 };
-#[cfg(test)]
-pub(crate) use answers::{SCREENSHOT_ATTACHED, SCREENSHOT_PICTURED, SCREENSHOT_UNTAKEN, SCREENSHOT_WITHHELD};
 mod choices;
 mod chunks;
 mod fields;

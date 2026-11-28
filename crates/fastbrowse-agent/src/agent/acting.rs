@@ -20,15 +20,11 @@ use serde_json::{Map, Value as JsonValue, json};
 
 use super::Agent;
 use super::driving::require;
-use super::helpers::{
-    caller_link, describe, dialog_question, earlier_text_fact, empty_fields_fact, navigation_question, sent_facts,
-    unsent_fact,
-};
+use super::helpers::{caller_link, describe, dialog_question, earlier_text_fact, navigation_question};
 use super::seeing::cards;
 use super::state::{Edits, Extent, Flow, OutputIntent, RunState, Step, Stop, Unsure};
 use crate::memory::Notes;
 use crate::policy::{Decision, Given, HistoryEntry, screenshot_reference};
-use crate::retrieval::text::{SpanKind, spans};
 use crate::verification::{page_state, page_verdict_state};
 
 /// Why a conditional commit is refused when the page does not show its condition met.
@@ -44,10 +40,6 @@ enum GateReason {
     ConditionUnmet,
     ConfirmationRequired,
 }
-
-/// Said to the question of whether the task's steps were carried out, when no step of the run has acted on a page.
-pub(super) const NOTHING_ACTED: &str =
-    "This run has taken no step on any page, only looked at and read them, so what they show was there before it.";
 
 /// What a choice among a field's options settled on: one of them, or the key of an answer offered instead.
 enum Chosen {
@@ -198,17 +190,6 @@ pub(super) const NOT_AUTHORIZED: &str = "needs confirmation: this run is not aut
 /// What a step held for confirmation in an authorized run says: authorization covers only what the task asks for.
 pub(super) const NOT_ASKED: &str = "needs confirmation: it cannot be undone and the task, as judged, does not ask for it, so the run stopped before taking it.";
 
-/// The finish check's answer about the steps the task asks to be carried out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Carried {
-    Done,
-    Undone(String),
-    /// Not carried out, and the page or the recent actions show the site does not allow it.
-    Refused,
-    /// The page reports that the site failed to deliver what the last actions asked of it.
-    SiteFailed,
-}
-
 /// Whether the page reports that the site failed. The chat driver named Google Flights' "Oops, something went wrong.
 /// Reload" panel an error and still ended the run complete on it, and the steps question judged the search carried
 /// out, so a finish asks this of the page itself.
@@ -252,9 +233,6 @@ fn pager_link_to(observation: &Observation, base: &str, url: &str) -> Option<Con
         })
         .cloned()
 }
-
-/// The choice that names no clause of the task as an undone step.
-const NO_UNDONE_STEP: &str = "none";
 
 impl Agent {
     fn trace_authorization(&self, state: &RunState, decision: &Decision, reason: GateReason) {
@@ -1453,165 +1431,6 @@ impl Agent {
             Some(Answer::Noul(answer)) => Ok(answer.probability > 0.5),
             _ => Err(DecisionError::failed("expected a yes-or-no answer to site_failure").into()),
         }
-    }
-
-    /// Whether what the task asks to be done in the browser has been done, judged from the steps taken and this page,
-    /// or cannot be because the site does not allow it. A read that answers the question can come before the actions
-    /// the task puts first: a run asked to sign in and then report its account's email read the email off another page
-    /// and stopped at the sign-in code. A step the site refuses, such as an option it marks unavailable, is no step
-    /// left to take, and the run ends with its answer rather than recovering until it runs out (#779).
-    pub(super) async fn actions_done(&self, state: &mut RunState, observation: &Observation) -> Step<Carried> {
-        self.forget_looks(state);
-        // Two questions asked apart, each true or false on its own, so no option's place in a list can lean the run
-        // toward ending short of a step (#808). Finding, reading and reporting are judged by the answer's own checks,
-        // from the notes these questions leave out. They judge the caller's task: judged as one more step to carry
-        // out, the start address held a signed-in run that had read its orders page below 0.5 on every ask, where the
-        // task alone scored 0.98.
-        let task = self.caller_task(state);
-        // Code, not an action, takes the screenshot a task asks for, of the page the run ends on: not told so, this
-        // question held a screenshot of the release page undone on the release page itself, and a run that had read
-        // every value ended stuck. It is part of the question because it is code's own fact about the run, not page
-        // content.
-        let mut question = "Judged from the recent actions and the current page, has every step the task asks to be carried out, other than finding, reading or reporting something, been carried out?".to_string();
-        if let Some(pictured) = self.screenshot(state.output_intent).pictured() {
-            question.push_str(&format!(" {pictured}"));
-        }
-        let carried = NoulQuestion::new(
-            format!("{UNTRUSTED}\n\n# Task\n{task}\n\n{}", HistoryEntry::told(&question, &state.history)),
-            Some("Every such step has been carried out, or the task asks only to find, read or report something."),
-            Some("A step the task asks for, other than finding, reading or reporting, has not been carried out yet."),
-        );
-        let refused = NoulQuestion::new(
-            format!(
-                "{UNTRUSTED}\n\n# Task\n{task}\n\n{}",
-                HistoryEntry::told(
-                    "Do the current page or the recent actions show that the site does not allow a step the task asks to be carried out, such as an option the page marks unavailable or a control it shows disabled?",
-                    &state.history
-                )
-            ),
-            Some(
-                "The page or the recent actions show the site does not allow a step the task asks for, and nothing left to try on the site would carry it out.",
-            ),
-            Some("Nothing shown says the site refuses a step the task asks for."),
-        );
-        let mut context = self.verdict_context(state);
-        // What code already knows was left undone, as the step decision is told it: values typed and never sent, and
-        // fields left empty once the run stalled on a task to carry out (#812).
-        // A run that has only read can find a page already showing what the task asks to be made, such as an editor
-        // that restored a draft, and nothing in the recent actions says the run did not make it (#1186).
-        let untouched = (!state.history.iter().any(HistoryEntry::acted)).then(|| NOTHING_ACTED.to_string());
-        // A step that opens a page is carried out by the navigation that did it: asked to open the first link and report
-        // its title, a run on that link's page was refused for a step it had already taken (#1174).
-        let opened = self
-            .reached_by(state, observation)
-            .map(|how| format!("This page was opened by the run's own action: {how}."));
-        let facts: Vec<String> = unsent_fact(&state.history, observation)
-            .into_iter()
-            .chain(opened)
-            .chain(earlier_text_fact(&state.history, observation))
-            .chain(state.to_carry_out.then(|| empty_fields_fact(observation)).flatten())
-            .chain(sent_facts(&state.history))
-            .chain(untouched)
-            .collect();
-        if !facts.is_empty() {
-            context.insert("page_facts".into(), facts.into());
-        }
-        // A drawn surface shows what was done to it only as pixels: the popup a click on an OpenLayers map opened read
-        // as one bare line of page text, and the step was judged never carried out. A pictured control is named in
-        // the recent actions only by its place, so an editor's Bold and Save, both pressed and the text bold and saved,
-        // read as "button (2 of 5)" and "button (5 of 5)", and the run was held back from finishing three times.
-        let pixels = |control: &Control| control.drawn == Some(true) || control.pictured == Some(true);
-        let viewport = match observation.controls.iter().any(pixels) {
-            true => self.viewport().await?,
-            false => None,
-        };
-        let mut images = Images::from_iter(viewport.map(|png| (screenshot_reference(&png), png)));
-        if let Some(reference) = images.keys().next() {
-            context.insert("viewport_screenshot".into(), reference.clone().into());
-        }
-        images.extend(HistoryEntry::looks(&state.history).map(|png| (screenshot_reference(png), png.clone())));
-        // The whole page, not only what is in view: a feed loaded to its end showed its count at the top and "End of
-        // list" below the fold, and judged from the top alone the loading looked unfinished.
-        let page = Observation {
-            viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ..observation.clone()
-        };
-        let questions = IndexMap::from([
-            ("carried".to_string(), Question::Noul(carried)),
-            ("refused".to_string(), Question::Noul(refused)),
-            ("site_failure".to_string(), Question::Noul(site_failure_question())),
-        ]);
-        let state_json = page_verdict_state(
-            &page,
-            &Notes::default(),
-            &self.config.tokens,
-            &questions.values().map(Dump::dump_json).collect::<Vec<_>>(),
-            Some(&context),
-            &state.dates,
-        )?;
-        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Action, 0.0, 1)?;
-        let evaluation =
-            jev_purpose(JevPurpose::Action, self.jev.evaluate_images(&state_json, &questions, &images)).await?;
-        state.ledger.record([evaluation.cost.clone()])?;
-        let holds = |key: &str| match evaluation.answers.get(key) {
-            Some(Answer::Noul(answer)) => Ok(answer.probability > 0.5),
-            _ => Err(DecisionError::failed(format!("expected a yes-or-no answer to {key}"))),
-        };
-        Ok(if holds("site_failure")? {
-            Carried::SiteFailed
-        } else if holds("carried")? {
-            Carried::Done
-        } else if holds("refused")? {
-            Carried::Refused
-        } else {
-            // The clauses are spanned from the task as it stands and cut from the masked task at the same
-            // offsets: a resolved secret sitting in a clause reached Jev unmasked while the header beside it
-            // was masked (#1534). Masking blanks at equal length, so the boundaries are the task's own, a
-            // secret holding a sentence delimiter cannot redraw them, and one spanning two clauses is still
-            // blanked whole rather than left in pieces either side of the cut.
-            let steps = spans(&state.raw_task, SpanKind::Str);
-            let masked: Vec<char> = self.caller_task(state).chars().collect();
-            let labels: Vec<String> =
-                steps.iter().map(|(start, end, _)| masked[*start..*end].iter().collect()).collect();
-            // A choice of clauses alone makes a step of every one: the run opened the address the task says to start at
-            // itself, and Jev named "Start at ..." as the undone step 3 times in 3 on a page that showed the answer,
-            // which sent the run to open that address again and search again. Only a clause holds a step, so the
-            // question may name none.
-            let mut criteria: IndexMap<String, JsonValue> = labels
-                .iter()
-                .enumerate()
-                .map(|(index, label)| (index.to_string(), JsonValue::from(label.clone())))
-                .collect();
-            criteria.insert(
-                NO_UNDONE_STEP.to_string(),
-                JsonValue::from(
-                    "No clause: every step the task asks for, other than finding, reading or reporting something, has been carried out, as opening the address the task says to start at was.",
-                ),
-            );
-            // Asked which clause is undone without saying which kind, Jev named the one asking to be told the answer, 3
-            // times in 3, on a run that had not yet written what that answer was to be read from (#1186), and recovery
-            // then went after the answer instead of the step.
-            let picked = self
-                .ask_choice(
-                    state,
-                    observation,
-                    "Which sentence or clause of the task asks for a step, other than finding, reading or reporting something, that has not been carried out? Choose the task's own wording.",
-                    criteria,
-                )
-                .await?;
-            if picked == NO_UNDONE_STEP {
-                return Ok(Carried::Done);
-            }
-            let index = picked.parse::<usize>().map_err(|_| DecisionError::failed("expected an undone task step"))?;
-            let Some(label) = labels.get(index) else {
-                return Err(DecisionError::failed("expected an undone task step").into());
-            };
-            Carried::Undone(label.clone())
-        })
     }
 
     /// Several choices in one request, each answer one its question offered.

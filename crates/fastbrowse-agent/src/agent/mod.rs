@@ -45,16 +45,13 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use acting::Carried;
 use finishing::outcome_notes;
 use state::{Flow, RunState, Stop};
 
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes};
 use crate::policy::HistoryEntry;
-use crate::retrieval::{
-    ComposedAnswer, cited_quote, compose_reviewed, draft_answer, marked_partial, noticed, partial_answer,
-};
+use crate::retrieval::{ComposedAnswer, cited_quote, compose_reviewed, draft_answer, marked_partial, partial_answer};
 use crate::verification::RecordSchema;
 
 /// A fresh observation can wait three seconds for loading, and a background capture needs time to activate.
@@ -296,15 +293,6 @@ impl Agent {
         drop(redactor);
         if held {
             self.page.hold_images();
-        }
-    }
-
-    /// Drop the cards of controls the run's history keeps, once the run holds an address credential: taken before it
-    /// was learnt, they are images of pages that may show it, and no image of a page leaves such a run.
-    pub(super) fn forget_looks(&self, state: &mut RunState) {
-        if self.images_withheld() {
-            state.look = None;
-            state.opened.iter_mut().chain(state.history.iter_mut()).for_each(|entry| entry.look = None);
         }
     }
 
@@ -742,22 +730,13 @@ impl Agent {
                         Status::Unverified => true,
                         Status::Stuck => told,
                         _ => false,
-                    } && composed.problem.is_none()
-                        && !state.refused
-                        && state.undone.is_none();
-                    // A task asking to be told can also ask for steps, such as setting a field and then reporting it,
-                    // and a run stuck before any finish check judged its steps may have left one undone: that check's
-                    // own question decides, asked of the last page. A task that only asks to be told is asked what done
-                    // asks it: whether the page reports the site failed. A refused done had noted an error panel's
-                    // quotes, and this draft completed the run on them.
+                    } && composed.problem.is_none();
+                    // A stuck run is asked what done asks of its last page: whether the page reports the site failed.
+                    // A refused done had noted an error panel's quotes, and this draft completed the run on them.
                     if answers && stop.status == Status::Stuck {
-                        let steps = state.history.iter().any(HistoryEntry::acts) || state.asks_steps;
                         answers = match self.observed() {
-                            Some(page) if steps => {
-                                matches!(self.actions_done(state, &page).await, Ok(Carried::Done))
-                            }
                             Some(page) => matches!(self.site_failed(state, &page).await, Ok(false)),
-                            None => !steps,
+                            None => true,
                         };
                     }
                     // A schema run's data is drawn from this answer, as at done: the extraction kept from the draft it
@@ -783,7 +762,6 @@ impl Agent {
                     }
                     // A draft that does not answer keeps the stop's own status.
                     let partial = marked_partial(composed);
-                    let error = error.or_else(|| state.refused.then(|| self.redact(finishing::REFUSED)));
                     return self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
                 }
                 // A task that only carries something out reports what it read after its last step, as at done, and
@@ -936,14 +914,6 @@ impl Agent {
         error: Option<String>,
         budget: Option<BudgetStop>,
     ) -> RunResult {
-        let undone = (status != Status::Complete)
-            .then(|| {
-                state
-                    .and_then(|state| state.undone.as_deref())
-                    .map(|step| noticed(&finishing::undone_notice(step), partial.clone()))
-            })
-            .flatten();
-        let partial = undone.as_ref().unwrap_or(partial);
         let cited =
             notes.expand_evidence_ids(partial.claims.iter().flat_map(|c| c.evidence_ids.iter().map(String::as_str)));
         let (answer, citations) = self.public_answer(partial);

@@ -393,14 +393,8 @@ pub(crate) struct RunState {
     /// Pages read for one fact, whole: Jev can pick one fact from a list's first page and only see on the next that
     /// the answer is composed. They join the notes for the composer alone, since steps deciding on them stopped early.
     pub read_whole: Vec<Capture>,
-    /// A DONE was refused because the task is something to carry out, not to be told.
-    pub to_carry_out: bool,
     /// The task asks for a step besides opening and reading pages, whatever it wants reported.
     pub asks_steps: bool,
-    /// The latest finish check found a step the task asks for that the site does not allow.
-    pub refused: bool,
-    /// The latest finish check found this step the task asks to be carried out not yet done.
-    pub undone: Option<String>,
     pub output_intent: OutputIntent,
     /// Startup judgments are applied when first needed. Kept behind a pointer because growing the run state
     /// overflowed a debug worker stack during a fill.
@@ -831,10 +825,7 @@ impl RunState {
             composition_partial: None,
             schema_partial: None,
             read_whole: Vec::new(),
-            to_carry_out: false,
             asks_steps: false,
-            refused: false,
-            undone: None,
             output_intent: OutputIntent::Unknown,
             output_answers: None,
             dates: Vec::new(),

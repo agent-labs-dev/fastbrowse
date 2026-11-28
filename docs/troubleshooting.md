@@ -347,8 +347,8 @@ Both messages end with Chrome's complete diagnostic output, which names the caus
 - Try a `--start` URL closer to the goal, or a narrower task.
 - On a drawn page, fastbrowse reads the DOM first, so it has two limits: a control that exists only in the
   pixels has no element to act on, and text that exists only in the pixels is not in the page text it quotes.
-  The screenshot is the fallback for reading. When Jev's route accepts images, the check that the task's steps were carried out
-  sends Jev the viewport of a drawn page, and before the run answers or gives up, the LLM reads the screenshot for text that answers
+  The screenshot is the fallback for reading. When Jev's route accepts images, a click on a drawn control
+  sends Jev the viewport, and before the run answers or gives up, the LLM reads the screenshot for text that answers
   the task, cited as read from the image. A drawn control still cannot be clicked, so start from a page of the
   site that offers the same action as an HTML control.
 - Open an issue with the task, the start page, the status and the `--json` step trace, as

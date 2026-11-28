@@ -308,32 +308,8 @@ impl HistoryEntry {
         shown
     }
 
-    /// What `seen` adds to an entry, told once in a question that is sent the entries' images. Not told, a Leaflet
-    /// run that had clicked the blue triangle, its card beside "button (2 of 2)" and "I am a polygon." on the page,
-    /// was judged three times not to have clicked it.
-    pub const LOOKS: &str = "A recent action's `looks_like` is an image of the element it acted on, as the page drew \
-                             it before the action and outlined in magenta: it shows which element the action's target \
-                             names. `looked_like_before` and `looks_like_after` are the place a click inside a drawn \
-                             surface acted on, before and after the click.";
-
-    /// `instructions` with `LOOKS` added when an entry of `history` has a card.
-    pub fn told(instructions: &str, history: &[HistoryEntry]) -> String {
-        match history.iter().any(|entry| entry.look.is_some()) {
-            true => format!("{instructions}\n{}", Self::LOOKS),
-            false => instructions.to_string(),
-        }
-    }
-
     pub(crate) fn has_unperformed_actions(history: &[HistoryEntry]) -> bool {
         history.iter().any(|entry| entry.acts() && entry.outcome != StepOutcome::Executed)
-    }
-
-    /// The images `seen` refers to.
-    pub fn looks(history: &[HistoryEntry]) -> impl Iterator<Item = &Vec<u8>> {
-        history
-            .iter()
-            .filter_map(|entry| entry.look.as_ref())
-            .flat_map(|look| std::iter::once(&look.before).chain(&look.after))
     }
 
     /// The step was carried out and acts on the page: a read, scroll, hover or wait only shows what is there, and DONE
