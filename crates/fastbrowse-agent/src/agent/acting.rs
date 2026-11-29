@@ -760,9 +760,10 @@ impl Agent {
         self.gate_asked_edit(state, observation, decision, control, edits, questions).await
     }
 
-    /// Ask `questions` about an edit the task may not allow, never with the page's content, and refuse the edit unless
-    /// Jev says it changes no value or, when the task rules out only the changes it does not ask for, that the task
-    /// asks for it. No question to ask refuses at once.
+    /// Ask `questions` about an edit the task may not allow and refuse the edit unless Jev says it changes no value or,
+    /// when the task rules out only the changes it does not ask for, that the task asks for it. No page content goes in
+    /// beyond the field's current and resulting text, which [`edit_fact`] quotes as data under the untrusted framing.
+    /// No question to ask refuses at once.
     async fn gate_asked_edit(
         &self,
         state: &mut RunState,
@@ -781,7 +782,12 @@ impl Agent {
             {
                 Ok(evaluation) => evaluation,
                 Err(DecisionError::InputTooLarge(_)) => {
-                    let why = "is too long to check against the task, and the task rules out other changes";
+                    let why = match edits {
+                        Edits::RequestedOnly => {
+                            "is too long to check against the task, and the task rules out other changes"
+                        }
+                        _ => "is too long to check against the task, and the task rules out changing anything",
+                    };
                     return self.refuse_once(state, observation, decision, &describe(control), why).await;
                 }
                 Err(error) => return Err(error.into()),

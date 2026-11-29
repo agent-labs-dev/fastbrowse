@@ -179,14 +179,18 @@ pub fn submits(operation: Operation, control: &Control) -> bool {
             || (operation == Operation::Click && control.role == "button"))
 }
 
-/// What the other fields of `control`'s form hold among `controls`, each as "'label' holds 'value'". An empty or
-/// masked field is left out.
+/// What the other fields of `control`'s form hold among `controls`, each as "'label' holds 'value'", or "'label' is
+/// checked" for a checkbox, radio or switch, which holds no value. An empty or masked field is left out.
 pub fn form_held(control: &Control, controls: &[Control]) -> Vec<String> {
     controls
         .iter()
         .filter(|c| c.id != control.id && !c.sensitive)
         .filter(|c| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id))
         .filter_map(|c| {
+            if let Some(checked) = c.checked {
+                let state = if checked { "checked" } else { "unchecked" };
+                return Some(format!("{} is {state}", text::repr(&c.label)));
+            }
             let value = c.value.as_deref().filter(|v| !v.is_empty())?;
             Some(format!("{} holds {}", text::repr(&c.label), text::repr(value)))
         })
@@ -353,7 +357,7 @@ pub fn allowed_question(action: &str) -> ChoiceQuestion {
 }
 
 /// Whether the task asks for this commit only in some state of the page or site, asked beside
-/// [`requested_question`] and, like it, never with the page's content. In a run whose task forbids something, it is
+/// [`requested_question`] and, like it, with no page content beyond what the action names. In a run whose task forbids something, it is
 /// also asked beside [`forbidden_question`], where yes sends the action to [`allowed_question`].
 ///
 /// An authorized run asked to reply only if no reply was there yet posted one beside the reply that was (#848): a
@@ -2576,6 +2580,19 @@ mod tests {
             target.checked = Some(checked);
             let question = requested_question(&control_action(Operation::Click, &target, None, &[]));
             assert!(question.instructions.contains(&format!("It is a checkbox, which the page marks {said}.\n")));
+        }
+    }
+
+    #[test]
+    fn a_submission_question_states_whether_a_checkbox_in_the_form_is_checked() {
+        let mut target = button("Submit");
+        target.form_id = Some("form".into());
+        let mut agree = Control::new("agree", "checkbox", "I agree", [Operation::Click]);
+        agree.form_id = target.form_id.clone();
+        for (checked, said) in [(false, "'I agree' is unchecked"), (true, "'I agree' is checked")] {
+            agree.checked = Some(checked);
+            let question = irreversible_question(Operation::Click, &target, None, &[target.clone(), agree.clone()]);
+            assert!(question.instructions.contains(&format!("In the form, {said}.")));
         }
     }
 
