@@ -255,8 +255,9 @@ pub fn pick_host(dir: &Path, wanted: Option<&str>) -> Result<(PathBuf, HostRecor
     if hosts.is_empty() {
         // Naming the directory shows a run and a host that disagree on it, which a reinstall does not fix.
         return Err(BrowserError::Unavailable(format!(
-            "no browser has the fastbrowse extension connected (looked in {}). Run `fastbrowse extension install`, \
-             add the extension to Chrome, and keep that Chrome open",
+            "no browser has the fastbrowse extension connected (looked in {}). Run `fastbrowse extension status` to see the installs the \
+             extension would start, `fastbrowse extension install` if none is registered, add the extension to Chrome, \
+             and keep that Chrome open",
             dir.display()
         )));
     }

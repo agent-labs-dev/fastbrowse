@@ -12,6 +12,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 ## [Unreleased]
 
 - `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
+- The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+
 ## [0.12.1] - 2026-11-28
 
 - A failed send at the start address stays with the start address alone, and a later successful send clears it. The start address took a failure the site sent elsewhere as its own, so a run whose later send succeeded could still end `unavailable` on the earlier one, and a page that answered 404 lost its own failure when another send went through.
