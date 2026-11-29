@@ -29,6 +29,7 @@ from fastbrowse_evals.publication import (
     VERIFICATION_MARKER,
     _measured_identity,
     _required_task_ids,
+    _sources,
     candidate_from_run,
     candidate_from_runs,
     main,
@@ -132,6 +133,26 @@ def test_measured_identity_is_the_newest_fastbrowse_run_and_keeps_earlier_builds
         Path("competitor"): ("c" * 40, "d" * 40, {}),
     }
     assert _measured_identity(metadata, selected) == (AGENT_SHA, RUNNER_SHA)
+
+
+def test_same_day_sources_are_ordered_by_when_the_runs_began_not_by_run_id() -> None:
+    """A group names its first source's build, so two runs of one day must order by their full timestamps: an opaque run
+    id that sorts the earlier run first would name the older harness."""
+    morning = SimpleNamespace(
+        path=Path("morning"),
+        manifest=SimpleNamespace(run_id="z-morning", created_at=datetime(2026, 11, 14, 8, tzinfo=UTC)),
+    )
+    evening = SimpleNamespace(
+        path=Path("evening"),
+        manifest=SimpleNamespace(run_id="a-evening", created_at=datetime(2026, 11, 14, 20, tzinfo=UTC)),
+    )
+    selected = {
+        ("internal-fastbrowse", "fastbrowse", "pypi-version", 0): (morning, result("pypi-version", 0)),
+        ("internal-fastbrowse", "fastbrowse", "pypi-open", 0): (evening, result("pypi-open", 0)),
+    }
+    metadata = {Path("morning"): ("e" * 40, "1" * 40, {}), Path("evening"): ("f" * 40, "2" * 40, {})}
+    sources = _sources("internal-fastbrowse", selected, metadata)
+    assert [(s.run_id, s.runner_sha) for s in sources] == [("a-evening", "2" * 40), ("z-morning", "1" * 40)]
 
 
 def test_measured_identity_ignores_older_unselected_fastbrowse_run() -> None:
