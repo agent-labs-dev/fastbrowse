@@ -84,6 +84,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - Two records that quote the same words keep both citations when a run reads them in separate captures ([#1509](https://github.com/agent-labs-dev/fastbrowse/issues/1509)). A filtered or virtualized list shows one record per capture, so the later read was taken for a newer read of the first and the earlier citation was dropped. The capture now carries the text of the record each quote sits in, and a newer read replaces an older one only when the record text agrees, so a read before and after an edit elsewhere on the page still cites the newer capture.
 
 ## [0.12.0] - 2026-11-25
+- A page holding a frame 0 high, such as a hidden ad or tracking frame, reads as before. Its scroll areas divided their place by the frame's height of 0, and the read failed with `invalid type: null, expected i32`.
+
 ## [0.12.1] - 2026-11-28
 
 - A failed send at the start address stays with the start address alone, and a later successful send clears it. The start address took a failure the site sent elsewhere as its own, so a run whose later send succeeded could still end `unavailable` on the earlier one, and a page that answered 404 lost its own failure when another send went through.

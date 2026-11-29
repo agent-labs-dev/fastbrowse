@@ -2467,6 +2467,18 @@ async fn scroll_area_names_exclude_contents_and_identify_their_frame() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_frame_with_no_height_reads_without_a_scroll_area() {
+    // A scroll area inside a zero-height frame placed itself by dividing by the frame's height of 0, so its screen
+    // band was Infinity, sent as null, and the whole read failed: "invalid type: null, expected i32".
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(&h.page, r#"document.body.innerHTML = `<iframe title="Hidden feed" style="height:0;border:0" srcdoc="<div style='height:100px;overflow:auto'><p style='height:900px'>Feed</p></div>"></iframe><p>Main page</p>`"#).await;
+    let observed = h.observe().await;
+    assert!(observed.controls.iter().all(|c| !c.context.as_deref().is_some_and(|c| c.contains("Hidden feed"))));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_role_keys_step_a_native_slider_and_focus_a_composite_widget() {
     let Some(h) = harness().await else { return };
     h.goto("").await;
