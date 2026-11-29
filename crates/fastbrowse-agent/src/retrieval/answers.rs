@@ -1084,15 +1084,6 @@ impl Screenshot {
             Screenshot::Absent => None,
         }
     }
-
-    /// What the done check is told about it, if anything.
-    pub(crate) fn pictured(self) -> Option<&'static str> {
-        match self {
-            Screenshot::Attached => Some(SCREENSHOT_PICTURED),
-            Screenshot::Withheld => Some(SCREENSHOT_UNTAKEN),
-            Screenshot::Absent => None,
-        }
-    }
 }
 
 /// What the composer and the coverage check are told about the screenshot code attaches. Not told it, the composer
@@ -1101,19 +1092,9 @@ impl Screenshot {
 /// shows: only whether one is attached is code's to say.
 pub(crate) const SCREENSHOT_ATTACHED: &str = "Code attaches a screenshot of the page the run ends on to the answer, so the written answer need not say whether a screenshot is attached or available.";
 
-/// What the done check is told about the screenshot code attaches. Not told it, the check held "Include a screenshot of
-/// the release page." to be a step never carried out on the release page itself, and a run that had read every value
-/// ended stuck. It is told only what code does, so it still judges a screenshot of another page, or of the page before
-/// a later step, as not given by ending here.
-pub(crate) const SCREENSHOT_PICTURED: &str = "Code attaches one screenshot to the answer: of the page the run is on when it ends, which is the current page if it ends now, and it can attach no other. A screenshot the task asks for is not a separate action: it is given when the current page is the page, in the state, that the task asks to have pictured.";
-
 /// What the composer and the coverage check are told when the task asks for a screenshot the run cannot take. Told
 /// nothing, they would judge the answer as if code attached one, as `SCREENSHOT_ATTACHED` says it does.
 pub(crate) const SCREENSHOT_WITHHELD: &str = "Code attaches no screenshot to the answer, though the task asks for one: the run was given an address with credentials, and no image of any page leaves such a run, since a page can show its address in pixels that cannot be masked. The written answer need not say whether a screenshot is attached.";
-
-/// What the done check is told when the task asks for a screenshot the run cannot take: no action can give it, so it
-/// is not a step left to carry out.
-pub(crate) const SCREENSHOT_UNTAKEN: &str = "Code attaches no screenshot to the answer and can take none: the run was given an address with credentials, and no image of any page leaves such a run. A screenshot the task asks for is not a step any action can carry out, and the run reports it as not given.";
 
 const UNREDUCED: &str = "The composed claims did not reduce to one request within the composing model's context window, so no single composition saw every note.";
 

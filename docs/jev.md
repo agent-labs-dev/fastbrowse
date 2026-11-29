@@ -76,8 +76,8 @@ Direct TypeSafe remains available and adds no service between fastbrowse and the
 The Vercel AI Gateway is a last resort rather than a recommended Jev route. `AI_GATEWAY_API_KEY` alone
 serves the LLM and also serves Jev as the last resort; beside a direct or OpenRouter key it adds a Jev backup.
 
-Jev images go to OpenRouter and to TypeSafe's own API. On those routes the check that the task's steps were carried out is sent the viewport
-screenshot when a control on the page is drawn or pictured: the state names it `viewport_screenshot`, and the request carries the PNG in TypeSafe's
+Jev images go to OpenRouter and to TypeSafe's own API. On those routes the questions that find a drawn control on the page are sent the viewport
+screenshot: the state names it `viewport_screenshot`, and the request carries the PNG in TypeSafe's
 `assets` map with the `TypeSafe-Danger-Zone-Images` header. A screenshot outside TypeSafe's documented
 sizes, or one taken while a secret shows as page text, is not sent. A Jev request is fitted to TypeSafe's
 32 MiB body limit by its bytes as sent, base64 pictures included, before it goes: past it, recent actions'
@@ -108,7 +108,7 @@ runs on that click as on any other.
 
 ## What Jev is asked
 
-The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; whether the task's steps were carried out; which quoted spans a read keeps; and whether a claim, tally or coverage holds against its quotes. The one choice it makes outside a gate is the entry: a run with no start page and an Exa key has it pick among the LLM's proposed addresses and search queries. Questions that share one state go in one request, and an answer cannot see another: the start of a run asks, in one request on the task alone, whether the task forbids any action beside its dates and output form, while the start page opens, so the first gated action does not wait on it. A next page code opens from the list's own pager is not classified, since no model proposed it and the run only reads it; every address the driver or caller writes is.
+The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; which quoted spans a read keeps; and whether a claim, tally or coverage holds against its quotes. The one choice it makes outside a gate is the entry: a run with no start page and an Exa key has it pick among the LLM's proposed addresses and search queries. Questions that share one state go in one request, and an answer cannot see another: the start of a run asks, in one request on the task alone, whether the task forbids any action beside its dates and output form, while the start page opens, so the first gated action does not wait on it. A next page code opens from the list's own pager is not classified, since no model proposed it and the run only reads it; every address the driver or caller writes is.
 
 A question that decides whether an action is harmless sees only the task and the page's origin: the page's own text is what would argue a harmful action is harmless. The questions for a control that saves a form also state what the run changed in that form, from its own steps: each field it filled, the value the field held before and the value typed, and the control the run clicked to open the form. Only the run's steps since it last opened that form count, so a form a page reuses for another record starts clean.
 
@@ -218,7 +218,7 @@ and where fastbrowse follows it:
   window sends the page to the LLM reader whole. Requests stay small because the gateway sheds large ones: measured
   on Wikipedia windows, a 26k-token Noul batch returned 503 until its retries ran out on five of eight tries, a
   4k-token batch on none (**ours**).
-- **Match state to the question.** The finish check uses the redacted viewport, the recent actions and working notes;
+- **Match state to the question.** An authorization check uses the task and the element it gates;
   short-fact selection sees the full capture. Counts, totals and extremes in a composed answer are worked out in code, never verified by Jev ([below](#where-jev-is-not-used)).
 
 ## Where Jev is not used

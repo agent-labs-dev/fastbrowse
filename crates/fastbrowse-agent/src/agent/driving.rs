@@ -102,7 +102,7 @@ impl Agent {
         state.committing = false;
         state.keeping = false;
         state.sighted = None;
-        state.look = None;
+        state.pictured = false;
         state.choices.clear();
     }
 
@@ -707,7 +707,7 @@ impl Agent {
             before,
             effect: effect_now,
             put: put_now,
-            look: state.look.take(),
+            pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
             set,
             read_progress: decision.operation == Operation::Read && progressed == Some(true),
@@ -1089,7 +1089,7 @@ impl Agent {
                 shown: Vec::new(),
                 put: Vec::new(),
             }
-        } else if (state.committing || keeping || sighted.is_some() || last.look.is_some())
+        } else if (state.committing || keeping || sighted.is_some() || last.pictured)
             && last.outcome == StepOutcome::Executed
             && observation.dialog.is_none()
         {
@@ -1101,8 +1101,7 @@ impl Agent {
             // control told apart only by its pixels (it has a card): Leaflet's unnamed triangle swapped one popup for
             // another, read as "showed 1 control: Close popup; removed 1 control: Close popup", and was clicked again.
             let shown = fastbrowse_core::effects::shown_text(&before, observation);
-            state.replied =
-                (state.committing || keeping || last.look.is_some()) && shown.iter().any(|piece| piece.added);
+            state.replied = (state.committing || keeping || last.pictured) && shown.iter().any(|piece| piece.added);
             if state.committing || keeping {
                 state.sent_text = shown;
             }

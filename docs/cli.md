@@ -257,7 +257,7 @@ The exit code is the status. Only `complete` exits 0; configuration refusals exi
 | Status | Exit | Meaning |
 |:--|--:|:--|
 | `complete` | 0 | the driver ended the run with an answer that the pages it read back |
-| `unverified` | 10 | the driver finished, but the requested data could not be filled from the page, nothing read answers the task's question, or the site refused a requested step |
+| `unverified` | 10 | the driver finished, but the requested data could not be filled from the page, nothing read answers the task's question |
 | `needs_confirmation` | 3 | stopped before an irreversible action; re-run with `--authorize` |
 | `needs_login` | 4 | a sign-in wall that no `--secret` covers |
 | `blocked` | 6 | a bot check (a CAPTCHA) that did not clear; not a sign-in, so no secret passes it |
@@ -295,8 +295,8 @@ The JSON result says why a run stopped where a caller can act on it:
   texts can answer a `one_time_code` wall with a secret scoped to that origin and run again.
 - A run that stops before completion can retain a cited partial answer from checked claims while their
   source evidence remains unchanged. A `stuck` or `unverified` run can also compose an answer from evidence
-  it read. Partial answers may start with `Partial evidence only.`, and one from a run that left a step of its
-  task undone starts by saying so; the status determines whether the task completed.
+  it read. Partial answers may start with `Partial evidence only.`; the status determines whether the task
+  completed.
 
 A cost a provider omits is looked up from its receipt, or bounded from OpenRouter's listed prices. A cost that
 cannot be bounded is unknown, and a run with a dollar cap then stops with `budget_exceeded`. A page that stops

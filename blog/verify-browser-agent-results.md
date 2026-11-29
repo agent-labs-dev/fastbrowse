@@ -14,8 +14,8 @@ A fact the page states comes back with the quote it came from, as a numbered lin
 
 ## The three endings to branch on
 
-- `complete` (exit 0): every information requirement is backed by a quote, and every action that changes the site is confirmed on the page.
-- `unverified` (exit 10): the run finished, but code could not confirm the result. For example, a claim failed its check against the quotes it cites, part of a list the task covers went unread, or the site refused a requested step.
+- `complete` (exit 0): every information requirement is backed by a quote.
+- `unverified` (exit 10): the run finished, but code could not confirm the result. For example, a claim failed its check against the quotes it cites, or part of a list the task covers went unread.
 - `budget_exceeded` (exit 7): a resource limit was reached, or a missing cost prevented enforcing the dollar cap.
 
 Only `complete` exits 0, so a script can test for zero instead of parsing the status. The full table, including the statuses that stop before an irreversible action, is in [run statuses and exit codes](/docs/results/).

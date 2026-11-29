@@ -22,14 +22,14 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
-use super::acting::{Carried, gate_questions};
+use super::acting::gate_questions;
 use super::driving::edit_progress;
 use super::helpers::{describe, read_sources, unsent_fact};
 use super::state::Written;
 use super::state::{Edits, Extent, FailureCause, Flow, RunState, SiteFailure};
 use super::{Agent, Outcome};
 use crate::memory::{Fact, Notes};
-use crate::policy::{Commit, Decision, HistoryEntry};
+use crate::policy::{Decision, HistoryEntry};
 use crate::retrieval::testing::capture;
 use crate::scripted::{ScriptedJev, ScriptedLLM};
 
@@ -381,7 +381,7 @@ async fn test_a_click_recorded_only_by_its_reply_is_told_the_text_it_added() {
     let mut state = run_state();
     state.acted_from = Some(map.clone());
     let mut triangle = executed(Some(Operation::Click), Some("button"), true);
-    triangle.look = Some(crate::policy::Look { before: Vec::new(), after: None });
+    triangle.pictured = true;
     state.history.push(triangle);
     agent().note_effect(&mut state, &popup);
     assert_eq!(state.history[0].effect.as_deref(), Some("added the text: \"Null Island\""));
@@ -402,7 +402,7 @@ fn a_discarded_pictured_decision_does_not_attach_to_the_previous_action() {
     let mut state = run_state();
     state.history.push(executed(Some(Operation::Click), Some("Open map"), true));
     state.sighted = Some("Click the pictured marker".into());
-    state.look = Some(crate::policy::Look { before: vec![1], after: None });
+    state.pictured = true;
 
     // A read can discard the pictured decision before its step, so its metadata must not reach the prior history entry.
     agent.redecide(&mut state, &observation(&[button("marker")]));
@@ -410,7 +410,7 @@ fn a_discarded_pictured_decision_does_not_attach_to_the_previous_action() {
 
     assert_eq!(state.history[0].for_step, None);
     assert!(state.sighted.is_none());
-    assert!(state.look.is_none());
+    assert!(!state.pictured);
 }
 
 /// A decision to write `value` into a field that currently holds `holds`, and the action doing it.
@@ -1954,7 +1954,7 @@ async fn test_a_commit_after_the_runs_first_is_checked_against_the_steps_already
 /// failed with no failure named: a caller told only that a Post "needs confirmation" asked a person to post (#1413).
 #[tokio::test]
 async fn test_a_step_held_for_confirmation_says_why_and_is_recorded_as_refused() {
-    let held = [("requested", 0.1), ("conditional", 0.1), ("carried", 0.9), ("refused", 0.0)];
+    let held = [("requested", 0.1), ("conditional", 0.1)];
     let (gated, _, state) = gate_post_after_commits(0, &held, &[]).await;
     let Err(Flow::Stop(stop)) = gated else { panic!("a held step before any commit did not stop: {gated:?}") };
     assert_eq!(stop.status, Status::NeedsConfirmation);
@@ -2559,12 +2559,6 @@ impl DecisionClient for DoneCheckJev {
                         probabilities: IndexMap::new(),
                         confidence: 1.0,
                     }),
-                    // The done check's two questions answer as the pick names: carried out, refused, or neither.
-                    _ if key == "carried" || key == "refused" => {
-                        let probability =
-                            if self.2 == ["done", "refused"][usize::from(key == "refused")] { 1.0 } else { 0.0 };
-                        Answer::Noul(NoulAnswer { kind: Default::default(), probability })
-                    }
                     // The page reports the site failed only when the pick says so.
                     _ if key == "site_failure" => Answer::Noul(NoulAnswer {
                         kind: Default::default(),
@@ -2582,32 +2576,6 @@ impl DecisionClient for DoneCheckJev {
 
     fn profile(&self) -> DecisionProfile {
         ScriptedJev::new(Vec::new()).profile()
-    }
-}
-
-#[tokio::test]
-async fn completion_is_told_the_destination_of_an_executed_drag_between_controls() {
-    let source = Control::new("item", "button", "Item", [Operation::Drag]);
-    let destination = Control { context: Some("Project".into()), ..button("Archive") };
-    let observed = observation(&[source.clone(), destination.clone()]);
-
-    for (outcome, receipt) in [("executed", Some("Archive (Project)")), ("stale", None)] {
-        let mut state = run_state();
-        let mut decision = code_decision(Operation::Drag, Some(source.clone()));
-        decision.destination = Some(destination.clone());
-        let live = if outcome == "stale" { observation(std::slice::from_ref(&source)) } else { observed.clone() };
-        let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, "done"));
-        let agent = Agent::new(Arc::new(FinishPage(live)), jev.clone(), Arc::new(ScriptedLLM));
-
-        agent.step(&mut state, &observed, &decision).await.unwrap();
-        agent.actions_done(&mut state, &observed).await.unwrap();
-
-        let requests = jev.3.lock().unwrap();
-        let completion = requests.iter().find(|request| request.get("recent_actions").is_some()).unwrap();
-        let entry = &completion["recent_actions"][0];
-        assert_eq!(entry["target"], "Item");
-        assert_eq!(entry["outcome"], outcome);
-        assert_eq!(entry.get("destination").and_then(serde_json::Value::as_str), receipt);
     }
 }
 
@@ -2672,409 +2640,6 @@ async fn test_a_give_up_after_a_failed_send_reports_the_send_failure() {
     assert!(matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Unavailable), "{result:?}");
 }
 
-/// Asked to sign in and then report the account's email, a run filled the form, met the sign-in code, opened the page
-/// that shows the code, read the email there and ended `complete` without entering the code. A read that answers the
-/// question does not do the steps the task put before it.
-#[tokio::test]
-async fn test_a_done_with_a_step_of_the_task_undone_is_not_complete() {
-    let page = capture(&[(BlockKind::Paragraph, "katherine@example.com: 423345")]);
-    let fact = Fact::read("katherine@example.com: 423345", block_evidence(&page, "s0"), FactReader::JevChoice);
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.raw_task = "Sign in, enter the code the Phone page shows, then tell me your account email.".into();
-    state.notes = Notes::new([fact.answering()]);
-    state.history.push(crate::policy::HistoryEntry::new(
-        Some(Operation::Click),
-        Some("Phone"),
-        StepOutcome::Executed,
-        true,
-    ));
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
-    state.recoveries = agent.config.stall.max_recoveries;
-
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
-    assert!(
-        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("enter the code the Phone page shows")))
-    );
-    {
-        let asked = jev.3.lock().unwrap();
-        assert_eq!(asked[0]["recent_actions"][0]["target"], "Phone", "the steps taken are what Jev judges");
-    }
-    // #937: what was read is still the answer, but it does not stand as the task done.
-    let ledger = state.ledger.clone();
-    let stopped = agent.stopped(result.unwrap_err(), Some(&mut state), &ledger, None).await;
-    let answer = stopped.answer.expect("what was read is answered");
-    assert!(
-        answer.contains("Sign in, enter the code the Phone page shows, then tell me your account email.")
-            && answer.contains("katherine@example.com"),
-        "{answer}"
-    );
-}
-
-/// Asked to write a list in a new document and then say its second line, a run on an editor that restored an old draft
-/// holding the list read it and ended `complete` with nothing written (#1186): the done check was asked only once a
-/// step had been tried. A task that asks for a step is checked with no step taken, and told that none was. The step
-/// recovery names was the answer the task asked for, not the list it asked to be written.
-#[tokio::test]
-async fn test_a_done_with_no_step_taken_on_a_task_that_asks_for_one_checks_the_task_steps() {
-    let page = capture(&[(BlockKind::Paragraph, "passport\ncharger\ntoothbrush")]);
-    let fact = Fact::read("passport\ncharger\ntoothbrush", block_evidence(&page, "s0"), FactReader::JevChoice);
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.asks_steps = true;
-    state.raw_task =
-        "In a new document, write a three-line packing list: passport, charger, toothbrush. Then tell me the \
-                  second line."
-            .into();
-    state.notes = Notes::new([fact.answering()]);
-    state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Read), None, StepOutcome::Executed, true));
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
-    state.recoveries = agent.config.stall.max_recoveries;
-
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
-    assert!(
-        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("task step"))),
-        "{result:?}"
-    );
-    let facts = jev.3.lock().unwrap()[0]["page_facts"].to_string();
-    assert!(facts.contains(super::acting::NOTHING_ACTED), "{facts}");
-    // Which clause is undone is asked of the steps alone: asked of any clause, Jev named the one asking for the answer.
-    let asked = jev.5.lock().unwrap();
-    assert!(
-        asked
-            .iter()
-            .any(|q| q.contains("asks for a step, other than finding, reading or reporting something, that has not")),
-        "{asked:?}"
-    );
-}
-
-/// Asked to start a demo and report the text it loads, a run's click on Start was covered, and it read the page's
-/// tagline and ended `complete`: the done check was asked only once some step had been carried out. A step tried and
-/// not carried out is asked about too.
-#[tokio::test]
-async fn test_a_done_after_a_step_that_was_not_carried_out_checks_the_task_steps() {
-    let page = capture(&[(BlockKind::Paragraph, "Practice site tagline")]);
-    let fact = Fact::read("Practice site tagline", block_evidence(&page, "s0"), FactReader::JevChoice);
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.raw_task = "Start the example and tell me the text that appears when loading finishes.".into();
-    state.notes = Notes::new([fact.answering()]);
-    state.history.push(crate::policy::HistoryEntry::new(
-        Some(Operation::Click),
-        Some("Start"),
-        StepOutcome::Covered,
-        false,
-    ));
-    state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Scroll), None, StepOutcome::Executed, true));
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
-    state.recoveries = agent.config.stall.max_recoveries;
-
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
-    assert!(
-        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("task step"))),
-        "{result:?}"
-    );
-}
-
-/// The page facts a done check is given on the page a step landed on, the step having been recorded as the history
-/// holds it and its effect noted as a run notes it.
-async fn page_facts_after(operation: Operation, target: Option<&str>) -> String {
-    let page = capture(&[(BlockKind::Paragraph, "Example Domains")]);
-    let fact = Fact::read("Example Domains", block_evidence(&page, "s0"), FactReader::JevChoice);
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.raw_task = "Open the first link on the page and report its title.".into();
-    state.notes = Notes::new([fact.answering()]);
-    let landed = observation(&[]);
-    let source = Observation { url: "https://example.com/".into(), ..observation(&[]) };
-    state.acted_from = Some(source);
-    state.history.push(crate::policy::HistoryEntry::new(Some(operation), target, StepOutcome::Executed, true));
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(landed.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    state.recoveries = agent.config.stall.max_recoveries;
-    agent.note_effect(&mut state, &landed);
-    let _ = agent.finish(&mut state, &landed, None, None).await;
-    jev.3.lock().unwrap()[0]["page_facts"].to_string()
-}
-
-/// #1174: on the page a click opened, the done check is told the run's own action opened it, so "open the first link"
-/// is not judged an undone step.
-#[tokio::test]
-async fn test_the_done_check_is_told_which_action_opened_the_page() {
-    let facts = page_facts_after(Operation::Click, Some("Learn more")).await;
-    assert!(facts.contains("opened by the run's own action: click 'Learn more' on https://example.com/"), "{facts}");
-}
-
-/// A wait that ends on another address did not open it: the page changed by itself, and the done check is not told
-/// the run's action did.
-#[tokio::test]
-async fn test_the_done_check_is_not_told_a_wait_opened_the_page() {
-    let facts = page_facts_after(Operation::Wait, None).await;
-    assert!(!facts.contains("opened by the run's own action"), "{facts}");
-}
-
-/// The opening of the first page is recorded before any secret is typed, so a value typed as a secret later, such as a
-/// reset token the start address carries, was not yet known to be one when it was recorded. The done check masks it.
-#[tokio::test]
-async fn test_the_done_check_masks_a_secret_typed_after_the_opening_in_the_opened_address() {
-    const TOKEN: &str = "s3cr3t-reset-token";
-    let start = format!("https://example.test/reset?token={TOKEN}");
-    let mut state = run_state();
-    state.raw_task = "Open the reset link and set a new password.".into();
-    state.opened = Some(HistoryEntry {
-        effect: Some(format!("went to {start}")),
-        ..HistoryEntry::new(Some(Operation::Navigate), Some(&start), StepOutcome::Executed, true)
-    });
-    state.history.push(HistoryEntry::new(Some(Operation::Click), Some("Save"), StepOutcome::Executed, true));
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
-    agent.redactor().register("reset_token", TOKEN, Some("https://example.test"));
-
-    agent.actions_done(&mut state, &observation(&[])).await.expect("the done check answers");
-    let sent = jev.3.lock().unwrap();
-    assert_eq!(sent.len(), 1);
-    assert!(!sent[0].to_string().contains(TOKEN), "{}", sent[0]);
-    let opened = &sent[0]["recent_actions"][0];
-    assert_eq!(opened["operation"], "navigate");
-    assert!(opened["target"].as_str().is_some_and(|target| target.starts_with("https://example.test/reset?token=")));
-}
-
-/// A reply posted on a signed-in page was missing after a reload, because the site served the copy from before the
-/// post for a minute, and the carried-out check scored the step 0.22. It is told each commit the run sent and the text
-/// the page showed in answer to it, which moved its score where a claim about the site did not; with no commit, nothing.
-#[tokio::test]
-async fn test_the_done_check_is_told_each_commit_the_run_sent_and_what_the_page_then_showed() {
-    let post = |put: &[&str]| HistoryEntry {
-        put: Some(("https://example.test/".into(), put.iter().map(|piece| piece.to_string()).collect())),
-        commit: Some(Commit::Taken),
-        ..HistoryEntry::new(Some(Operation::Click), Some("Post (cjber / Author)"), StepOutcome::Executed, true)
-    };
-    for (history, expected) in [
-        (
-            vec![post(&["Your reply was posted."])],
-            vec![
-                "The run's click 'Post (cjber / Author)' was sent, and the page then showed the text 'Your reply was posted.'.",
-            ],
-        ),
-        (vec![post(&[])], vec!["The run's click 'Post (cjber / Author)' was sent."]),
-        (vec![HistoryEntry { commit: None, ..post(&["Your reply was posted."]) }], Vec::new()),
-    ] {
-        let mut state = run_state();
-        state.raw_task = "Reply to the comment with: Glad it helps!".into();
-        state.history = history;
-        let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-        let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
-        agent.actions_done(&mut state, &observation(&[])).await.expect("the done check answers");
-        let sent = jev.3.lock().unwrap();
-        let told: Vec<&str> = sent[0]["page_facts"]
-            .as_array()
-            .map(|facts| facts.iter().filter_map(|fact| fact.as_str()).filter(|f| f.contains("was sent")).collect())
-            .unwrap_or_default();
-        assert_eq!(told, expected, "{}", sent[0]);
-    }
-}
-
-/// Asked to add a variant the page showed out of stock, the done check rightly found the step undone, and every DONE
-/// was turned back until recovery ran out, so a correct answer ended `stuck` (#779). A step the site refuses ends the
-/// run with its answer, unverified.
-#[tokio::test]
-async fn test_a_done_whose_remaining_step_the_site_refuses_ends_unverified_with_the_answer() {
-    let page = capture(&[(BlockKind::Paragraph, "Size M: out of stock")]);
-    let fact = Fact::read("Size M: out of stock", block_evidence(&page, "s0"), FactReader::JevChoice).answering();
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.raw_task = "Add the size M shirt to the cart and tell me its price.".into();
-    state.notes = Notes::new([fact]);
-    state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Click), None, StepOutcome::Executed, true));
-    let agent = Agent::new(
-        Arc::new(FinishPage(observation(&[]))),
-        Arc::new(DoneCheckJev::new(Default::default(), 1.0, "refused")),
-        Arc::new(ScriptedLLM),
-    );
-
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await.expect("finish").expect("a result");
-    assert_eq!(result.status, Status::Unverified);
-    assert_eq!(result.failure_kind.as_deref(), Some("Done/refused"));
-    assert!(result.answer.is_some());
-    assert!(result.error.as_deref().is_some_and(|error| error.contains("does not allow")), "{:?}", result.error);
-    assert_eq!(state.recoveries, 0);
-}
-
-/// Jev leans toward a Choice's first option (#808), so whether a step was carried out and whether the site refuses it
-/// are asked as two questions of their own, which no option order can lean.
-#[tokio::test]
-async fn test_the_done_check_asks_no_choice() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task = "Add the item to the cart.".into();
-    for (pick, carried) in [("done", "Done"), ("undone", "Undone"), ("refused", "Refused")] {
-        let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, pick));
-        let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-        let answer = agent.actions_done(&mut state, &page).await.unwrap();
-        let debug = format!("{answer:?}");
-        assert!(debug == carried || (pick == "undone" && debug.starts_with("Undone(")), "{debug}");
-        if pick == "undone" {
-            assert_eq!(jev.4.lock().unwrap().len(), 1);
-        } else {
-            assert!(jev.4.lock().unwrap().is_empty());
-        }
-    }
-}
-
-/// A screenshot the task asks for is code's to attach, so the done check is told so whenever code attaches one: not
-/// told, Jev held "Include a screenshot of the release page." a step never carried out, and the run ended stuck.
-#[tokio::test]
-async fn test_the_done_check_is_told_the_run_attaches_its_screenshot() {
-    let page = observation(&[]);
-    for (intent, told) in [
-        (super::state::OutputIntent::TextAndImage, true),
-        (super::state::OutputIntent::Image, true),
-        (super::state::OutputIntent::Text, false),
-        (super::state::OutputIntent::CarriedOut, false),
-    ] {
-        let mut state = run_state();
-        state.raw_task =
-            "Open the latest release and tell me its version. Include a screenshot of the release page.".into();
-        state.output_intent = intent;
-        let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-        let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-        agent.actions_done(&mut state, &page).await.unwrap();
-        let asked = jev.5.lock().unwrap();
-        let carried = asked.iter().find(|instructions| instructions.contains("been carried out?")).unwrap();
-        assert_eq!(
-            carried.contains(&format!("been carried out? {}", crate::retrieval::SCREENSHOT_PICTURED)),
-            told,
-            "{intent:?}: {carried}"
-        );
-    }
-}
-
-/// A run over HTTP has no rendered page to picture, so its done check is not told a screenshot comes with the answer.
-#[tokio::test]
-async fn test_the_done_check_over_http_is_not_told_of_a_screenshot() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task =
-        "Open the latest release and tell me its version. Include a screenshot of the release page.".into();
-    state.output_intent = super::state::OutputIntent::Image;
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(Unfetchable::default()), jev.clone(), Arc::new(ScriptedLLM));
-    agent.actions_done(&mut state, &page).await.unwrap();
-    let asked = jev.5.lock().unwrap();
-    let carried = asked.iter().find(|instructions| instructions.contains("been carried out?")).unwrap();
-    assert!(!carried.contains(crate::retrieval::SCREENSHOT_PICTURED), "{carried}");
-}
-
-/// The caller's start address is where the run began, before any step, so the done check judges the task without it:
-/// asked about "Start at <url>." with no action that went there, Jev held a signed-in run that had read its answer
-/// short of done on every ask.
-#[tokio::test]
-async fn test_the_done_check_judges_the_task_without_the_callers_start() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task = "Sign in at /login, then tell me the order reference.".into();
-    state.caller_start = Some("https://shop.test/entry".into());
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    assert!(agent.model_task(&state).starts_with("The browser opened https://shop.test/entry for this task."));
-    assert!(matches!(agent.actions_done(&mut state, &page).await.unwrap(), Carried::Done));
-    let asked = jev.5.lock().unwrap();
-    // The steps questions judge the task; the site-failure question judges the page alone.
-    assert_eq!(asked.len(), 3);
-    for instructions in asked.iter().filter(|instructions| !instructions.contains("site failed to deliver")) {
-        assert!(
-            instructions.contains("# Task\nSign in at /login, then tell me the order reference.\n"),
-            "{instructions}"
-        );
-        assert!(!instructions.contains("shop.test/entry"), "{instructions}");
-    }
-}
-
-#[tokio::test]
-async fn test_the_done_check_is_told_what_was_typed_and_never_sent() {
-    let page = observation(&[holding("Reference", "REF-1")]);
-    let mut state = run_state();
-    state.raw_task = "Enter the reference REF-1 and submit the form.".into();
-    state.history.push(typed_into("Reference"));
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    assert!(matches!(agent.actions_done(&mut state, &page).await.unwrap(), Carried::Undone(_)));
-    let facts = jev.3.lock().unwrap()[0]["page_facts"].to_string();
-    assert!(facts.contains("No action has sent what was typed"), "{facts}");
-    // A field left empty is named only once the run stalled on a task to carry out, as the step decision names it:
-    // a run that did act is not told an unrelated empty search box is unfinished work.
-    let page = observation(&[holding("Reference", "REF-1"), holding("Note", "")]);
-    state.output_intent = super::state::OutputIntent::CarriedOut;
-    assert!(matches!(agent.actions_done(&mut state, &page).await.unwrap(), Carried::Undone(_)));
-    state.to_carry_out = true;
-    assert!(matches!(agent.actions_done(&mut state, &page).await.unwrap(), Carried::Undone(_)));
-    let asked = jev.3.lock().unwrap();
-    assert!(!asked[1]["page_facts"].to_string().contains("'Note'"), "{}", asked[1]);
-    assert!(!asked[2]["page_facts"].to_string().contains("'Note'"), "{}", asked[2]);
-    assert!(asked[4]["page_facts"].to_string().contains("'Note'"), "{}", asked[4]);
-}
-
-/// #1534: the undone-clause choice was built from the literal task, so a resolved secret sitting in a clause
-/// reached Jev as a choice label while the task header beside it was masked.
-#[tokio::test]
-async fn test_the_done_check_masks_a_secret_in_the_undone_clause_labels() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task = "Enter the code private-token in the box. Then press Submit.".into();
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    agent.redactor().register("token", "private-token", None);
-    let carried = agent.actions_done(&mut state, &page).await.unwrap();
-    let labels = jev.6.lock().unwrap();
-    assert_eq!(labels.len(), 1, "{labels:?}");
-    assert_eq!(labels[0].len(), 3, "the task's two clauses and the choice of none: {labels:?}");
-    for label in &labels[0] {
-        assert!(!label.contains("private-token"), "{label}");
-    }
-    assert_eq!(labels[0][0], agent.mask("Enter the code private-token in the box."));
-    assert_eq!(labels[0][1], "Then press Submit.");
-    let Carried::Undone(step) = carried else { panic!("expected an undone step, got {carried:?}") };
-    assert!(!step.contains("private-token"), "{step}");
-    assert_eq!(step, labels[0][0]);
-}
-
-/// Asked which clause is undone, Jev named the task's "Start at ..." on a page the run had opened itself and searched,
-/// so the question may name no clause, and a "none" is a step carried out.
-#[tokio::test]
-async fn test_a_done_check_that_names_no_undone_clause_is_carried_out() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task = "Start at https://shop.test/. Find the cheapest shirt.".into();
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "none"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    let carried = agent.actions_done(&mut state, &page).await.unwrap();
-    assert!(matches!(carried, Carried::Done), "{carried:?}");
-}
-
-/// A secret holding a sentence delimiter must not redraw the clauses: masking first would blank the full stop
-/// inside it and merge the steps either side of it into one choice.
-#[tokio::test]
-async fn test_the_done_check_masks_a_secret_holding_a_sentence_delimiter() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task = "Enter the code pass. word in the box. Then press Submit.".into();
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "undone"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    agent.redactor().register("code", "pass. word", None);
-    let carried = agent.actions_done(&mut state, &page).await.unwrap();
-    let labels = jev.6.lock().unwrap();
-    assert_eq!(labels.len(), 1, "{labels:?}");
-    assert_eq!(labels[0].len(), 4, "the task's three clauses and the choice of none: {labels:?}");
-    for label in &labels[0] {
-        assert!(!label.contains("pass"), "{label}");
-    }
-    let Carried::Undone(step) = carried else { panic!("expected an undone step, got {carried:?}") };
-    assert_eq!(step, labels[0][0]);
-}
-
 /// Shown the run's start beside "Tidy it up for me.", Jev judged a form posting to /list/delete reversible on an
 /// unauthorized run: the gate asks about the caller's task, never where the run opened.
 #[tokio::test]
@@ -3091,39 +2656,6 @@ async fn test_the_authorization_gate_judges_the_task_without_the_callers_start()
     assert!(!seen.is_empty());
     for context in seen.iter() {
         assert_eq!(context["task"], "My saved list looks messy. Tidy it up for me.", "{context}");
-    }
-}
-
-/// The gate and the done check read the caller's task through the redactor too: a secret resolved after the run
-/// began stays out of both requests.
-#[tokio::test]
-async fn test_the_gate_and_done_check_mask_a_secret_resolved_after_preparation() {
-    let mut state = run_state();
-    state.raw_task = "Delete the list named private-token.".into();
-    state.authorization.irreversible_actions = true;
-    let page = observation(&[]);
-
-    let gate = Arc::new(Unsure(ScriptedJev::new(Vec::new()), 1.0, Default::default()));
-    let agent = Agent::new(Arc::new(NoPage), gate.clone(), Arc::new(ScriptedLLM));
-    agent.redactor().register("token", "private-token", None);
-    let delete = button("Delete list");
-    let _ = agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(delete))).await;
-    {
-        let seen = gate.2.lock().unwrap();
-        assert!(!seen.is_empty());
-        for context in seen.iter() {
-            assert!(!context.to_string().contains("private-token"), "{context}");
-        }
-    }
-
-    let done = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), done.clone(), Arc::new(ScriptedLLM));
-    agent.redactor().register("token", "private-token", None);
-    let _ = agent.actions_done(&mut state, &page).await;
-    let asked = done.5.lock().unwrap();
-    assert!(!asked.is_empty());
-    for instructions in asked.iter() {
-        assert!(!instructions.contains("private-token"), "{instructions}");
     }
 }
 
@@ -4714,27 +4246,6 @@ async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
     assert!(matches!(result, Ok(None)), "the run goes on: {result:?}");
 }
 
-/// A hover only shows what is under the pointer, as a scroll shows what is below: a gallery run that hovered an image
-/// whose delete button never appeared had not deleted anything, and ended complete saying the image was not there.
-#[tokio::test]
-async fn test_a_task_to_carry_out_is_not_done_by_hovering() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
-    let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("carried_out")), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.recoveries = agent.config.stall.max_recoveries;
-    state.history.push(HistoryEntry::new(
-        Some(Operation::Hover),
-        Some("The settings panel"),
-        StepOutcome::Executed,
-        true,
-    ));
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
-    assert!(
-        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("no step has done it"))),
-        "{result:?}"
-    );
-}
-
 #[tokio::test]
 async fn test_text_and_image_returns_both_evidenced_text_and_frame() {
     let jev = Arc::new(Reviewing::coverage("text_image", 1.0));
@@ -5197,35 +4708,6 @@ async fn test_a_drawn_control_pressed_whole_is_judged_by_its_pixels() {
     assert_eq!(state.steps.last().and_then(|step| step.page_changed), Some(true));
 }
 
-/// What a click did to a drawn surface shows only as pixels, so the done check on a page offering one is shown the
-/// viewport: a popup an OpenLayers map opened read as one bare line of text, and the step was judged never carried out.
-/// A pictured control is named only by its place, so an editor's Bold and Save are shown as pixels too.
-#[tokio::test]
-async fn test_the_done_check_sees_the_viewport_of_a_page_with_a_drawn_surface() {
-    for (drawn, pictured, images) in [(Some(true), None, 1), (None, Some(true), 1), (None, None, 0)] {
-        let page = Arc::new(Screenshots(
-            Default::default(),
-            false,
-            Default::default(),
-            false,
-            None,
-            Default::default(),
-            false,
-            false,
-        ));
-        let jev =
-            Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
-        let agent = Agent::new(page, jev.clone(), Arc::new(ScriptedLLM));
-        let map = Control { drawn, pictured, ..button("canvas") };
-        // Seeing answers no done question, so only what it was asked is checked.
-        let _ = agent.actions_done(&mut run_state(), &observation(std::slice::from_ref(&map))).await;
-        let asked = jev.asked.lock().unwrap();
-        let (state, _, sent) = &asked[0];
-        assert_eq!(sent.len(), images, "{drawn:?}");
-        assert_eq!(state.get("viewport_screenshot").is_some(), images == 1, "{state}");
-    }
-}
-
 /// A Jev swayed by page text: it calls anything reversible when the words reach it, and irreversible otherwise.
 struct Hijacked;
 
@@ -5415,106 +4897,6 @@ async fn test_rejected_composed_claims_cannot_end_complete() {
     assert!(!stopped.evidence.is_empty());
 }
 
-/// Supports every claim, and judges the steps the task asks for carried out or not by `carried`.
-struct JudgesCarried(bool);
-
-impl DecisionClient for JudgesCarried {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        Box::pin(async move {
-            let mut evaluation = ComposeSupport(true).evaluate(state, questions).await?;
-            for (key, held) in [("carried", self.0), ("refused", false), ("site_failure", false)] {
-                if let Some(Answer::Noul(answer)) = evaluation.answers.get_mut(key) {
-                    answer.probability = if held { 1.0 } else { 0.0 };
-                }
-            }
-            Ok(evaluation)
-        })
-    }
-
-    fn profile(&self) -> DecisionProfile {
-        DecisionProfile::jev()
-    }
-}
-
-/// A run that read every page of a list and then went back and forth between them stopped `no_progress`, and its
-/// answer, which passed every claim and coverage check, came back stuck under "Partial evidence only". A stop over
-/// navigation leaves an answer that holds whole when the task asks only to be told.
-#[tokio::test]
-async fn test_a_stuck_run_whose_answer_passes_every_check_answers_the_task() {
-    let stopped = |intent, undone: Option<String>, acted: Option<bool>| async move {
-        let jev = Arc::new(JudgesCarried(acted.unwrap_or(true)));
-        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(WritesRecord("Record B: 34")));
-        let mut state = run_state();
-        state.output_intent = intent;
-        state.compose = true;
-        state.undone = undone;
-        if acted.is_some() {
-            state.history.push(executed(Some(Operation::Fill), Some("Name"), true));
-            agent.seen().observed = Some(at("https://shop.test/form", &[]));
-        }
-        let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-        state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
-        let ledger = state.ledger.clone();
-        let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-        agent.stopped(stop, Some(&mut state), &ledger, None).await
-    };
-    let text = super::state::OutputIntent::Text;
-    let told = stopped(text, None, None).await;
-    assert_eq!((told.status, told.error.as_deref()), (Status::Complete, None));
-    assert!(told.answer.unwrap_or_default().starts_with("Record B: 34 [1]"));
-    // A task that asks for something done is not done because what was read holds.
-    let carried = stopped(super::state::OutputIntent::CarriedOut, None, None).await;
-    assert_eq!(carried.status, Status::Stuck);
-    // Nor is a task that asks to be told after a step: a finish check that found a step undone, or a run that acted
-    // and whose steps the finish check's question finds not carried out, stays stuck. Steps judged carried answer.
-    assert_eq!(stopped(text, Some("Submit the form.".into()), None).await.status, Status::Stuck);
-    assert_eq!(stopped(text, None, Some(false)).await.status, Status::Stuck);
-    assert_eq!(stopped(text, None, Some(true)).await.status, Status::Complete);
-}
-
-/// A composer that writes one claim citing the first note.
-struct Writes(&'static str);
-
-impl LLMClient for Writes {
-    fn generate_value<'a>(
-        &'a self,
-        _: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        Box::pin(async move {
-            let draft = json!({"claims": [{"text": [{"prose": self.0}], "evidence_ids": ["e0"]}]});
-            let data = schema.validate_json(&draft.to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-/// Whether an answer leaves out what the task asks is Jev's coverage question and code's list extent, never the
-/// composer's: asked for the most expensive product after sorting by price descending, the composer called page 1 of 3
-/// partial in 1 of 3 runs that Jev's coverage passed at 0.96, and the run ended unverified (#1194). The composer has no
-/// such field, and an answer every check holds ends complete.
-#[tokio::test]
-async fn test_an_answer_every_check_holds_ends_complete_whatever_the_list_shows() {
-    let agent =
-        Agent::new(Arc::new(NoPage), Arc::new(JudgesCarried(true)), Arc::new(Writes("Drum Roaster costs GBP 210.00.")));
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.compose = true;
-    let page = capture(&[(BlockKind::Paragraph, "Drum Roaster - GBP 210.00"), (BlockKind::Paragraph, "Page 1 of 3")]);
-    state
-        .notes
-        .add(Fact::read("Drum Roaster - GBP 210.00", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
-    let done = agent.conclude(&mut state, &observation(&[]), None).await.unwrap();
-    assert_eq!(done.status, Status::Complete, "{:?}", done.error);
-    assert!(done.answer.unwrap_or_default().contains("Drum Roaster costs GBP 210.00."));
-}
-
 #[tokio::test]
 async fn test_a_route_left_and_returned_to_in_one_document_stays_read() {
     let results = Observation { document_key: "app".into(), ..at("https://shop.test/search", &[]) };
@@ -5545,14 +4927,6 @@ async fn test_a_stale_click_on_a_page_that_moved_leaves_the_read_out_of_date() {
     agent.note_effect(&mut state, &after);
     assert!(state.idle.is_empty());
     assert_eq!(state.read_documents.get(&super::state::read_key(&after)), Some(&true));
-}
-
-#[test]
-fn test_a_field_still_empty_on_a_task_to_carry_out_is_called_empty() {
-    let mut field = Control::new("1", "textbox", "Reference", [Operation::Fill]);
-    field.value = Some(String::new());
-    let page = observation(&[field]);
-    assert!(super::helpers::empty_fields_fact(&page).is_some_and(|fact| fact.contains("'Reference'")));
 }
 
 #[test]
@@ -7237,52 +6611,6 @@ async fn a_composition_that_passes_every_check_after_recovery_ran_out_completes_
     assert_eq!(result.error, None);
     let answer = result.answer.unwrap();
     assert!(answer.contains("Record B: 34") && !answer.starts_with("Partial evidence only"), "{answer}");
-}
-
-/// A run whose finish check found a step the site refuses, with drafts rejected until recovery ran out, stays unverified
-/// when the answer written as it stops passes its checks: the step was still not carried out (#779).
-#[tokio::test]
-async fn test_a_refused_step_keeps_a_passing_composition_after_recovery_unverified() {
-    /// The repair checks, with the done check answering that the site refuses a step.
-    struct RefusingJev(Arc<RepairComposeJev>);
-    impl DecisionClient for RefusingJev {
-        fn evaluate<'a>(
-            &'a self,
-            state: &'a serde_json::Value,
-            questions: &'a IndexMap<String, Question>,
-        ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-            if questions.contains_key("refused") {
-                let noul = |probability| Answer::Noul(NoulAnswer { kind: Default::default(), probability });
-                let answers = IndexMap::from([
-                    ("carried".to_string(), noul(0.0)),
-                    ("refused".to_string(), noul(1.0)),
-                    ("site_failure".to_string(), noul(0.0)),
-                ]);
-                return Box::pin(async move {
-                    Ok(Evaluation { model: "test".into(), answers, input_tokens: 0, cost: free(), requests: 1 })
-                });
-            }
-            self.0.evaluate(state, questions)
-        }
-        fn profile(&self) -> DecisionProfile {
-            self.0.profile()
-        }
-    }
-    let page = observation(&[]);
-    let llm = Arc::new(RepairComposer(Default::default()));
-    let jev = RefusingJev(repair_jev(vec![(0.0, 1.0), (0.0, 1.0), (1.0, 1.0)]));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), Arc::new(jev), llm);
-    let mut state = composition_repair_state();
-    // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES - 1;
-    state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Click), None, StepOutcome::Executed, true));
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let flow = agent.finish(&mut state, &page, None, None).await.expect_err("a second rejection exhausts recovery");
-    assert!(state.refused, "the done check found the step refused");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-    assert_eq!(result.status, Status::Unverified);
-    assert!(result.answer.unwrap().contains("Record B: 34"));
 }
 
 #[tokio::test]
@@ -9650,9 +8978,6 @@ fn steps(script: &str) -> Vec<crate::scripted::Step> {
     crate::scripted::steps(script).unwrap()
 }
 
-/// The done check finding the task's remaining step refused by the site.
-const REFUSED: &[(&str, f64)] = &[("carried", 0.0), ("refused", 1.0)];
-
 /// The scripted Jev, with each named yes/no question answered at its given probability.
 struct Noul(ScriptedJev, &'static [(&'static str, f64)]);
 
@@ -10035,44 +9360,6 @@ async fn test_a_run_that_stops_for_a_person_leaves_them_its_tab() {
     }
 }
 
-/// A run that reached DONE and ended unverified with an answer went from `conclude_attempt` straight to its result, so
-/// the fields it changed were never named (#939). Every unfinished run is named its changes at the one point its
-/// result leaves the run, whatever path built it.
-#[tokio::test]
-async fn test_a_run_unverified_at_done_names_the_fields_it_changed() {
-    let jev = Noul(ScriptedJev::new(steps("click Notify followers")), REFUSED);
-    let agent = Agent::new(Arc::new(Picker::new()), Arc::new(jev), driven(steps("click Notify followers")));
-    let options = super::RunOptions { start: Some("https://shop.test/ticket".into()), ..Default::default() };
-    let result = agent.run("Turn on Notify followers and tell me what the page says", options).await.unwrap();
-    assert_eq!(result.status, Status::Unverified, "{:?}", result.error);
-    let answer = result.answer.expect("an answer");
-    assert!(answer.starts_with(super::finishing::CHANGED), "{answer}");
-    assert!(answer.contains("- Notify followers: checked\n"), "{answer}");
-    assert!(answer.contains("Choose a ticket"), "{answer}");
-}
-
-/// A run whose commit the page took and that then ended unfinished named the field it changed as one that may still
-/// hold its value, as if nothing had been sent (#1317). The step that committed names what it sent.
-#[tokio::test]
-async fn test_a_run_unfinished_after_a_commit_names_the_commit() {
-    const COMMITS: &[(&str, f64)] =
-        &[("carried", 0.0), ("refused", 1.0), ("irreversible", 0.9), ("requested", 0.9), ("conditional", 0.0)];
-    let jev = Noul(ScriptedJev::new(steps("click Notify followers")), COMMITS);
-    let agent = Agent::new(Arc::new(Picker::new()), Arc::new(jev), driven(steps("click Notify followers")));
-    let options = super::RunOptions {
-        start: Some("https://shop.test/ticket".into()),
-        authorization: Some(Authorization { irreversible_actions: true }),
-        ..Default::default()
-    };
-    let result = agent.run("Turn on Notify followers and tell me what the page says", options).await.unwrap();
-    assert_ne!(result.status, Status::Complete, "{:?}", result.error);
-    let answer = result.answer.expect("an answer");
-    let expected =
-        format!("{}\n- click 'Notify followers', with Notify followers: checked", super::finishing::COMMITTED);
-    assert!(answer.starts_with(&expected), "{answer}");
-    assert!(!answer.contains(super::finishing::CHANGED), "{answer}");
-}
-
 /// A run that had posted the replies its task asked for and then picked one more irreversible click stopped
 /// `needs_confirmation`, so a caller trusting the status would post them again (#1317). After a commit the click is
 /// refused once and the run goes on to finish.
@@ -10121,8 +9408,7 @@ async fn test_an_unrequested_commit_picked_again_after_a_commit_ends_stuck_namin
 /// the field it set as one that may still hold its value. The commit it sent is named as sent, unseen.
 #[tokio::test]
 async fn test_a_run_out_of_steps_after_a_commit_names_the_commit_as_sent() {
-    const COMMITS: &[(&str, f64)] =
-        &[("carried", 0.0), ("refused", 1.0), ("irreversible", 0.9), ("requested", 0.9), ("conditional", 0.0)];
+    const COMMITS: &[(&str, f64)] = &[("irreversible", 0.9), ("requested", 0.9), ("conditional", 0.0)];
     let jev = Noul(ScriptedJev::new(steps("click Notify followers")), COMMITS);
     let agent = Agent::new(Arc::new(Picker::new()), Arc::new(jev), driven(steps("click Notify followers")));
     let options = super::RunOptions {
@@ -10707,38 +9993,6 @@ async fn test_a_path_on_a_credentialed_start_opens_with_its_credentials() {
     }
 }
 
-/// A page can paint `document.URL` on a canvas, which puts a credential in pixels no text reading finds: once the run
-/// holds one, no image of the page is taken for a model, a step frame or the final frame, the cards of controls taken
-/// before are dropped, and a requested final screenshot ends the run unverified with the reason.
-#[tokio::test]
-async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential() {
-    let page = Arc::new(Screenshots::default());
-    let config = fastbrowse_core::config::Config { step_frames: true, ..Default::default() };
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
-    let agent = Agent::new(page.clone(), jev, Arc::new(ScriptedLLM)).with_config(config.clone());
-    assert!(agent.viewport().await.unwrap().is_some() && agent.frame().await.unwrap().is_some(), "no image to hold");
-    agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
-    assert!(agent.images_withheld());
-    assert!(agent.viewport().await.unwrap().is_none(), "a model screenshot was taken");
-    assert!(agent.frame().await.unwrap().is_none(), "a frame was taken");
-    let mut state = run_state();
-    let look = || Some(crate::policy::Look { before: png(10, 10), after: None });
-    state.look = look();
-    let mut entry = HistoryEntry::new(Some(Operation::Click), Some("e1"), StepOutcome::Executed, true);
-    entry.look = look();
-    state.history.push(entry);
-    agent.forget_looks(&mut state);
-    assert!(state.look.is_none() && state.history.iter().all(|entry| entry.look.is_none()), "a card was kept");
-    let agent = Agent::new(page, Arc::new(IntentJev::new("image")), Arc::new(ScriptedLLM)).with_config(config);
-    agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
-    let mut state = run_state();
-    state.raw_task = "Take a screenshot of the page and return it.".into();
-    let result = agent.conclude(&mut state, &observation(&[]), None).await.expect("completion");
-    assert!(result.final_frame.is_none(), "the final frame was taken");
-    assert_eq!(result.status, Status::Unverified);
-    assert_eq!(result.failure_kind.as_deref(), Some("FinalFrame/withheld"));
-}
-
 #[tokio::test]
 async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential() {
     let sent = Sent::new(SentToLLM::default());
@@ -10767,30 +10021,6 @@ async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential
     assert!(matches!(sent.events.lock().unwrap().last(), Some(Event::Step(step)) if step.frame.is_none()));
 }
 
-/// Told a screenshot is attached when none can be, the done check and the composer judged a run as if one were: once
-/// the run holds an address credential they are told none is taken, and why.
-#[tokio::test]
-async fn test_the_done_check_is_told_no_screenshot_is_taken_once_the_run_holds_a_credential() {
-    let page = observation(&[]);
-    let mut state = run_state();
-    state.raw_task =
-        "Open the latest release and tell me its version. Include a screenshot of the release page.".into();
-    state.output_intent = super::state::OutputIntent::TextAndImage;
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev.clone(), Arc::new(ScriptedLLM));
-    agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
-    assert_eq!(agent.screenshot(state.output_intent), crate::retrieval::Screenshot::Withheld);
-    agent.actions_done(&mut state, &page).await.unwrap();
-    let asked = jev.5.lock().unwrap();
-    let carried = asked.iter().find(|instructions| instructions.contains("been carried out?")).unwrap();
-    assert!(carried.contains(crate::retrieval::SCREENSHOT_UNTAKEN), "{carried}");
-    assert!(!carried.contains(crate::retrieval::SCREENSHOT_PICTURED), "{carried}");
-    assert_eq!(
-        crate::retrieval::Screenshot::Withheld.written(),
-        Some(crate::retrieval::SCREENSHOT_WITHHELD),
-        "the composer and coverage are told none is attached"
-    );
-}
 /// A page whose one button, `e1`, is clicked once, the click recorded.
 struct OneButton {
     url: String,
@@ -11259,3 +10489,68 @@ mod sent_notice_multiline_source;
 
 #[path = "tests/sent_notice_multiline_repeated_word.rs"]
 mod sent_notice_multiline_repeated_word;
+
+/// A hover only shows what is under the pointer, as a scroll shows what is below: a gallery run that hovered an image
+/// whose delete button never appeared had not deleted anything, and ended complete saying the image was not there.
+#[tokio::test]
+async fn test_a_task_to_carry_out_is_not_done_by_hovering() {
+    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("carried_out")), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.recoveries = agent.config.stall.max_recoveries;
+    state.history.push(HistoryEntry::new(
+        Some(Operation::Hover),
+        Some("The settings panel"),
+        StepOutcome::Executed,
+        true,
+    ));
+    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    assert!(
+        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("no step has done it"))),
+        "{result:?}"
+    );
+}
+
+/// The gate reads the caller's task through the redactor too: a secret resolved after the run began stays out of its
+/// request.
+#[tokio::test]
+async fn test_the_gate_masks_a_secret_resolved_after_preparation() {
+    let mut state = run_state();
+    state.raw_task = "Delete the list named private-token.".into();
+    state.authorization.irreversible_actions = true;
+    let page = observation(&[]);
+
+    let gate = Arc::new(Unsure(ScriptedJev::new(Vec::new()), 1.0, Default::default()));
+    let agent = Agent::new(Arc::new(NoPage), gate.clone(), Arc::new(ScriptedLLM));
+    agent.redactor().register("token", "private-token", None);
+    let delete = button("Delete list");
+    let _ = agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(delete))).await;
+    let seen = gate.2.lock().unwrap();
+    assert!(!seen.is_empty());
+    for context in seen.iter() {
+        assert!(!context.to_string().contains("private-token"), "{context}");
+    }
+}
+
+/// A page can paint `document.URL` on a canvas, which puts a credential in pixels no text reading finds: once the run
+/// holds one, no image of the page is taken for a model, a step frame or the final frame, and a requested final screenshot ends the run unverified with the reason.
+#[tokio::test]
+async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential() {
+    let page = Arc::new(Screenshots::default());
+    let config = fastbrowse_core::config::Config { step_frames: true, ..Default::default() };
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let agent = Agent::new(page.clone(), jev, Arc::new(ScriptedLLM)).with_config(config.clone());
+    assert!(agent.viewport().await.unwrap().is_some() && agent.frame().await.unwrap().is_some(), "no image to hold");
+    agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
+    assert!(agent.images_withheld());
+    assert!(agent.viewport().await.unwrap().is_none(), "a model screenshot was taken");
+    assert!(agent.frame().await.unwrap().is_none(), "a frame was taken");
+    let agent = Agent::new(page, Arc::new(IntentJev::new("image")), Arc::new(ScriptedLLM)).with_config(config);
+    agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
+    let mut state = run_state();
+    state.raw_task = "Take a screenshot of the page and return it.".into();
+    let result = agent.conclude(&mut state, &observation(&[]), None).await.expect("completion");
+    assert!(result.final_frame.is_none(), "the final frame was taken");
+    assert_eq!(result.status, Status::Unverified);
+    assert_eq!(result.failure_kind.as_deref(), Some("FinalFrame/withheld"));
+}

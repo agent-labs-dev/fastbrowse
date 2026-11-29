@@ -233,7 +233,7 @@ fn scripted_jev(script: &Value, questions: &Value, log: &[Value]) -> Value {
                     | "prohibits"
             ) {
                 0.0
-            } else if matches!(key.as_str(), "coverage" | "exact" | "carried") || key.starts_with("claim") {
+            } else if matches!(key.as_str(), "coverage" | "exact") || key.starts_with("claim") {
                 1.0
             } else {
                 script["noul"].as_f64().unwrap_or(0.0)
@@ -355,50 +355,6 @@ async fn play(case: &Value) -> (Value, Vec<Value>) {
     let result = agent.run(case["task"].as_str().unwrap(), options).await.expect("run");
     let log = log.lock().unwrap().clone();
     (result.dump(), log)
-}
-
-/// Asked to open example.com, follow its link and report the heading the link leads to, a run that had read that
-/// heading had its DONE refused, the opening of example.com judged never carried out, and ended stuck (#1373): the
-/// done check was shown the click and the read, not the run's own opening of its first page. Shown that opening first,
-/// Jev judged every step carried out. It is shown whether the caller gave the page or the run worked it out from the
-/// task, with the page it landed on, and is no step: a run that only opened and read is still told it took none.
-#[tokio::test(start_paused = true)]
-async fn the_done_check_is_shown_the_runs_opening_of_its_first_page() {
-    for (name, chat, opened, landed, stepped) in [
-        (
-            "an HTTP 404 page goes to Jev, and its DONE ends the run",
-            "done",
-            "https://shop.test/missing",
-            "https://shop.test/missing",
-            false,
-        ),
-        (
-            "a start page worked out from the task that opens nothing falls back to the front page",
-            "click About; done",
-            "https://site.test/deep/path",
-            "https://site.test",
-            true,
-        ),
-    ] {
-        let mut case = case(name);
-        case["chat"] = chat.into();
-        let (_, log) = play(&case).await;
-        let state: Value = log
-            .iter()
-            .find(|call| call["jev"]["questions"].as_str().is_some_and(|q| q.contains("\"carried\":")))
-            .map(|call| serde_json::from_str(call["jev"]["state"].as_str().unwrap()).unwrap())
-            .unwrap_or_else(|| panic!("{name}: a done check in {log:#?}"));
-        assert_eq!(
-            state["recent_actions"][0],
-            serde_json::json!({
-                "operation": "navigate", "target": opened, "outcome": "executed", "page_changed": true,
-                "effect": format!("went to {landed}"), "read_progress": false,
-            }),
-            "{name}"
-        );
-        let untouched = state["page_facts"].to_string().contains("This run has taken no step on any page");
-        assert_eq!(untouched, !stepped, "{name}: {state}");
-    }
 }
 
 #[tokio::test(start_paused = true)]
