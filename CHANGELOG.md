@@ -11,6 +11,14 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
+  claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
+  asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
+  up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
+  as written, each quote still found word for word in a page the run read and each count, total or extreme still
+  worked out by code. A claim whose tally code cannot work out is left out and the run ends `unverified` with the
+  reason ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+
 ## [0.12.1] - 2026-11-28
 
 - A failed send at the start address stays with the start address alone, and a later successful send clears it. The start address took a failure the site sent elsewhere as its own, so a run whose later send succeeded could still end `unavailable` on the earlier one, and a page that answered 404 lost its own failure when another send went through.

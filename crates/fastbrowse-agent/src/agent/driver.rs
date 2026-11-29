@@ -356,7 +356,7 @@ checking the browser. The next turn tells you whether it changed.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
 answer is the answer to what the task asks to be told, as claims in reading order, each {text, quotes, pages, tally, \
 within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
-text is one self-contained sentence, checked alone against its own quotes, so it names the record its values belong \
+text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
@@ -703,8 +703,6 @@ impl Agent {
         if state.first_url.is_none() {
             state.first_url = Some(observation.url.clone());
         }
-        // Read before the effect is recorded, which consumes the flag: the record is what coverage is told later.
-        let keeps = state.keeping;
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
         if shown.iter().any(|piece| piece.added) {
@@ -714,7 +712,7 @@ impl Agent {
             }
         }
         self.settle(state, observation).await?;
-        self.take_commit(state, observation, keeps);
+        self.take_commit(state, observation);
         self.record_page(state, observation);
         // The pages of a list this page links to, so finishing opens one the run left unread: without them a count
         // over every page ended on the pages the model chose to read, one short (quotes-rowling-count).
@@ -723,12 +721,12 @@ impl Agent {
     }
 
     /// Counts the commit the last step sent once the page after it shows: authorization checks a later commit against
-    /// the ones the run made, and the coverage check is told the steps it kept. Left set, the gate's flag also marked
+    /// the ones the run made. Left set, the gate's flag also marked
     /// every later step, such as a fill, as a commit sent. Only a commit that went counts: one that opened a dialog is
     /// not made yet, since accepting the dialog makes it through its own gate.
-    fn take_commit(&self, state: &mut RunState, observation: &Observation, keeps: bool) {
+    fn take_commit(&self, state: &mut RunState, observation: &Observation) {
         let committed = std::mem::take(&mut state.committing);
-        let taken = observation.dialog.is_none() && state.record_kept_step(committed, keeps);
+        let taken = observation.dialog.is_none() && state.record_commit(committed);
         if observation.dialog.is_none() {
             state.dialog_form = None;
         }
@@ -1164,10 +1162,9 @@ impl Agent {
                     Box::pin(self.step(state, observation, &decision(Operation::Read, None, None, None))).await?;
                     state.chat.read_on = Some(read_key(observation));
                 }
-                let (followed, rewrites, notices) =
-                    (state.pager_followed.len(), state.rewrites, state.chat.notices.len());
+                let followed = state.pager_followed.len();
                 let finished = self.finish(state, observation, output_schema, until).await?;
-                // A draft sent back is no longer the answer: kept as one, a chart page whose title the driver quoted
+                // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
                     state.chat.answer = None;
@@ -1178,18 +1175,6 @@ impl Agent {
                     state.chat.notices.push(
                         "done was not accepted yet: the task covers every page of the list and a page of it was unread, \
                          so it was opened below. Read it and the list's remaining pages, then call done."
-                            .into(),
-                    );
-                } else if finished.is_none() && state.rewrites == rewrites && state.chat.notices.len() == notices {
-                    // A rejected draft was sent back with what failed; told as well that nothing read shows the task
-                    // done, a driver whose quotes held is sent to gather what it already has.
-                    state.chat.queue.clear();
-                    // Told to read the page that shows it, the driver went back to saucedemo's order overview, which the
-                    // finished order had emptied to $0.00, though the total it saw there before was its to quote.
-                    state.chat.notices.push(
-                        "done was refused: what was read, this page included, does not show the task done. Quote the \
-                         passages that show it, from this page or any page shown to you before, or carry out what is \
-                         left."
                             .into(),
                     );
                 }

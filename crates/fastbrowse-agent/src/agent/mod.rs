@@ -53,7 +53,7 @@ use crate::error::AgentError;
 use crate::memory::{Fact, Notes};
 use crate::policy::HistoryEntry;
 use crate::retrieval::{
-    ComposedAnswer, cited_quote, compose_reviewed, draft_answer, marked_partial, noticed, partial_answer,
+    ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, noticed, partial_answer,
 };
 use crate::verification::RecordSchema;
 
@@ -632,30 +632,20 @@ impl Agent {
     async fn stopped(
         &self,
         flow: Flow,
-        mut state: Option<&mut RunState>,
+        state: Option<&mut RunState>,
         ledger: &Ledger,
         output_schema: Option<&RecordSchema>,
     ) -> RunResult {
-        let schema = state.as_deref_mut().and_then(|state| state.schema_partial.take());
         // Browser and other agent errors name their kind where `failed` reports them; a stop names its rule.
         let kind = match &flow {
             Flow::Stop(stop) => Some(stop.rule.clone()),
             Flow::Agent(error) => Some(error.failure_kind()),
             Flow::Browser(_) | Flow::Unsure(_) => None,
         };
-        let mut result = self.stopped_result(flow, state.as_deref_mut(), ledger, output_schema).await;
+        let mut result = self.stopped_result(flow, state, ledger, output_schema).await;
         // A stop whose evidence answers the task after all ends complete, and a complete run names no failure.
         if result.status != Status::Complete && result.failure_kind.is_none() {
             result.failure_kind = kind;
-        }
-        // The schema was filled before the draft was sent back; a rewrite that fails too does not unfill it.
-        if let Some(extraction) = schema
-            && result.data.is_null()
-        {
-            result.data = extraction.data.unwrap_or(Value::Null);
-            result.evidence.extend(extraction.evidence);
-            let notes = state.as_deref().map(|state| state.notes.clone()).unwrap_or_default();
-            result.evidence = finishing::one_citation_per_quote(result.evidence, &notes);
         }
         result
     }
@@ -687,16 +677,6 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if state.composition_partial.is_some() {
-                let notes = state.notes_to_compose();
-                if let Some(partial) = state.checked_composition(&notes) {
-                    let mut result = self.answered(partial, &notes, Some(state), ledger, stop.status, error, budget);
-                    result.wall = self.wall(stop);
-                    result.evidence.extend(stop.evidence.clone());
-                    result.evidence = finishing::one_citation_per_quote(result.evidence, &state.notes);
-                    return result;
-                }
-            }
             if matches!(stop.status, Status::Stuck | Status::Unverified | Status::BudgetExceeded)
                 && !state.notes.evidence().is_empty()
             {
@@ -705,31 +685,23 @@ impl Agent {
                 // Records listed one after another answer no count: a list read to its end came back as a dump of it.
                 let reporting = ledger.for_answer();
                 let steps = state.executed_steps();
-                let kept = state.committed_steps();
-                // A draft rejected as the run stopped is a rewrite's to correct: written without the rejection, after a
-                // stall had spent the recovery that would have sent it back, this was the first request byte for byte,
-                // and it returned the rejected draft again (#1377).
-                let (task, feedback) = (self.model_task(state), state.composition_feedback.clone());
+                let task = self.model_task(state);
                 if state.compose
-                    && let Ok(composed) = compose_reviewed(
+                    && let Ok(composed) = compose_answer(
                         &*self.jev,
                         &*self.llm,
                         &task,
                         &notes,
                         Some(&reporting),
-                        feedback.as_deref(),
                         true,
                         self.screenshot(state.output_intent),
                         &steps,
-                        &kept,
                     )
                     .await
-                    .map(|reviewed| reviewed.answer)
                     && !composed.claims.is_empty()
                 {
-                    // Only a rejected composition stops a run unverified, so one that passes every claim and coverage
-                    // check, and that answers what that stop was about, as it would
-                    // have at done. A run stuck going back and
+                    // A composition whose tallies all hold answers what the stop was about, as it would have at done.
+                    // A run stuck going back and
                     // forth over pages it had read held such an answer too, and came back stuck under "Partial
                     // evidence only": when the task asks only to be told, the stop was over navigation, not the
                     // answer. A task asking for something done is not done because what was read holds.
@@ -905,12 +877,6 @@ impl Agent {
         error: Option<String>,
         budget: Option<BudgetStop>,
     ) -> RunResult {
-        if let Some(state) = state.filter(|state| state.composition_partial.is_some()) {
-            let notes = state.notes_to_compose();
-            if let Some(partial) = state.checked_composition(&notes) {
-                return self.answered(partial, &notes, Some(state), ledger, status, error, budget);
-            }
-        }
         // A run stuck on a form after choosing Germany cited "United Kingdom", the combo box's value as its
         // first read saw it, before the choice: a task that only carries something out answers, stopped or not, with
         // what it read after its last step that changes the site (#989).

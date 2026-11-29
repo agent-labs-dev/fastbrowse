@@ -34,9 +34,6 @@ use crate::support::generate;
 use crate::support::try_join_reserving;
 use fastbrowse_core::py::text::is_word;
 
-/// What the support check is shown in place of the value, which it is not asked to judge.
-pub const COMPUTED: &str = "[computed]";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Op {
@@ -231,7 +228,7 @@ fn repeat_questions(index: usize, records: &[usize], found: &[Candidate], most: 
 /// is one block and the maintainers card another, Jev judged the card one whole package with no release date, and a
 /// correct comparison of two packages was rejected for a record whose date another note gives (#977). Offered are the
 /// records of its page whose field Jev chose: one it repeats has that value, and one it repeats none of still has no
-/// value, so the claim is still rejected for it.
+/// value, so the claim is still left out for it.
 fn unvalued_questions(
     index: usize,
     tally: &Tally,
@@ -1638,8 +1635,8 @@ pub(super) async fn work_selected_with_slots(
         let result = match grouping.get(&leader) {
             Some(Some(groups)) => per_group(tally, by, group, groups, &found),
             Some(None) => Err(Unworked::Unjudged),
-            // The claim leading its kind was sent back, so no record of it was grouped.
-            None => Err(Unworked::Draft(format!("Claim {leader} counts the same records and was rejected."))),
+            // The claim leading its kind was left out, so no record of it was grouped.
+            None => Err(Unworked::Draft(format!("Claim {leader} counts the same records and was left out."))),
         };
         worked.insert(*index, result);
     }
@@ -1941,7 +1938,7 @@ pub(super) async fn winner_fields(
         for (group, (written, members)) in groups.values().enumerate() {
             for record in members {
                 questions.insert(format!("field{group}/r{record}"), Question::Noul(NoulQuestion::new(
-                    format!("{UNTRUSTED} Code selected this record by comparing {} across {}. Judge only whether the copied text states this record's requested field; whether that field alone answers task is checked separately. Does this copied text give the complete, unambiguous {} of exactly this record, without another record's value or an unrelated field? The record includes its captured headings as well as its text. A heading that names the record can state its requested field even when the quote states only a different field. Copied text: {}. Record: {}", text::repr(tally.field.as_deref().expect("a worked numeric extreme has a field")), text::repr(&tally.records()), text::repr(field), text::repr(written), dumps(&found[*record].note)),
+                    format!("{UNTRUSTED} Code selected this record by comparing {} across {}. Judge only whether the copied text states this record's requested field, not whether that field alone answers the task. Does this copied text give the complete, unambiguous {} of exactly this record, without another record's value or an unrelated field? The record includes its captured headings as well as its text. A heading that names the record can state its requested field even when the quote states only a different field. Copied text: {}. Record: {}", text::repr(tally.field.as_deref().expect("a worked numeric extreme has a field")), text::repr(&tally.records()), text::repr(field), text::repr(written), dumps(&found[*record].note)),
                     Some("The copied text is exactly this record's requested field."),
                     Some("It is missing, ambiguous, incomplete, another field, or another record's value."),
                 )));
@@ -2576,7 +2573,7 @@ mod tests {
                     assert!(question.instructions.contains("Code selected this record by comparing"));
                     assert!(question.instructions.contains(state["record_kind"].as_str().unwrap()));
                     assert!(question.instructions.contains(state["compared_field"].as_str().unwrap()));
-                    assert!(question.instructions.contains("whether that field alone answers task is checked separately"));
+                    assert!(question.instructions.contains("not whether that field alone answers the task"));
                     assert!(question.instructions.contains("exactly this record"));
                     assert!(question.instructions.contains("The record includes its captured headings as well as its text"));
                     assert!(question.instructions.contains("A heading that names the record can state its requested field even when the quote states only a different field"));

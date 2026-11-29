@@ -473,21 +473,6 @@ async fn test_an_irreversible_escape_the_run_is_not_authorized_for_stops_it_unac
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
 }
 
-#[tokio::test]
-async fn test_a_done_jev_finds_unsupported_is_refused_and_told_back() {
-    let page = Arc::new(DatePage::default());
-    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]}), give_up()]);
-    let result =
-        run_with(page, driver.clone(), Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("coverage", 0.0)]))).await;
-    assert_eq!(result.status, Status::Stuck);
-    let told = driver.told(1);
-    assert!(
-        told.contains("done was refused: The composed answer was rejected")
-            && !told.contains("from this page or any page shown to you before"),
-        "{told}"
-    );
-}
-
 /// The driver ended a flights search complete on the site's "Oops, something went wrong. Reload" panel: a done on a
 /// page Jev reads as the site's failure is sent back to retry it, and a second ends the run as that failure.
 #[tokio::test]
@@ -830,16 +815,10 @@ async fn test_done_may_quote_a_page_the_driver_was_shown_before_an_action_replac
         json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
         json!({"next": "", "actions": [done("The total is $43.18.", &["Total: $43.18"])]}),
         give_up(),
-        give_up(),
     ]);
-    run(page, driver.clone()).await;
-    let sent = driver.sent.lock().unwrap();
-    // The turn after the done is where a refused quote is told: without it the loop below checks nothing.
-    assert!(sent.len() >= 3, "the done was judged and the driver told how it went");
-    for turn in sent.iter().skip(2) {
-        let told = &turn.last().unwrap().content;
-        assert!(!told.contains("word for word"), "the earlier page's total was refused: {told}");
-    }
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Complete, "the earlier page's total was refused: {:?}", result.error);
+    assert!(result.answer.unwrap_or_default().contains("$43.18"));
 }
 
 #[tokio::test]
