@@ -490,7 +490,9 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         }
     }
     if args.fetch && args.open_chrome {
-        return Err(ConfigurationError("--fetch starts no browser, so it cannot be combined with --open-chrome".into()));
+        return Err(ConfigurationError(
+            "--fetch starts no browser, so it cannot be combined with --open-chrome".into(),
+        ));
     }
     let cdp_port = args
         .cdp_port
