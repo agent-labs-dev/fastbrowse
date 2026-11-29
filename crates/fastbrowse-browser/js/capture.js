@@ -935,8 +935,8 @@
     // say is kept as data in the one line: a sentence that pixels are not described was cut as a span and quoted as a
     // fact, so a Street View run answered "Pixels are not described" 33 times over a task about what the view shows.
     // The line quotes the item the image sits in too: a gallery's captions were read as text and its image sources as
-    // these lines with nothing joining them, so a caption paired with a source by position failed its support check
-    // and the row was left out of the answer (#929). The item is what this capture reads as one: a list item, a
+    // these lines with nothing joining them, so a caption paired with a source by position had no quote joining the
+    // two (#929). The item is what this capture reads as one: a list item, a
     // record, or a figure, whose caption HTML defines as its content's. Any nearer ancestor with text would do for a
     // gallery, but an image placed in an article or beside a menu then quoted the whole article or the menu, once
     // per image, for an item it is not part of. A list item counts only when block() reads it as one, a leaf with no

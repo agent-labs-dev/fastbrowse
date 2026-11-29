@@ -1358,8 +1358,7 @@ impl Page for QuotesPage {
     }
 }
 
-/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote, and the task
-/// asks to be told how many there are.
+/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote.
 struct Counting(Arc<dyn DecisionClient>);
 
 impl DecisionClient for Counting {
@@ -1376,11 +1375,9 @@ impl DecisionClient for Counting {
             let mut evaluation = self.0.evaluate(state, questions).await?;
             for (key, question) in questions {
                 if let (Question::Noul(noul), Some(Answer::Noul(answer))) = (question, evaluation.answers.get_mut(key))
+                    && noul.instructions.contains("exactly one whole")
                 {
-                    let counts = ["exactly one whole", "Does any part of the task ask", "Is every factual statement"];
-                    if counts.iter().any(|asked| noul.instructions.contains(asked)) {
-                        answer.probability = 1.0;
-                    }
+                    answer.probability = 1.0;
                 }
             }
             Ok(evaluation)
@@ -1403,12 +1400,41 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
+/// A count over `pages`, written as the 3 code works out: this capture reads each page as one note, which `Counting`
+/// judges one whole quote, and a done whose count disagrees with code's is refused.
 fn count_all(pages: &[&str]) -> Value {
+    count_as(pages, "3")
+}
+
+fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
-        "by": null, "group": null, "written": "6"});
-    let claim = json!({"text": "There are 6 quotes on the site.", "quotes": [], "pages": pages,
+        "by": null, "group": null, "written": written});
+    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages,
         "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
+}
+
+#[tokio::test]
+async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let page = QuotesPage::new(0);
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
+    let told = driver.told(2);
+    assert!(
+        told.contains(
+            "done was refused: A claim's count, total or extreme is not the one code works out from every \
+             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3'"
+        ),
+        "{told}"
+    );
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
 
 #[tokio::test]

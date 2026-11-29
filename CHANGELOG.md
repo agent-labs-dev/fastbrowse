@@ -16,8 +16,13 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
   up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
   as written, each quote still found word for word in a page the run read and each count, total or extreme still
-  worked out by code. A claim whose tally code cannot work out is left out and the run ends `unverified` with the
-  reason ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+  worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
+  leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
+  writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
+  back to the driver with what code found, and the refused done counts toward the stall rule. A composed claim code
+  cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
+  the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
+  ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
 
 ## [0.12.1] - 2026-11-28
 

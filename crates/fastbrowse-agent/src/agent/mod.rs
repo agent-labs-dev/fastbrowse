@@ -45,7 +45,6 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use acting::Carried;
 use finishing::outcome_notes;
 use state::{Flow, RunState, Stop};
 
@@ -359,11 +358,7 @@ impl Agent {
                         // The browser's message can name the address it could not open, credentials and all.
                         (blocked_without_browser(self.redact(&message)), false, true)
                     }
-                    Err(flow) => (
-                        self.stopped(flow, slot.as_mut(), &ledger, options.output_schema.as_deref()).await,
-                        false,
-                        false,
-                    ),
+                    Err(flow) => (self.stopped(flow, slot.as_mut(), &ledger).await, false, false),
                 }
             });
             // Reporting can await providers too, so the same deadline must cover the stop path.
@@ -629,34 +624,21 @@ impl Agent {
     }
 
     /// The result of a run a step stopped: the error the loop raised, as the status it means.
-    async fn stopped(
-        &self,
-        flow: Flow,
-        state: Option<&mut RunState>,
-        ledger: &Ledger,
-        output_schema: Option<&RecordSchema>,
-    ) -> RunResult {
+    async fn stopped(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         // Browser and other agent errors name their kind where `failed` reports them; a stop names its rule.
         let kind = match &flow {
             Flow::Stop(stop) => Some(stop.rule.clone()),
             Flow::Agent(error) => Some(error.failure_kind()),
             Flow::Browser(_) | Flow::Unsure(_) => None,
         };
-        let mut result = self.stopped_result(flow, state, ledger, output_schema).await;
-        // A stop whose evidence answers the task after all ends complete, and a complete run names no failure.
-        if result.status != Status::Complete && result.failure_kind.is_none() {
+        let mut result = self.stopped_result(flow, state, ledger).await;
+        if result.failure_kind.is_none() {
             result.failure_kind = kind;
         }
         result
     }
 
-    async fn stopped_result(
-        &self,
-        flow: Flow,
-        state: Option<&mut RunState>,
-        ledger: &Ledger,
-        output_schema: Option<&RecordSchema>,
-    ) -> RunResult {
+    async fn stopped_result(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         let (flow, exhausted) = match flow {
             Flow::Agent(AgentError::Budget(error)) => (
                 Flow::Stop(state::Stop::new(Status::BudgetExceeded, error.failure_kind(), error.to_string())),
@@ -700,60 +682,8 @@ impl Agent {
                     .await
                     && !composed.claims.is_empty()
                 {
-                    // A composition whose tallies all hold answers what the stop was about, as it would have at done.
-                    // A run stuck going back and
-                    // forth over pages it had read held such an answer too, and came back stuck under "Partial
-                    // evidence only": when the task asks only to be told, the stop was over navigation, not the
-                    // answer. A task asking for something done is not done because what was read holds.
-                    // A step the site refused is still not carried out, however well the answer holds (#779).
-                    let told = matches!(
-                        state.output_intent,
-                        state::OutputIntent::Text | state::OutputIntent::Image | state::OutputIntent::TextAndImage
-                    );
-                    let mut answers = match stop.status {
-                        Status::Unverified => true,
-                        Status::Stuck => told,
-                        _ => false,
-                    } && composed.problem.is_none()
-                        && !state.refused
-                        && state.undone.is_none();
-                    // A task asking to be told can also ask for steps, such as setting a field and then reporting it,
-                    // and a run stuck before any finish check judged its steps may have left one undone: that check's
-                    // own question decides, asked of the last page. A task that only asks to be told is asked what done
-                    // asks it: whether the page reports the site failed. A refused done had noted an error panel's
-                    // quotes, and this draft completed the run on them.
-                    if answers && stop.status == Status::Stuck {
-                        let steps = state.history.iter().any(HistoryEntry::acts) || state.asks_steps;
-                        answers = match self.observed() {
-                            Some(page) if steps => {
-                                matches!(self.actions_done(state, &page).await, Ok(Carried::Done))
-                            }
-                            Some(page) => matches!(self.site_failed(state, &page).await, Ok(false)),
-                            None => !steps,
-                        };
-                    }
-                    // A schema run's data is drawn from this answer, as at done: the extraction kept from the draft it
-                    // replaces holds only that draft's passed claims, so a value the rewrite corrected was in the prose
-                    // and missing from the data of a complete result. Data that cannot be drawn keeps the stop's status.
-                    let extraction = match output_schema {
-                        _ if !answers => None,
-                        None => Some(None),
-                        Some(_) => match self.schema_fields(state, output_schema, Some(&composed)).await {
-                            Ok(Some(extraction)) if extraction.problem.is_none() => Some(Some(extraction)),
-                            _ => None,
-                        },
-                    };
-                    if let Some(extraction) = extraction {
-                        let mut result =
-                            self.answered(&composed, &notes, Some(state), ledger, Status::Complete, None, None);
-                        if let Some(extraction) = extraction {
-                            result.data = extraction.data.unwrap_or(Value::Null);
-                            result.evidence.extend(extraction.evidence);
-                            result.evidence = finishing::one_citation_per_quote(result.evidence, &state.notes);
-                        }
-                        return self.ending_frame(result, state.output_intent.attaches_screenshot()).await;
-                    }
-                    // A draft that does not answer keeps the stop's own status.
+                    // A stop keeps its own status: what was read is returned as a partial answer, and only the driver's
+                    // passing done completes a run.
                     let partial = marked_partial(composed);
                     let error = error.or_else(|| state.refused.then(|| self.redact(finishing::REFUSED)));
                     return self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);

@@ -393,6 +393,15 @@ impl Agent {
             self.refuse(state, observation, UNANSWERED, Status::Unverified).await?;
             return Ok(None);
         }
+        // A tally the driver wrote that code cannot work out, or works out as another value, goes back to the driver
+        // with what code found: ended `unverified` instead, a run whose driver could have rewritten the claim was over.
+        if refuse_unanswered
+            && state.chat.answer.is_some()
+            && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
+        {
+            self.refuse(state, observation, &format!("{problem} Rewrite the answer."), Status::Unverified).await?;
+            return Ok(None);
+        }
         let mut answer_text = None;
         let mut citations = Vec::new();
         let answer_problem = answered.as_ref().and_then(|answer| answer.problem.clone());

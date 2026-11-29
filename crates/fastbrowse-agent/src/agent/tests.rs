@@ -2700,7 +2700,7 @@ async fn test_a_done_with_a_step_of_the_task_undone_is_not_complete() {
     }
     // #937: what was read is still the answer, but it does not stand as the task done.
     let ledger = state.ledger.clone();
-    let stopped = agent.stopped(result.unwrap_err(), Some(&mut state), &ledger, None).await;
+    let stopped = agent.stopped(result.unwrap_err(), Some(&mut state), &ledger).await;
     let answer = stopped.answer.expect("what was read is answered");
     assert!(
         answer.contains("Sign in, enter the code the Phone page shows, then tell me your account email.")
@@ -3232,7 +3232,7 @@ async fn test_a_stopped_task_carried_out_answers_only_with_what_it_read_after_it
         let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let ledger = state.ledger.clone();
         let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-        let result = agent.stopped(stop, Some(&mut state), &ledger, None).await;
+        let result = agent.stopped(stop, Some(&mut state), &ledger).await;
         assert_eq!(result.status, Status::Stuck);
         assert_eq!(jev.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the task's output is asked once");
         answers.push(result.answer);
@@ -5183,40 +5183,21 @@ impl DecisionClient for JudgesCarried {
     }
 }
 
-/// A run that read every page of a list and then went back and forth between them stopped `no_progress`, and its
-/// answer, which passed every claim and coverage check, came back stuck under "Partial evidence only". A stop over
-/// navigation leaves an answer that holds whole when the task asks only to be told.
+/// A run that read a list and then went back and forth between its pages stopped `no_progress`. Only the driver's
+/// passing done completes a run: the stop keeps its status, and what was read comes back as a partial answer.
 #[tokio::test]
-async fn test_a_stuck_run_whose_answer_passes_every_check_answers_the_task() {
-    let stopped = |intent, undone: Option<String>, acted: Option<bool>| async move {
-        let jev = Arc::new(JudgesCarried(acted.unwrap_or(true)));
-        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(WritesRecord("Record B: 34")));
-        let mut state = run_state();
-        state.output_intent = intent;
-        state.compose = true;
-        state.undone = undone;
-        if acted.is_some() {
-            state.history.push(executed(Some(Operation::Fill), Some("Name"), true));
-            agent.seen().observed = Some(at("https://shop.test/form", &[]));
-        }
-        let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-        state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
-        let ledger = state.ledger.clone();
-        let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-        agent.stopped(stop, Some(&mut state), &ledger, None).await
-    };
-    let text = super::state::OutputIntent::Text;
-    let told = stopped(text, None, None).await;
-    assert_eq!((told.status, told.error.as_deref()), (Status::Complete, None));
-    assert!(told.answer.unwrap_or_default().starts_with("Record B: 34 [1]"));
-    // A task that asks for something done is not done because what was read holds.
-    let carried = stopped(super::state::OutputIntent::CarriedOut, None, None).await;
-    assert_eq!(carried.status, Status::Stuck);
-    // Nor is a task that asks to be told after a step: a finish check that found a step undone, or a run that acted
-    // and whose steps the finish check's question finds not carried out, stays stuck. Steps judged carried answer.
-    assert_eq!(stopped(text, Some("Submit the form.".into()), None).await.status, Status::Stuck);
-    assert_eq!(stopped(text, None, Some(false)).await.status, Status::Stuck);
-    assert_eq!(stopped(text, None, Some(true)).await.status, Status::Complete);
+async fn test_a_stuck_run_keeps_its_status_with_its_answer_as_partial() {
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Record B: 34")));
+    let mut state = run_state();
+    state.output_intent = super::state::OutputIntent::Text;
+    state.compose = true;
+    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
+    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
+    let ledger = state.ledger.clone();
+    let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
+    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+    assert_eq!(stopped.status, Status::Stuck);
+    assert!(stopped.answer.unwrap_or_default().contains("Record B: 34"));
 }
 
 /// A composer that writes one claim citing the first note.
@@ -5363,7 +5344,7 @@ async fn test_a_run_the_clock_stopped_answers_from_what_it_read() {
     state.notes.add(oak);
     let ledger = state.ledger.clone();
     let stop = super::out_of_browsing_time(&clocked(91.0, true)).unwrap();
-    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger, None).await;
+    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::BudgetExceeded);
     let answer = result.answer.as_deref().unwrap_or_default();
     assert!(answer.contains("Pine capacity 10"), "{answer}");
@@ -5382,7 +5363,7 @@ async fn test_a_stopped_run_with_only_context_notes_has_no_answer() {
     state.notes.add(oak);
     let ledger = state.ledger.clone();
     let stop = super::out_of_browsing_time(&clocked(91.0, true)).unwrap();
-    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger, None).await;
+    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::BudgetExceeded);
     assert_eq!(result.answer, None);
     assert!(result.citations.is_empty());
@@ -5405,7 +5386,7 @@ async fn test_a_failed_or_unavailable_run_answers_partially_from_answering_notes
             state.notes.add(pine.answering());
             state.notes.add(oak);
             let ledger = state.ledger.clone();
-            let result = agent().stopped(flow(), Some(&mut state), &ledger, None).await;
+            let result = agent().stopped(flow(), Some(&mut state), &ledger).await;
             assert!(matches!(result.status, Status::Unavailable | Status::Error), "{:?}", result.status);
             let answer = result.answer.unwrap_or_default();
             assert!(answer.starts_with("Partial evidence only."), "compose {compose}: {answer}");
@@ -5415,7 +5396,7 @@ async fn test_a_failed_or_unavailable_run_answers_partially_from_answering_notes
             let (pine, oak) = capacities();
             state.notes.add(pine);
             state.notes.add(oak);
-            let result = agent().stopped(flow(), Some(&mut state), &ledger, None).await;
+            let result = agent().stopped(flow(), Some(&mut state), &ledger).await;
             assert_eq!(result.answer, None);
             assert!(result.citations.is_empty());
         }
@@ -5433,7 +5414,7 @@ async fn test_a_step_limited_composing_run_reports_what_it_read() {
     state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::JevChoice));
     let ledger = state.ledger.clone();
     let error = ledger.check(0.0).unwrap_err();
-    let result = agent.stopped(Flow::Agent(error.into()), Some(&mut state), &ledger, None).await;
+    let result = agent.stopped(Flow::Agent(error.into()), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::BudgetExceeded);
     assert_eq!(result.budget.unwrap().resource, fastbrowse_core::models::BudgetResource::Steps);
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record A: 99")));
@@ -6264,28 +6245,6 @@ fn composition_repair_state() -> RunState {
     state
 }
 
-struct GrowingComposer(std::sync::atomic::AtomicUsize);
-
-impl LLMClient for GrowingComposer {
-    fn generate_value<'a>(
-        &'a self,
-        _: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        let second = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0;
-        Box::pin(async move {
-            let mut claims = vec![json!({"text": [{"prose": "Record B: 34"}], "evidence_ids": ["e0"]})];
-            if second {
-                claims.push(json!({"text": [{"prose": "Record C: 57"}], "evidence_ids": ["e1"]}));
-            }
-            let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
 /// Drafts "Record B: 34" citing the one note, keeping each request it is sent.
 struct RecordB(std::sync::Mutex<Vec<Vec<Message>>>);
 
@@ -6306,27 +6265,6 @@ impl LLMClient for RecordB {
     }
 }
 
-/// A run asking only for a screenshot, stopped stuck or unverified with an answer that then held, ended complete without
-/// the screenshot: only a task asking for text and a screenshot requested the ending frame there.
-#[tokio::test]
-async fn test_an_image_run_answered_as_it_stops_returns_its_ending_frame() {
-    let page = observation(&[]);
-    for status in [Status::Unverified, Status::Stuck] {
-        let agent = Agent::new(
-            Arc::new(FinishPage(page.clone())),
-            Arc::new(ScriptedJev::new(Vec::new())),
-            Arc::new(GrowingComposer(Default::default())),
-        );
-        let mut state = composition_repair_state();
-        state.output_intent = super::state::OutputIntent::Image;
-        let ledger = state.ledger.clone();
-        let stop = Flow::Stop(super::state::Stop::new(status, "test/stopped", "stopped"));
-        let result = agent.stopped(stop, Some(&mut state), &ledger, None).await;
-        assert_eq!(result.status, Status::Complete, "{status:?}: {:?}", result.error);
-        assert!(result.final_frame.is_some(), "{status:?}");
-    }
-}
-
 /// A run over HTTP has no rendered page to picture: one stopped on a screenshot task was told as its answer was written
 /// that a screenshot came with it, when none could.
 #[tokio::test]
@@ -6343,7 +6281,7 @@ async fn test_the_answer_written_as_a_run_stops_is_told_of_a_screenshot_only_wit
         state.output_intent = super::state::OutputIntent::TextAndImage;
         let ledger = state.ledger.clone();
         let stop = Flow::Stop(super::state::Stop::new(Status::Unverified, "test/stopped", "stopped"));
-        agent.stopped(stop, Some(&mut state), &ledger, None).await;
+        agent.stopped(stop, Some(&mut state), &ledger).await;
         let calls = llm.0.lock().unwrap();
         let screenshot = format!("# Screenshot\n{}", crate::retrieval::SCREENSHOT_ATTACHED);
         assert_eq!(
@@ -6352,65 +6290,6 @@ async fn test_the_answer_written_as_a_run_stops_is_told_of_a_screenshot_only_wit
             "over HTTP: {over_http}"
         );
     }
-}
-
-/// Answers as `ScriptedJev` does, and fills a schema field only with a candidate the answer it is given states.
-struct FillsFromTheAnswer(ScriptedJev);
-
-impl DecisionClient for FillsFromTheAnswer {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        let Some((name, Question::Choice(field))) = questions.first().filter(|_| state.get("page").is_some()) else {
-            return self.0.evaluate(state, questions);
-        };
-        let claims: Vec<&str> =
-            state["answer"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-        let choice = field
-            .criteria
-            .iter()
-            .find(|(key, source)| *key != "none" && claims.iter().any(|claim| source.to_string().contains(claim)))
-            .map_or("none", |(key, _)| key.as_str());
-        let answer = Answer::Choice(ChoiceAnswer {
-            kind: Default::default(),
-            choice: choice.into(),
-            probabilities: Default::default(),
-            confidence: 1.0,
-        });
-        let answers = IndexMap::from([(name.clone(), answer)]);
-        Box::pin(
-            async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 0, cost: free(), requests: 1 }) },
-        )
-    }
-    fn profile(&self) -> DecisionProfile {
-        self.0.profile()
-    }
-}
-
-/// A schema run completed by the answer written as it stopped took its data from an extraction kept for an earlier
-/// draft, which named none of the answer's values: the prose said "Record B: 34" and `data` was null. A complete
-/// result's data is drawn from the answer it returns.
-#[tokio::test]
-async fn test_a_schema_run_completed_by_the_answer_written_as_it_stops_draws_its_data_from_that_answer() {
-    let page = observation(&[]);
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        Arc::new(FillsFromTheAnswer(ScriptedJev::new(Vec::new()))),
-        Arc::new(RecordB(Default::default())),
-    );
-    let model = fastbrowse_core::output_schema::output_model(&json!({
-        "type": "object", "properties": {"Record B": {"type": "integer"}}, "required": ["Record B"],
-    }))
-    .unwrap();
-    let schema = crate::verification::RecordSchema::from_output(model);
-    let mut state = composition_repair_state();
-    let ledger = state.ledger.clone();
-    let stop = Flow::Stop(super::state::Stop::new(Status::Unverified, "test/stopped", "stopped"));
-    let result = agent.stopped(stop, Some(&mut state), &ledger, Some(&schema)).await;
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-    assert_eq!(result.data, json!({"Record B": 34}));
 }
 
 /// A run whose finish check found a step the site refuses stays unverified, whatever its answer holds: the step was
@@ -6697,7 +6576,7 @@ async fn test_a_second_hung_page_ends_unavailable() {
         panic!("the second hang was recovered or converted to another flow");
     };
     let ledger = state.ledger.clone();
-    let result = agent.stopped(error, Some(&mut state), &ledger, None).await;
+    let result = agent.stopped(error, Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::Unavailable);
 }
 
@@ -6708,12 +6587,12 @@ async fn test_a_browser_lost_after_a_step_that_changed_the_site_is_not_unavailab
     let mut state = run_state();
     state.history.push(executed(Some(Operation::Scroll), None, true));
     let ledger = state.ledger.clone();
-    let read_only = agent.stopped(lost(), Some(&mut state), &ledger, None).await;
+    let read_only = agent.stopped(lost(), Some(&mut state), &ledger).await;
     assert_eq!(read_only.status, Status::Unavailable);
 
     state.history.push(executed(Some(Operation::Fill), Some("Comment"), true));
     state.history.push(executed(Some(Operation::Click), Some("Post"), true));
-    let wrote = agent.stopped(lost(), Some(&mut state), &ledger, None).await;
+    let wrote = agent.stopped(lost(), Some(&mut state), &ledger).await;
     assert_eq!(wrote.status, Status::Error);
     assert_eq!(
         wrote.error.as_deref(),

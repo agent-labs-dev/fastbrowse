@@ -783,7 +783,7 @@ impl ComposeItem {
 
 // Told only "self-contained", the composer split a price off its record as "It costs £56.88.", which its support
 // check, judging that claim alone, rightly failed (6 of 10 first drafts; 0 of 15 once told how claims are checked).
-const COMPOSER: &str = "# Composer\nWrite the answer to the task as self-contained plain-text claims in reading order, each citing the evidence_ids of the notes it rests on. A page that reports what other pages say, such as a search engine's results and the summaries it writes of them, is not the source of a value when the notes hold the page it reports on: cite that page instead. Each claim is read alone, with only the notes it cites and without the other claims, so it names the record its values belong to instead of referring back to a record another claim named. A claim is never a bare quote: prose beside each quoted value says what that value is, which record it belongs to and which field of it the task asks about, such as \"A remaining item is titled \" before a title, because a reader judges a quoted text only through the claim around it, and a lone quote can read as more than the requested value. A list of values is one such claim per item, each saying what the item is without its place in the list. Answer only what the task asks to be told: a step the task asks to be carried out stays out of the answer unless the task asks to be told about it. Write every value the task asks for in the claim text itself, and every number in digits. For a count, total, minimum or maximum across records, whether found by comparing values or by the order a list is sorted in, set tally to its op (count, sum, min or max), of (the kind of one record it ranges over, in the singular, such as \"quote\", \"book\" or \"package\", even when the task names them in the plural), scope (which of those records the task lets count, such as \"by Albert Einstein\", \"in the Mystery category\", or \"httpx or requests\" when the task names the records it compares; null when every record of that kind counts; a record is never left out of scope for its value, so a selection by value, such as the cheapest or each store's newest listing, belongs to the tally or within, never to scope), field (the value added or compared, such as \"price\"; null for a count), rank (for a place after the extreme, such as 2 for the second cheapest, with op min; null otherwise) and written (the initial value and format of its computed part, such as \"$14.99\" for a price, in which form code writes the computed part, so prose beside it never repeats a unit written there; the value as the notes write it even when the claim names only the record that holds it). A task that asks for several places, such as the two cheapest, gets one claim per place, each with its own tally. A claim stating how many records one group has, or a group's place by how many it has, such as the author with the most quotes, is a count per group: set op count, of the kind of record (\"quote\"), scope without the group, by the field that groups them (\"author\"), group (the one this claim counts, as the notes write it) and rank (its place by count, 1 for the most, or null when the claim states none), one claim per group; code reads every record's group from its note. Otherwise set by and group null. When the records a min or max compares are each group's lowest or highest by another value, such as each supplier's latest offer, set within: by (the field that groups them, such as \"supplier\"), op (min or max) and field (the value compared inside each group, such as \"date\"); code selects each group's tied extremes before the outer tally, which is a min or max with a field and no by or group. Otherwise set within null. Code works the value out from every note read, fills the computed part and cites the records. Source parts never supply that computed part: every tally also includes its own computed part, even when the source writes the same value. A claim that repeats a single note's own value without asserting an aggregate, such as a page's own total of results, has tally null; so does every claim that works nothing out. Do not claim what the notes do not evidence: state what remains unsupported instead of supplying a related value. Write what the notes show as what was found, and never mention the notes. When the task asks for a table, set columns to its column names and make each claim one row: set cells to its values in column order, which code writes as the claim's text. Otherwise set columns and cells to null. When the task asks for a numbered list, set numbered and write no number in any claim: a claim's place among the others is not in the notes it cites, so code numbers the claims in the order written. Otherwise set numbered to false. A note with list_position and list_size says where its item stands among its list's items, counted from 1, so a claim may state that place, such as that an item is the first or the third of its list, only from those fields; a note without them gives no place, and a place the notes do not give is left out.\n\n";
+const COMPOSER: &str = "# Composer\nWrite the answer to the task as self-contained plain-text claims in reading order, each citing the evidence_ids of the notes it rests on. A page that reports what other pages say, such as a search engine's results and the summaries it writes of them, is not the source of a value when the notes hold the page it reports on: cite that page instead. Each claim can be read alone, with only the notes it cites and without the other claims, so it names the record its values belong to instead of referring back to a record another claim named. A claim is never a bare quote: prose beside each quoted value says what that value is, which record it belongs to and which field of it the task asks about, such as \"A remaining item is titled \" before a title, because a quoted text is read only through the claim around it, and a lone quote can read as more than the requested value. A list of values is one such claim per item, each saying what the item is without its place in the list. Answer only what the task asks to be told: a step the task asks to be carried out stays out of the answer unless the task asks to be told about it. Write every value the task asks for in the claim text itself, and every number in digits. For a count, total, minimum or maximum across records, whether found by comparing values or by the order a list is sorted in, set tally to its op (count, sum, min or max), of (the kind of one record it ranges over, in the singular, such as \"quote\", \"book\" or \"package\", even when the task names them in the plural), scope (which of those records the task lets count, such as \"by Albert Einstein\", \"in the Mystery category\", or \"httpx or requests\" when the task names the records it compares; null when every record of that kind counts; a record is never left out of scope for its value, so a selection by value, such as the cheapest or each store's newest listing, belongs to the tally or within, never to scope), field (the value added or compared, such as \"price\"; null for a count), rank (for a place after the extreme, such as 2 for the second cheapest, with op min; null otherwise) and written (the initial value and format of its computed part, such as \"$14.99\" for a price, in which form code writes the computed part, so prose beside it never repeats a unit written there; the value as the notes write it even when the claim names only the record that holds it). A task that asks for several places, such as the two cheapest, gets one claim per place, each with its own tally. A claim stating how many records one group has, or a group's place by how many it has, such as the author with the most quotes, is a count per group: set op count, of the kind of record (\"quote\"), scope without the group, by the field that groups them (\"author\"), group (the one this claim counts, as the notes write it) and rank (its place by count, 1 for the most, or null when the claim states none), one claim per group; code reads every record's group from its note. Otherwise set by and group null. When the records a min or max compares are each group's lowest or highest by another value, such as each supplier's latest offer, set within: by (the field that groups them, such as \"supplier\"), op (min or max) and field (the value compared inside each group, such as \"date\"); code selects each group's tied extremes before the outer tally, which is a min or max with a field and no by or group. Otherwise set within null. Code works the value out from every note read, fills the computed part and cites the records. Source parts never supply that computed part: every tally also includes its own computed part, even when the source writes the same value. A claim that repeats a single note's own value without asserting an aggregate, such as a page's own total of results, has tally null; so does every claim that works nothing out. Do not claim what the notes do not evidence: state what remains unsupported instead of supplying a related value. Write what the notes show as what was found, and never mention the notes. When the task asks for a table, set columns to its column names and make each claim one row: set cells to its values in column order, which code writes as the claim's text. Otherwise set columns and cells to null. When the task asks for a numbered list, set numbered and write no number in any claim: a claim's place among the others is not in the notes it cites, so code numbers the claims in the order written. Otherwise set numbered to false. A note with list_position and list_size says where its item stands among its list's items, counted from 1, so a claim may state that place, such as that an item is the first or the third of its list, only from those fields; a note without them gives no place, and a place the notes do not give is left out.\n\n";
 
 const DESCRIPTIVE_VALUES: &str = "Interpret the requested field by its meaning, not by literal labels in the source. A value stated in descriptive prose counts even when no heading names that field. A statement that a value is not shown contradicts such a value. Use only a value stated by the description, including equivalent wording; do not infer a value from a merely related detail.";
 
@@ -1168,7 +1168,7 @@ pub(crate) async fn compose_answer(
         _ => (compose_part(llm, &writing_task, &items, ledger).await?, true),
     };
     let answer = Composed { columns, numbered: numbers, claims: distinct_claims(claims), reduced };
-    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps).await
+    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, false).await
 }
 
 /// A claim the run's driver wrote when it ended: its text, the passages it rests on and, for a value worked out across
@@ -1224,8 +1224,15 @@ impl WrittenClaim {
 
     /// The claim as a draft citing `evidence_ids`, its quotes' notes. A tally's value is the one place its text writes
     /// `tally.written`, which code replaces with the value it works out; text that writes it nowhere, or twice, cannot
-    /// say which is the value, and the reason goes back to the driver.
+    /// say which is the value, and the reason goes back to the driver. A claim that is no tally or range and quotes
+    /// nothing rests on nothing the run read, so it goes back too.
     fn draft(&self, evidence_ids: Vec<String>) -> std::result::Result<DraftClaim, String> {
+        if !self.ranges() && evidence_ids.is_empty() {
+            return Err(format!(
+                "the claim {:?} cites no quote: quote the passage it rests on, or leave it out",
+                self.text
+            ));
+        }
         let prose = |text: &str| DraftPart::Prose(ProsePart { prose: text.to_string() });
         let text = match &self.tally {
             None => vec![prose(&self.text)],
@@ -1300,7 +1307,7 @@ pub(crate) async fn written_answer(
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(LLMError::schema)?;
     let answer = Composed { columns: None, numbered: written.numbered, claims: distinct_claims(claims), reduced: true };
-    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps).await
+    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, true).await
 }
 
 /// Claims ready to finish: the table's columns, whether the list is numbered, and whether one request saw every note.
@@ -1311,7 +1318,8 @@ struct Composed {
     reduced: bool,
 }
 
-/// The answer from `answer`'s claims, each tally worked out by code.
+/// The answer from `answer`'s claims, each tally worked out by code. `driver_wrote` is whether the driver wrote them,
+/// writing each tally's value as it worked it out.
 #[allow(clippy::too_many_arguments)]
 async fn finished_answer(
     jev: &dyn DecisionClient,
@@ -1322,17 +1330,20 @@ async fn finished_answer(
     ledger: Option<&Ledger>,
     reports: bool,
     steps: &[Value],
+    driver_wrote: bool,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
-    let (claims, problem) = worked_claims(jev, llm, task, claims, notes, ledger).await?;
+    let (claims, problem) = worked_claims(jev, llm, task, claims, notes, ledger, driver_wrote).await?;
     let claims = if numbers { numbered(claims) } else { claims };
     // Nothing was asked to be told, so the write-up is shown only where it holds and is never a shortfall.
     let problem = if reports { problem.or_else(|| (!reduced).then(|| UNREDUCED.to_string())) } else { None };
     Ok(tabled(columns, ComposedAnswer { problem, ..assemble_answer(&claims, notes, steps) }))
 }
 
-/// `claims` with each tally's value worked out by code from every note read. A claim whose tally cannot be worked out
-/// is left out, and the problem says why.
+/// `claims` with each tally's value worked out by code from every note read. A claim whose tally cannot be worked out,
+/// or that cites nothing, is left out, and the problem says why. A tally the driver wrote as a value other than the one
+/// code works out is also left out, with the value code found: the text the driver wrote around its value describes
+/// that value, so writing code's value into it could pair it with the wrong record.
 async fn worked_claims(
     jev: &dyn DecisionClient,
     llm: &dyn LLMClient,
@@ -1340,6 +1351,7 @@ async fn worked_claims(
     claims: Vec<BoundClaim>,
     notes: &Notes,
     ledger: Option<&Ledger>,
+    driver_wrote: bool,
 ) -> Result<(Vec<Claim>, Option<String>)> {
     if claims.is_empty() {
         return Ok((Vec::new(), Some("The composer returned no claims.".into())));
@@ -1435,48 +1447,89 @@ async fn worked_claims(
     // Each claim left out is named with why, where the result says it is unverified: a caller told only that a claim
     // was left out read a gallery's 4 of 14 rows as all the page held (#929).
     let mut untallied = Vec::new();
+    let mut disagreed = Vec::new();
+    let mut uncited = Vec::new();
     let (mut unjudged, mut oversized) = (false, false);
+    // A reason about "this note" names no note the reader can find, so the notes it means are quoted beside it.
+    let quoted = |ids: &[String]| -> String {
+        let facts = notes.facts_by_id();
+        ids.iter().filter_map(|id| facts.get(id)).map(|fact| text::repr(&fact.text)).collect::<Vec<_>>().join("; ")
+    };
     let claims: Vec<Claim> = claims
         .into_iter()
         .enumerate()
-        .filter_map(|(index, claim)| match worked.get(&index) {
-            Some(Ok(done)) if done.draft.is_none() => Some(claim.worked_fields(
+        .filter_map(|(index, claim)| match (worked.get(&index), claim.tally.as_ref()) {
+            (Some(Ok(done)), Some(tally)) if done.draft.is_none() && driver_wrote && done.value != tally.written => {
+                let from = done
+                    .winner_ids
+                    .as_deref()
+                    .map_or_else(|| format!("the {} records read", done.evidence_ids.len()), quoted);
+                disagreed.push(format!(
+                    "the claim {} writes {} where code worked out {} from {from}",
+                    text::repr(&claim.text),
+                    text::repr(&tally.written),
+                    text::repr(&done.value)
+                ));
+                None
+            }
+            (Some(Ok(done)), _) if done.draft.is_none() => Some(claim.worked_fields(
                 &done.value,
                 done.evidence_ids.clone(),
                 projected.get(&index).unwrap_or(&empty),
             )),
-            Some(Ok(done)) => {
+            (Some(Ok(done)), _) => {
                 untallied.extend(done.draft.clone());
                 None
             }
-            Some(Err(Unworked::Draft(reason) | Unworked::Notes { reason, .. })) => {
+            (Some(Err(Unworked::Draft(reason))), _) => {
                 untallied.push(reason.clone());
                 None
             }
-            Some(Err(Unworked::Unjudged)) => {
+            (Some(Err(Unworked::Notes { reason, notes: ids })), _) => {
+                untallied.push(format!("{reason} The notes: {}.", quoted(ids)));
+                None
+            }
+            (Some(Err(Unworked::Unjudged)), _) => {
                 unjudged = true;
                 None
             }
-            Some(Err(Unworked::Oversized)) => {
+            (Some(Err(Unworked::Oversized)), _) => {
                 oversized = true;
                 None
             }
-            None => Some(claim.claim),
+            // A claim citing nothing rests on nothing the run read, so it is not published as found.
+            (None, _) if claim.evidence_ids.is_empty() => {
+                uncited.push(text::repr(&claim.text));
+                None
+            }
+            (None, _) => Some(claim.claim),
         })
         .collect();
-    let problem = if oversized {
-        Some("A composed claim's count, total or extreme needs more of its page as context than the decision model accepts.".into())
-    } else if unjudged {
-        Some("Jev left unanswered which records a composed claim's count, total or extreme covers.".into())
-    } else if !untallied.is_empty() {
-        Some(format!(
+    let mut problems = Vec::new();
+    if oversized {
+        problems.push("A composed claim's count, total or extreme needs more of its page as context than the decision model accepts.".to_string());
+    }
+    if unjudged {
+        problems
+            .push("Jev left unanswered which records a composed claim's count, total or extreme covers.".to_string());
+    }
+    if !untallied.is_empty() {
+        problems.push(format!(
             "A composed claim's count, total or extreme could not be worked out from the notes: {}",
             untallied.join(" ")
-        ))
-    } else {
-        None
-    };
-    Ok((claims, problem))
+        ));
+    }
+    if !disagreed.is_empty() {
+        problems.push(format!(
+            "A claim's count, total or extreme is not the one code works out from every note read: {}. Write each \
+             claim with the value code found and the record it belongs to.",
+            disagreed.join("; ")
+        ));
+    }
+    if !uncited.is_empty() {
+        problems.push(format!("Claims citing no note are left out: {}.", uncited.join("; ")));
+    }
+    Ok((claims, (!problems.is_empty()).then(|| problems.join(" "))))
 }
 
 /// The step an id such as "s3" cites, counted from 1 as the composer is shown them; None for any other id.
@@ -1732,7 +1785,7 @@ mod tests {
     }
 
     async fn worked(jev: &dyn DecisionClient, task: &str, claims: Vec<BoundClaim>, notes: &Notes) -> Worked {
-        let (claims, problem) = worked_claims(jev, &READS, task, claims, notes, None).await.unwrap();
+        let (claims, problem) = worked_claims(jev, &READS, task, claims, notes, None, false).await.unwrap();
         Worked { claims, problem }
     }
 
@@ -1780,6 +1833,27 @@ mod tests {
     fn test_a_written_claim_that_writes_its_tally_value_twice_is_refused() {
         let refused = written("3 of 3 quotes.", "3").draft(vec!["f1".into()]).unwrap_err();
         assert!(refused.contains("appears 2 times"), "{refused}");
+    }
+
+    #[test]
+    fn test_a_written_claim_that_quotes_nothing_goes_back_to_the_driver() {
+        let claim = WrittenClaim { tally: None, quotes: Vec::new(), ..written("The shop opens at 9.", "9") };
+        let refused = claim.draft(Vec::new()).unwrap_err();
+        assert_eq!(
+            refused,
+            "the claim \"The shop opens at 9.\" cites no quote: quote the passage it rests on, or leave it out"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_composed_claim_citing_no_note_is_left_out_and_named() {
+        let notes = Notes::new([fact(0, "The shop opens at 9.".into())]);
+        let cited = Claim::new("The shop opens at 9.", vec![fact_id(notes.facts()[0])]);
+        let uncited = Claim::new("The shop closes at 5.", Vec::new());
+        let checked = tallied_claims(&Unasked, "When is the shop open?", vec![cited, uncited], &notes).await;
+        assert_eq!(checked.claims.len(), 1);
+        assert_eq!(checked.claims[0].text, "The shop opens at 9.");
+        assert_eq!(checked.problem.as_deref(), Some("Claims citing no note are left out: 'The shop closes at 5.'."));
     }
 
     /// One row of a table, as the composer writes it.
@@ -3370,7 +3444,7 @@ mod tests {
         let claims = vec![placed("Ada has the most quotes, with 5.", "Ada", 1, "5")];
         let checked = {
             let claims = claims.into_iter().map(BoundClaim::from).collect();
-            let (claims, problem) = worked_claims(&jev, &misreads, task, claims, &notes, None).await.unwrap();
+            let (claims, problem) = worked_claims(&jev, &misreads, task, claims, &notes, None, false).await.unwrap();
             Worked { claims, problem }
         };
         assert!(checked.claims.is_empty(), "{:?}", checked.claims);
@@ -3614,7 +3688,7 @@ mod tests {
     }
 
     /// #934: a settings form read before its description was replaced, and the public page read after the save, were
-    /// both written as current state: neither the composer nor the claim check could tell which step each read followed.
+    /// both written as current state: the composer could not tell which step each read followed.
     #[tokio::test]
     async fn each_note_says_how_many_steps_it_was_read_after() {
         use fastbrowse_core::page::{BlockKind, Capture};
@@ -3678,7 +3752,7 @@ mod tests {
     }
 
     /// Not told the screenshot is attached, the composer wrote "screenshot not available in this response" into the
-    /// answer, and the actions check rejected the draft for denying what the run would give.
+    /// answer, denying what the run would give.
     #[tokio::test]
     async fn the_composer_is_told_the_run_attaches_its_screenshot() {
         let notes = Notes::new([fact(0, "Version 0.13.9".into())]);
@@ -3713,8 +3787,8 @@ mod tests {
         assert!(messages[0].content.contains("do not infer a value from a merely related detail"));
     }
 
-    /// A list of titles came back as one bare quote per item, and the support check, judging each quote alone, read
-    /// it as more than the title it was. The composer is told each claim names its value's record and field.
+    /// A list of titles came back as one bare quote per item, which read alone as more than the title it was. The
+    /// composer is told each claim names its value's record and field.
     #[test]
     fn composition_says_each_quoted_value_is_named_by_its_record_and_field() {
         let messages = compose_messages("List the titles", &[]);
@@ -3725,8 +3799,8 @@ mod tests {
     }
 
     /// A list number is a claim's place among the others, which no claim's quotes show: written into each row by the
-    /// composer, it failed the support check of a gallery row whose quotes held every value (#929). Code numbers the
-    /// claims after they are judged, so each is judged without its number and the answer still reads as a numbered list.
+    /// composer, it stated a place no quote of a gallery row held, though its quotes held every value (#929). Code
+    /// numbers the claims after they are written, so the answer reads as a numbered list with no place left uncited.
     #[tokio::test]
     async fn a_numbered_list_is_judged_without_its_numbers_and_numbered_by_code() {
         let notes = Notes::new([fact(0, "Dungeon entrances".into()), fact(1, "The Eastern Kingdoms".into())]);

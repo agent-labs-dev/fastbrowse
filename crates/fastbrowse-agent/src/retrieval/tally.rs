@@ -140,20 +140,20 @@ pub struct Worked {
     pub evidence_ids: Vec<String>,
     pub winner_ids: Option<Vec<String>>,
     pub winner_records: Vec<Vec<String>>,
-    /// A fault in the draft that leaves the value computable, shown to the composer. The claim is still judged, so a
-    /// rejection names every fault at once: refused only for writing "59" for "GBP 59", a draft's next rewrite was
-    /// refused for the clause beside it the first had also held, and the run spent its rejected drafts one fault each.
+    /// A fault in the draft that leaves the value computable. The claim is still worked out, so the problem names every
+    /// fault at once: refused only for writing "59" for "GBP 59", a draft's next rewrite was refused for the clause
+    /// beside it the first had also held, one fault each.
     pub draft: Option<String>,
 }
 
 /// Why a tally has no value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unworked {
-    /// The draft is at fault and a corrected one can fix it: the reason is shown to the composer.
+    /// The draft is at fault and a corrected one can fix it: the reason is stated in the answer's problem, and to the
+    /// driver when it wrote the claim.
     Draft(String),
-    /// The draft is at fault over the notes named by fact id: the reason speaks of "these notes", and the composer is
-    /// shown them by the labels it cites notes by. Written into the reason, the ids named no note it was shown, and a
-    /// ranked tally left 100 records unnamed was rejected the same way until the run gave up.
+    /// The draft is at fault over the notes named by fact id: the reason speaks of "this note" or "these notes", and
+    /// those notes' text is quoted beside it, since a fact id names no note the reader was shown.
     Notes { reason: String, notes: Vec<String> },
     /// Jev left a question unanswered, so no value can be stated.
     Unjudged,
@@ -1932,8 +1932,7 @@ pub(super) async fn winner_fields(
                 notes: ids.clone(),
             }));
         };
-        // A record's name alone need not answer the whole task. This checks its requested field;
-        // review_claims checks the assembled claim against the task with asks_check and coverage_question (#1268).
+        // A record's name alone need not answer the whole task, so each requested field is checked as well (#1268).
         let mut questions = IndexMap::new();
         for (group, (written, members)) in groups.values().enumerate() {
             for record in members {
@@ -3585,7 +3584,7 @@ mod tests {
         }
         let result = amount_tally(&["GBP -23", "GBP -986"], Op::Sum, "GBP -23").await.unwrap();
         assert_eq!(result.value, "GBP -1009");
-        // The prose around the computed part is the composer's wording, judged by Jev and never parsed: "GBP" written
+        // The prose around the computed part is the composer's wording and never parsed: "GBP" written
         // beside a computed "GBP 59" was rejected with a message about tally.written, and the run ended unverified.
         let result = amount_tally_in_claim(&["GBP 23", "GBP 986"], Op::Sum, "GBP 23", "GBP GBP 23").await.unwrap();
         assert_eq!(result.value, "GBP 1009");
