@@ -413,6 +413,7 @@ RATE_LIMIT_HEADERS = (
     "retry-after",
 )
 RATE_LIMIT_ATTEMPTS = 3
+SECONDARY_LIMIT_WAIT = 60.0
 
 
 def graphql_rate_limited(response: str) -> bool:
@@ -422,6 +423,16 @@ def graphql_rate_limited(response: str) -> bool:
     except (ValueError, AttributeError):
         return False
     return any(isinstance(error, dict) and error.get("type") == "RATE_LIMITED" for error in errors)
+
+
+def names_rate_limit(response: str) -> bool:
+    """Whether a refusal's JSON body calls itself a rate limit, as GitHub's "API rate limit already exceeded" and
+    "secondary rate limit" messages do; a 403 for a permission carries a different message."""
+    try:
+        message = json.loads(response).get("message")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(message, str) and "rate limit" in message.lower()
 
 
 def rate_limit_wait(status: Sequence[str], headers: Mapping[str, str], now: float, response: str = "") -> float | None:
@@ -440,6 +451,10 @@ def rate_limit_wait(status: Sequence[str], headers: Mapping[str, str], now: floa
         return float(headers["retry-after"])
     if headers.get("x-ratelimit-remaining") == "0":
         return max(0.0, float(headers["x-ratelimit-reset"]) - now)
+    # GitHub documents that a secondary limit may send neither signal, and says to wait at least a minute then. A 429
+    # and a `RATE_LIMITED` GraphQL error are limits by their status or type; a 403 is one only when its body says so.
+    if status[1] != "403" or names_rate_limit(response):
+        return SECONDARY_LIMIT_WAIT
     return None
 
 

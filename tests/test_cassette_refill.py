@@ -512,6 +512,20 @@ def test_gh_reports_rate_limit_headers_and_the_wait_they_name(monkeypatch: pytes
     assert raised.value.wait == 60
 
 
+def test_gh_waits_a_minute_for_a_secondary_limit_that_names_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = {
+        "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 3909\n\n": '{"message":"secondary rate limit"}',
+        "HTTP/2.0 429 Too Many Requests\n\n": "{}",
+        "HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 3909\n\n": '{"errors":[{"type":"RATE_LIMITED"}]}',
+    }
+    for head, body in bodies.items():
+        result = subprocess.CompletedProcess(["gh"], 1, stdout=head + body, stderr="gh: refused\n")
+        monkeypatch.setattr(refill.subprocess, "run", lambda *args, result=result, **kwargs: result)
+        with pytest.raises(refill.GitHubRateLimited) as raised:
+            refill.gh("graphql", token="test")
+        assert raised.value.wait == 60
+
+
 def test_gh_waits_out_a_graphql_rate_limit_sent_as_http_200(monkeypatch: pytest.MonkeyPatch) -> None:
     body = '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}'
     stdout = f"HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 1060\n\n{body}"
