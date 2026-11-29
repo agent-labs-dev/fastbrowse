@@ -68,7 +68,9 @@ class RunFacts(BaseModel):
     """What the campaign run records about itself and the candidate cannot: when it ran and who judged it. The
     harness is the group's own, which the candidate records."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    # Ignore, not forbid: run-facts written before the harness moved to the group's own runner_sha still carry
+    # `harness`, and republishing an earlier campaign reads them.
+    model_config = ConfigDict(extra="ignore", strict=True)
     run_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     judge: str = Field(min_length=1)
     groups: dict[SiteGroup, GroupFacts] = {}

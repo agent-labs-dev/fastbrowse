@@ -59,6 +59,18 @@ def test_each_card_names_the_harness_its_own_runs_were_measured_by() -> None:
     assert hosted == f"fastbrowse-evals at {candidate['runner_sha'][:7]}"
 
 
+def test_run_facts_from_before_the_group_recorded_its_harness_still_load() -> None:
+    """Republishing an earlier campaign reads its run-facts, which carry the campaign-wide `harness` key."""
+    old = '{"run_on":"2026-10-30","harness":"fastbrowse-evals at abc1234","judge":"j","groups":{}}'
+    facts = RunFacts.model_validate_json(old)
+    assert facts == RunFacts(run_on="2026-10-30", judge="j")
+    candidate = json.loads(STAGED.read_bytes())
+    measured = json.loads(group_files(STAGED.read_bytes(), facts, CURRENT)["data/benchmarks/live-suite.json"])[
+        "measured"
+    ]
+    assert measured["harness"] == f"fastbrowse-evals at {candidate['runner_sha'][:7]}"
+
+
 def test_a_vendor_without_a_cost_or_without_rows_has_its_own_state() -> None:
     candidate = json.loads(STAGED.read_bytes())
     group = next(g for g in candidate["groups"] if g["id"] == "internal-hosted")
