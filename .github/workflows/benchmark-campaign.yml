@@ -460,16 +460,16 @@ jobs:
       # exposed: this job signs in as fastbrowse-evals-pool, which may only port-forward to the pool in its namespace
       # and read the pool's token, and leases through the forward.
       - name: Sign in to the browser pool's project
-        if: ${{ contains(env.EXTRA_ARMS, 'fastbrowse-pool') }}
+        if: ${{ contains(matrix.arms, 'fastbrowse-pool') }}
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: projects/173247957816/locations/global/workloadIdentityPools/github-pool/providers/github-fastbrowse
           service_account: fastbrowse-evals-pool@fastbrowse-hosted.iam.gserviceaccount.com
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-        if: ${{ contains(env.EXTRA_ARMS, 'fastbrowse-pool') }}
+        if: ${{ contains(matrix.arms, 'fastbrowse-pool') }}
         with: {install_components: "gke-gcloud-auth-plugin,kubectl"}
       - name: Forward the browser pool
-        if: ${{ contains(env.EXTRA_ARMS, 'fastbrowse-pool') }}
+        if: ${{ contains(matrix.arms, 'fastbrowse-pool') }}
         run: |
           gcloud container clusters get-credentials fastbrowse-pool --zone us-central1-a --project fastbrowse-hosted
           nohup kubectl -n fastbrowse port-forward svc/browser-pool 18090:8090 > "$RUNNER_TEMP/pool-forward.log" 2>&1 &
