@@ -151,6 +151,13 @@ fn describe_control(
         let state = if expanded { "expanded" } else { "collapsed" };
         instructions.push_str(&format!("It is a {}, which the page marks {state}.\n", control.role));
     }
+    // Read without its state, a click on a checkbox or switch is as much clearing it as ticking it (#1280).
+    if operation == Operation::Click
+        && let Some(checked) = control.checked
+    {
+        let state = if checked { "checked" } else { "unchecked" };
+        instructions.push_str(&format!("It is a {}, which the page marks {state}.\n", control.role));
+    }
     if matches!(operation, Operation::Enter | Operation::Press | Operation::Click)
         && !control.sensitive
         && let Some(value) = control.value.as_deref().filter(|value| !value.is_empty())
@@ -2560,6 +2567,16 @@ mod tests {
         target.sensitive = true;
         target.value = Some("target-secret".into());
         assert!(!irreversible_question(Operation::Click, &target, None, &[]).instructions.contains("target-secret"));
+    }
+
+    #[test]
+    fn a_click_question_states_whether_a_checkbox_is_checked() {
+        let mut target = Control::new("t", "checkbox", "Agree to the terms", [Operation::Click]);
+        for (checked, said) in [(false, "unchecked"), (true, "checked")] {
+            target.checked = Some(checked);
+            let question = requested_question(&control_action(Operation::Click, &target, None, &[]));
+            assert!(question.instructions.contains(&format!("It is a checkbox, which the page marks {said}.\n")));
+        }
     }
 
     #[test]
