@@ -305,6 +305,20 @@ async fn test_a_commit_that_stayed_on_its_page_says_the_page_was_not_loaded_sinc
     assert!(!effect.contains("not been loaded"), "{effect}");
 }
 
+/// Text sent stands on the page as a text of its own: "cat" is not shown by "category" (#1458).
+#[test]
+fn test_sent_text_is_shown_only_as_a_text_of_its_own() {
+    use super::driving::shows;
+    assert!(!shows("category 2 replies", "cat"));
+    assert!(shows("2 replies\ncat", "cat"));
+    assert!(shows("a cat, a dog", "cat"));
+    assert!(!shows("Total $50", "$5"));
+    assert!(shows("Total $5 due", "$5"));
+    assert!(shows("Thanks!", "Thanks!"));
+    assert!(!shows("Thanks!!", "x"));
+    assert!(shows("category cat", "cat"));
+}
+
 /// A fill the same field's later fill replaced was not what the commit sent, so it is not reported missing (the page
 /// shows only the final reply), and an iframe that navigated under an unchanged top-level document, or a document with
 /// no known identity, is a page that was loaded since.

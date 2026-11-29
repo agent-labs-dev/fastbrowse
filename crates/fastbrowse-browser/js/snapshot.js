@@ -3060,6 +3060,7 @@
   // Absent unless text is selected, as on most pages.
   if (selection) {
     result.selection = selection;
+    result.selection_place = selectionPlace;
     // Several frames can keep a selection; the one whose document holds focus is the one the next key acts on.
     result.selection_focused = document.hasFocus();
   }

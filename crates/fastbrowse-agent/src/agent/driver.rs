@@ -1230,26 +1230,33 @@ impl Agent {
             // Actions planned behind it were planned without the image, which is what the model asked to see first.
             Act::Screenshot => {
                 state.chat.queue.clear();
+                // The model's copy carries each listed control's number; the clean one is kept, as quotes are read
+                // off it. A control in another process's frame has no box, so no number drawn.
+                let listed: Vec<(String, String)> = observation
+                    .controls
+                    .iter()
+                    .filter_map(|control| {
+                        let number = state.chat.numbers.get(&(observation.document_key.clone(), control.id.clone()));
+                        Some((control.id.clone(), number?.to_string()))
+                    })
+                    .collect();
+                let ids: Vec<String> = listed.iter().map(|(id, _)| id.clone()).collect();
+                // Measured before the picture and again after it, as a click's target is (`click_sighted`): a number
+                // drawn from boxes read after it sat over another control when a layout shifted in between. A page
+                // that cannot be measured sends the picture unnumbered.
+                let placed = self.page.edges(&ids).await.unwrap_or_default();
                 let pictured = match self.screenshots().await?.pop() {
                     Some(png) => {
                         let key = read_key(observation);
                         let new = !state.chat.pictures.iter().any(|(pictured, _)| *pictured == key);
-                        // The model's copy carries each listed control's number; the clean one is kept, as quotes
-                        // are read off it. A control in another process's frame has no box, so no number drawn.
-                        let listed: Vec<(String, String)> = observation
-                            .controls
-                            .iter()
-                            .filter_map(|control| {
-                                let number =
-                                    state.chat.numbers.get(&(observation.document_key.clone(), control.id.clone()));
-                                Some((control.id.clone(), number?.to_string()))
+                        let edges = self.page.edges(&ids).await.unwrap_or_default();
+                        let marks: Vec<(String, Edges)> = listed
+                            .into_iter()
+                            .filter_map(|(id, number)| {
+                                let unmoved = *placed.get(&id)?;
+                                (edges.get(&id) == Some(&unmoved)).then_some((number, unmoved))
                             })
                             .collect();
-                        let ids: Vec<String> = listed.iter().map(|(id, _)| id.clone()).collect();
-                        // The picture is taken; a page that cannot be measured now sends it unnumbered.
-                        let edges = self.page.edges(&ids).await.unwrap_or_default();
-                        let marks: Vec<(String, Edges)> =
-                            listed.into_iter().filter_map(|(id, number)| Some((number, *edges.get(&id)?))).collect();
                         let marked = if marks.is_empty() { None } else { super::seeing::numbered(&png, &marks) };
                         state.chat.notices.push(if marked.is_some() { SCREENSHOT_NUMBERED } else { SCREENSHOT }.into());
                         state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));

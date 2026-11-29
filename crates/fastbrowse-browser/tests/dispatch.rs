@@ -1384,6 +1384,9 @@ async fn test_moving_a_selection_to_the_same_words_elsewhere_changes_the_page_ke
     assert_eq!(first.selection.as_deref(), Some("same"));
     assert_eq!(second.selection, first.selection);
     assert_ne!(first.page_key, second.page_key);
+    // The observation tells the move too, which is what the step effect and the page state read.
+    assert!(first.selection_place.is_some());
+    assert_ne!(first.selection_place, second.selection_place);
     h.close().await;
 }
 

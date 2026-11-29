@@ -372,6 +372,10 @@ pub struct Observation {
     /// with Ctrl+A or a drag changes no control or text, yet it is what the next key or toolbar press acts on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
+    /// Where `selection` sits, told as an opaque address with no page text: the same words selected at another
+    /// occurrence are another target for the next key. None whenever `selection` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_place: Option<String>,
     /// Every audio and video player on the page, shown or not: their state lives in the element, not the page text.
     #[serde(default)]
     pub media: Vec<Media>,

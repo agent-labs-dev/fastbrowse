@@ -286,6 +286,9 @@ struct Snapshot {
     /// The text selected in the frame's document or its focused text field; absent when none is.
     #[serde(default)]
     selection: Option<String>,
+    /// Where `selection` sits in the frame's document; absent with it.
+    #[serde(default)]
+    selection_place: Option<String>,
     /// Whether the frame's document held focus when its selection was read.
     #[serde(default)]
     selection_focused: bool,
@@ -458,13 +461,17 @@ struct FrameObservation<T> {
 
 /// The selection the next key acts on: the page's own, else that of the cross-origin frame holding focus, whose editor
 /// reads its own. Where no frame reports focus, as in a tab run in the background, the first frame's is told.
-fn told_selection(frames: &[(String, FrameObservation<Snapshot>)]) -> Option<String> {
+fn told_selection(frames: &[(String, FrameObservation<Snapshot>)]) -> Option<(String, String)> {
     let selected = || frames.iter().filter(|(_, f)| f.raw.selection.is_some());
-    selected()
+    let (key, frame) = selected()
         .find(|(key, _)| key == MAIN)
         .or_else(|| selected().find(|(_, f)| f.raw.selection_focused))
-        .or_else(|| selected().next())
-        .and_then(|(_, f)| f.raw.selection.clone())
+        .or_else(|| selected().next())?;
+    // A place is an address in its own document, so a frame's carries the frame's key: the same words selected in
+    // another frame are another target.
+    let place = frame.raw.selection_place.as_deref().unwrap_or_default();
+    let place = if key == MAIN { place.to_owned() } else { format!("{key}:{place}") };
+    Some((frame.raw.selection.clone()?, place))
 }
 
 /// The page's own text, then each cross-origin frame's in `frames` order under a `[Frame: origin]` line. Only the
@@ -946,6 +953,7 @@ impl CdpPage {
                 }
                 _ => None,
             };
+            let (selection, selection_place) = told_selection(&frames).unzip();
             Ok(Observation {
                 url,
                 title,
@@ -960,7 +968,8 @@ impl CdpPage {
                 // Any frame's picture counts: a screenshot spans every frame the observation read.
                 visual_content: frames.iter().any(|(_, f)| f.raw.visual_content != 0),
                 modal: main.and_then(|m| m.raw.modal.clone()),
-                selection: told_selection(&frames),
+                selection,
+                selection_place,
                 media: frames.iter().flat_map(|(_, f)| f.raw.media.iter().cloned()).collect(),
                 tabs: self.session.tabs(),
                 dialog: self.session.pending_dialog(),
@@ -1021,6 +1030,7 @@ impl CdpPage {
         }
         Observation {
             selection: None,
+            selection_place: None,
             url,
             title,
             page_key,
@@ -2496,12 +2506,21 @@ mod tests {
             (key, observed)
         };
         let frames = vec![selecting("f1", "Old", false), selecting("f2", "New", true)];
-        assert_eq!(told_selection(&frames).as_deref(), Some("New"));
+        let text = |frames: &[_]| told_selection(frames).map(|(text, _)| text);
+        assert_eq!(text(&frames).as_deref(), Some("New"));
         let unfocused = vec![selecting("f1", "Old", false), selecting("f2", "New", false)];
-        assert_eq!(told_selection(&unfocused).as_deref(), Some("Old"));
+        assert_eq!(text(&unfocused).as_deref(), Some("Old"));
         let with_page = vec![selecting("f2", "New", true), selecting(MAIN, "Page", false)];
-        assert_eq!(told_selection(&with_page).as_deref(), Some("Page"));
+        assert_eq!(text(&with_page).as_deref(), Some("Page"));
         assert_eq!(told_selection(&[frame(MAIN, "https://shop.test/", "", "")]), None);
+        // A frame's place carries the frame's key, the page's does not.
+        let placed = |key: &str| {
+            let (key, mut observed) = selecting(key, "same", true);
+            Arc::get_mut(&mut observed.raw).expect("unshared").selection_place = Some("[1,2]".into());
+            (key, observed)
+        };
+        assert_eq!(told_selection(&[placed("f1")]).map(|(_, place)| place).as_deref(), Some("f1:[1,2]"));
+        assert_eq!(told_selection(&[placed(MAIN)]).map(|(_, place)| place).as_deref(), Some("[1,2]"));
     }
 
     #[test]

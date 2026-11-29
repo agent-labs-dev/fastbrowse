@@ -1096,7 +1096,7 @@ impl Agent {
                     .join(" ");
                 super::finishing::sent_by_last(&state.history)
                     .into_iter()
-                    .filter(|sent| !page.contains(&sent.split_whitespace().collect::<Vec<_>>().join(" ")))
+                    .filter(|sent| !shows(&page, &sent.split_whitespace().collect::<Vec<_>>().join(" ")))
                     .collect()
             }
             false => Vec::new(),
@@ -1463,6 +1463,21 @@ impl Agent {
         self.page.withhold_frames(revealed || held);
         revealed
     }
+}
+
+/// Whether `sent` stands in `page` as a text of its own, not inside a longer word: "cat" is not shown by "category",
+/// nor "$5" by "$50". Both are whitespace-normalised. An edge of `sent` that is no letter or digit (a price's "$",
+/// a sentence's "!") bounds nothing, as the page's characters beside it are not a word's.
+pub(super) fn shows(page: &str, sent: &str) -> bool {
+    let (first, last) = (sent.chars().next(), sent.chars().next_back());
+    page.match_indices(sent).any(|(start, found)| {
+        let before = page[..start].chars().next_back();
+        let after = page[start + found.len()..].chars().next();
+        let bounded = |edge: Option<char>, beside: Option<char>| {
+            !edge.is_some_and(char::is_alphanumeric) || !beside.is_some_and(char::is_alphanumeric)
+        };
+        bounded(first, before) && bounded(last, after)
+    })
 }
 
 /// Rewriting the observed field value vetoes progress even when the page changes, and the first new value a field

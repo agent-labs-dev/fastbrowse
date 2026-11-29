@@ -59,6 +59,7 @@ pub(super) fn observation(redactor: &Redactor, observation: &Observation) -> Obs
         visual_content,
         modal,
         selection,
+        selection_place,
         media,
         tabs,
         dialog,
@@ -83,6 +84,8 @@ pub(super) fn observation(redactor: &Redactor, observation: &Observation) -> Obs
         modal: mask_opt(modal),
         // Selected text is page text, a typed secret among it.
         selection: mask_opt(selection),
+        // An address of child indexes and offsets, with no page text.
+        selection_place: selection_place.clone(),
         media: media.iter().map(|item| self::media(redactor, item)).collect(),
         tabs: tabs.iter().map(|item| self::tab(redactor, item)).collect(),
         dialog: dialog.as_ref().map(|item| self::dialog(redactor, item)),
