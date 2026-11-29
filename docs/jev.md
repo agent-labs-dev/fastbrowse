@@ -151,7 +151,7 @@ An unpriced route still reports unknown cost. Answered image requests use the pr
 This is estimated spend, not provider-reported billing; output is free. Cancellation before dispatch adds
 no charge. All three routes reach Typesafe, so an outage there can affect all three.
 
-The check for completed or refused actions encodes controls as a table with `columns` and ordered `rows` when its complete HTTP wire encoding
+A page-state question (site failure, sign-in wall, drawn-control lookup) encodes controls as a table with `columns` and ordered `rows` when its complete HTTP wire encoding
 is shorter than the list of objects. Each control keeps its label,
 context, role, value, checked state and selection when present; a null cell means that property is absent.
 Text extraction and other lists keep their object representation. Page text, notes and action history keep their existing representation.

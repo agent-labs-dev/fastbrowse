@@ -4873,6 +4873,63 @@ impl LLMClient for WritesRecord {
     }
 }
 
+/// Supports every claim and reports no site failure.
+struct SupportsWithoutFailure;
+
+impl DecisionClient for SupportsWithoutFailure {
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a serde_json::Value,
+        questions: &'a IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = ComposeSupport(true).evaluate(state, questions).await?;
+            if let Some(Answer::Noul(answer)) = evaluation.answers.get_mut("site_failure") {
+                answer.probability = 0.0;
+            }
+            Ok(evaluation)
+        })
+    }
+
+    fn profile(&self) -> DecisionProfile {
+        DecisionProfile::jev()
+    }
+}
+
+/// A run that read every page of a list and then went back and forth between them stopped `no_progress`, and its
+/// answer, which passed every claim and coverage check, came back stuck under "Partial evidence only". A stop over
+/// navigation leaves an answer that holds whole when the task asks only to be told; a run that took steps, or whose
+/// task asks for them, stopped before the driver called done on them and stays stuck.
+#[tokio::test]
+async fn test_a_stuck_run_whose_answer_passes_every_check_answers_only_a_task_asking_to_be_told() {
+    let stopped = |intent, acted: bool, asks_steps: bool| async move {
+        let agent =
+            Agent::new(Arc::new(NoPage), Arc::new(SupportsWithoutFailure), Arc::new(WritesRecord("Record B: 34")));
+        let mut state = run_state();
+        state.output_intent = intent;
+        state.compose = true;
+        state.asks_steps = asks_steps;
+        if acted {
+            state.history.push(executed(Some(Operation::Fill), Some("Name"), true));
+        }
+        agent.seen().observed = Some(at("https://shop.test/form", &[]));
+        let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
+        state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
+        let ledger = state.ledger.clone();
+        let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
+        agent.stopped(stop, Some(&mut state), &ledger, None).await
+    };
+    let text = super::state::OutputIntent::Text;
+    let told = stopped(text, false, false).await;
+    assert_eq!((told.status, told.error.as_deref()), (Status::Complete, None));
+    assert!(told.answer.unwrap_or_default().starts_with("Record B: 34 [1]"));
+    // A task that asks for something done is not done because what was read holds.
+    assert_eq!(stopped(super::state::OutputIntent::CarriedOut, false, false).await.status, Status::Stuck);
+    // Nor is a task that asks to be told after a step, or a run that took one.
+    assert_eq!(stopped(text, true, false).await.status, Status::Stuck);
+    assert_eq!(stopped(text, false, true).await.status, Status::Stuck);
+}
+
 #[tokio::test]
 async fn test_rejected_composed_claims_cannot_end_complete() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(false)), Arc::new(WrongRecord));

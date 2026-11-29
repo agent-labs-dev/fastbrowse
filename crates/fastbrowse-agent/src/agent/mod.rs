@@ -725,9 +725,12 @@ impl Agent {
                         state.output_intent,
                         state::OutputIntent::Text | state::OutputIntent::Image | state::OutputIntent::TextAndImage
                     );
+                    // A stuck run that took steps, or whose task asks for them, stopped before the driver called done
+                    // on them, so what it read holding does not complete it.
+                    let stepped = state.asks_steps || state.history.iter().any(HistoryEntry::acts);
                     let mut answers = match stop.status {
                         Status::Unverified => true,
-                        Status::Stuck => told,
+                        Status::Stuck => told && !stepped,
                         _ => false,
                     } && composed.problem.is_none();
                     // A stuck run is asked what done asks of its last page: whether the page reports the site failed.

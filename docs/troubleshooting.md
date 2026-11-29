@@ -14,7 +14,7 @@ what to do next. The full table is in [Results](cli.md#results).
 | [budget_exceeded](#budget_exceeded-exit-7) | 7 | a limit you set was reached |
 | [unavailable](#unavailable-exit-8) | 8 | a model or browser provider stayed down |
 | [stuck](#stuck-exit-9) | 9 | the run found no way forward |
-| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, nothing read answers a question the task asks |
+| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, or nothing read answers a question the task asks |
 | [observation_limit](#observation_limit-exit-11) | 11 | the page does not fit the prompt budget |
 | [cancelled](#cancelled-exit-12) | 12 | you stopped an `--extension` run in your browser |
 
@@ -96,7 +96,8 @@ what you want, run again with authorization:
 - The site answered HTTP 401 and the driver found no way on. The error is
   `Could not complete the task after HTTP 401 at <url> in this browser session; the cause is unknown.`
 - A secret is declared, but for a different origin. A field is offered only the secrets declared for the
-  origin of the frame it sits in, so this reads the same as no secret.
+  origin of the frame it sits in, so this reads the same as no secret. A page that shows only a sign-in link, with no
+  field yet, is judged by its own origin, so a secret declared only for the origin the link leads to does not cover it.
 - A secret is declared for the origin but resolves to nothing, such as a password manager item that changed
   during the run. The failure kind is `Secret/sign-in` and the error is `sign-in required at <origin>: secret <name> is not available there`.
 
@@ -356,7 +357,7 @@ Both messages end with Chrome's complete diagnostic output, which names the caus
 
 ## unverified (exit 10)
 
-**What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, nothing read
+**What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, or nothing read
 answers what the task asks. Treat the result as unconfirmed.
 
 **Common causes.**
