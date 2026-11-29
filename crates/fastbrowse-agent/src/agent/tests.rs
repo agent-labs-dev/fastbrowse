@@ -6263,6 +6263,22 @@ async fn test_a_rejected_answer_on_a_sign_in_wall_ends_needs_login() {
     }
 }
 
+/// The same draft sent again after the driver reached a wall is the wall's outcome, not the repeated draft's.
+#[tokio::test]
+async fn test_a_draft_rejected_again_on_a_sign_in_wall_ends_needs_login() {
+    let page = observation(&[]);
+    let agent_at = |probability| {
+        let jev = Arc::new(WallJev(repair_jev(vec![(0.0, 1.0); 4]), probability));
+        Agent::new(Arc::new(FinishPage(page.clone())), jev, Arc::new(WrongRecord))
+    };
+    let mut state = composition_repair_state();
+    assert!(agent_at(0.0).finish(&mut state, &page, None, None).await.unwrap().is_none());
+    let Err(Flow::Stop(stop)) = agent_at(1.0).finish(&mut state, &page, None, None).await else {
+        panic!("the finish did not stop");
+    };
+    assert_eq!(stop.status, Status::NeedsLogin);
+}
+
 /// A text run with nothing to write finishes through the unanswered refusal, which a wall must end first.
 #[tokio::test]
 async fn test_an_unanswered_finish_on_a_sign_in_wall_ends_needs_login() {

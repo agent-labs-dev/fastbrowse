@@ -463,17 +463,21 @@ impl Agent {
             .as_deref()
             .zip(rejection.as_deref())
             .is_some_and(|(before, now)| same_draft(before, now));
+        // A wall is no answer to rewrite or to repeat: the page the run stands on is what the caller has to act on
+        // (#1582). The same draft sent again at a wall, after a rejection on another page, is that wall too.
+        let walled = match rejection {
+            Some(_) if recover_rejection => self.signin_required(state, observation).await?,
+            _ => false,
+        };
         // A run with an output schema composes its answer too, and a rejected one ends it unverified, so it gets the
         // same rewrite: without one, a single misspelt name ended a cheapest-product run with its extraction correct.
         if recover_rejection
-            && !repeated
+            && (!repeated || walled)
             && let Some(rejection) = rejection
         {
             // A few rewrites are free of the stall budget; past them the next rejection is the recovery that runs out.
             // Spent as a recovery, the first rejection used the run's one recovery, and the driver's corrected draft,
             // rejected again with no page read between, ended the run and handed the answer to a composer.
-            // A wall is no answer to rewrite: the page the run stands on is what the caller has to act on (#1582).
-            let walled = self.signin_required(state, observation).await?;
             let exhausted = !walled && state.rewrites >= MAX_REWRITES;
             if exhausted {
                 state.recoveries = state.recoveries.max(self.config.stall.max_recoveries);
