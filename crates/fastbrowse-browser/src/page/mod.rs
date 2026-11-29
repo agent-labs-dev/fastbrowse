@@ -73,6 +73,41 @@ pub(crate) const FRAME_RETRY_SECONDS: f64 = 0.5;
 /// as over a distant cloud connection, would otherwise never be read again for the rest of the run.
 pub(crate) const FRAME_RECHECK_SECONDS: f64 = 30.0;
 pub(crate) const SCREENSHOT_WAIT_SECONDS: f64 = 1.0;
+
+/// What one settle did, for its `settle` trace event: how the wait ended, what the page said of its own last read,
+/// and what kept the wait going after a read found the page quiet. Nothing acts on it; it names, per action, which
+/// condition a slow settle was held by instead of leaving that to a guess from the seconds it took.
+struct SettleEnded {
+    /// `settled`, `deadline` or `dialog`; `error` when the wait failed.
+    by: &'static str,
+    /// The last read's own record of why it answered: `idle`, `quiet`, `loading`, `deadline` or `unwatched`.
+    page: Option<String>,
+    /// The last condition that kept the wait going: `navigating`, `requests`, `frames_loading`, `lifecycle`,
+    /// `unsettled` or `context_lost`.
+    held_by: Option<&'static str>,
+    reads: u32,
+    /// Seconds spent waiting for a navigation's own events.
+    navigating: f64,
+}
+
+impl Default for SettleEnded {
+    fn default() -> Self {
+        Self { by: "error", page: None, held_by: None, reads: 0, navigating: 0.0 }
+    }
+}
+
+impl SettleEnded {
+    fn fields(&self, seconds: f64) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("seconds".into(), seconds.into());
+        fields.insert("ended".into(), self.by.into());
+        fields.insert("page_end".into(), self.page.clone().into());
+        fields.insert("held_by".into(), self.held_by.into());
+        fields.insert("reads".into(), self.reads.into());
+        fields.insert("navigating_seconds".into(), self.navigating.into());
+        fields
+    }
+}
 /// How long a background tab gets to paint a frame once its cast is restarted. Nothing else can make it paint without
 /// bringing its window forward, so past this the run goes on without the image.
 pub(crate) const SCREENSHOT_STALL_SECONDS: f64 = 5.0;
@@ -1820,6 +1855,19 @@ impl CdpPage {
     /// holds the settle, or the next observation reads the page before the handler that answers it has run.
     #[doc(hidden)]
     pub async fn changed_since(&self, before: &str, requests: Option<u64>) -> Result<bool, BrowserError> {
+        let began = Instant::now();
+        let mut ended = SettleEnded::default();
+        let changed = self.settle_until(before, requests, &mut ended).await;
+        self.session.0.trace.event("settle", || ended.fields(began.elapsed().as_secs_f64()));
+        changed
+    }
+
+    async fn settle_until(
+        &self,
+        before: &str,
+        requests: Option<u64>,
+        ended: &mut SettleEnded,
+    ) -> Result<bool, BrowserError> {
         let deadline = Instant::now() + secs(SETTLE_SECONDS);
         let dialog = self.session.wait_for_dialog();
         tokio::pin!(dialog);
@@ -1829,9 +1877,11 @@ impl CdpPage {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                ended.by = "deadline";
                 return Ok(!unchanged);
             }
             if self.session.pending_dialog().is_some() {
+                ended.by = "dialog";
                 return Ok(true);
             }
             // Taken before the read: a request that finishes while the page is read bumps it, and its handler's redraw
@@ -1839,35 +1889,67 @@ impl CdpPage {
             let mark = self.lifecycle_mark();
             if self.session.navigating() {
                 unchanged = false;
+                ended.held_by = Some("navigating");
+                let waiting = Instant::now();
                 tokio::select! {
-                    () = &mut dialog => return Ok(true),
-                    _ = self.wait_for_lifecycle(mark, remaining.as_secs_f64()) => continue,
+                    () = &mut dialog => {
+                        ended.by = "dialog";
+                        return Ok(true);
+                    }
+                    _ = self.wait_for_lifecycle(mark, remaining.as_secs_f64()) => {}
                 }
+                ended.navigating += waiting.elapsed().as_secs_f64();
+                continue;
             }
             // Decorative mutations may never become quiet. Bound this wait like a progress indicator,
             // then compare the fingerprint while the outer deadline still bounds a stuck renderer.
-            let settled = self.settled_within(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS));
+            let settled = self.settle_read(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS));
             tokio::select! {
-                () = &mut dialog => return Ok(true),
-                () = sleep(remaining) => return Ok(!unchanged),
+                () = &mut dialog => {
+                    ended.by = "dialog";
+                    return Ok(true);
+                }
+                () = sleep(remaining) => {
+                    ended.by = "deadline";
+                    return Ok(!unchanged);
+                }
                 out = settled => match out {
-                    Ok((true, current)) => {
+                    Ok((true, current, end)) => {
+                        ended.reads += 1;
+                        ended.page = Some(end);
                         let differs = current.as_deref() != Some(before);
                         // A load has its own end in `ready`; a request only holds an action. One that never
                         // answers, as on a page's first load, would otherwise hold every run to the deadline.
-                        if !requests.is_some_and(|mark| self.session.requests_open_since(mark))
-                            && !self.session.navigating()
-                            && !self.session.frames_loading()
-                            && self.lifecycle_mark() == mark
-                        {
+                        let held = if requests.is_some_and(|mark| self.session.requests_open_since(mark)) {
+                            Some("requests")
+                        } else if self.session.navigating() {
+                            Some("navigating")
+                        } else if self.session.frames_loading() {
+                            Some("frames_loading")
+                        } else if self.lifecycle_mark() != mark {
+                            Some("lifecycle")
+                        } else {
+                            None
+                        };
+                        if held.is_none() {
+                            ended.by = "settled";
                             return Ok(differs);
                         }
+                        ended.held_by = held;
                         unchanged = !differs;
                     }
-                    Ok((false, _)) => unchanged = false,
+                    Ok((false, _, end)) => {
+                        ended.reads += 1;
+                        ended.page = Some(end);
+                        ended.held_by = Some("unsettled");
+                        unchanged = false;
+                    }
                     // Navigation destroys the promise with its execution context, which is itself a change, so a
                     // deadline reached here is not read as a page left as it was. Only this read is retried.
-                    Err(_) => unchanged = false,
+                    Err(_) => {
+                        ended.held_by = Some("context_lost");
+                        unchanged = false;
+                    }
                 },
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1925,6 +2007,13 @@ impl CdpPage {
     /// is in: an unsettled page is still a readable page. A hidden tab draws no frames, so it answers from one sample,
     /// as the poll it replaces did.
     pub async fn settled_within(&self, seconds: f64) -> Result<(bool, Option<String>), BrowserError> {
+        let (stable, fingerprint, _) = self.settle_read(seconds).await?;
+        Ok((stable, fingerprint))
+    }
+
+    /// One settle read: whether the page went quiet, its fingerprint, and the page's own record of why it answered
+    /// (`settle_script`'s `end`).
+    async fn settle_read(&self, seconds: f64) -> Result<(bool, Option<String>, String), BrowserError> {
         let script = self.settle_script(seconds);
         let session_id = self.session.active_session_id()?;
         // The page's own deadline timer ends the promise at `seconds`, but a document that runs no scripts (a CSP
@@ -1943,10 +2032,10 @@ impl CdpPage {
             }
         };
         match result.as_array().map(Vec::as_slice) {
-            Some([Value::Bool(stable), fingerprint, Value::String(_end)])
+            Some([Value::Bool(stable), fingerprint, Value::String(end)])
                 if fingerprint.is_string() || fingerprint.is_null() =>
             {
-                Ok((*stable, fingerprint.as_str().map(str::to_owned)))
+                Ok((*stable, fingerprint.as_str().map(str::to_owned), end.clone()))
             }
             _ => Err(BrowserError::failed(
                 "script/shape",
@@ -1963,8 +2052,8 @@ impl CdpPage {
     /// The promise answers `[stable, fingerprint, end]`. `end` is the page's record of why it answered: `idle` when
     /// nothing moved after the input, so no quiet window was due, `quiet` once a mutation after the input had a quiet
     /// window behind it, `loading` for a progress indicator held past its bound, `deadline`, or `unwatched` for a page
-    /// with no registry or a hidden tab. Nothing here acts on it; the integration tests read it from the CDP reply
-    /// so they assert what the settle decided rather than how long the machine took.
+    /// with no registry or a hidden tab. Nothing here acts on it: the `settle` trace event records it, and the integration
+    /// tests read it from the CDP reply so they assert what the settle decided rather than how long the machine took.
     ///
     /// The `fastbrowse:settle` marker is what the integration test matches to count settle reads.
     fn settle_script(&self, seconds: f64) -> String {
