@@ -480,6 +480,7 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
             (args.extension_browser.is_some(), "--extension-browser"),
             (args.attach, "--attach"),
             (args.target_match.is_some(), "--target-match"),
+            (args.open_chrome, "--open-chrome"),
         ]
         .into_iter()
         .filter_map(|(present, name)| present.then_some(name))
@@ -487,6 +488,9 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         if !given.is_empty() {
             return Err(ConfigurationError(format!("--cloud cannot be combined with {}", given.join(", "))));
         }
+    }
+    if args.fetch && args.open_chrome {
+        return Err(ConfigurationError("--fetch starts no browser, so it cannot be combined with --open-chrome".into()));
     }
     let cdp_port = args
         .cdp_port
@@ -542,12 +546,6 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     read_attachments(&mut task.attachments, &args.file)?;
     // Check secrets before browser setup so a missing credential names what the operator needs to supply.
     let secrets = secrets(&args.secret, args.bitwarden.as_deref(), args.start.as_deref(), &context.environ)?;
-    let extension = task.wants_extension();
-    if args.open_chrome && !extension {
-        return Err(ConfigurationError(
-            "--open-chrome starts the Chrome the extension runs in, which this run does not use".into(),
-        ));
-    }
     let recipe_sink =
         (args.recipe.is_some() || args.save_recipe.is_some()).then(fastbrowse_agent::agent::RecipeSink::default);
     let browser_api_key = options::environment(&task, &settings)?;
