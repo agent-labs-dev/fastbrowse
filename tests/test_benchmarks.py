@@ -18,7 +18,7 @@ CATALOG = Path(__file__).parents[1] / "src/fastbrowse/evals/benchmark-catalog.js
 def excluded(tasks: list[dict], ids: list[str], arms: list[str]) -> list[dict]:
     """The catalog's exclusions of `arms` among `ids`, as a candidate group lists them."""
     return [
-        {"arm": arm, "task": t["id"], "reason": t["excluded"][arm]}
+        {"arm": arm, "task": t["id"], **t["excluded"][arm]}
         for arm in sorted(arms)
         for t in sorted(tasks, key=lambda t: t["id"])
         if t["id"] in ids and arm not in t["arms"]
@@ -97,8 +97,19 @@ def candidate() -> dict:
 
 
 def _before_catalog_commit(candidate: dict) -> dict:
-    """`candidate` as a schema older than `CATALOG_COMMIT_SCHEMA` holds it: without `catalog_sha`."""
-    return {k: v for k, v in candidate.items() if k != "catalog_sha"}
+    """`candidate` as a schema older than `CATALOG_COMMIT_SCHEMA` holds it: without `catalog_sha`, and so without
+    the `kind` of its excluded tasks."""
+    return {**{k: v for k, v in candidate.items() if k != "catalog_sha"}, "groups": _before_kinds(candidate["groups"])}
+
+
+def _before_kinds(groups: list[dict]) -> list[dict]:
+    """`groups` as a schema older than `EXCLUSION_KIND_SCHEMA` holds them: excluded tasks without their `kind`."""
+    return [
+        {**g, "excluded": [{k: v for k, v in e.items() if k != "kind"} for e in g["excluded"]]}
+        if "excluded" in g
+        else g
+        for g in groups
+    ]
 
 
 def test_complete_candidate_matches_the_catalog(candidate):
@@ -1430,11 +1441,33 @@ def test_a_partial_arm_runs_exactly_its_part_of_the_head_to_head(candidate):
         Candidate.model_validate(data)
     # Listing the dropped task as excluded fills the grid, but the catalog says browser-harness can run it.
     group["excluded"] = sorted(
-        [*group["excluded"], {"arm": "browser-harness", "task": dropped, "reason": "no reason"}],
+        [*group["excluded"], {"arm": "browser-harness", "task": dropped, "kind": "login", "reason": "no reason"}],
         key=lambda e: (e["arm"], e["task"]),
     )
     with pytest.raises(ValueError, match="browser-harness must run exactly the tasks of its set"):
         check_catalog(Candidate.model_validate(data), CATALOG)
+
+
+def test_an_excluded_task_records_its_catalog_kind_from_the_schema_that_adds_it(candidate):
+    data = _head_to_head(candidate, ("fastbrowse", "browser-harness"))
+    group = data["groups"][0]
+    assert {e["kind"] for e in group["excluded"]} == {"login", "irreversible"}
+    check_catalog(Candidate.model_validate(data), CATALOG)
+    missing = copy.deepcopy(data)
+    del missing["groups"][0]["excluded"][0]["kind"]
+    with pytest.raises(ValidationError, match="records its kind from schema"):
+        Candidate.model_validate(missing)
+    kindless = _before_kinds(data["groups"])
+    assert all("kind" not in e for e in kindless[0]["excluded"])
+    earlier = {**_before_catalog_commit(data), "schema_version": 8}
+    assert Candidate.model_validate(earlier).groups[0].model_dump(mode="json")["excluded"] == kindless[0]["excluded"]
+    with pytest.raises(ValidationError, match="records its kind from schema"):
+        Candidate.model_validate({**earlier, "groups": data["groups"]})
+    wrong = copy.deepcopy(data)
+    other = {"login": "irreversible", "irreversible": "login"}
+    wrong["groups"][0]["excluded"][0]["kind"] = other[wrong["groups"][0]["excluded"][0]["kind"]]
+    with pytest.raises(ValueError, match="with its kinds and reasons"):
+        check_catalog(Candidate.model_validate(wrong), CATALOG)
 
 
 def test_a_full_arm_cannot_skip_a_task_of_the_set(candidate):
@@ -1509,7 +1542,7 @@ def test_a_new_schema_row_must_record_its_timing_basis(candidate):
         Candidate.model_validate(data)
     # The Ultrafast group's current pairing is schema 7's, so the older schema reads the other groups.
     older = [g for g in data["groups"] if g["id"] != "internal-ultrafast"]
-    Candidate.model_validate({**_before_catalog_commit(data), "schema_version": 5, "groups": older})
+    Candidate.model_validate({**_before_catalog_commit(data), "schema_version": 5, "groups": _before_kinds(older)})
 
 
 def test_only_the_session_ready_clock_can_be_published(candidate):
