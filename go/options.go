@@ -96,10 +96,6 @@ type RunOptions struct {
 	Downloads string
 	// Record is where to write a video of the run. The server needs ffmpeg for it.
 	Record string
-	// Recipe replays a recipe file and heals unmatched steps.
-	Recipe string
-	// SaveRecipe writes completed steps to a recipe file.
-	SaveRecipe string
 	// Cursor is the agent's cursor, drawn inside the page so a watcher or recording sees each action land: nil
 	// draws it wherever the page can be seen, true in every run, false never. The model never sees it.
 	Cursor *bool
@@ -148,8 +144,6 @@ func runParams(runID, task string, browser BrowserOptions, options RunOptions) (
 		Authorization:    options.Authorization,
 		Downloads:        optional(options.Downloads),
 		Record:           optional(options.Record),
-		Recipe:           optional(options.Recipe),
-		SaveRecipe:       optional(options.SaveRecipe),
 		Cursor:           options.Cursor,
 		Fetch:            options.Fetch,
 		Browser:          options.BrowserFirst,

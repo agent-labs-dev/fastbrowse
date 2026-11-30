@@ -33,23 +33,21 @@ beside `status` and `cost_complete` false when a call reported no cost.
 | `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
 | `--secret NAME=ENV_VAR[@ORIGIN]` | let the agent type `$ENV_VAR` on `ORIGIN` (`https://*.site.com` covers its hosts), or on the `--start` origin; models see `NAME` only |
 | `--bitwarden ITEM` | use a vault login on the origin its saved URIs match, including its one-time code |
-| `--max-steps N`, `--max-dollars N` | bound steps and model and web-search spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
+| `--max-steps N`, `--max-dollars N` | bound steps and model spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--downloads DIR` | keep downloaded files |
 | `--json` | print the full result |
 | `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. The requests carry page text, so treat a trace as you would the pages. Without either, a run that ends short of `complete` keeps its trace anyway (see [Results](#results)) |
 | `--record FILE` | save a captioned MP4 of the run, and the same video without captions beside it with `.plain` before the extension (`run.mp4` and `run.plain.mp4`); needs `ffmpeg`. It shows what the pages showed, so watch it before sharing. `--fetch` starts no browser, so it cannot be combined with `--record` |
-| `--recipe FILE` | replay a [recipe](design.md#recipes): run each saved step first while its page and control match, and reuse saved values |
-| `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name; a recipe saved with it types the next run's value (repeatable) |
+| `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name (repeatable) |
 | `--file PATH` | a local file the run may attach to a file input on the page, offered under its file name, so a task can say "upload shrike_lid.stl"; the file is read when the run starts and sent to the page as bytes, also to a browser on another machine (repeatable) |
-| `--save-recipe FILE` | write the run's steps as a recipe when it ends `complete`, and say on stderr when it was not saved; naming the `--recipe` file repairs it after steps the agent had to decide |
 | `--no-cursor` | don't draw the agent's cursor. By default fastbrowse draws its focus marker inside the page wherever the page can be seen: your own Chrome, a headed or attached browser, a cloud browser's live view, or a `--record` video. It glides to each action point, closes its brackets as it lands and pulses on each press, and is never in what the model reads |
 | `--cursor` | draw the cursor in every run, including a headless one nobody watches |
 
 Some flags are refused together, with exit status 1 before the run starts. `--fetch` starts no browser and its pages
 can only follow links, so it refuses every browser flag (`--browser`, `--cloud`, `--local`, `--extension`,
 `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`, `--cdp-port`, `--attach`,
-`--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`, `--recipe`, `--save-recipe`,
-`--downloads`, `--cursor`, `--open-chrome`) and every flag that types, attaches or submits (`--secret`, `--bitwarden`, `--input`,
+`--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`, `--downloads`,
+`--cursor`, `--open-chrome`) and every flag that types, attaches or submits (`--secret`, `--bitwarden`, `--input`,
 `--file`, `--authorize`). `--cloud` refuses `--headed`, `--profile`, `--cdp-url`, `--cdp-port`, `--extension`,
 `--extension-browser`, `--attach`, `--target-match` and `--open-chrome`. `fastbrowse --help` ends with the same list.
 

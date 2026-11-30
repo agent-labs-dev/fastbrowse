@@ -5,7 +5,7 @@ package dev.agentlabs.fastbrowse.protocol;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.
+ * Who chose a step: the model (llm) or a rule in code. A run never writes jev.
  */
 public enum Decider {
     @JsonProperty("llm")
@@ -13,7 +13,5 @@ public enum Decider {
     @JsonProperty("jev")
     JEV,
     @JsonProperty("code")
-    CODE,
-    @JsonProperty("recipe")
-    RECIPE
+    CODE
 }

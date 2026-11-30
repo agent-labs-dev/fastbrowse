@@ -42,7 +42,5 @@ public enum Operation {
     @JsonProperty("done")
     DONE,
     @JsonProperty("navigate")
-    NAVIGATE,
-    @JsonProperty("search")
-    SEARCH
+    NAVIGATE
 }

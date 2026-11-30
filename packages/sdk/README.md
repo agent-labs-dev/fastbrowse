@@ -101,7 +101,7 @@ wrapped by `@valibot/to-json-schema`, typed as the schema's output. Data the sch
 any other keyword by name. The driver writes the data itself when it finishes, and data the schema refuses is sent back
 to it with the schema's error to rewrite.
 
-`run` also takes `context`, `inputs`, `attachments` as bytes, `downloads`, `record`, `recipe`, `saveRecipe`, `onFrame` (JPEG frames of the
+`run` also takes `context`, `inputs`, `attachments` as bytes, `downloads`, `record`, `onFrame` (JPEG frames of the
 active tab; none are sent without it), and the browser choices `chrome`, `cloudProfile`, `cdpUrl`, `cdpPort`,
 `attach`, `targetMatch`, `foreground`, `proxyCountry`, `viewport`, `cloudExtensions` and `cloudTimeoutMinutes`.
 `Fastbrowse.start` takes the browser choices as defaults for every run, and a run passes `null` for one to go
@@ -114,11 +114,7 @@ server also refuses `fetch: true` with the browser choices, `inputs`, `attachmen
 may open, read and control to those exact origins: navigations, redirects, frames and popups elsewhere are refused
 before they are sent, so a sign-in that redirects through another origin needs it listed too. It scopes documents,
 not the network, and a scoped run sends no frames and cannot `record`.
-Set `EXA_API_KEY` in the server environment to offer browserless web search. Jev picks among LLM-proposed queries;
-result fields become citable records and links use the same origin checks. Search charges appear under `search`.
 `env` in `Fastbrowse.start` adds to the environment the process inherits.
-Recipe paths name files on the server running fastbrowse. `saveRecipe` writes after a completed run; a write failure is logged without changing the task status, so check the file before replay;
-`recipe` reuses saved values for matching live actions with the same task.
 
 ## Platforms
 

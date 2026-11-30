@@ -109,13 +109,9 @@ _REPLIES: dict[LLMPurpose, JsonValue] = {
     LLMPurpose.COMPOSE: {"claims": []},
     LLMPurpose.IMAGE_READ: {"text": None},
     LLMPurpose.FILL: {"value": None},
-    LLMPurpose.PAGES: {"first": None, "last": None},
     LLMPurpose.DATES: {"dates": []},
-    LLMPurpose.KNOWN_PAGES: {"urls": []},
-    LLMPurpose.RECOVERY_PAGES: {"urls": []},
     LLMPurpose.UNOBTAINABLE: {"item": "", "reason": "", "quote": ""},
     LLMPurpose.GROUPS: {"records": []},
-    LLMPurpose.SEARCH: {"queries": []},
 }
 
 
@@ -179,11 +175,9 @@ def _turn(step: Step | None, shown: str) -> dict[str, JsonValue]:
 
 class ScriptedLLM:
     """Drives the run from `script`, one step a turn, naming each step's control by the number the turn's page shows it
-    under, found by its exact label. Once the steps are spent the run is called done. It proposes `start` as the start
-    page, and knows no page that holds what the task names."""
+    under, found by its exact label. Once the steps are spent the run is called done."""
 
-    def __init__(self, start: str | None = None, script: Sequence[Step] = ()) -> None:
-        self.start = start
+    def __init__(self, script: Sequence[Step] = ()) -> None:
         self._ahead = list(script)
 
     async def generate[T: BaseModel](
@@ -200,7 +194,7 @@ class ScriptedLLM:
             step = self._ahead.pop(0) if self._ahead else None
             answer: JsonValue = {"next": "", "actions": [_turn(step, messages[-1].content if messages else "")]}
         else:
-            answer = _REPLIES.get(purpose, {"url": self.start})
+            answer = _REPLIES[purpose]
         return Generation(
             data=schema.model_validate(answer),
             cost=CostLine(component=CostComponent.LLM, basis=CostBasis.ESTIMATED, dollars=0.0, purpose=purpose),

@@ -12,7 +12,6 @@ from fastbrowse_evals.versions import relock
 
 FORWARDED = {
     "publish-candidate": "publication",
-    "recipes": "recipes",
 }
 """Commands whose module parses its own arguments, by the module that runs them."""
 

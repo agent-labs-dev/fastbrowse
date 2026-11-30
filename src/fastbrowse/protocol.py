@@ -177,8 +177,6 @@ class RunParams(Params):
     """The shape of `RunResult.data`, as JSON Schema draft 2020-12 with an object at its root."""
     downloads: Path | None = None
     record: Path | None = None
-    recipe: Path | None = None
-    save_recipe: Path | None = None
     cursor: bool | None = None
     """Draw the agent's cursor inside the page, so whoever watches the browser, its live view or a recording sees
     where each action lands. Unset draws it wherever the page can be seen, true in every run, false never. The model

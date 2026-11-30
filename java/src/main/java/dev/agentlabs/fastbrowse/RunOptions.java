@@ -50,8 +50,6 @@ public record RunOptions(
         JsonNode outputSchema,
         String downloads,
         String record,
-        String recipe,
-        String saveRecipe,
         Boolean cursor,
         List<String> allowedOrigins,
         boolean fetch,
@@ -62,7 +60,7 @@ public record RunOptions(
         Consumer<Event> onEvent,
         Consumer<byte[]> onFrame) {
 
-    /** Keeps source compatibility with clients created before recipe recording was added. */
+    /** Keeps source compatibility with clients created before allowed origins and fetch were added. */
     public RunOptions(
             BrowserOptions browser,
             String start,
@@ -81,7 +79,7 @@ public record RunOptions(
             Consumer<Event> onEvent,
             Consumer<byte[]> onFrame) {
         this(browser, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record,
-                null, null, cursor, null, false, false, secrets, resolver, until, onEvent, onFrame);
+                cursor, null, false, false, secrets, resolver, until, onEvent, onFrame);
     }
 
     public static RunOptions defaults() {
@@ -103,8 +101,6 @@ public record RunOptions(
         private JsonNode outputSchema;
         private String downloads;
         private String record;
-        private String recipe;
-        private String saveRecipe;
         private Boolean cursor;
         private List<String> allowedOrigins;
         private boolean fetch;
@@ -167,10 +163,6 @@ public record RunOptions(
             return this;
         }
 
-        public Builder recipe(String recipe) { this.recipe = recipe; return this; }
-
-        public Builder saveRecipe(String saveRecipe) { this.saveRecipe = saveRecipe; return this; }
-
         public Builder cursor(Boolean cursor) {
             this.cursor = cursor;
             return this;
@@ -214,7 +206,7 @@ public record RunOptions(
 
         public RunOptions build() {
             return new RunOptions(browser, start, context, inputs, attachments, limits, authorization, outputSchema,
-                    downloads, record, recipe, saveRecipe, cursor, allowedOrigins, fetch, browserFirst, secrets,
+                    downloads, record, cursor, allowedOrigins, fetch, browserFirst, secrets,
                     resolver, until, onEvent, onFrame);
         }
     }

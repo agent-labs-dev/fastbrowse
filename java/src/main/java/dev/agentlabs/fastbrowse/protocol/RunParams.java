@@ -28,8 +28,6 @@ public record RunParams(
     @JsonProperty("output_schema") JsonNode outputSchema,
     @JsonProperty("downloads") String downloads,
     @JsonProperty("record") String record,
-    @JsonProperty("recipe") String recipe,
-    @JsonProperty("save_recipe") String saveRecipe,
     @JsonProperty("cursor") Boolean cursor,
     @JsonProperty("local") Boolean local,
     @JsonProperty("launch") Boolean launch,
@@ -51,11 +49,11 @@ public record RunParams(
     @JsonProperty("extension_browser") String extensionBrowser) {
 
     public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
-        this(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, null, null, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+        this(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
     }
 
-    public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, String recipe, String saveRecipe, Boolean cursor, Boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
-        this(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, recipe, saveRecipe, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+    public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
+        this(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
     }
 
     /** A builder for a {@code RunParams}, every field unset. */
@@ -79,8 +77,6 @@ public record RunParams(
         private JsonNode outputSchema;
         private String downloads;
         private String record;
-        private String recipe;
-        private String saveRecipe;
         private Boolean cursor;
         private Boolean local;
         private Boolean launch;
@@ -170,16 +166,6 @@ public record RunParams(
 
         public Builder record(String record) {
             this.record = record;
-            return this;
-        }
-
-        public Builder recipe(String recipe) {
-            this.recipe = recipe;
-            return this;
-        }
-
-        public Builder saveRecipe(String saveRecipe) {
-            this.saveRecipe = saveRecipe;
             return this;
         }
 
@@ -279,7 +265,7 @@ public record RunParams(
         }
 
         public RunParams build() {
-            return new RunParams(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, recipe, saveRecipe, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+            return new RunParams(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
         }
     }
 }
