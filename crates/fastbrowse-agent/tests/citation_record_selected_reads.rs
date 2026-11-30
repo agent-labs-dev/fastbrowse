@@ -21,7 +21,7 @@ fn citing_only_the_latest_read_of_b_preserves_the_read_of_a() {
             "links": []
         }))
         .unwrap();
-        Fact::read(&format!("Report {record} is available"), evidence, FactReader::JevChoice)
+        Fact::read(&format!("Report {record} is available"), evidence, FactReader::Code)
     };
     let first = read("A", 0, 10, "before", "2026-11-21T20:29:37Z");
     let second = read("B", 1, 30, "before", "2026-11-21T20:29:37Z");

@@ -183,7 +183,7 @@ class Citation(Frozen):
 
 
 class FactReader(StrEnum):
-    JEV_CHOICE = "jev_choice"
+    CODE = "code"
     LLM_IMAGE = "llm_image"
     LLM_QUOTE = "llm_quote"
 
@@ -265,8 +265,6 @@ class LLMPurpose(StrEnum):
 class JevPurpose(StrEnum):
     ACTION = "action"
     AUTHORIZATION = "authorization"
-    RELEVANCE = "relevance"
-    READ = "read"
     VERIFY = "verify"
     LOCATE = "locate"
 

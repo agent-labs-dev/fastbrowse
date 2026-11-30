@@ -720,7 +720,7 @@
     },
     "FactReader": {
       "enum": [
-        "jev_choice",
+        "code",
         "llm_image",
         "llm_quote"
       ],
@@ -763,8 +763,6 @@
       "enum": [
         "action",
         "authorization",
-        "relevance",
-        "read",
         "verify",
         "locate"
       ],
@@ -2221,7 +2219,7 @@
       "RUN_CANCEL": "run/cancel",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 4,
+    "PROTOCOL_VERSION": 6,
     "ServerMethod": {
       "RUN_EVENT": "run/event",
       "RUN_FRAME": "run/frame",

@@ -37,6 +37,12 @@ def steps(task: str) -> tuple[Step, ...]:
     return tuple(found)
 
 
+def quoting(text: str) -> Step:
+    """The driver's done answering with `text`, which it quotes from the page: nothing reads the page in its place."""
+    claim = {"text": text, "quotes": [text], "pages": [], "tally": None, "within": None}
+    return Step(operation=Operation.DONE, label="", pick=json.dumps([claim]))
+
+
 _READING = frozenset(
     {
         Operation.READ,
@@ -79,7 +85,7 @@ class ScriptedJev:
                         confidence=1.0,
                     )
                 case NoulQuestion():
-                    answers[key] = NoulAnswer(probability=float(key in ("coverage", "exact")))
+                    answers[key] = NoulAnswer(probability=0.0)
                 case _:
                     raise AssertionError(f"the scripted Jev has no answer for {key!r}")
         return Evaluation(
@@ -90,10 +96,12 @@ class ScriptedJev:
         )
 
     def _choice(self, key: str) -> str | None:
+        # A script that acts is a task carried out on the page; one that only reads asks to be told what it read, and
+        # its done quotes it.
         if key == "steps":
             return "acts" if self._acts else "reads"
-        if key == "read_assessment":
-            return "absent"
+        if key == "pick" and self._acts:
+            return "carried_out"
         return None
 
 

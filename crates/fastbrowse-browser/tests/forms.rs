@@ -667,6 +667,29 @@ async fn test_a_pointer_drag_handle_clipped_to_nothing_is_not_offered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_checkbox_holds_no_value_and_says_whether_it_is_checked() {
+    // #1280: a native checkbox's `value` is the text its form submits, "on" unless the page names one, whether or not
+    // the box is ticked. Read as what the control holds, it told the driver and the authorization check that an
+    // unticked "I agree to the terms" held "on".
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = `<label><input type=checkbox>Agree to the terms</label>
+          <label><input type=checkbox checked>Email me</label>
+          <label><input type=radio name=size value=large>Large</label>`",
+    )
+    .await;
+    let observation = h.observe().await;
+    h.close().await;
+    for (label, checked) in [("Agree to the terms", false), ("Email me", true), ("Large", false)] {
+        let control = observation.controls.iter().find(|c| c.label == label).unwrap_or_else(|| panic!("{label}"));
+        assert_eq!(control.value, None, "{label}: {control:?}");
+        assert_eq!(control.checked, Some(checked), "{label}: {control:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_a_clipped_checkbox_is_offered_through_its_label() {
     let Some(h) = harness().await else { return };
     h.goto("/dispatch.html").await;

@@ -13,6 +13,53 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 - A run that finishes on a sign-in page, such as an order history that redirected to the site's login, ends `needs_login` with its `wall` instead of `unverified` on a rejected answer. Jev is asked, on a rejected draft, whether the page asks to sign in before it shows what the task asks for; a site with a stored secret for the page's origin is not asked, since signing in is a step to take there ([#1582](https://github.com/agent-labs-dev/fastbrowse/issues/1582)).
 - Whether a task's steps are done is the driver's call. Jev's finish check, which could refuse a `done` as a step left undone, is gone: it ended runs `stuck` that had done the task, and its refusal named no fact the driver could act on. A `done` whose answer fails its checks on a page the site failed, such as an HTTP 404, still ends as that failure.
+- The screenshot the driver asks for carries the number of each listed control in view, in a magenta tag at the control's top-left corner ([#1574](https://github.com/agent-labs-dev/fastbrowse/issues/1574)). An icon toolbar's buttons have no text, so the model saw five icons in the picture and five numbered lines in the page text with nothing tying one to the other. A number is drawn only where the control's box reads the same before the picture and after it. The picture kept for reading quotes off the page stays as taken.
+- Selecting text is a change a step can make ([#1574](https://github.com/agent-labs-dev/fastbrowse/issues/1574)). A Ctrl+A in an editor changes no control and no text, so its step read "nothing visible changed" and counted toward the stall rule, though the selection is what the next press acts on. The observation now carries the selected text of the page, of its focused field or of a framed editor (selected secret text is told only as one dot a character), the step's effect reads `selected the text "..."` or "cleared the text selection", and the selection, with where it sits, is part of the page state a run's progress is judged by: the same words selected at another place are another target for the next key.
+- After a commit that stayed on its page, the driver is told that the page has not been loaded since the step sent and which of the values the step entered do not appear in the page's text as a text of their own ([#1458](https://github.com/agent-labs-dev/fastbrowse/issues/1458)). Both are worked out in code from what was sent and whether the document changed; nothing is held back on them.
+- A page holding a frame 0 high, such as a hidden ad or tracking frame, reads as before. Its scroll areas divided their place by the frame's height of 0, and the read failed with `invalid type: null, expected i32`.
+- A trace records how each settle after an action ended: the seconds, whether the page went quiet, hit its deadline or opened a dialog, the page's own last answer, and the condition that last held it, such as a navigation, an open request or a frame still loading ([#1390](https://github.com/agent-labs-dev/fastbrowse/issues/1390)).
+- The driver is told that `key(id, key)` moves keyboard focus to the control it names before pressing, and that an item lifted for a keyboard drag is held only while it keeps focus ([#1466](https://github.com/agent-labs-dev/fastbrowse/issues/1466)). A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of, which moved focus there, and the list dropped the lifted item where it was.
+- A batch of planned actions keeps running when a control the next action does not name changes, and is dropped when the control it names changed in any way (label, state, destination, frame, layer), a popup or modal opens, a control appears over the page, or the document changes. Any control changing dropped it, so a plan to add two items and open the cart ran one click per turn: the first Add button became a Remove button. A control that appears in the page's own flow no longer stops the batch.
+
+## [0.12.2] - 2026-11-30
+
+- Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
+- `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
+- The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+- **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
+  claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
+  asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
+  up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
+  as written, each quote still found word for word in a page the run read and each count, total or extreme still
+  worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
+  leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
+  writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
+  back to the driver with what code found, and the refused done counts toward the stall rule. A composed claim code
+  cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
+  the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
+  ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+- A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
+- The driver's refusals and rules stay readable when a run holds a secret of one character. The whole message was masked, so a one-character secret blanked that character in every code-written notice, such as "done was refused" or "does not take text", and the driver could not read what it was told. Code now marks which parts of a message it wrote and masks the rest, so text quoted from a page, the task or a model, a control label for instance, is still masked wherever it holds the secret.
+- A line cut from the page's reply to a sent commit, kept in the notes, is read by `code`, a new `reader` value on a step's facts in the protocol and every SDK. It was recorded as `jev_choice`, though no Jev call chose it. The protocol version is now 5, so an older client and this binary refuse each other at `initialize`.
+- A long field can be edited in part. The driver now has an `edit` action that names one passage of what a field holds and its replacement, and code applies it to the field's value, so the rest of the text is copied exactly. Asked to remove the last line of a 10,575-character description, a run retyped the description whole and added five spaces to a table row it was asked to keep ([#1434](https://github.com/agent-labs-dev/fastbrowse/issues/1434)).
+- A task that asks for one change and rules out the rest no longer has that change refused for lack of what the field held. The check of whether the task asks for a fill or a select was told only which field it was; it is now told what the field holds and what it would hold after. On the request from a run that was to remove a description's last line, that check scored the requested fill 0.74 to 0.82 told both texts and 0.10 to 0.13 told only the result, while a fill that wiped the rest of the text stayed at 0.21 to 0.31 ([#1432](https://github.com/agent-labs-dev/fastbrowse/issues/1432)).
+- The check of whether the task's steps were carried out is told that reloading or reopening a page is a step when the task lists it, and that only reading what the page then shows is left out, as a run asked to reload and confirm a saved text had read the reload as reading ([#1431](https://github.com/agent-labs-dev/fastbrowse/issues/1431)).
+- A checkbox or radio no longer reads as holding "on", and the authorization check is told whether a box it is asked about clicking is checked, and whether each box in a form it is asked about submitting is. A native box's value is the text its form submits, "on" unless the page names one, ticked or not, so an unticked "I agree to the terms" was shown to the driver and to that check as holding "on", with no state ([#1280](https://github.com/agent-labs-dev/fastbrowse/issues/1280)).
+- `docs/troubleshooting.md` no longer lists the replacement-password guard, which a run no longer raises ([#1571](https://github.com/agent-labs-dev/fastbrowse/issues/1571)).
+- **The driver writes the data an output schema asks for, and nothing reads the page in its place.** A run with an
+  output schema used to fill each field after the answer with Jev choices over spans cut from the page, which held
+  only a flat object of string, number, integer and boolean fields, and a `done` that quoted nothing had Jev read the
+  page for an answer. Now the driver's `done` carries `data`, the record the schema describes, written from the pages
+  it was shown: data the schema refuses is refused back to the driver with the schema's error, so any schema the
+  server accepts, nested objects and arrays included, can be filled. A property the schema leaves optional is
+  nullable in what the driver is shown, and a null there is the property left out; a required property no page shows
+  is not invented, the driver reads on or gives up `stuck` naming it. Each top-level field of `data` that holds a
+  value cites the passages it came from, which the result's evidence shows; a cite is traceability, and code does not
+  check that the value is in the passage. A record that states no value cites nothing and completes. A `done` that
+  quotes nothing on a task that asks to be told something is refused and the driver is told to quote the text that
+  answers. Runs make no Jev read or field calls, so the reader `jev_choice` and the Jev purposes `read` and
+  `relevance` are gone: text code cuts from a capture is read by `code`. The protocol version is now 6, so an older
+  client and this binary refuse each other at `initialize`.
 
 ## [0.12.1] - 2026-11-28
 
@@ -2372,7 +2419,8 @@ Fixed in the same release, from tasks that failed in the field:
 - First release: a browser agent that picks its next action from the controls the page actually has, with an
   LLM to plan and read, and code owning verification, safety and secrets.
 
-[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.12.1...HEAD
+[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.2
 [0.12.1]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.1
 [0.12.0]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.0
 [0.11.2]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.11.2

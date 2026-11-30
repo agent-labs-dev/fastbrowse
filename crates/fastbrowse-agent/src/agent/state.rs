@@ -12,13 +12,9 @@ use indexmap::IndexMap;
 
 use super::recovery::{Idle, Withheld};
 use crate::error::AgentError;
-use crate::memory::{Fact, Notes, address, fact_id};
+use crate::memory::{Fact, Notes, address};
 use crate::policy::{Form, HistoryEntry};
-use crate::retrieval::ComposedAnswer;
 use crate::retrieval::whole_page_facts;
-
-/// Reads a page gets between finished reads: one that did not finish is tried once more, then the page counts as read.
-const READ_TRIES: u8 = 2;
 
 /// How much of a list the task covers, by Jev's reading of the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -307,14 +303,8 @@ pub(crate) struct RunState {
     /// its fields new.
     pub written: HashMap<String, Written>,
     pub recoveries: i64,
-    /// Rejected drafts sent back to the navigator. Unlike `recoveries`, no new page or read renews it.
-    pub rewrites: i64,
     /// The one renderer hang this run may recover without risking a replay of the action.
     pub hung_page_reopened: bool,
-    /// The source of the latest navigation, scoped to the destination that followed it.
-    pub navigation_from: Option<((String, String), Observation)>,
-    /// The action that made the latest navigation, as "click 'Learn more'".
-    pub navigated_by: Option<String>,
     /// Each page state reached, with `evidence_reads` when it was last on screen: going back to one with nothing read
     /// since is going round, not forward.
     pub reached: HashMap<String, usize>,
@@ -374,22 +364,12 @@ pub(crate) struct RunState {
     pub edits: Option<Edits>,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
     pub read_documents: HashMap<(String, String), bool>,
-    /// Reads begun on each page, by `read_key`, since its last finished read, so a read that did not finish is retried
-    /// once and never loops.
-    pub read_tries: HashMap<(String, String), u8>,
     /// Screenshots that a successful image read found held no answer for this run's task.
     pub unanswered_images: HashSet<String>,
     /// The page the last action changed, until the next observation shows it is still the page in view.
     pub changed_page: Option<(String, String)>,
     /// Jev said a read's answer must be composed, so the run ends on the LLM's writing of the notes.
     pub compose: bool,
-    /// A caller's schema is filled after DONE, so its result is not a selected prose answer yet.
-    pub extraction_pending: bool,
-    /// A rejected draft is feedback, never a new page fact or evidence of progress.
-    pub composition_feedback: Option<String>,
-    pub composition_partial: Option<PartialComposition>,
-    /// The caller's schema result filled when a draft was sent back, so a run that ends on the rewrite still returns it.
-    pub schema_partial: Option<crate::verification::Extraction>,
     /// Pages read for one fact, whole: Jev can pick one fact from a list's first page and only see on the next that
     /// the answer is composed. They join the notes for the composer alone, since steps deciding on them stopped early.
     pub read_whole: Vec<Capture>,
@@ -442,10 +422,6 @@ pub(crate) struct RunState {
     pub redecided: bool,
 }
 
-/// A rejected draft's claims that held, under a notice naming what was withheld, the notes it was written from, and how
-/// many steps the run had taken then.
-pub type PartialComposition = (ComposedAnswer, Vec<(Fact, bool)>, usize);
-
 impl RunState {
     /// What the run has done, as a model judging that is shown it: the opening of its first page, then its steps.
     pub fn actions_taken(&self) -> impl Iterator<Item = &HistoryEntry> {
@@ -457,53 +433,20 @@ impl RunState {
         self.site_failure.as_ref().filter(|failure| failure.url == url && failure.transient()).map(|f| f.url.clone())
     }
 
-    pub fn read_note(&self) -> &'static str {
-        if self.notes.answered() {
-            "Read this content. The notes hold evidence that answers the task."
-        } else if self.compose && (!self.notes.evidence().is_empty() || !self.read_whole.is_empty()) {
-            "Read this content. The notes hold source material for an answer that still needs composing."
-        } else {
-            "Read this content. The notes hold nothing that answers the task."
-        }
-    }
-
-    pub fn composition_sources(notes: &Notes) -> Vec<(Fact, bool)> {
-        notes.facts().iter().map(|fact| ((*fact).clone(), notes.superseded(&fact_id(fact)))).collect()
-    }
-
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
         self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown).collect()
     }
 
-    /// The steps this run sent that commit a change the site keeps, as the coverage check is told of them.
-    pub fn committed_steps(&self) -> Vec<serde_json::Value> {
-        self.history.iter().filter(|entry| entry.committed).map(HistoryEntry::kept).collect()
-    }
-
-    /// Marks the step just sent as one the run made, for the coverage check to be told of: an irreversible commit, or a
-    /// reversible change the site keeps, such as a saved setting. Only a commit opens the conditions later commits
-    /// are checked against.
-    /// Returns whether a commit was taken.
-    pub fn record_kept_step(&mut self, committed: bool, keeps: bool) -> bool {
-        if !(committed || keeps)
-            || self.history.last().is_none_or(|entry| entry.outcome != fastbrowse_core::models::StepOutcome::Executed)
-        {
-            return false;
-        }
-        if committed {
+    /// Counts the step just sent as a commit the run made when it sent one and was executed: only a commit opens the
+    /// conditions later commits are checked against. Returns whether a commit was taken.
+    pub fn record_commit(&mut self, committed: bool) -> bool {
+        let taken = committed
+            && self.history.last().is_some_and(|entry| entry.outcome == fastbrowse_core::models::StepOutcome::Executed);
+        if taken {
             self.commits += 1;
         }
-        if let Some(last) = self.history.last_mut() {
-            last.committed = true;
-        }
-        committed
-    }
-
-    pub fn checked_composition(&self, notes: &Notes) -> Option<&ComposedAnswer> {
-        let (partial, sources, steps) = self.composition_partial.as_ref()?;
-        let current = *sources == Self::composition_sources(notes) && *steps == self.executed_steps().len();
-        (!partial.claims.is_empty() && current).then_some(partial)
+        taken
     }
 
     /// What one read leaves in the notes: its facts, the page kept whole when one fact was picked from it, and the
@@ -534,7 +477,7 @@ impl RunState {
         self.notes.remember_capture(capture, steps_taken);
         for quote in quotes {
             let text = quote.quote.clone();
-            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::JevChoice));
+            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code));
         }
         true
     }
@@ -592,12 +535,11 @@ impl RunState {
         }
     }
 
-    /// An action changed this page, so what was read of it is out of date and a read of it starts its tries again.
+    /// An action changed this page, so what was read of it is out of date.
     pub fn page_changed(&mut self, page: (String, String)) {
         if let Some(read) = self.read_documents.get_mut(&page) {
             *read = true;
         }
-        self.read_tries.remove(&page);
     }
 
     /// A step or read moved the run on, so the stall budget starts again and nothing done before is stalled. A read that
@@ -608,24 +550,7 @@ impl RunState {
         self.idle.clear();
     }
 
-    /// Count a read begun on this page, returning how many have begun since its last finished read.
-    pub fn begin_read(&mut self, observation: &Observation) -> u8 {
-        let tries = self.read_tries.entry(read_key(observation)).or_default();
-        *tries = tries.saturating_add(1);
-        *tries
-    }
-
-    /// A read of this page ended. It counts the page read once it finished, or once the last try did not.
-    pub fn end_read(&mut self, observation: &Observation, finished: bool, tries: u8) {
-        if finished {
-            self.read_tries.remove(&read_key(observation));
-        }
-        if finished || tries >= READ_TRIES {
-            self.mark_read(observation);
-        }
-    }
-
-    /// The page is read now: the notes hold what it shows, or a read of it failed to finish twice. Every link known to
+    /// The page is read now: the notes hold what it shows. Every link known to
     /// lead to it leads to a read page.
     pub fn mark_read(&mut self, observation: &Observation) {
         let page = read_key(observation);
@@ -758,8 +683,6 @@ impl RunState {
             dialog_form: None,
             commits: 0,
             redecided: false,
-            navigation_from: None,
-            navigated_by: None,
             ..self
         }
     }
@@ -793,10 +716,7 @@ impl RunState {
             unchanged: 0,
             written: HashMap::new(),
             recoveries: 0,
-            rewrites: 0,
             hung_page_reopened: false,
-            navigation_from: None,
-            navigated_by: None,
             reached: HashMap::new(),
             shown: HashMap::new(),
             viewed: HashSet::new(),
@@ -816,14 +736,9 @@ impl RunState {
             prohibits: None,
             edits: None,
             read_documents: HashMap::new(),
-            read_tries: HashMap::new(),
             unanswered_images: HashSet::new(),
             changed_page: None,
             compose: false,
-            extraction_pending: false,
-            composition_feedback: None,
-            composition_partial: None,
-            schema_partial: None,
             read_whole: Vec::new(),
             asks_steps: false,
             output_intent: OutputIntent::Unknown,

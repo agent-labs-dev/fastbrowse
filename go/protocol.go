@@ -6,7 +6,7 @@ package fastbrowse
 import "encoding/json"
 
 // ProtocolVersion is the version of the wire format this client speaks.
-const ProtocolVersion = 4
+const ProtocolVersion = 6
 
 // What a client can ask of the server.
 const (
@@ -245,9 +245,9 @@ type Evidence struct {
 type FactReader string
 
 const (
-	FactReaderJevChoice FactReader = "jev_choice"
-	FactReaderLLMImage  FactReader = "llm_image"
-	FactReaderLLMQuote  FactReader = "llm_quote"
+	FactReaderCode     FactReader = "code"
+	FactReaderLLMImage FactReader = "llm_image"
+	FactReaderLLMQuote FactReader = "llm_quote"
 )
 
 // The client's side of the handshake.
@@ -268,8 +268,6 @@ type JevPurpose string
 const (
 	JevPurposeAction        JevPurpose = "action"
 	JevPurposeAuthorization JevPurpose = "authorization"
-	JevPurposeRelevance     JevPurpose = "relevance"
-	JevPurposeRead          JevPurpose = "read"
 	JevPurposeVerify        JevPurpose = "verify"
 	JevPurposeLocate        JevPurpose = "locate"
 )

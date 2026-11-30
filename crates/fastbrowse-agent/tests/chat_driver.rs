@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use fastbrowse_agent::agent::{Agent, RunOptions};
 use fastbrowse_agent::scripted::{ScriptedJev, ScriptedLLM};
 use fastbrowse_core::BoxFuture;
-use fastbrowse_core::decision::{Answer, DecisionClient, DecisionError, DecisionProfile, Evaluation, Question};
+use fastbrowse_core::decision::{Answer, DecisionClient, DecisionError, DecisionProfile, Edges, Evaluation, Question};
 use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
 use fastbrowse_core::models::{
     Artifact, CostBasis, CostComponent, CostLine, LLMPurpose, Limits, RunResult, Status, StepOutcome,
@@ -39,8 +39,16 @@ struct DatePage {
     /// The note belongs to a customer record, and the inline Next shows the next customer in the same row.
     records: bool,
     next_record: std::sync::atomic::AtomicBool,
+    /// The inline Next relabels itself to "Remove" once clicked, as an Add to cart button does.
+    relabels: bool,
+    relabeled: std::sync::atomic::AtomicBool,
     /// A real PNG for a screenshot, in place of none.
     png: bool,
+    /// Each control sits in the screenshot's lower right quarter, as `edges` measures it, in place of nowhere.
+    boxed: bool,
+    /// Each measure finds every control a little lower than the one before, as a layout that shifts under the picture.
+    shifting: bool,
+    measured: std::sync::atomic::AtomicUsize,
     /// The text the Date field holds, shown as its value as a browser reads it.
     dated: Mutex<Option<String>>,
     acted: Mutex<Vec<Action>>,
@@ -63,6 +71,12 @@ impl DatePage {
             let next = self.next_record.load(std::sync::atomic::Ordering::SeqCst);
             controls[2]["context"] = json!(if next { "Customer Bob" } else { "Customer Alice" });
         }
+        if self.relabeled.load(std::sync::atomic::Ordering::SeqCst) {
+            controls[1]["label"] = json!("Remove");
+        }
+        if self.relabels {
+            controls[1]["item_position"] = json!(1);
+        }
         if self.framed {
             controls.push(json!({"id": "auth:password", "frame_id": "auth", "frame_origin": "https://auth.test",
                                  "role": "textbox", "label": "Password", "operations": ["fill"], "sensitive": true,
@@ -75,7 +89,7 @@ impl DatePage {
         }
         if self.open.load(std::sync::atomic::Ordering::SeqCst) {
             controls.push(json!({"id": "main:popup-next", "frame_id": null, "role": "link", "label": "Next",
-                                 "operations": ["click"], "sensitive": false, "offscreen": false}));
+                                 "operations": ["click"], "sensitive": false, "offscreen": false, "layer": 1}));
         }
         Value::Array(controls)
     }
@@ -151,12 +165,16 @@ impl Page for DatePage {
         if paged {
             self.next_record.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        let relabels = self.relabels && action.target_id.as_deref() == Some("main:inline-next");
+        if relabels {
+            self.relabeled.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         Box::pin(async move {
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
                 failure: None,
                 // A note taking text changes the page's text but no control on it.
-                page_changed: opens || paged || action.target_id.as_deref() == Some("main:note"),
+                page_changed: opens || paged || relabels || action.target_id.as_deref() == Some("main:note"),
                 detail: None,
                 moved: false,
                 landed: None,
@@ -171,9 +189,19 @@ impl Page for DatePage {
     fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
         let mut png = std::io::Cursor::new(Vec::new());
         if self.png {
-            image::DynamicImage::new_rgba8(1, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            image::DynamicImage::new_rgba8(200, 100).write_to(&mut png, image::ImageFormat::Png).unwrap();
         }
         Box::pin(async move { Ok(png.into_inner()) })
+    }
+
+    fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
+        let shift = if self.shifting {
+            0.01 * self.measured.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as f64
+        } else {
+            0.0
+        };
+        let edges = Edges { left: 0.5, top: 0.5 + shift, right: 0.75, bottom: 0.75 + shift };
+        Box::pin(async move { Ok(ids.iter().filter(|_| self.boxed).map(|id| (id.clone(), edges)).collect()) })
     }
 
     fn withhold_frames(&self, _: bool) {}
@@ -221,7 +249,7 @@ impl Driver {
 
     /// The last user message of turn `n`.
     fn told(&self, n: usize) -> String {
-        self.sent.lock().unwrap()[n].last().unwrap().content.clone()
+        self.sent.lock().unwrap()[n].last().unwrap().content.to_string()
     }
 }
 
@@ -388,7 +416,7 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
             && sent[0][1].content.contains("\n</task>\nToday, not part of the task: ")
             && sent[0][1].content.contains("next month"),
         "{}",
-        sent[0][1].content
+        sent[0][1].content.as_str()
     );
 }
 
@@ -407,7 +435,7 @@ async fn test_the_first_turn_states_every_input_by_name_and_value() {
         .await
         .expect("a result");
     let sent = driver.sent.lock().unwrap();
-    let first = &sent[0][1].content;
+    let first = sent[0][1].content.as_str();
     assert!(
         first.contains("exactly the TEXT input.\nInputs the user gave, by name: TEXT = 'Version 2.4.1 is out.'"),
         "{first}"
@@ -471,21 +499,6 @@ async fn test_an_irreversible_escape_the_run_is_not_authorized_for_stops_it_unac
     let result = run_with(page.clone(), driver, jev).await;
     assert_eq!(result.status, Status::NeedsConfirmation, "{:?}", result.error);
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
-}
-
-#[tokio::test]
-async fn test_a_done_jev_finds_unsupported_is_refused_and_told_back() {
-    let page = Arc::new(DatePage::default());
-    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]}), give_up()]);
-    let result =
-        run_with(page, driver.clone(), Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("coverage", 0.0)]))).await;
-    assert_eq!(result.status, Status::Stuck);
-    let told = driver.told(1);
-    assert!(
-        told.contains("done was refused: The composed answer was rejected")
-            && !told.contains("from this page or any page shown to you before"),
-        "{told}"
-    );
 }
 
 /// The driver ended a flights search complete on the site's "Oops, something went wrong. Reload" panel: a done on a
@@ -557,18 +570,141 @@ async fn test_a_secret_is_typed_by_name_and_its_value_never_reaches_the_driver()
     assert!(sent.iter().flatten().all(|message| !message.content.contains("hunter2")));
 }
 
+/// A done on a page the driver quoted nothing from is refused, and nothing reads the page for it: an answer is only
+/// what the driver quotes.
 #[tokio::test]
-async fn test_done_reads_the_page_in_front_of_it_and_ends_in_one_turn() {
+async fn test_done_with_nothing_quoted_is_refused_and_no_read_is_taken() {
     let page = Arc::new(DatePage::default());
-    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]})]);
-    let result = run(page, driver.clone()).await;
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-    assert_eq!(driver.sent.lock().unwrap().len(), 1);
+    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]}), give_up()]);
+    let result = run_task(page, driver.clone(), supporting(), "Report what the page says.").await;
+    assert_ne!(result.status, Status::Complete, "{:?}", result.error);
+    assert!(driver.told(1).contains("Nothing quoted so far answers the task"), "{}", driver.told(1));
+    assert!(result.steps.iter().all(|step| step.operation != fastbrowse_core::models::Operation::Read));
+}
+
+/// The record the caller's schema asks for is the driver's own, written in done: one that does not fit is refused
+/// with the schema's error, a field that cites nothing or text no page shows is refused, and one that fits and cites
+/// page text is the result's data.
+#[tokio::test]
+async fn test_done_data_is_checked_against_the_schema_and_returned() {
+    let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
+    let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
+    let with = |data: Option<Value>| {
+        let mut turn = done("The field asks for a date.", &["a date"]);
+        if let Some(data) = data {
+            turn["data"] = data;
+        }
+        json!({"next": "", "actions": [turn]})
+    };
+    // Data cited with no claim written is an answer of its own: its quotes are what the run read.
+    let citing = |quote: &str| {
+        json!({"next": "", "actions": [{
+            "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
+            "cites": [{"field": "label", "quotes": [quote]}],
+        }]})
+    };
+    let driver = Driver::new([
+        with(None),
+        with(Some(json!({"label": 3}))),
+        with(Some(json!({"label": "Date"}))),
+        citing("a time"),
+        citing("a date"),
+        give_up(),
+    ]);
+    let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone());
+    let options = RunOptions {
+        start: Some("https://example.test/".into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        output_schema: Some(Arc::new(model)),
+        ..Default::default()
+    };
+    let result = agent.run("Open the date field and go to the next month.", options).await.expect("a result");
+    assert!(driver.told(1).contains("done was refused: it has no data"), "{}", driver.told(1));
     assert!(
-        result.steps.iter().any(|step| step.operation == fastbrowse_core::models::Operation::Read),
-        "{:?}",
-        result.steps
+        driver.told(2).contains("done was refused") && driver.told(2).contains("Rewrite data"),
+        "{}",
+        driver.told(2)
     );
+    assert!(driver.told(3).contains("data's \"label\" cites no page text"), "{}", driver.told(3));
+    // A field citing text no page shows is refused as a claim's quote is: the cite is checked, not taken.
+    assert!(driver.told(4).contains("shows \"a time\" word for word"), "{}", driver.told(4));
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({"label": "Date"}));
+    assert!(result.evidence.iter().any(|evidence| evidence.quote.contains("a date")), "{:?}", result.evidence);
+}
+
+/// One secret, `pw`, of one character: the letter every notice has in it.
+struct LetterSecret;
+
+impl fastbrowse_core::models::SecretResolver for LetterSecret {
+    fn available(&self) -> Vec<fastbrowse_core::models::SecretRef> {
+        Secret.available()
+    }
+
+    fn resolve<'a>(&'a self, name: &'a str, origin: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { (name == "pw" && origin == "https://example.test").then(|| "e".to_string()) })
+    }
+}
+
+/// A refused done's own words stay readable under a one-character secret: the schema's error is the caller's text and
+/// is masked, but "done was refused" and the instruction to rewrite are code's. The schema holds no `e`: a secret
+/// the caller's own text holds refuses the run.
+#[tokio::test]
+async fn test_a_refused_done_keeps_its_rules_readable_under_a_one_character_secret() {
+    let schema = json!({"type": "object", "properties": {"stamp": {"type": "string"}}, "required": ["stamp"]});
+    let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
+    let mut turn = done("The field asks for a date.", &["a date"]);
+    turn["data"] = json!({"stamp": 3});
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}),
+        json!({"next": "", "actions": [turn]}),
+        give_up(),
+    ]);
+    let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone())
+        .with_secrets(Some(Arc::new(LetterSecret)));
+    let options = RunOptions {
+        start: Some("https://example.test/".into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        output_schema: Some(Arc::new(model)),
+        ..Default::default()
+    };
+    agent.run("Open the date field and go to the next month.", options).await.expect("a result");
+    let told = driver.told(2);
+    assert!(told.contains("done was refused: "), "{told}");
+    assert!(told.contains(". Rewrite data to fit the schema; a required field no page shows"), "{told}");
+    assert!(told.contains("or give_up (stuck) naming it."), "{told}");
+}
+
+/// A property the caller left optional is the driver's to leave out: its null, the strict schema's way to say so, is
+/// the property absent. A record that states no value needs no quote, while a value it states still does.
+#[tokio::test]
+async fn test_an_optional_property_may_be_null_and_a_record_with_no_value_needs_no_cite() {
+    let schema = json!({"type": "object", "properties": {"label": {"type": "string"}, "note": {"type": "string"}}});
+    let run_record = |data: Value, cites: Value| {
+        let schema = schema.clone();
+        async move {
+            let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
+            let turn = json!({"tool": "done", "answer": [], "numbered": false, "data": data, "cites": cites});
+            let driver = Driver::new([json!({"next": "", "actions": [turn]}), give_up()]);
+            let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone());
+            let options = RunOptions {
+                start: Some("https://example.test/".into()),
+                limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+                output_schema: Some(Arc::new(model)),
+                ..Default::default()
+            };
+            agent.run("Open the date field and go to the next month.", options).await.expect("a result")
+        }
+    };
+    let result =
+        run_record(json!({"label": "Date", "note": null}), json!([{"field": "label", "quotes": ["a date"]}])).await;
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({"label": "Date"}));
+    let result = run_record(json!({"label": null, "note": null}), json!([])).await;
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({}));
+    let result = run_record(json!({"label": "Date", "note": null}), json!([])).await;
+    assert_ne!(result.status, Status::Complete, "a stated value with no quote completed");
 }
 
 /// A plan is made on each action doing what it was meant to: after a click on a dialog row out of view failed, the
@@ -601,6 +737,34 @@ async fn test_a_plan_stops_once_a_control_it_named_shows_another_record() {
     let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|action| action.target_id.clone()).collect();
     assert_eq!(acted, [Some("main:inline-next".into())], "the note planned for Alice now belongs to Bob");
     assert!(driver.told(1).contains("Customer Bob"));
+}
+
+/// A click that only relabels the button it hit (Add to cart turning to Remove) left the controls the rest of the plan
+/// names as they were, and dropping the plan cost a model turn per click.
+#[tokio::test]
+async fn test_a_plan_survives_a_clicked_button_relabelling_itself() {
+    let page = Arc::new(DatePage { relabels: true, ..DatePage::default() });
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "click", "id": "2"}, {"tool": "type", "id": "3", "text": "hello"}]}),
+        give_up(),
+    ]);
+    run(page.clone(), driver.clone()).await;
+    let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|action| action.target_id.clone()).collect();
+    assert_eq!(acted, [Some("main:inline-next".into()), Some("main:note".into())]);
+    assert_eq!(driver.sent.lock().unwrap().len(), 2, "one turn planned both");
+}
+
+/// A list entry that relabelled, named again by the plan, may be another entry of a redrawn list.
+#[tokio::test]
+async fn test_a_plan_stops_when_a_list_entry_it_names_relabelled() {
+    let page = Arc::new(DatePage { relabels: true, ..DatePage::default() });
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "click", "id": "2"}, {"tool": "click", "id": "2"}]}),
+        give_up(),
+    ]);
+    run(page.clone(), driver.clone()).await;
+    assert_eq!(page.acted.lock().unwrap().len(), 1);
+    assert!(driver.told(1).contains("because the page changed"));
 }
 
 #[tokio::test]
@@ -789,6 +953,40 @@ async fn test_a_screenshot_kept_in_the_conversation_is_counted_against_the_model
     assert!(!driver.sent.lock().unwrap()[2].iter().all(|message| message.images.is_empty()));
 }
 
+/// The driver's screenshot carries the number of each listed control the page could measure, and its notice says so;
+/// with none measured, the screenshot goes as taken (#1574).
+#[tokio::test]
+async fn test_a_screenshot_numbers_the_listed_controls_it_shows() {
+    for boxed in [true, false] {
+        let page = Arc::new(DatePage { png: true, boxed, ..DatePage::default() });
+        let turns = [json!({"next": "", "actions": [{"tool": "screenshot"}]}), give_up()];
+        let driver = Driver::new(turns);
+        run(page, driver.clone()).await;
+        let told = driver.told(1);
+        assert_eq!(told.contains("its number drawn in a magenta tag"), boxed, "{told}");
+        let sent = driver.sent.lock().unwrap();
+        let image = sent[1].iter().find_map(|message| message.images.first()).expect("the screenshot is attached");
+        let png = image::load_from_memory(&image.0).unwrap().to_rgba8();
+        let tagged = png.pixels().any(|pixel| *pixel == image::Rgba([255, 0, 255, 255]));
+        assert_eq!(tagged, boxed);
+    }
+}
+
+/// Boxes read before the picture and again after it must agree to be drawn: a layout that shifts between the two sends
+/// the picture unnumbered, instead of a number over another control than the one the listing names.
+#[tokio::test]
+async fn test_a_screenshot_draws_no_number_where_the_layout_moved_under_it() {
+    let page = Arc::new(DatePage { png: true, boxed: true, shifting: true, ..DatePage::default() });
+    let turns = [json!({"next": "", "actions": [{"tool": "screenshot"}]}), give_up()];
+    let driver = Driver::new(turns);
+    run(page, driver.clone()).await;
+    assert!(!driver.told(1).contains("its number drawn in a magenta tag"));
+    let sent = driver.sent.lock().unwrap();
+    let image = sent[1].iter().find_map(|message| message.images.first()).expect("the screenshot is attached");
+    let png = image::load_from_memory(&image.0).unwrap().to_rgba8();
+    assert!(!png.pixels().any(|pixel| *pixel == image::Rgba([255, 0, 255, 255])));
+}
+
 #[tokio::test]
 async fn test_a_conversation_past_the_models_context_drops_the_pages_it_moved_on_from() {
     let offscreen = "comment ".repeat(4000);
@@ -800,7 +998,7 @@ async fn test_a_conversation_past_the_models_context_drops_the_pages_it_moved_on
     run(page, driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
     assert!(sent[0][1].content.contains(&offscreen), "the first page fits in full");
-    let earlier = &sent[1][1].content;
+    let earlier = sent[1][1].content.as_str();
     assert!(!earlier.contains("comment comment") && earlier.contains("is no longer shown"), "{earlier}");
     assert!(earlier.contains(r#"Page: "Pick a date" https://example.test/"#), "{earlier}");
     assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
@@ -830,16 +1028,10 @@ async fn test_done_may_quote_a_page_the_driver_was_shown_before_an_action_replac
         json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
         json!({"next": "", "actions": [done("The total is $43.18.", &["Total: $43.18"])]}),
         give_up(),
-        give_up(),
     ]);
-    run(page, driver.clone()).await;
-    let sent = driver.sent.lock().unwrap();
-    // The turn after the done is where a refused quote is told: without it the loop below checks nothing.
-    assert!(sent.len() >= 3, "the done was judged and the driver told how it went");
-    for turn in sent.iter().skip(2) {
-        let told = &turn.last().unwrap().content;
-        assert!(!told.contains("word for word"), "the earlier page's total was refused: {told}");
-    }
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Complete, "the earlier page's total was refused: {:?}", result.error);
+    assert!(result.answer.unwrap_or_default().contains("$43.18"));
 }
 
 #[tokio::test]
@@ -926,7 +1118,7 @@ async fn test_the_browser_a_fetched_page_was_handed_to_is_told_the_task() {
 async fn test_the_driver_is_told_a_check_that_bars_one_way_leaves_the_others() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(system.contains("a check that bars one way, such as a search, leaves the others"), "{system}");
 }
 
@@ -974,7 +1166,7 @@ async fn test_the_driver_is_told_to_name_the_pages_a_count_ranges_over() {
     // provider's filter stopped it; code already reads each quoted page whole.
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(
         system.contains(
             "Set pages to the address of every page shown to you that its records are on, and quote no record"
@@ -1379,8 +1571,7 @@ impl Page for QuotesPage {
     }
 }
 
-/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote, and the task
-/// asks to be told how many there are.
+/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote.
 struct Counting(Arc<dyn DecisionClient>);
 
 impl DecisionClient for Counting {
@@ -1397,11 +1588,9 @@ impl DecisionClient for Counting {
             let mut evaluation = self.0.evaluate(state, questions).await?;
             for (key, question) in questions {
                 if let (Question::Noul(noul), Some(Answer::Noul(answer))) = (question, evaluation.answers.get_mut(key))
+                    && noul.instructions.contains("exactly one whole")
                 {
-                    let counts = ["exactly one whole", "Does any part of the task ask", "Is every factual statement"];
-                    if counts.iter().any(|asked| noul.instructions.contains(asked)) {
-                        answer.probability = 1.0;
-                    }
+                    answer.probability = 1.0;
                 }
             }
             Ok(evaluation)
@@ -1424,12 +1613,58 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
+/// A count over `pages`, written as the 3 code works out: this capture reads each page as one note, which `Counting`
+/// judges one whole quote, and a done whose count disagrees with code's is refused.
 fn count_all(pages: &[&str]) -> Value {
+    count_as(pages, "3")
+}
+
+fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
-        "by": null, "group": null, "written": "6"});
-    let claim = json!({"text": "There are 6 quotes on the site.", "quotes": [], "pages": pages,
+        "by": null, "group": null, "written": written});
+    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages,
         "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
+}
+
+#[tokio::test]
+async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let page = QuotesPage::new(0);
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
+    let told = driver.told(2);
+    assert!(
+        told.contains(
+            "done was refused: A claim's count, total or extreme is not the one code works out from every \
+             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3'"
+        ),
+        "{told}"
+    );
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+}
+
+/// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
+/// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
+#[tokio::test]
+async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "5"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
 
 #[tokio::test]
@@ -1587,7 +1822,7 @@ async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers
 async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     for told in [
         "read_pages(id, max_pages) follows the next-page link `id`",
         "Their text is held for done: cite them in `pages`",
@@ -1596,5 +1831,30 @@ async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
         "A long page is shown as its viewport and the screen above and below it",
     ] {
         assert!(system.contains(told), "{told}\n{system}");
+    }
+}
+
+/// A credential reaches a page only by opening the address the caller wrote. Typed into a field, the masked form of
+/// that address stays masked, whatever origin the field is on, so a page cannot get the password typed into it.
+#[tokio::test]
+async fn test_a_masked_credentialed_address_typed_into_a_field_stays_masked() {
+    // The bullets are what the old mapping restored; the marker is what the driver reads in its task.
+    let masked = "https://[secret:address_credentials]@crm.test/";
+    for typed in [
+        "https://\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}@crm.test/",
+        masked,
+        "https://[secret:address_credentials]@crm.test.evil.example/",
+    ] {
+        let page = Arc::new(DatePage::default());
+        let driver =
+            Driver::new([json!({"next": "", "actions": [{"tool": "type", "id": "1", "text": typed}]}), give_up()]);
+        let jev = Arc::new(ScriptedJev::new(Vec::new()));
+        run_task(page.clone(), driver.clone(), jev, "Open https://ops:K3y9pw@crm.test/ then stop.").await;
+        assert!(driver.told(0).contains(masked), "the driver reads the address masked");
+        let acted = page.acted.lock().unwrap();
+        let fill =
+            acted.iter().find(|action| action.operation == fastbrowse_core::models::Operation::Fill).expect("a fill");
+        assert_eq!(fill.text.as_deref(), Some(typed));
+        assert!(!format!("{acted:?}").contains("K3y9pw"), "the credential reached the browser");
     }
 }

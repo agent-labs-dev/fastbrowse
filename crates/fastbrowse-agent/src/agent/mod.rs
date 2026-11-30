@@ -11,6 +11,7 @@ mod driving;
 mod finishing;
 pub mod helpers;
 mod masking;
+mod notice;
 mod paging;
 mod reading;
 mod recovery;
@@ -45,14 +46,14 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use finishing::outcome_notes;
+use finishing::{outcome_notes, states_nothing};
 use state::{Flow, RunState, Stop};
 
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes};
 use crate::policy::HistoryEntry;
-use crate::retrieval::{ComposedAnswer, cited_quote, compose_reviewed, draft_answer, marked_partial, partial_answer};
-use crate::verification::RecordSchema;
+use crate::retrieval::{ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, partial_answer};
+use fastbrowse_core::output_schema::OutputModel;
 
 /// A fresh observation can wait three seconds for loading, and a background capture needs time to activate.
 const ENDING_FRAME_SECONDS: f64 = 6.0;
@@ -72,7 +73,7 @@ pub struct RunOptions {
     pub context: Option<String>,
     pub inputs: IndexMap<String, String>,
     pub attachments: Vec<Attachment>,
-    pub output_schema: Option<Arc<RecordSchema>>,
+    pub output_schema: Option<Arc<OutputModel>>,
     pub limits: Option<Limits>,
     /// A ledger the caller reads after the run. It carries its own limits, so `limits` is not read beside it.
     pub ledger: Option<Arc<Ledger>>,
@@ -237,22 +238,33 @@ impl Agent {
         self.redactor().mask(value)
     }
 
-    /// `text` the driver wrote, with each address the caller wrote in the task, an input or the context put back as
-    /// written where the driver copied it as shown, credentials masked. The model reads those addresses only masked, so
-    /// an input whose value was such an address was typed as its bullets, and a page the task named behind a password
-    /// could not be opened; a mask is code's own rewriting, so mapping it back names exactly what the caller wrote.
-    fn as_written(&self, state: &RunState, text: &str) -> String {
-        let mut text = text.to_string();
-        for written in std::iter::once(state.raw_task.as_str())
+    /// The address the caller wrote in the task, an input or the context that `address`, as the driver copied it, is
+    /// exactly: credentials masked, or as a `[secret:NAME]` marker. The model reads those addresses only masked, so a
+    /// page the task named behind a password could not be opened (#1381). Only a whole address maps back, and only
+    /// goto uses it: a credential is a secret, and reaches a page only through navigation to the address the caller
+    /// wrote, never as text typed into a field on whatever origin, nor inside an address the driver built around it.
+    fn written_address(&self, state: &RunState, address: &str) -> Option<String> {
+        // Both sides are read as the browser reads an address, so a slash the driver added or dropped does not matter;
+        // the whole address still has to match, never a prefix, a suffix or another host.
+        let normal = |address: &str| url::Url::parse(address).map_or_else(|_| address.to_string(), String::from);
+        let address = normal(address);
+        let mut matches: Vec<String> = std::iter::once(state.raw_task.as_str())
             .chain(state.raw_context.as_deref())
             .flat_map(fastbrowse_core::navigation::written_addresses)
-        {
-            let shown = self.mask(&written);
-            if shown != written {
-                text = text.replace(&shown, &written);
-            }
+            .filter(|written| {
+                [self.redact(written), self.mask(written)].iter().any(|shown| normal(shown) == address)
+                    && normal(written) != address
+            })
+            .collect();
+        // One address written twice, in any spelling the browser reads alike, is one address; the first written is kept.
+        matches.sort_by_key(|written| normal(written));
+        matches.dedup_by_key(|written| normal(written));
+        // Two addresses that show the same (one host and user, equal password lengths) cannot be told apart: neither
+        // is chosen, and the address stays masked.
+        match matches.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
         }
-        text
     }
 
     // A task scoped to "the whole site" loses its referent after navigation unless its starting address stays
@@ -338,6 +350,7 @@ impl Agent {
         let mut requested_frame = false;
         let mut changed: Option<String> = None;
         let resume = options.resume.take();
+        self.admit(task, &options, resume.as_ref().map(|resume| &*resume.state))?;
         let spending = jev_spend(Lines::Ledger(ledger.clone()), Some(ledger.clone()), async {
             let running = Box::pin(async {
                 let body = Box::pin(self.body(task, &options, resume, &ledger, &mut slot));
@@ -347,11 +360,7 @@ impl Agent {
                         // The browser's message can name the address it could not open, credentials and all.
                         (blocked_without_browser(self.redact(&message)), false, true)
                     }
-                    Err(flow) => (
-                        self.stopped(flow, slot.as_mut(), &ledger, options.output_schema.as_deref()).await,
-                        false,
-                        false,
-                    ),
+                    Err(flow) => (self.stopped(flow, slot.as_mut(), &ledger).await, false, false),
                 }
             });
             // Reporting can await providers too, so the same deadline must cover the stop path.
@@ -478,6 +487,55 @@ impl Agent {
         }
     }
 
+    /// Refuse a caller's output schema (its `caller_text`) that holds a secret or an address's credential, by what the run knows now.
+    ///
+    /// The schema reaches the provider as the caller wrote it: masking a description, an enum value or a property name
+    /// would change what the schema means, and `cites.field` repeats each name. A resolver can reveal a value after
+    /// admission (`type_secret`), so the request that carries the schema asks again.
+    pub(super) fn refuse_secret_schema(&self, schema: &Value) -> Result<(), AgentError> {
+        if self.redactor().holds_typed(&fastbrowse_core::schema::Ty::JsonValue, schema) {
+            return Err(AgentError::Invalid(
+                "output_schema holds a secret or an address's credential; a schema is sent to the model as written, so only task, start, context, inputs and cdp_url may carry one".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Learn what the caller handed the run, and refuse a run whose output schema holds a credential.
+    ///
+    /// Registered before anything is asked or traced, from everything the caller handed the run: the runner does the
+    /// same before it builds the browser, and an embedder calling the agent directly reaches only this. A run resumed
+    /// in another agent is shown its first run's start, task and context. Names count as much as values: an input
+    /// named with an address reached Jev as a question key (#1381).
+    fn admit(&self, task: &str, options: &RunOptions, carried: Option<&RunState>) -> Result<(), AgentError> {
+        // A secret the resolver holds as it is is masked from here, before anything types it: only the runner
+        // declared one, and a token an embedder driving the agent directly put in the start reached Jev (#1381).
+        if let Some(secrets) = &self.secrets {
+            self.redactor().declare_held(secrets.as_ref());
+        }
+        let secrets: Vec<String> =
+            self.secrets.iter().flat_map(|secrets| secrets.available()).map(|secret| secret.name).collect();
+        // The whole schema the models are shown, descriptions and all: a field's description is written into the
+        // question that asks for it, and learnt by its key alone, one reached Jev unmasked (#1381).
+        let schema = options.output_schema.as_ref().map(|schema| schema.json_schema());
+        let caller_text = options.output_schema.as_ref().map(|schema| schema.caller_text());
+        self.learn_credentials_in(&json!({
+            "task": task,
+            "start": options.start,
+            "context": options.context,
+            "inputs": options.inputs,
+            "attachments": options.attachments.iter().map(|attachment| [&attachment.name, &attachment.mime_type]).collect::<Vec<_>>(),
+            "output_schema": schema,
+            "recipe": options.recipe,
+            "secrets": secrets,
+            "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
+        }));
+        if let Some(text) = &caller_text {
+            self.refuse_secret_schema(text)?;
+        }
+        Ok(())
+    }
+
     /// The run up to its loop's result: the opening page, the run state, then the loop.
     async fn body(
         &self,
@@ -487,31 +545,6 @@ impl Agent {
         ledger: &Arc<Ledger>,
         slot: &mut Option<RunState>,
     ) -> Result<RunResult, Flow> {
-        // Registered before anything is asked or traced, from everything the caller handed the run: the runner does
-        // the same before it builds the browser, and an embedder calling the agent directly reaches only this. A run
-        // resumed in another agent is shown its first run's start, task and context.
-        // Names count as much as values: an input named with an address reached Jev as a question key (#1381).
-        let carried = resume.as_ref().map(|resume| &resume.state);
-        // A secret the resolver holds as it is is masked from here, before anything types it: only the runner
-        // declared one, and a token an embedder driving the agent directly put in the start reached Jev (#1381).
-        if let Some(secrets) = &self.secrets {
-            self.redactor().declare_held(secrets.as_ref());
-        }
-        let secrets: Vec<String> =
-            self.secrets.iter().flat_map(|secrets| secrets.available()).map(|secret| secret.name).collect();
-        self.learn_credentials_in(&json!({
-            "task": task,
-            "start": options.start,
-            "context": options.context,
-            "inputs": options.inputs,
-            "attachments": options.attachments.iter().map(|attachment| [&attachment.name, &attachment.mime_type]).collect::<Vec<_>>(),
-            // The whole schema the models are shown, descriptions and all: a field's description is written into
-            // the question that asks for it, and learnt by its key alone, one reached Jev unmasked (#1381).
-            "output_schema": options.output_schema.as_ref().map(|schema| schema.model.json_schema()),
-            "recipe": options.recipe,
-            "secrets": secrets,
-            "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
-        }));
         // The start page's first paint can draw a declared secret its address carries before any reading can say
         // whether it shows, so frames are held from the open, as the runner holds them; an embedder driving the agent
         // directly reaches only this (#1381).
@@ -617,44 +650,21 @@ impl Agent {
     }
 
     /// The result of a run a step stopped: the error the loop raised, as the status it means.
-    async fn stopped(
-        &self,
-        flow: Flow,
-        mut state: Option<&mut RunState>,
-        ledger: &Ledger,
-        output_schema: Option<&RecordSchema>,
-    ) -> RunResult {
-        let schema = state.as_deref_mut().and_then(|state| state.schema_partial.take());
+    async fn stopped(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         // Browser and other agent errors name their kind where `failed` reports them; a stop names its rule.
         let kind = match &flow {
             Flow::Stop(stop) => Some(stop.rule.clone()),
             Flow::Agent(error) => Some(error.failure_kind()),
             Flow::Browser(_) | Flow::Unsure(_) => None,
         };
-        let mut result = self.stopped_result(flow, state.as_deref_mut(), ledger, output_schema).await;
-        // A stop whose evidence answers the task after all ends complete, and a complete run names no failure.
-        if result.status != Status::Complete && result.failure_kind.is_none() {
+        let mut result = self.stopped_result(flow, state, ledger).await;
+        if result.failure_kind.is_none() {
             result.failure_kind = kind;
-        }
-        // The schema was filled before the draft was sent back; a rewrite that fails too does not unfill it.
-        if let Some(extraction) = schema
-            && result.data.is_null()
-        {
-            result.data = extraction.data.unwrap_or(Value::Null);
-            result.evidence.extend(extraction.evidence);
-            let notes = state.as_deref().map(|state| state.notes.clone()).unwrap_or_default();
-            result.evidence = finishing::one_citation_per_quote(result.evidence, &notes);
         }
         result
     }
 
-    async fn stopped_result(
-        &self,
-        flow: Flow,
-        state: Option<&mut RunState>,
-        ledger: &Ledger,
-        output_schema: Option<&RecordSchema>,
-    ) -> RunResult {
+    async fn stopped_result(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         let (flow, exhausted) = match flow {
             Flow::Agent(AgentError::Budget(error)) => (
                 Flow::Stop(state::Stop::new(Status::BudgetExceeded, error.failure_kind(), error.to_string())),
@@ -675,16 +685,6 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if state.composition_partial.is_some() {
-                let notes = state.notes_to_compose();
-                if let Some(partial) = state.checked_composition(&notes) {
-                    let mut result = self.answered(partial, &notes, Some(state), ledger, stop.status, error, budget);
-                    result.wall = self.wall(stop);
-                    result.evidence.extend(stop.evidence.clone());
-                    result.evidence = finishing::one_citation_per_quote(result.evidence, &state.notes);
-                    return result;
-                }
-            }
             if matches!(stop.status, Status::Stuck | Status::Unverified | Status::BudgetExceeded)
                 && !state.notes.evidence().is_empty()
             {
@@ -693,76 +693,23 @@ impl Agent {
                 // Records listed one after another answer no count: a list read to its end came back as a dump of it.
                 let reporting = ledger.for_answer();
                 let steps = state.executed_steps();
-                let kept = state.committed_steps();
-                // A draft rejected as the run stopped is a rewrite's to correct: written without the rejection, after a
-                // stall had spent the recovery that would have sent it back, this was the first request byte for byte,
-                // and it returned the rejected draft again (#1377).
-                let (task, feedback) = (self.model_task(state), state.composition_feedback.clone());
+                let task = self.model_task(state);
                 if state.compose
-                    && let Ok(composed) = compose_reviewed(
+                    && let Ok(composed) = compose_answer(
                         &*self.jev,
                         &*self.llm,
                         &task,
                         &notes,
                         Some(&reporting),
-                        feedback.as_deref(),
                         true,
                         self.screenshot(state.output_intent),
                         &steps,
-                        &kept,
                     )
                     .await
-                    .map(|reviewed| reviewed.answer)
                     && !composed.claims.is_empty()
                 {
-                    // Only a rejected composition stops a run unverified, so one that passes every claim and coverage
-                    // check, and that answers what that stop was about, as it would
-                    // have at done. A run stuck going back and
-                    // forth over pages it had read held such an answer too, and came back stuck under "Partial
-                    // evidence only": when the task asks only to be told, the stop was over navigation, not the
-                    // answer. A task asking for something done is not done because what was read holds.
-                    let told = matches!(
-                        state.output_intent,
-                        state::OutputIntent::Text | state::OutputIntent::Image | state::OutputIntent::TextAndImage
-                    );
-                    // A stuck run that took steps, or whose task asks for them, stopped before the driver called done
-                    // on them, so what it read holding does not complete it.
-                    let stepped = state.asks_steps || state.history.iter().any(HistoryEntry::acts);
-                    let mut answers = match stop.status {
-                        Status::Unverified => true,
-                        Status::Stuck => told && !stepped,
-                        _ => false,
-                    } && composed.problem.is_none();
-                    // A stuck run is asked what done asks of its last page: whether the page reports the site failed.
-                    // A refused done had noted an error panel's quotes, and this draft completed the run on them.
-                    if answers && stop.status == Status::Stuck {
-                        answers = match self.observed() {
-                            Some(page) => matches!(self.site_failed(state, &page).await, Ok(false)),
-                            None => true,
-                        };
-                    }
-                    // A schema run's data is drawn from this answer, as at done: the extraction kept from the draft it
-                    // replaces holds only that draft's passed claims, so a value the rewrite corrected was in the prose
-                    // and missing from the data of a complete result. Data that cannot be drawn keeps the stop's status.
-                    let extraction = match output_schema {
-                        _ if !answers => None,
-                        None => Some(None),
-                        Some(_) => match self.schema_fields(state, output_schema, Some(&composed)).await {
-                            Ok(Some(extraction)) if extraction.problem.is_none() => Some(Some(extraction)),
-                            _ => None,
-                        },
-                    };
-                    if let Some(extraction) = extraction {
-                        let mut result =
-                            self.answered(&composed, &notes, Some(state), ledger, Status::Complete, None, None);
-                        if let Some(extraction) = extraction {
-                            result.data = extraction.data.unwrap_or(Value::Null);
-                            result.evidence.extend(extraction.evidence);
-                            result.evidence = finishing::one_citation_per_quote(result.evidence, &state.notes);
-                        }
-                        return self.ending_frame(result, state.output_intent.attaches_screenshot()).await;
-                    }
-                    // A draft that does not answer keeps the stop's own status.
+                    // A stop keeps its own status: what was read is returned as a partial answer, and only the driver's
+                    // passing done completes a run.
                     let partial = marked_partial(composed);
                     return self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
                 }
@@ -885,12 +832,6 @@ impl Agent {
         error: Option<String>,
         budget: Option<BudgetStop>,
     ) -> RunResult {
-        if let Some(state) = state.filter(|state| state.composition_partial.is_some()) {
-            let notes = state.notes_to_compose();
-            if let Some(partial) = state.checked_composition(&notes) {
-                return self.answered(partial, &notes, Some(state), ledger, status, error, budget);
-            }
-        }
         // A run stuck on a form after choosing Germany cited "United Kingdom", the combo box's value as its
         // first read saw it, before the choice: a task that only carries something out answers, stopped or not, with
         // what it read after its last step that changes the site (#989).
@@ -1066,36 +1007,15 @@ impl Agent {
 
     fn decision_notes(&self, state: &RunState) -> String {
         // Retained evidence can contain a requested value that the selected answer leaves out.
-        let selected = (!state.compose && !state.extraction_pending)
+        let selected = (!state.compose)
             .then(|| draft_answer(&Self::answer_notes(state)))
             .flatten()
             .map(|answer| self.public_answer(&answer).0);
         fastbrowse_core::py::json::dumps(&json!({
             "selected_answer": selected,
             "composition_pending": state.compose,
-            "structured_output_pending": state.extraction_pending,
             "retained_notes": state.notes.render_for_navigation(),
         }))
-    }
-
-    /// How the run reached the page `observation` shows, as the action and the page it was taken on; None for a page it
-    /// did not navigate to.
-    fn reached_by(&self, state: &RunState, observation: &Observation) -> Option<String> {
-        let (destination, source) = state.navigation_from.as_ref()?;
-        let action = state.navigated_by.as_deref().filter(|_| *destination == state::read_key(observation))?;
-        Some(self.mask(&format!("{action} on {}", source.url)))
-    }
-
-    /// This page was read and no action has changed it since.
-    pub(super) fn page_read(state: &RunState, observation: &Observation) -> bool {
-        !observation.document_key.is_empty() && state.read_documents.get(&state::read_key(observation)) == Some(&false)
-    }
-
-    /// Whether the page is known to hold evidence for the task: the run is composing from records and this page is
-    /// unread. A read of such a page is not asked again whether it holds any: the run that read ten pages of quotes for
-    /// a count was told page 10 held none by its read, and its answer said page 10 was never read.
-    pub(super) fn page_shows(state: &RunState, observation: &Observation) -> bool {
-        state.compose && !Self::page_read(state, observation)
     }
 
     /// Stored secrets this origin may receive. With any, a sign-in wall is a step to take, not a stop.

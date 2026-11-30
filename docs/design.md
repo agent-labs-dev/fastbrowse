@@ -2,10 +2,10 @@
 
 fastbrowse splits a browser agent into four owners:
 
-- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
-- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, which quoted span answers a read, and whether a written answer holds against its quotes (claim support, tallies and coverage). It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
+- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
+- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
 - **An LLM helps where nothing can be copied.** With no start page given, it proposes the first address from the task. It writes an answer that has to be composed from the notes.
-- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it, and so is an answer whose claims are not supported or leave out what the task asks, up to three times, without spending the stall recovery. A requested record that cannot be filled, a composed claim still unsupported after recovery, or an answer its composer says leaves a requested value unestablished ends `unverified`. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
+- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. A requested record that cannot be filled or a claim whose tally code cannot work out ends `unverified`. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
 
 That loop runs in Rust, in [crates/](../crates): `fastbrowse-agent` holds the run loop, `fastbrowse-browser`
 the page and its indexing, `fastbrowse-clients` the Jev and LLM clients, and `fastbrowse-py` builds them as
@@ -70,10 +70,10 @@ another route. A run whose stall budget runs out on such a failure ends `unavail
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 
-Screenshot facts use the `llm_image` reader label; Jev-selected facts use `jev_choice`; quotes the chat driver cites when it calls `done`, found verbatim in the capture by code, use `llm_quote`.
+Screenshot facts use the `llm_image` reader label; text code cuts from a capture, such as the page's reply to a sent commit or a page read whole, uses `code`; quotes the chat driver cites when it calls `done`, found verbatim in the capture by code, use `llm_quote`.
 The LLM screenshot reader records `image_read` calls separately from answer composition. Jev image limits apply
 to Jev questions; the LLM reader uses its own client, which must refuse unsupported image input explicitly.
-Screenshot readings pass the same support and requested-coverage checks as composed text before completion.
+Screenshot readings are notes like any other, cited by the claims that rest on them.
 When Jev is asked what output the task wants, it also says whether the task asks how the page looks, such as
 its colours, styling, artwork or layout. For such a task the screenshot is read when the run answers, on any
 page and beside what its text answered, and the reader describes what the image shows of the look as well as
@@ -137,7 +137,7 @@ hover, scroll and guard passes read the same facts again when the walk no longer
 snapshots, without allocating new comparison arrays. Repeated heading and scope text reuses its normalized
 lines only when a fresh native read returns the exact same text.
 
-A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size` and the support check reads, because "the third link" is a place a link's text does not give. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
+A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
 The optional `invalid` flag reports `aria-invalid` or a failed native constraint on a field that participates
 in form validation. It describes the current field, without claiming that a submission occurred. A field
 that fails a native constraint also carries `validation_message`, the browser's own words for why, which
@@ -270,48 +270,32 @@ without a target retains viewport scrolling.
 
 The passages a `done` quotes are the answer's evidence: code finds each word for word in the capture of the page the
 driver was shown, the page `done` was called on first and then the latest earlier page that holds it, and cuts the span
-as a fact. A quote no page holds is refused back to the driver. After a step that sent something (a click or Enter that submits a form), the text the page added in reply, such as "Changes saved successfully", is cut from the capture the same way and kept as a note, so a claim about the site's reply can cite it. When the driver quoted nothing and the notes hold nothing
-that answers, a finishing read offers Jev one bounded choice over the page's quoted spans, with two more answers: the
-page does not hold the answer, or the answer must be composed from more than one fact. A `done` on notes that answer
-nothing is a step short of the answer. On a page with more spans than one choice can offer, a
-relevance pass narrows them first. If no value choice fits, a page that fits Jev's input limit can still supply
-facts for synthesis. Jev's pick stands. Code cut the spans from the capture, so neither Jev nor the LLM
-writes page text. A span Jev picks becomes a fact, and identical values from the same page and frame share one choice
-with all their source contexts. When Jev says the answer must be composed, every nonempty source block is kept as a fact and the
-answer is composed when the run tries to finish, with recovery for a rejected draft. The recovery is told
-which claim failed which check, and a draft rejected for leaving out something the task asks for is shown to it whole,
-since no one claim is to blame and only the draft says what it lacks. A run that stops with a rejected draft, its
-recoveries spent, returns the claims that passed while the notes behind them are unchanged; otherwise it writes its
-answer once more as that draft's rewrite, told what was rejected.
+as a fact. A quote no page holds is refused back to the driver. After a step that sent something (a click or Enter that submits a form), the text the page added in reply, such as "Changes saved successfully", is cut from the capture the same way and kept as a note, so a claim about the site's reply can cite it. Nothing reads the page in the driver's place: a `done` that quotes
+nothing, on notes that hold nothing that answers, is refused as a step short of the answer, and the driver is told to
+quote the page text that answers. Code cut the spans from the capture, so the LLM never writes page text. A `done`
+that quotes more than one passage, or works something out across records, is composed when the run tries to finish.
 
 A fresh read, including source quotes kept for synthesis, retires earlier facts from the same address when their
 quotes are no longer shown. The facts stay as history. Quotes still shown and evidence from other addresses remain.
-The composer and the claim support check receive each source's known superseded state.
-They judge the state the task asks about, retaining earlier quotes for historical answers and comparisons.
+The composer receives each source's known superseded state.
+It writes the state the task asks about, retaining earlier quotes for historical answers and comparisons.
 
-An answer that must be composed is always composed and checked. The composer is not skipped by asking Jev of each
+An answer that must be composed is always composed. The composer is not skipped by asking Jev of each
 note on its own whether it is the answer as written: such a question cannot tell which of two similar notes, such as the
 headings of an opener and the window it opened, is the one the task asks about.
-The answer must give every requested fact and value; a value kept only as context does not answer it. When
-composition or the caller's schema extraction is pending, the retained sources are checked against the request, and
-the generated result is checked before delivery.
 
 Answer claims use numbered Markdown links built from those notes. `RunResult.citations` exposes the cited facts and
-text-fragment deep links; unused facts have no citation. The LLM writes a composed answer from the notes. Jev judges
-each final claim against its original cited quotes, including record identity and values, after any packing rounds.
+text-fragment deep links; unused facts have no citation. The LLM writes a composed answer from the notes, and code works out its tallies.
 The composer selects source wording by note id in private text parts, either the whole note or a part of it, such as
 one field of a record, that code finds in the note's text exactly as written. Code copies the selection and adds
 quotation delimiters when requested; prose parts, objects like the others so the composer does not write connecting
 wording as a source part, keep explanatory wording separate. A tally has a computed numeric part or
 requested winner-field parts, which code fills without replacing matching text inside a source part. If the task asks for the calculated value, the composer places a numeric slot in the claim text or cells. The tally's format hint alone does not render the value. A numeric slot retains its exact position in its prose or table cell, so unit and sign checks see the surrounding text without confusing an identical source number with the slot. Packed compositions expose their original
-sources separately, and kept claims retain these parts through a rewrite. A rewrite's feedback names a rejected
-draft's notes by the labels each request shows, and leaves out the notes another request holds. When the check that the answer copies only what the task asks fails, the
-feedback lists the copied texts it judged. Split notes cannot be selected as whole sources. The delivered claims keep the same text, cells, tally and evidence id fields.
+sources separately. Split notes cannot be selected as whole sources. The delivered claims keep the same text, cells, tally and evidence id fields.
 For a comparison restricted to each group's minimum or maximum, the composer also names a private selection:
 the grouping field, the inner field and its extreme. Group names must copy an exact span from the record's quote
 or, for captured page text, its own captured heading path. Code selects each group's tied extremes before applying
-the outer comparison. The claim cites every qualifying record used in the selection; record association checks see
-only the outer winners. This selection survives packing and rewrites without adding fields to delivered claims.
+the outer comparison. The claim cites every qualifying record used in the selection. This selection survives packing without adding fields to delivered claims.
 An extreme can supply both its numeric result and requested fields from its winning records. If a draft uses a slot named for the compared field as its numeric result, that slot gives the shared value once, including when records tie. A prose claim or table cell uses one slot for the comparison. Separate cells can show the computed result and the value as each winner writes it. Other typed computed slots name the fields to copy from each winner. Code selects the rank and every tied winner first, then copies each requested field only from those records and their associated source notes. Literal-copy checks accept wording from a record's quote or captured heading, never its address or generated metadata. Field-support checks use those same sources and reject a missing, ambiguous or unrelated value. A name and price can therefore share a prose claim or occupy separate table cells without the composer choosing the winning record.
 A count, total, minimum or maximum, or a place after one such as the second cheapest, is never written or judged as a number. The response schema requires a field for sums, minima and maxima; only counts may omit it. The composer marks it as a tally with
 the kind of record, the scope the task gives those records in a field of its own (such as "by Albert Einstein" or
@@ -326,81 +310,32 @@ record's name, heading or a link to it holds no value, so it is not counted as a
 from a screenshot or an element's markup is in the reader's words, so Jev is also asked which record on the same page
 it repeats, if any, and a repeat is not counted again. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
-answers with its record's name instead keeps that name, and only the record check judges it. Such a claim gets no support question
-over the value: Jev is asked only whether the claim, with `[computed]` in the value's place, states nothing besides the
-tally. For a minimum or maximum both questions are choices: whether the claim states the value, the record holding it,
-both, or something else as well, and which record it names, none, one of those code found at the extreme, or another.
-Jev is also asked what the task asks to be told about the tally's records, offered every operation a tally does with
-the tally's own among them, and the claim holds only when Jev chooses that one: the composer chooses the operation, and
-code then works out exactly a count where the task asked for a total. An operation another tally of the same records
-gives is not offered, so a task asking for the number of orders and their total is answered by a count and a sum, and
-a table row's tally is asked the same.
+answers with its record's name instead keeps that name.
 Amounts retain their currency symbol or ISO 4217 code when extracted. Code adds or compares only matching units,
 including within each group's minimum or maximum, and refuses to relabel a calculated value with another currency.
 An amount without a currency cannot be mixed with one that states a currency. No conversion rate or equivalence
 between a symbol and an ISO code is assumed.
-A failed check tells the composer which it was, such as a claim that also lists each record's value, which then goes in
-a claim of its own.
 Packing continues only when fewer requests are needed or the rewritten claim text shrinks. Removing source-state
 metadata alone does not count as progress.
-For a table, each cell is judged with the whole row and its quotes as context; every cell must be supported.
-The composer and support check interpret a requested field by its meaning: descriptive prose can supply its
-value without a matching heading, and that value contradicts a claim that the field was not shown.
-The support question distinguishes facts about a quoted subset from claims about a whole set, and what a counter
-on the page says about its source, which supports a claim that restates it, from the number of records the answer
-reports.
-Initial and repaired compositions are checked for claim support and requested answer coverage. Coverage and
-copied-text checks receive the task and answer without the action history; claim and action checks retain that
-history to judge what changed and when. A copied field may contain its complete value when that field is requested,
-such as the full date when the task asks for the date, or only the year when the task asks for its year. A claim with no cited quote or no
-support judgment is withheld and ends `unverified`. When every check is answered and Jev rejects a composed claim, the run spends an existing recovery to correct the draft or gather
-more evidence. Rejected prose is feedback, never a source fact. Code keeps each claim that passed every
-check, with its citations, word for word in the corrected draft, and the composer writes only the rest, unless the
-coverage or step check failed, which fault the claims together; a claim it
-writes again with the same text, tally meaning and computed layout is kept once. Claims with different ranks
-or computed fields remain distinct even when their placeholder text is identical. An omitted rank and rank 1
-mean the same first minimum or maximum; a grouped count without a rank makes no ranking assertion. A count
-ignores its unused numeric field when detecting repeats. A field-only
-winner claim ignores its unused initial number when detecting repeats. Computed layout compares slot positions
-and field names, regardless of how identical surrounding text was split into source and prose parts. A rewrite that retyped a passed
-claim could change a copied name and fail where the first draft had passed. A corrected draft
-must pass citation checks and cover every requested fact or value. If the combined answer exceeds Jev's input limit for the coverage check, individually supported claims remain available as an unverified partial answer; the result identifies the coverage limit. The coverage check judges the written
-facts and values, not the form the task asks for, such as JSON, since code writes every answer as claims; citation
-support and browser actions have separate checks. A source statement that a value is absent can satisfy coverage
-when supported. An answer that says the run did not establish the value leaves that request open. A quote of text
-the run typed supports the typing itself. Claim and tally checks are told when a quote contains that text, including
-when a typed page label is supplied as tally context. A whole-answer check beside coverage
-judges the claims against the steps the run carried out on the page: an answer that says something was not done, or
-already existed, when one of those steps may have done it has every claim withheld, and a run still finishing spends a
-recovery to write it again. Every draft receives the steps as the run's own record; a claim about a page result still
-needs evidence from the page. Runs with a caller-supplied output schema
-spend the same recovery, and when it ends without a checked answer they retain their extracted data and end `unverified`.
-Each schema field is chosen after the answer is checked, with its claims beside the candidates, or with the claims that
-passed when a rewrite is pending: a field choice alone cannot compare records, and chose the other package where the
-answer worked out which was newer. When a string value occupies part of a source passage, both the source
-choice and the word-boundary questions retain the record's other field names and the selected source's
-context. A whole table row carries its header rather than an unknown column label. Recovery is not
-attempted when a claim lacks a retained source quote or packed composition cannot reduce to one request.
-The composer only writes the answer; it never judges whether the answer is complete. Jev's coverage question judges whether the answer gives every requested fact, and code ends a run over a whole list, or the pages a task names, `unverified` while a page of it is unread, unless Jev's read found one passage that alone answers the task, such as a total the list states. A draft with no claims fails coverage and goes to recovery, so the driver can gather more evidence. Exhausted composition recovery retains supported claims and ends `unverified`, unless a missing field value or
-site failure establishes another status. Those claims can be reused without another composition call only while
-their source evidence remains unchanged and the run has taken no further step. A later nonempty checked repair replaces the retained draft; an empty
-repair preserves the earlier draft. Other stops also retain checked partial claims alongside their status,
-wall or budget details.
-A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts Jev picked, with
-the same words picked on more than one page stated once and citing each. The request that checks the draft covers
-the task also asks whether each picked text is only what the task asks, in the form it asks for. A pick is a span code
-cut from the page, such as a table cell or a sentence, and can hold the value beside other text, or be a whole date
-where the task asks for its year. When it holds more, the composer writes the answer from the picks and their context,
-told that they held more than the task asks, and its claims pass the same checks as any composed answer.
-A composed answer is judged for exactness on the text it copies through its source parts, since its own wording holds no
-page text: a source part can insert its note's whole text, so a composed answer can copy more than the task asks too.
+A claim whose tally code cannot work out, such as one whose value is not written once in its text, one that names
+its record twice, or one whose records Jev left unjudged, is left out of the answer, and the result is `unverified`
+with the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
+writes them, and every draft receives the steps as the run's own record. A composer that returns no claims leaves the
+answer `unverified`. Code ends a run over a whole list, or the pages a task names, `unverified` while a page of it is
+unread. A run with a caller-supplied output schema has
+the driver write the record itself, as `done`'s `data`, from the pages it was shown: data the schema refuses is
+refused back to the driver with the schema's error. A required field the pages do not show has no value to write: the
+driver is told to read on or give up `stuck` naming it, never to invent one. Each top-level field of `data` that holds
+a value cites, in `done`'s `cites`, the passages it came from, found word for word as a claim's are and kept in the
+result's evidence; a top-level field that cites none is refused back to the driver. A cite is traceability: the result
+shows the passages each value came from, and code does not check that the value is in them. A record that states no
+value (an empty object, only nulls) cites nothing and is a complete answer. The accepted record is the result's `data`.
+A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts the driver
+quoted, with the same words quoted on more than one page stated once and citing each. A quote is a span code cut from
+the page, such as a table cell or a sentence, and is given as cut.
 JSON record fields retain their exact captured spans. The composer can select a field by its local identifier
 instead of retyping its contents, and code copies its whitespace unchanged. Selectors are unavailable for masked
 fields, partial field quotes and context fragments. Other source parts must still match their source text exactly.
-Each copied span retains its enclosing claim as typed prose, copied text and computed slots. Table claims retain
-their cell boundaries. This gives the span its role without presenting the writer's words or worked values as page text.
-The check rejects copied page information the task neither asks for nor names, such as another field's value, an
-identifier or another record, not the task's own words or a sentence that states only an asked value.
 
 ## Prompt limits and progress
 
@@ -423,8 +358,8 @@ cancellation and finish their cleanup. Returning while a paid request still runs
 Split batches collect provider receipts once. Custom decision clients that return partial answers without recording
 receipts retain those answers' costs through the error.
 
-Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`, `read`,
-`verify` or `locate` (receipts from older builds may also carry `relevance`). The owning call supplies it before dispatch, so retries, provider failover and
+Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`,
+`verify` or `locate`. The owning call supplies it before dispatch, so retries, provider failover and
 cancellation keep the same attribution. LLM lines retain their separate `purpose` field. Calls made
 directly through a decision client without an agent purpose omit `decision_purpose`; older receipts
 remain readable. Purpose labels group calls without changing their charges.
@@ -473,7 +408,7 @@ changes nothing, a read that adds nothing, a return to a page state already seen
 further return after one return has already counted for the same evidence is no progress, since one read buys one return. `unchanged_actions` such steps in a row tell the driver ("N actions in a row changed nothing") so it plans another way. A page state not seen before or a read that adds
 evidence resets the count and renews the `max_recoveries` budget. A stalled action is not taken again until the page changes or the run
 learns something: the driver is told it was already tried. Past `max_recoveries` the run ends
-`stuck`, or `unverified` for a rejected composition, unless a site failure establishes another status or the
+`stuck`, unless a site failure establishes another status or the
 driver gives up with its own (`needs_input`, `needs_login`, `blocked`, `unavailable`). An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes
 another link. Code does not wait out a status for it.
 
@@ -496,10 +431,10 @@ This safety reading preserves the pending action's guards and leaves download no
 Jev identifies whether the task requests a final image, text, both, or an action without a report. A requested
 final screenshot does not require step frames. Image-only output skips answer composition and text evidence
 requirements; a request for both keeps the text evidence checks. An HTTP-first run opens a browser when
-its requested output needs pixels. When the run has a browser page, the composer and the coverage
-check are told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
+its requested output needs pixels. When the run has a browser page, the composer
+is told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
 that page is the one the task asks to have pictured, and the answer need not say whether one is attached. A fresh secret check or a known address credential can withhold the image, and the
-two checks are then told no screenshot is attached and why; a completed task without its requested image becomes
+composer is then told no screenshot is attached and why; a completed task without its requested image becomes
 `unverified`. Python and Rust expose the PNG as `RunResult.final_frame`.
 `Config(step_choices=True)` adds `StepResult.choices`, the controls the driver was shown for the action the step
 carried out, with the ones it acted on marked `chosen` (for a drag, the destination too).
@@ -519,7 +454,7 @@ page: a model screenshot for Jev or the LLM, a PNG step frame, a screenshot arti
 page can paint `document.URL` on a canvas, where no text check sees it, so every image path asks one gate, the one live
 frames and recordings ask, and the boundary every Jev and LLM request passes refuses a request carrying an image while
 the run holds. The page state tells Jev that screenshots are withheld because the run holds an address credential, and
-the composer and the coverage check are told no screenshot is attached. Without a credential, PNG step
+the composer is told no screenshot is attached. Without a credential, PNG step
 frames and the final screenshot are checked against the page as it is when each is taken, and withheld while it shows
 a resolved secret.
 
@@ -537,14 +472,14 @@ secret an MCP call names, a Rust `ScopedSecrets` plain value) is masked from the
 types it, in the start, the task, a refused `cdp_url`, events, the result, the trace and every model request; frames
 are held, and no `live_url` is sent, from before the browser opens when the start holds it, and frames from the first
 reading on whenever the page shows it. A declared value is matched as text with no minimum length, so a short one masks
-every occurrence of its letters from the first request, inside other words too. Declaring a value masks it and nothing else: where it may be typed is unchanged, and an address the caller wrote
+every occurrence of its letters from the first request, inside other words too, except in the words and counts code writes into a model message itself (see the boundary below). Declaring a value masks it and nothing else: where it may be typed is unchanged, and an address the caller wrote
 with it stays theirs to open. A value a resolver gives only when asked (a serve client's `secrets/resolve`, a Python
 resolver, a computed value) is masked from when the run types it. Not covered: a token in a query, path or header that
 is not declared, a serve `run_id`, the base64 of a password alone, and a provider error that echoes a transformed
 `FASTBROWSE_LLM_API_KEY`.
 
-Every request to Jev or an LLM passes one boundary that masks every registered secret and address credential in it,
-whatever built the request, and an observation and a capture are masked field by field before any request is built;
+Every request to Jev or an LLM passes one boundary that masks every registered secret and address credential in the runtime text of it,
+whatever built the request (the words and counts code wrote itself, `Text::rule` and `Text::number`, are kept as written), and an observation and a capture are masked field by field before any request is built;
 a field added to either does not compile until it is masked or named as one the browser layer makes (an id, a key, a
 kind). The userinfo of every address is masked in every text a model is shown or the run writes out, registered or
 not: an address with a scheme, a scheme-relative `//user:pass@host`, and an address percent-encoded inside another's

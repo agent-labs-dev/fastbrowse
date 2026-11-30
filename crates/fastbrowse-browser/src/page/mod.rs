@@ -73,6 +73,41 @@ pub(crate) const FRAME_RETRY_SECONDS: f64 = 0.5;
 /// as over a distant cloud connection, would otherwise never be read again for the rest of the run.
 pub(crate) const FRAME_RECHECK_SECONDS: f64 = 30.0;
 pub(crate) const SCREENSHOT_WAIT_SECONDS: f64 = 1.0;
+
+/// What one settle did, for its `settle` trace event: how the wait ended, what the page said of its own last read,
+/// and what kept the wait going after a read found the page quiet. Nothing acts on it; it names, per action, which
+/// condition a slow settle was held by instead of leaving that to a guess from the seconds it took.
+struct SettleEnded {
+    /// `settled`, `deadline` or `dialog`; `error` when the wait failed.
+    by: &'static str,
+    /// The last read's own record of why it answered: `idle`, `quiet`, `loading`, `deadline` or `unwatched`.
+    page: Option<String>,
+    /// The last condition that kept the wait going: `navigating`, `requests`, `frames_loading`, `lifecycle`,
+    /// `unsettled` or `context_lost`.
+    held_by: Option<&'static str>,
+    reads: u32,
+    /// Seconds spent waiting for a navigation's own events.
+    navigating: f64,
+}
+
+impl Default for SettleEnded {
+    fn default() -> Self {
+        Self { by: "error", page: None, held_by: None, reads: 0, navigating: 0.0 }
+    }
+}
+
+impl SettleEnded {
+    fn fields(&self, seconds: f64) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("seconds".into(), seconds.into());
+        fields.insert("ended".into(), self.by.into());
+        fields.insert("page_end".into(), self.page.clone().into());
+        fields.insert("held_by".into(), self.held_by.into());
+        fields.insert("reads".into(), self.reads.into());
+        fields.insert("navigating_seconds".into(), self.navigating.into());
+        fields
+    }
+}
 /// How long a background tab gets to paint a frame once its cast is restarted. Nothing else can make it paint without
 /// bringing its window forward, so past this the run goes on without the image.
 pub(crate) const SCREENSHOT_STALL_SECONDS: f64 = 5.0;
@@ -248,6 +283,15 @@ struct Snapshot {
     /// The open modal's name, empty when it has none; null when no modal is open.
     #[serde(default)]
     modal: Option<String>,
+    /// The text selected in the frame's document or its focused text field; absent when none is.
+    #[serde(default)]
+    selection: Option<String>,
+    /// Where `selection` sits in the frame's document; absent with it.
+    #[serde(default)]
+    selection_place: Option<String>,
+    /// Whether the frame's document held focus when its selection was read.
+    #[serde(default)]
+    selection_focused: bool,
     #[serde(default)]
     media: Vec<Media>,
     controls: Vec<SnapshotControl>,
@@ -413,6 +457,21 @@ struct FrameObservation<T> {
     frame_id: Option<String>,
     session_id: String,
     raw: Arc<T>,
+}
+
+/// The selection the next key acts on: the page's own, else that of the cross-origin frame holding focus, whose editor
+/// reads its own. Where no frame reports focus, as in a tab run in the background, the first frame's is told.
+fn told_selection(frames: &[(String, FrameObservation<Snapshot>)]) -> Option<(String, String)> {
+    let selected = || frames.iter().filter(|(_, f)| f.raw.selection.is_some());
+    let (key, frame) = selected()
+        .find(|(key, _)| key == MAIN)
+        .or_else(|| selected().find(|(_, f)| f.raw.selection_focused))
+        .or_else(|| selected().next())?;
+    // A place is an address in its own document, so a frame's carries the frame's key: the same words selected in
+    // another frame are another target.
+    let place = frame.raw.selection_place.as_deref().unwrap_or_default();
+    let place = if key == MAIN { place.to_owned() } else { format!("{key}:{place}") };
+    Some((frame.raw.selection.clone()?, place))
 }
 
 /// The page's own text, then each cross-origin frame's in `frames` order under a `[Frame: origin]` line. Only the
@@ -894,6 +953,7 @@ impl CdpPage {
                 }
                 _ => None,
             };
+            let (selection, selection_place) = told_selection(&frames).unzip();
             Ok(Observation {
                 url,
                 title,
@@ -908,6 +968,8 @@ impl CdpPage {
                 // Any frame's picture counts: a screenshot spans every frame the observation read.
                 visual_content: frames.iter().any(|(_, f)| f.raw.visual_content != 0),
                 modal: main.and_then(|m| m.raw.modal.clone()),
+                selection,
+                selection_place,
                 media: frames.iter().flat_map(|(_, f)| f.raw.media.iter().cloned()).collect(),
                 tabs: self.session.tabs(),
                 dialog: self.session.pending_dialog(),
@@ -967,6 +1029,8 @@ impl CdpPage {
             self.set_last(ObservedState { page_key: page_key.clone(), ..ObservedState::default() });
         }
         Observation {
+            selection: None,
+            selection_place: None,
             url,
             title,
             page_key,
@@ -1801,6 +1865,19 @@ impl CdpPage {
     /// holds the settle, or the next observation reads the page before the handler that answers it has run.
     #[doc(hidden)]
     pub async fn changed_since(&self, before: &str, requests: Option<u64>) -> Result<bool, BrowserError> {
+        let began = Instant::now();
+        let mut ended = SettleEnded::default();
+        let changed = self.settle_until(before, requests, &mut ended).await;
+        self.session.0.trace.event("settle", || ended.fields(began.elapsed().as_secs_f64()));
+        changed
+    }
+
+    async fn settle_until(
+        &self,
+        before: &str,
+        requests: Option<u64>,
+        ended: &mut SettleEnded,
+    ) -> Result<bool, BrowserError> {
         let deadline = Instant::now() + secs(SETTLE_SECONDS);
         let dialog = self.session.wait_for_dialog();
         tokio::pin!(dialog);
@@ -1810,9 +1887,11 @@ impl CdpPage {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                ended.by = "deadline";
                 return Ok(!unchanged);
             }
             if self.session.pending_dialog().is_some() {
+                ended.by = "dialog";
                 return Ok(true);
             }
             // Taken before the read: a request that finishes while the page is read bumps it, and its handler's redraw
@@ -1820,35 +1899,67 @@ impl CdpPage {
             let mark = self.lifecycle_mark();
             if self.session.navigating() {
                 unchanged = false;
+                ended.held_by = Some("navigating");
+                let waiting = Instant::now();
                 tokio::select! {
-                    () = &mut dialog => return Ok(true),
-                    _ = self.wait_for_lifecycle(mark, remaining.as_secs_f64()) => continue,
+                    () = &mut dialog => {
+                        ended.by = "dialog";
+                        return Ok(true);
+                    }
+                    _ = self.wait_for_lifecycle(mark, remaining.as_secs_f64()) => {}
                 }
+                ended.navigating += waiting.elapsed().as_secs_f64();
+                continue;
             }
             // Decorative mutations may never become quiet. Bound this wait like a progress indicator,
             // then compare the fingerprint while the outer deadline still bounds a stuck renderer.
-            let settled = self.settled_within(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS));
+            let settled = self.settle_read(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS));
             tokio::select! {
-                () = &mut dialog => return Ok(true),
-                () = sleep(remaining) => return Ok(!unchanged),
+                () = &mut dialog => {
+                    ended.by = "dialog";
+                    return Ok(true);
+                }
+                () = sleep(remaining) => {
+                    ended.by = "deadline";
+                    return Ok(!unchanged);
+                }
                 out = settled => match out {
-                    Ok((true, current)) => {
+                    Ok((true, current, end)) => {
+                        ended.reads += 1;
+                        ended.page = Some(end);
                         let differs = current.as_deref() != Some(before);
                         // A load has its own end in `ready`; a request only holds an action. One that never
                         // answers, as on a page's first load, would otherwise hold every run to the deadline.
-                        if !requests.is_some_and(|mark| self.session.requests_open_since(mark))
-                            && !self.session.navigating()
-                            && !self.session.frames_loading()
-                            && self.lifecycle_mark() == mark
-                        {
+                        let held = if requests.is_some_and(|mark| self.session.requests_open_since(mark)) {
+                            Some("requests")
+                        } else if self.session.navigating() {
+                            Some("navigating")
+                        } else if self.session.frames_loading() {
+                            Some("frames_loading")
+                        } else if self.lifecycle_mark() != mark {
+                            Some("lifecycle")
+                        } else {
+                            None
+                        };
+                        if held.is_none() {
+                            ended.by = "settled";
                             return Ok(differs);
                         }
+                        ended.held_by = held;
                         unchanged = !differs;
                     }
-                    Ok((false, _)) => unchanged = false,
+                    Ok((false, _, end)) => {
+                        ended.reads += 1;
+                        ended.page = Some(end);
+                        ended.held_by = Some("unsettled");
+                        unchanged = false;
+                    }
                     // Navigation destroys the promise with its execution context, which is itself a change, so a
                     // deadline reached here is not read as a page left as it was. Only this read is retried.
-                    Err(_) => unchanged = false,
+                    Err(_) => {
+                        ended.held_by = Some("context_lost");
+                        unchanged = false;
+                    }
                 },
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1906,6 +2017,13 @@ impl CdpPage {
     /// is in: an unsettled page is still a readable page. A hidden tab draws no frames, so it answers from one sample,
     /// as the poll it replaces did.
     pub async fn settled_within(&self, seconds: f64) -> Result<(bool, Option<String>), BrowserError> {
+        let (stable, fingerprint, _) = self.settle_read(seconds).await?;
+        Ok((stable, fingerprint))
+    }
+
+    /// One settle read: whether the page went quiet, its fingerprint, and the page's own record of why it answered
+    /// (`settle_script`'s `end`).
+    async fn settle_read(&self, seconds: f64) -> Result<(bool, Option<String>, String), BrowserError> {
         let script = self.settle_script(seconds);
         let session_id = self.session.active_session_id()?;
         // The page's own deadline timer ends the promise at `seconds`, but a document that runs no scripts (a CSP
@@ -1924,10 +2042,10 @@ impl CdpPage {
             }
         };
         match result.as_array().map(Vec::as_slice) {
-            Some([Value::Bool(stable), fingerprint, Value::String(_end)])
+            Some([Value::Bool(stable), fingerprint, Value::String(end)])
                 if fingerprint.is_string() || fingerprint.is_null() =>
             {
-                Ok((*stable, fingerprint.as_str().map(str::to_owned)))
+                Ok((*stable, fingerprint.as_str().map(str::to_owned), end.clone()))
             }
             _ => Err(BrowserError::failed(
                 "script/shape",
@@ -1944,8 +2062,8 @@ impl CdpPage {
     /// The promise answers `[stable, fingerprint, end]`. `end` is the page's record of why it answered: `idle` when
     /// nothing moved after the input, so no quiet window was due, `quiet` once a mutation after the input had a quiet
     /// window behind it, `loading` for a progress indicator held past its bound, `deadline`, or `unwatched` for a page
-    /// with no registry or a hidden tab. Nothing here acts on it; the integration tests read it from the CDP reply
-    /// so they assert what the settle decided rather than how long the machine took.
+    /// with no registry or a hidden tab. Nothing here acts on it: the `settle` trace event records it, and the integration
+    /// tests read it from the CDP reply so they assert what the settle decided rather than how long the machine took.
     ///
     /// The `fastbrowse:settle` marker is what the integration test matches to count settle reads.
     fn settle_script(&self, seconds: f64) -> String {
@@ -2222,8 +2340,8 @@ impl Page for CdpPage {
         Box::pin(async move { seam(CdpPage::pictures(self, ids).await) })
     }
 
-    fn edges<'a>(&'a self, id: &'a str) -> BoxFuture<'a, PageResult<Option<Edges>>> {
-        Box::pin(async move { seam(CdpPage::edges(self, id).await) })
+    fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
+        Box::pin(async move { seam(CdpPage::edges(self, ids).await) })
     }
 
     fn reveal<'a>(&'a self, id: &'a str) -> BoxFuture<'a, PageResult<()>> {
@@ -2390,6 +2508,33 @@ mod tests {
         }))
         .expect("snapshot");
         (key.to_owned(), FrameObservation { frame_id: None, session_id: String::new(), raw: Arc::new(raw) })
+    }
+
+    /// Two frames keep a selection; the one holding focus is the one a key acts on, whatever their order (#1574).
+    #[test]
+    fn the_selection_told_is_the_pages_then_the_focused_frames() {
+        let selecting = |key: &str, selection: &str, focused: bool| {
+            let (key, mut observed) = frame(key, "https://pay.test/", "", "");
+            let raw = Arc::get_mut(&mut observed.raw).expect("unshared");
+            (raw.selection, raw.selection_focused) = (Some(selection.into()), focused);
+            (key, observed)
+        };
+        let frames = vec![selecting("f1", "Old", false), selecting("f2", "New", true)];
+        let text = |frames: &[_]| told_selection(frames).map(|(text, _)| text);
+        assert_eq!(text(&frames).as_deref(), Some("New"));
+        let unfocused = vec![selecting("f1", "Old", false), selecting("f2", "New", false)];
+        assert_eq!(text(&unfocused).as_deref(), Some("Old"));
+        let with_page = vec![selecting("f2", "New", true), selecting(MAIN, "Page", false)];
+        assert_eq!(text(&with_page).as_deref(), Some("Page"));
+        assert_eq!(told_selection(&[frame(MAIN, "https://shop.test/", "", "")]), None);
+        // A frame's place carries the frame's key, the page's does not.
+        let placed = |key: &str| {
+            let (key, mut observed) = selecting(key, "same", true);
+            Arc::get_mut(&mut observed.raw).expect("unshared").selection_place = Some("[1,2]".into());
+            (key, observed)
+        };
+        assert_eq!(told_selection(&[placed("f1")]).map(|(_, place)| place).as_deref(), Some("f1:[1,2]"));
+        assert_eq!(told_selection(&[placed(MAIN)]).map(|(_, place)| place).as_deref(), Some("[1,2]"));
     }
 
     #[test]

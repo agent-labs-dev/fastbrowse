@@ -114,6 +114,8 @@
       case 'active': return target.activeElement;
       case 'selected': return [...target.selectedOptions];
       case 'validity': return target.validity?.valid;
+      case 'selection': return selectionOf(target);
+      case 'selectionPlace': return selectionPlaceOf(target);
       case 'prop': return target?.[args];
     }
   };
@@ -149,6 +151,53 @@
   const boxOf = target => renderFact('box', target);
   const textBoxOf = target => renderFact('textBox', target);
   const nativeProperty = (target, property) => renderFact('prop', target, property);
+  // Password and agent-typed secret values never leave the page: only their length is observed.
+  const secret = e => nativeProperty(e, 'type') === 'password' || nativeProperty(nativeProperty(e, 'dataset'), 'fastbrowseSecret') === '1';
+  // The text selected in `doc`, empty when none is. A text field keeps its selection to itself, out of the document's,
+  // so the focused field's is read from it, and a focused frame's editor keeps it in the frame's document. A selection
+  // made with Ctrl+A or a drag edits nothing, yet it is what the next key or toolbar press acts on: left out, it read
+  // as "nothing visible changed" and counted toward the stall rule (#1574). Selected secret text never leaves the page:
+  // it is told as one dot a character, as a password field shows it, so selecting it still reads as a change.
+  const selectionOf = doc => selectedIn(doc).text;
+  // Where the selection sits, beside its text: the same words selected at another occurrence are another target for
+  // the next key, so the page's identity tells them apart. It is told as child-index chains, so it carries no page text.
+  const selectionPlaceOf = doc => selectedIn(doc).place;
+  const nodePath = node => {
+    const path = [];
+    // A shadow root has no parent: the path goes on at its host, with -1 marking the crossing, so identical editors in
+    // separate shadow components get different places.
+    while (node) {
+      if (node.parentNode) path.push(Array.prototype.indexOf.call(node.parentNode.childNodes, node)), node = node.parentNode;
+      else if (node.host) path.push(-1), node = node.host;
+      else break;
+    }
+    return path;
+  };
+  const selectedIn = doc => {
+    const none = {text: '', place: ''};
+    let field = doc.activeElement;
+    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if (field?.tagName === 'IFRAME' || field?.tagName === 'FRAME') {
+      const inner = childDocument(field);
+      if (!inner || !granted(inner)) return none;
+      const within = selectedIn(inner);
+      return within.text ? {text: within.text, place: JSON.stringify([nodePath(field), within.place])} : none;
+    }
+    const hidden = length => '\u2022'.repeat(length);
+    if (field?.tagName === 'INPUT' || field?.tagName === 'TEXTAREA') {
+      const start = nativeProperty(field, 'selectionStart'), end = nativeProperty(field, 'selectionEnd');
+      if (typeof start !== 'number' || !(end > start)) return none;
+      const text = secret(field) ? hidden(end - start) : nativeProperty(field, 'value').slice(start, end);
+      return {text, place: JSON.stringify([nodePath(field), start, end])};
+    }
+    const selected = doc.getSelection();
+    const text = selected?.toString() ?? '';
+    if (!text) return none;
+    const touchesSecret = (field && secret(field))
+      || [...doc.querySelectorAll('[data-fastbrowse-secret="1"]')].some(e => selected.containsNode(e, true));
+    const place = JSON.stringify([nodePath(selected.anchorNode), selected.anchorOffset, nodePath(selected.focusNode), selected.focusOffset]);
+    return {text: touchesSecret ? hidden(text.length) : text, place};
+  };
   // Keep the page's own timer overrides from holding a browser-side frame wait open.
   registry.nativeSetTimeout ||= window.setTimeout.bind(window);
   registry.nativeClearTimeout ||= window.clearTimeout.bind(window);
@@ -603,6 +652,8 @@
     const include = root => {
       if (root.nodeType === Node.DOCUMENT_NODE) documents.push(root);
       hashText(root.body?.innerText ?? root.textContent ?? '');
+      const selected = root.nodeType === Node.DOCUMENT_NODE ? selectedIn(root) : null;
+      if (selected?.text) hashText(JSON.stringify(['selection', selected.text, selected.place]));
       // innerText omits shadow trees and child documents even when their content is visible.
       for (const e of root.querySelectorAll('*')) {
         // A panel can move without changing any text or the document's own scroll position.
@@ -686,8 +737,9 @@
   const rootState = root => {
     if (root.nodeType !== Node.DOCUMENT_NODE) return [registry.live(root), root.getAnimations().length];
     const view = root.defaultView;
+    // Selecting text writes no node either, yet the read tells the selection and keys the page by where it sits.
     return [registry.live(root), registry.sheets(root), root.URL, root.title, root.readyState, root.hidden,
-      view.scrollX, view.scrollY, view.innerWidth, view.innerHeight, root.getAnimations().length];
+      selectionPlaceOf(root), view.scrollX, view.scrollY, view.innerWidth, view.innerHeight, root.getAnimations().length];
   };
   const still =
     reuse &&
@@ -873,8 +925,9 @@
   const innerTextOf = e => renderFact('text', e);
 
   const safe = e => nativeProperty(e, 'type') !== 'hidden';
-  // Password and agent-typed secret values never leave the page: only their length is observed.
-  const secret = e => nativeProperty(e, 'type') === 'password' || nativeProperty(nativeProperty(e, 'dataset'), 'fastbrowseSecret') === '1';
+  // The screen-high band a position is in. A viewport 0 high has no bands, and dividing by it sent null for a
+  // control's screen, which failed the whole read.
+  const band = (y, height) => (height > 0 ? Math.floor(y / height) : 0);
   const reveal = e => (typeof nativeProperty(e, 'value') !== 'string' ? null : secret(e) ? '•'.repeat(nativeProperty(e, 'value').length) : nativeProperty(e, 'value'));
   // What a select has chosen. selectedIndex names only the first chosen option, so a list that allows several gives
   // every chosen index: a later option chosen or taken out changes it.
@@ -1568,7 +1621,7 @@
       // A nameless drawn surface is named for what it is: called by its role, an OpenLayers map read as a "button".
       label: named || fallbackLabel(e) || DRAWN_KINDS[e.tagName] || rname,
       offscreen: y < 0 || y >= innerHeight,
-      screen: Math.floor(y / innerHeight),
+      screen: band(y, innerHeight),
       distance: y < 0 || y >= innerHeight ? 1 + Math.abs(y - innerHeight / 2) : 0,
       sensitive: secret(source),
       // The root's own active element, so a field inside a shadow root reads as focused where the document names
@@ -1673,7 +1726,11 @@
       // A scripted value control announces its current value instead of exposing a field's value property.
       const announced = ['slider', 'spinbutton'].includes(rname)
         ? (e.getAttribute('aria-valuetext') ?? e.getAttribute('aria-valuenow')) : null;
-      base.value = reveal(source) ?? announced ?? (nativeProperty(e, 'isContentEditable') || rname === 'combobox' ? innerTextOf(e).trim() : null);
+      // A checkbox or radio holds no text: its `value` is what its form submits, "on" for a box the page names nothing for,
+      // ticked or not. Its state is `checked`, set above.
+      base.value = ['checkbox', 'radio'].includes(nativeProperty(source, 'type'))
+        ? null
+        : reveal(source) ?? announced ?? (nativeProperty(e, 'isContentEditable') || rname === 'combobox' ? innerTextOf(e).trim() : null);
       base.operations = editable ? ['fill', 'click', 'enter'] : ['click'];
       // Only an element that names itself draggable, a drawn surface to draw on, or one the page gives a grab cursor
       // is offered as a drag source: `draggable` reports true for every <a> and <img> by default, which would offer
@@ -1918,7 +1975,7 @@
       role,
       label,
       offscreen: y < 0 || y >= innerHeight,
-      screen: Math.floor(y / innerHeight),
+      screen: band(y, innerHeight),
       distance: y < 0 || y >= innerHeight ? 1 + Math.abs(y - innerHeight / 2) : 0,
       sensitive: false,
       input_type: null,
@@ -2554,7 +2611,9 @@
       if (e.shadowRoot) scrollAreas(e.shadowRoot);
       if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
         const inner = childDocument(e);
-        if (inner?.body && granted(inner)) scrollAreas(inner);
+        // A frame 0 high shows none of its content, so nothing in it can be scrolled into view.
+        const shown = inner?.defaultView?.innerHeight > 0;
+        if (inner?.body && shown && granted(inner)) scrollAreas(inner);
       }
       if (!safe(e) || !visible(e) || e.closest('[inert]')) continue;
       const view = e.ownerDocument.defaultView;
@@ -2607,8 +2666,8 @@
           frame_path: framePath(e.ownerDocument),
           offscreen: rect.bottom <= 0 || rect.top >= view.innerHeight,
           // The band its nearest edge is in, as the area is in view while any of it is.
-          screen: rect.bottom <= 0 ? Math.floor((rect.bottom - 1) / view.innerHeight)
-            : rect.top >= view.innerHeight ? Math.floor(rect.top / view.innerHeight) : 0,
+          screen: rect.bottom <= 0 ? band(rect.bottom - 1, view.innerHeight)
+            : rect.top >= view.innerHeight ? band(rect.top, view.innerHeight) : 0,
           distance: rect.bottom <= 0 || rect.top >= view.innerHeight ? 1 + Math.abs(rect.top) : 0,
         });
       }
@@ -2885,6 +2944,9 @@
     innerHeight,
     scroll_positions,
   ]));
+  // A selection is what the next key acts on, so an action planned on one is not run on a page without it.
+  const selection = renderFact('selection', document);
+  const selectionPlace = selection ? renderFact('selectionPlace', document) : '';
   const page_key = digest(JSON.stringify([
     location.href,
     scrollX,
@@ -2892,6 +2954,7 @@
     innerWidth,
     innerHeight,
     document.title,
+    ...(selection ? [selection, selectionPlace] : []),
     viewport_text,
     semantics,
     field_state,
@@ -3004,6 +3067,13 @@
   };
   // Absent unless one is open, as on most pages: an unnamed modal is the empty string, not null.
   if (modal !== null) result.modal = modal;
+  // Absent unless text is selected, as on most pages.
+  if (selection) {
+    result.selection = selection;
+    result.selection_place = selectionPlace;
+    // Several frames can keep a selection; the one whose document holds focus is the one the next key acts on.
+    result.selection_focused = document.hasFocus();
+  }
   // A JSON document is shown by its structure, as capture.js sends it to be read: shown Chrome's rendering of the
   // served text, the driver quoted `"size": "large"` off httpbin's echo, and the check, which reads the document key by
   // key, found no page that said it.

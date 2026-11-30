@@ -620,7 +620,7 @@ impl Tree {
         !self.elements[i].children.iter().any(|&c| !self.elements[c].hidden && displays_block(&self.elements[c].tag))
     }
 
-    /// Whether an element is one of a run of cards, given the siblings of its tag and class set and the headings each
+    /// Whether an element is one of a run of cards, given the siblings of its tag and kin class set and the headings each
     /// element holds, itself included.
     fn repeated(&self, i: usize, siblings: &[usize], headings: &[usize]) -> bool {
         let element = &self.elements[i];
@@ -672,15 +672,30 @@ impl Tree {
         self.close_from(1, usize::MAX);
         let elements = &self.elements;
         let count = elements.len();
-        // Siblings of the same tag and class set, by element.
+        // The run each element belongs to: its siblings of the same tag and class set, or of the one class set it adds
+        // state classes to (the current release among the rest), by element.
         let mut runs: Vec<usize> = vec![0; count];
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for element in elements {
             let mut keyed: HashMap<(&str, Vec<&str>), usize> = HashMap::new();
-            for &child in &element.children {
-                let mut classes: Vec<&str> = elements[child].classes.iter().map(String::as_str).collect();
-                classes.sort_unstable();
-                let group = *keyed.entry((&elements[child].tag, classes)).or_insert_with(|| {
+            let sets: Vec<(&str, Vec<&str>)> = element
+                .children
+                .iter()
+                .map(|&child| {
+                    let mut classes: Vec<&str> = elements[child].classes.iter().map(String::as_str).collect();
+                    classes.sort_unstable();
+                    (elements[child].tag.as_str(), classes)
+                })
+                .collect();
+            let mut held: HashMap<(&str, &[&str]), usize> = HashMap::new();
+            for (tag, classes) in &sets {
+                *held.entry((tag, classes.as_slice())).or_default() += 1;
+            }
+            let established: Vec<(&str, &[&str])> =
+                held.into_iter().filter(|&(_, n)| n >= 2).map(|(set, _)| set).collect();
+            for (&child, (tag, classes)) in element.children.iter().zip(&sets) {
+                let base = base_classes(tag, classes, &established);
+                let group = *keyed.entry((tag, base)).or_insert_with(|| {
                     groups.push(Vec::new());
                     groups.len() - 1
                 });
@@ -757,6 +772,34 @@ impl Tree {
             }
         }
         found
+    }
+}
+
+/// The class set a card's run is keyed by: its own when two or more siblings carry it. A card whose set is carried
+/// once is keyed by the largest established set inside it, which makes it that set's card with state classes added,
+/// when no other set of that size does; otherwise its own. `established` holds the distinct sets of one parent's
+/// children that two or more of them carry: a set one child carries is not a run to add state to, and a card type that
+/// contains it is not a state of it. A classless set counts only for an `li` or `article`, the
+/// tags `repeated` accepts without classes. `capture.js` states the same rule.
+fn base_classes<'a>(tag: &str, classes: &[&'a str], established: &[(&str, &[&'a str])]) -> Vec<&'a str> {
+    if established.iter().any(|(other_tag, other)| *other_tag == tag && *other == classes) {
+        return classes.to_vec();
+    }
+    let inside: Vec<&[&'a str]> = established
+        .iter()
+        .filter(|(other_tag, other)| {
+            *other_tag == tag
+                && (!other.is_empty() || matches!(tag, "article" | "li"))
+                && other.len() < classes.len()
+                && other.iter().all(|c| classes.contains(c))
+        })
+        .map(|(_, other)| *other)
+        .collect();
+    let most = inside.iter().map(|base| base.len()).max();
+    let mut largest = inside.into_iter().filter(|base| Some(base.len()) == most);
+    match (largest.next(), largest.next()) {
+        (Some(only), None) => only.to_vec(),
+        _ => classes.to_vec(),
     }
 }
 
@@ -2268,6 +2311,71 @@ mod tests {
     }
 
     #[test]
+    fn a_card_a_state_class_marks_is_still_one_of_its_run() {
+        let row = |version: &str, classes: &str, date: &str| {
+            format!(
+                "<div class=\"{classes}\"><div class=\"badge-slot\"></div><div class=\"body\"><h3><a href=\"/p/{version}/\">{version}</a></h3>\
+                 <p><span>{date}</span> <a href=\"/p/{version}/#files\">2 files</a></p></div></div>"
+            )
+        };
+        let html = format!(
+            "<h2>Release history</h2><div class=\"timeline\">{}{}{}{}{}</div>",
+            row("1.0.dev7", "release release--pre release--yanked", "Sep 2, 2026"),
+            row("1.0.dev6", "release release--pre", "Aug 31, 2026"),
+            row("0.29.0", "release release--current", "Nov 26, 2026"),
+            row("0.28.1", "release", "Dec 6, 2024"),
+            row("0.28.0", "release", "Nov 28, 2024"),
+        );
+        let (_, found) = blocks(&html, "https://a.example/");
+        let records: Vec<&str> =
+            found.iter().filter(|b| b.kind == BlockKind::Record).map(|b| b.text.as_str()).collect();
+        assert_eq!(records.len(), 5, "{records:?}");
+        assert!(records.iter().any(|text| text.starts_with("0.29.0")), "{records:?}");
+    }
+
+    #[test]
+    fn a_marked_item_among_classless_list_items_is_still_one_of_its_run() {
+        let html = "<h1>Steps</h1><ul><li><h3>One</h3><p>First step</p></li><li><h3>Two</h3><p>Second step</p></li>\
+                    <li><h3>Three</h3><p>Third step</p></li><li class=\"current\"><h3>Four</h3><p>Fourth step</p></li></ul>";
+        let (_, found) = blocks(html, "https://a.example/");
+        let records: Vec<&str> = found.iter().filter(|b| b.whole_record).map(|b| b.text.as_str()).collect();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert!(records.iter().any(|text| text.starts_with("Four")), "{records:?}");
+    }
+
+    #[test]
+    fn a_state_class_joins_the_largest_established_set_inside_it() {
+        let held = |sets: &[&[&'static str]]| -> Vec<(&'static str, Vec<&'static str>)> {
+            sets.iter().map(|set| ("div", set.to_vec())).collect()
+        };
+        let base = |classes: &[&'static str], sets: &[&[&'static str]]| {
+            let held = held(sets);
+            let established: Vec<(&str, &[&str])> = held.iter().map(|(tag, set)| (*tag, set.as_slice())).collect();
+            base_classes("div", classes, &established)
+        };
+        let card: &[&str] = &["card"];
+        let product: &[&str] = &["card", "product"];
+        let selected: &[&str] = &["card", "product", "selected"];
+        // A card type two cards carry keeps its own run inside a broader one.
+        assert_eq!(base(product, &[card, product]), product);
+        // A state-marked variant joins the largest established set inside it.
+        assert_eq!(base(selected, &[card, product]), product);
+        // A set no second card carries is not a base, so the lone generic card is nobody's run.
+        assert_eq!(base(selected, &[product]), product);
+        assert_eq!(base(product, &[]), product);
+        // Two equally large established sets inside it leave it in its own run.
+        assert_eq!(base(&["a", "b", "c"], &[&["a"], &["b"]]), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn two_cards_whose_classes_share_none_are_not_one_run() {
+        let card = |class: &str, n: usize| format!("<div class=\"{class}\"><h3>Item {n}</h3><p>Detail {n}</p></div>");
+        let html = format!("<h1>Items</h1><div>{}{}{}</div>", card("alpha", 1), card("beta", 2), card("gamma", 3));
+        let (_, found) = blocks(&html, "https://a.example/");
+        assert!(found.iter().all(|b| b.kind != BlockKind::Record), "{found:?}");
+    }
+
+    #[test]
     fn empty_inline_labels_preserve_generated_separators() {
         let html = "<style>.separator::before { content: '\\00b7'; }</style>\
             <ul><li><div><span>JetBlue</span><span class=separator aria-label=' '></span><span>Tap Air Portugal</span></div></li>\
@@ -2483,8 +2591,8 @@ mod tests {
                 .replace("</h3>", &format!("</h{level}>"));
             let (_, found) = blocks(&html, "https://example.test/releases");
             let records: Vec<_> = found.iter().filter(|block| block.whole_record).collect();
-            assert_eq!(records.len(), 3);
-            for (record, version) in records.iter().zip(["3.0", "2.0", "1.0"]) {
+            assert_eq!(records.len(), 4);
+            for (record, version) in records.iter().zip(["4.0", "3.0", "2.0", "1.0"]) {
                 assert!(record.text.contains(&format!("Version {version}")));
                 assert_eq!(record.heading_path, ["Package", "Release history"]);
             }

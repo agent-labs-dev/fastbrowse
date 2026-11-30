@@ -11,9 +11,9 @@ use fastbrowse_core::recipe::RecipeText;
 use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, allowed_question,
     asks_for_credentials, changes_a_value, changes_credentials, conditional_question, control_action,
-    downloads_question, edits_question, forbidden_question, happened_question, irreversible_question, lasting_question,
-    may_be_irreversible, met_question, origin_of, page_description, prohibits_question, requested_question,
-    resolve_secret, starts_download, values_question,
+    downloads_question, edit_fact, edits_question, forbidden_question, happened_question, irreversible_question,
+    lasting_question, may_be_irreversible, met_question, origin_of, page_description, prohibits_question,
+    requested_question, resolve_secret, starts_download, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -403,7 +403,6 @@ impl Agent {
                     // Text the task states word for word is the task's, so a recipe types it again; any other text
                     // the driver wrote may come from the page, so a replay leaves it to the driver.
                     Some(Given::Text(text)) => {
-                        let text = &self.as_written(state, text);
                         state.text_source = Some(if state.given_task.contains(text.as_str()) {
                             RecipeText::Literal(text.clone())
                         } else {
@@ -678,7 +677,22 @@ impl Agent {
         }
         let mut questions = IndexMap::new();
         if edits == Edits::RequestedOnly {
-            let action = control_action(decision.operation, control, None, &observation.controls);
+            let mut action = control_action(decision.operation, control, None, &observation.controls);
+            // The text as the driver wrote it, never as typed: a written address is masked, as the task Jev reads is,
+            // and both sides are redacted here too, as the question leaves the run. A fetched page reads no values, so
+            // it states no current value rather than an empty one.
+            let holds =
+                (!control.sensitive && !self.page.over_http()).then(|| control.value.as_deref().unwrap_or_default());
+            // A multiple select toggles the one option and keeps the others, so it would not come to hold only that
+            // option: it states nothing rather than a wipe.
+            let multiple = control.input_type.as_deref() == Some("select-multiple");
+            let fact = match (decision.operation, &decision.given) {
+                (Operation::Fill, Some(Given::Text(next))) => edit_fact(holds, next, false),
+                (Operation::Select, Some(Given::Text(next))) if !multiple => edit_fact(holds, next, false),
+                (Operation::Fill, Some(Given::Secret(name))) => edit_fact(holds, name, true),
+                _ => String::new(),
+            };
+            action.push_str(&self.redact(&fact));
             questions.insert("requested".to_string(), Question::Noul(requested_question(&action)));
         }
         self.gate_asked_edit(state, observation, decision, control, edits, questions).await
@@ -728,9 +742,10 @@ impl Agent {
         self.gate_asked_edit(state, observation, decision, control, edits, questions).await
     }
 
-    /// Ask `questions` about an edit the task may not allow, never with the page's content, and refuse the edit unless
-    /// Jev says it changes no value or, when the task rules out only the changes it does not ask for, that the task
-    /// asks for it. No question to ask refuses at once.
+    /// Ask `questions` about an edit the task may not allow and refuse the edit unless Jev says it changes no value or,
+    /// when the task rules out only the changes it does not ask for, that the task asks for it. No page content goes in
+    /// beyond the field's current and resulting text, which [`edit_fact`] quotes as data under the untrusted framing.
+    /// No question to ask refuses at once.
     async fn gate_asked_edit(
         &self,
         state: &mut RunState,
@@ -743,7 +758,22 @@ impl Agent {
         if !questions.is_empty() {
             state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
             let context = json!({"task": self.caller_task(state), "page": {"origin": origin_of(&observation.url)}});
-            let evaluation = jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&context, &questions)).await?;
+            // Both texts of an edit to a long field go in whole, so they can pass what Jev takes: the edit is refused
+            // with that reason, never asked about a shortened text.
+            let evaluation = match jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&context, &questions)).await
+            {
+                Ok(evaluation) => evaluation,
+                Err(DecisionError::InputTooLarge(_)) => {
+                    let why = match edits {
+                        Edits::RequestedOnly => {
+                            "is too long to check against the task, and the task rules out other changes"
+                        }
+                        _ => "is too long to check against the task, and the task rules out changing anything",
+                    };
+                    return self.refuse_once(state, observation, decision, &describe(control), why).await;
+                }
+                Err(error) => return Err(error.into()),
+            };
             state.ledger.record([evaluation.cost])?;
             let noul = |key: &str| match evaluation.answers.get(key) {
                 Some(Answer::Noul(answer)) => Some(answer.probability),
@@ -1334,12 +1364,14 @@ impl Agent {
             (
                 "acts".to_string(),
                 JsonValue::from(
-                    "The task asks for a step besides opening pages and finding, reading or reporting something, such as typing, choosing, submitting or signing in, even if only under some condition.",
+                    "The task asks for a step besides finding, reading or reporting something, such as typing, choosing, submitting, signing in, or reloading a page or opening it again because the task asks for that, even if only under some condition.",
                 ),
             ),
             (
                 "reads".to_string(),
-                JsonValue::from("The task asks only to open pages and find, read or report something."),
+                JsonValue::from(
+                    "The task asks only to find, read or report something, opening each page once as the way to get to it.",
+                ),
             ),
         ]);
         asked.push(("steps", "What does `task` ask to be done on a page?".into(), steps));
