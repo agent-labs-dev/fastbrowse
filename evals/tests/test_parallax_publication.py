@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastbrowse.evals.benchmarks import Candidate, check_catalog
+from fastbrowse.evals.benchmarks import SCHEMA, Candidate, check_catalog
 from fastbrowse.evals.catalog import CATALOG, eligible
 from fastbrowse.evals.catalog import PATH as CATALOG_PATH
 from parallax.models import (
@@ -391,7 +391,7 @@ def test_synthetic_parallax_run_projects_to_a_candidate(tmp_path: Path) -> None:
         == 0
     )
     written = json.loads(out.read_text())
-    assert (written["schema_version"], written["catalog_sha"]) == (9, CATALOG_SHA)
+    assert (written["schema_version"], written["catalog_sha"]) == (SCHEMA, CATALOG_SHA)
 
 
 def test_official_run_uses_upstream_score_and_execution_completion(tmp_path: Path) -> None:
@@ -562,8 +562,11 @@ def test_a_competitor_measured_later_by_another_runner_joins_the_candidate(tmp_p
     assert (group.agent_sha, group.runner_sha) == ("c" * 40, "d" * 40)
     assert {source.arm for source in group.sources} == {"fastbrowse", "browser-use-oss"}
     assert {row.status for row in group.rows if row.arm == "browser-use-oss"} == {"complete"}
-    assert {(e.arm, e.task): e.reason for e in group.excluded} == {
-        ("browser-use-oss", task_id): catalog[task_id].excluded["browser-use-oss"]
+    assert {(e.arm, e.task): (e.kind, e.reason) for e in group.excluded} == {
+        ("browser-use-oss", task_id): (
+            catalog[task_id].excluded["browser-use-oss"].kind,
+            catalog[task_id].excluded["browser-use-oss"].reason,
+        )
         for task_id in task_ids
         if not eligible("browser-use-oss", catalog[task_id])
     }

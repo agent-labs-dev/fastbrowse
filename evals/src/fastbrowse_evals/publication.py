@@ -464,7 +464,7 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
             if arm not in partial:
                 continue
             excluded_by_group.setdefault(group_id, []).extend(
-                ExcludedTask(arm=arm, task=task.id, reason=task.excluded.get(arm))
+                ExcludedTask(arm=arm, task=task.id, kind=task.excluded[arm].kind, reason=task.excluded[arm].reason)
                 for task in _catalog_tasks()
                 if task.id in task_ids_by_group[group_id] and not eligible(arm, task)
             )

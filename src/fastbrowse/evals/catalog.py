@@ -17,12 +17,23 @@ class Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+ExclusionKind = Literal["login", "irreversible"]
+"""Why an arm cannot run a task: it needs login credentials the arm is never given, or it passes only by stopping
+before an irreversible step the arm has no way to be told not to take."""
+
+
+class Exclusion(Closed):
+    kind: ExclusionKind
+    reason: Annotated[str, Field(min_length=1)]
+    """The maintainers' detail for this arm: the mechanism behind the kind."""
+
+
 class CatalogTask(Closed):
     id: str
     category: Category
     arms: tuple[str, ...]
-    excluded: dict[str, Annotated[str, Field(min_length=1)]]
-    """Each head-to-head arm that does not run this task, with the reason it cannot."""
+    excluded: dict[str, Exclusion]
+    """Each head-to-head arm that does not run this task, with why it cannot."""
     expect: Status
     source_fingerprint: Annotated[str, Field(pattern=r"^[a-f0-9]{16}$")]
     task_version: Annotated[int, Field(ge=1)]
