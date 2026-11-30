@@ -81,9 +81,9 @@ uv run fastbrowse-evals browser publish-candidate \
 `TrialResult` becomes one public `Row`. Physical attempts are retained in
 `physical_runs`, with their typed timing, usage, and costs summed on the row.
 The adapter then runs `fastbrowse.evals.benchmarks.check_catalog` before it
-writes the candidate. A candidate uses schema 9, the existing `GROUPS`, the
-existing site groups, and the existing task versions. Schema 9 adds `catalog_sha`; a candidate before it has
-its catalog read at `agent_sha`. Schema 8 adds `agent-browser` and `browser-use-1-luna` to `internal-hosted`;
+writes the candidate. A candidate uses schema 10, the existing `GROUPS`, the
+existing site groups, and the existing task versions. Schema 10 adds `kind` (`login` or `irreversible`) to each excluded task, beside the catalog's reason as detail text.
+Schema 9 adds `catalog_sha`; a candidate before it has its catalog read at `agent_sha`. Schema 8 adds `agent-browser` and `browser-use-1-luna` to `internal-hosted`;
 a schema 7 candidate keeps that group's five arms.
 
 The candidate carries an export receipt containing the run bundle digest,

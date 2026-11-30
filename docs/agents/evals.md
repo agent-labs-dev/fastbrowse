@@ -104,8 +104,8 @@ The mapping preserves these public arm names:
 - `browser-use-oss` to `browser-use-oss`;
 - `browser-use-1-luna` on `openai/gpt-6-luna` to `browser-use-1-luna`.
 
-`fastbrowse-hosted`, `cua-codex` and `browser-harness-claude-code` remain diagnostic. Candidate schema 8
-carries `agent-browser` and `browser-use-1-luna` as partial arms of `internal-hosted`; `GROUPS`, site groups and
+`fastbrowse-hosted`, `cua-codex` and `browser-harness-claude-code` remain diagnostic. Candidate schema 10
+(schema 8 introduced them) carries `agent-browser` and `browser-use-1-luna` as partial arms of `internal-hosted`; `GROUPS`, site groups and
 all files under `docs/results` stay as recorded.
 
 The official benchmark workflow uses the pinned Parallax's `bu-bench` and

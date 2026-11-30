@@ -360,7 +360,7 @@ def unsupported(task: str, task_version: object) -> dict[str, str]:
     for entries in SUITES.values():
         for entry in entries:
             if entry.id == task and entry.task_version == task_version:
-                return dict(entry.excluded)
+                return {arm: exclusion.reason for arm, exclusion in entry.excluded.items()}
     return {}
 
 

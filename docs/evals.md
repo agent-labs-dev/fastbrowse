@@ -59,8 +59,8 @@ The mapping is:
 - `browser-use-1-luna` on `openai/gpt-6-luna` to `browser-use-1-luna`.
 
 `fastbrowse-hosted`, `cua-codex` and `browser-harness-claude-code` are diagnostic and have no public arm.
-Candidate schema 8 adds `agent-browser` and `browser-use-1-luna` to the `internal-hosted` head-to-head as
-partial arms; a schema 7 candidate still reads with that group's five arms. Published history is unchanged.
+Candidate schema 10 is the one written now; schema 8 added `agent-browser` and `browser-use-1-luna` to the `internal-hosted` head-to-head as
+partial arms; a schema 7 candidate still reads with that group's five arms. From schema 10 each excluded task records its `kind` (`login` or `irreversible`). Published history is unchanged.
 
 Use `fastbrowse-evals browser catalog PATH` to export or check the public task
 catalog. Use `fastbrowse-evals browser publish-candidate RUN_DIR ...` to build a
