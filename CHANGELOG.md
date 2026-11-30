@@ -23,6 +23,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
   the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
   ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+- A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
 
 ## [0.12.1] - 2026-11-28
 

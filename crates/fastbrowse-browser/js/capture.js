@@ -629,15 +629,45 @@
   // A list item read as one block: a leaf holding no other item, whose text would otherwise take the outer item's place.
   const wholeItem = el => el.tagName === 'LI' && leaf(el) && !holdsPlaced(el);
 
+  // The runs of a parent's children, keyed once per parent: a card's run is its tag and the one class set it adds
+  // state classes to (the current release among the rest). A set two or more siblings carry is its own
+  // run. A card whose set is carried once joins the largest such set of its tag inside its own, when no other set of
+  // that size does; otherwise it keeps its own set. Only a set two or more siblings carry counts: a set one card carries is not a run to add state to, and a card type that contains it is not a state
+  // of it. A classless set counts only for an LI or ARTICLE, the tags `repeated` accepts without classes.
+  const runsOfParent = new WeakMap();
+  function runsOf(parent) {
+    let runs = runsOfParent.get(parent);
+    if (runs) return runs;
+    const sets = [...parent.children].map(card => ({ card, tag: card.tagName, classes: [...card.classList].sort() }));
+    const held = new Map();
+    for (const set of sets) {
+      const entry = held.get(`${set.tag} ${set.classes.join(' ')}`);
+      if (entry) entry.count++;
+      else held.set(`${set.tag} ${set.classes.join(' ')}`, { ...set, count: 1 });
+    }
+    const established = [...held.values()].filter(set => set.count >= 2);
+    runs = { keyOf: new Map(), cardsOf: new Map() };
+    for (const { card, tag, classes } of sets) {
+      const inside = established.filter(
+        other => other.tag === tag && (other.classes.length || tag === 'LI' || tag === 'ARTICLE') && other.classes.length < classes.length && other.classes.every(token => classes.includes(token)),
+      );
+      const most = Math.max(...inside.map(other => other.classes.length));
+      const largest = inside.filter(other => other.classes.length === most);
+      const own = held.get(`${tag} ${classes.join(' ')}`).count >= 2;
+      const key = `${tag} ${(!own && largest.length === 1 ? largest[0].classes : classes).join(' ')}`;
+      runs.keyOf.set(card, key);
+      if (!runs.cardsOf.has(key)) runs.cardsOf.set(key, []);
+      runs.cardsOf.get(key).push(card);
+    }
+    runsOfParent.set(parent, runs);
+    return runs;
+  }
+
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
   function repeated(el) {
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
-    const siblings = [...(el.parentNode?.children ?? [])].filter(
-        sibling =>
-          sibling.tagName === el.tagName &&
-          sibling.classList.length === el.classList.length &&
-          [...el.classList].every(token => sibling.classList.contains(token)),
-      );
+    const runs = el.parentNode ? runsOf(el.parentNode) : null;
+    const siblings = runs?.cardsOf.get(runs.keyOf.get(el)) ?? [];
     if (siblings.length >= 3) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {
