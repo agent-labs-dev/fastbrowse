@@ -16,9 +16,6 @@ use crate::memory::{Fact, Notes, address};
 use crate::policy::{Form, HistoryEntry, Look};
 use crate::retrieval::whole_page_facts;
 
-/// Reads a page gets between finished reads: one that did not finish is tried once more, then the page counts as read.
-const READ_TRIES: u8 = 2;
-
 /// How much of a list the task covers, by Jev's reading of the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Extent {
@@ -371,17 +368,12 @@ pub(crate) struct RunState {
     pub edits: Option<Edits>,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
     pub read_documents: HashMap<(String, String), bool>,
-    /// Reads begun on each page, by `read_key`, since its last finished read, so a read that did not finish is retried
-    /// once and never loops.
-    pub read_tries: HashMap<(String, String), u8>,
     /// Screenshots that a successful image read found held no answer for this run's task.
     pub unanswered_images: HashSet<String>,
     /// The page the last action changed, until the next observation shows it is still the page in view.
     pub changed_page: Option<(String, String)>,
     /// Jev said a read's answer must be composed, so the run ends on the LLM's writing of the notes.
     pub compose: bool,
-    /// A caller's schema is filled after DONE, so its result is not a selected prose answer yet.
-    pub extraction_pending: bool,
     /// Pages read for one fact, whole: Jev can pick one fact from a list's first page and only see on the next that
     /// the answer is composed. They join the notes for the composer alone, since steps deciding on them stopped early.
     pub read_whole: Vec<Capture>,
@@ -449,16 +441,6 @@ impl RunState {
     /// The address of the page at `url` when a site failure that can clear stands on it: opening it again reloads it.
     pub fn reload_target(&self, url: &str) -> Option<String> {
         self.site_failure.as_ref().filter(|failure| failure.url == url && failure.transient()).map(|f| f.url.clone())
-    }
-
-    pub fn read_note(&self) -> &'static str {
-        if self.notes.answered() {
-            "Read this content. The notes hold evidence that answers the task."
-        } else if self.compose && (!self.notes.evidence().is_empty() || !self.read_whole.is_empty()) {
-            "Read this content. The notes hold source material for an answer that still needs composing."
-        } else {
-            "Read this content. The notes hold nothing that answers the task."
-        }
     }
 
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them.
@@ -563,12 +545,11 @@ impl RunState {
         }
     }
 
-    /// An action changed this page, so what was read of it is out of date and a read of it starts its tries again.
+    /// An action changed this page, so what was read of it is out of date.
     pub fn page_changed(&mut self, page: (String, String)) {
         if let Some(read) = self.read_documents.get_mut(&page) {
             *read = true;
         }
-        self.read_tries.remove(&page);
     }
 
     /// A step or read moved the run on, so the stall budget starts again and nothing done before is stalled. A read that
@@ -579,24 +560,7 @@ impl RunState {
         self.idle.clear();
     }
 
-    /// Count a read begun on this page, returning how many have begun since its last finished read.
-    pub fn begin_read(&mut self, observation: &Observation) -> u8 {
-        let tries = self.read_tries.entry(read_key(observation)).or_default();
-        *tries = tries.saturating_add(1);
-        *tries
-    }
-
-    /// A read of this page ended. It counts the page read once it finished, or once the last try did not.
-    pub fn end_read(&mut self, observation: &Observation, finished: bool, tries: u8) {
-        if finished {
-            self.read_tries.remove(&read_key(observation));
-        }
-        if finished || tries >= READ_TRIES {
-            self.mark_read(observation);
-        }
-    }
-
-    /// The page is read now: the notes hold what it shows, or a read of it failed to finish twice. Every link known to
+    /// The page is read now: the notes hold what it shows. Every link known to
     /// lead to it leads to a read page.
     pub fn mark_read(&mut self, observation: &Observation) {
         let page = read_key(observation);
@@ -786,11 +750,9 @@ impl RunState {
             prohibits: None,
             edits: None,
             read_documents: HashMap::new(),
-            read_tries: HashMap::new(),
             unanswered_images: HashSet::new(),
             changed_page: None,
             compose: false,
-            extraction_pending: false,
             read_whole: Vec::new(),
             to_carry_out: false,
             asks_steps: false,

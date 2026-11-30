@@ -98,8 +98,8 @@ If a resolved secret is visible, the image is withheld.
 wrapped by `@valibot/to-json-schema`, typed as the schema's output. Data the schema refuses rejects with
 `OutputValidationError`, which carries the result. A plain JSON Schema object is accepted too; `output` is then
 `data`, typed `unknown`. The server accepts nested objects, arrays, `enum`, `const` and optional values and refuses
-any other keyword by name, but a run fills only a flat object of required string, number, integer and boolean
-fields. With any other field it ends `unverified` with no data.
+any other keyword by name. The driver writes the data itself when it finishes, and data the schema refuses is sent back
+to it with the schema's error to rewrite.
 
 `run` also takes `context`, `inputs`, `attachments` as bytes, `downloads`, `record`, `recipe`, `saveRecipe`, `onFrame` (JPEG frames of the
 active tab; none are sent without it), and the browser choices `chrome`, `cloudProfile`, `cdpUrl`, `cdpPort`,

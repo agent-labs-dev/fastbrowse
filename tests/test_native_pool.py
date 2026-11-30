@@ -23,20 +23,37 @@ import pytest
 from pydantic import TypeAdapter
 
 from fastbrowse import native, run_task
-from fastbrowse.config import Config, TokenBudget
 from fastbrowse.jev import Question
-from fastbrowse.models import RunCancelled
+from fastbrowse.models import Operation, RunCancelled
 from fastbrowse.telemetry import traced
-from tests.scripted import ScriptedJev, ScriptedLLM, steps
+from tests.scripted import ScriptedJev, ScriptedLLM, Step, steps
 
 QUESTION: TypeAdapter[Question] = TypeAdapter(Question)
-# Every passage of the page names an item, so every question the read asks about one carries this.
+# Every passage of the page names an item, so every question the count asks about one carries this.
 PASSAGE = "Item number"
 
 
 def page(items: int) -> str:
     rows = "".join(f"<p>Item number {n} costs {n * 3} dollars and ships in {n} days.</p>" for n in range(items))
     return f"<html><head><title>Items</title></head><body><main><h1>Items</h1>{rows}</main></body></html>"
+
+
+# The driver's done counts the items, which code works out with a question about each passage of the page.
+COUNT = Step(
+    operation=Operation.DONE,
+    label="",
+    pick=json.dumps(
+        [
+            {
+                "text": "The page lists 0 items.",
+                "quotes": [],
+                "pages": ["https://shop.example/items"],
+                "tally": {"op": "count", "of": "item", "field": None, "written": "0"},
+                "within": None,
+            }
+        ]
+    ),
+)
 
 
 class Jev:
@@ -143,16 +160,22 @@ class Cancelled:
     billed: int
 
 
-async def cancelled_read(connections: int, items: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Cancelled:
-    """Cancel a run once its read of a page of `items` rows holds every connection of the caller's pool, then let the
+# The caller's pool, smaller than the count's batches of questions, so some wait for a connection.
+CONNECTIONS = 4
+# A long list the count can still ask about: a page of 600 rows needs more context than the decision model takes.
+ITEMS = 300
+
+
+async def cancelled_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Cancelled:
+    """Cancel a run once its count of a page's items holds every connection of the caller's pool, then let the
     provider answer what it held."""
     # A checkout's `.env` would hand the run a real key.
     monkeypatch.chdir(tmp_path)
     jev = Jev()
     server = await asyncio.start_server(jev.serve, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
-    html = page(items)
-    transport = httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=connections))
+    html = page(ITEMS)
+    transport = httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=CONNECTIONS))
     client = httpx.AsyncClient(
         transport=transport,
         timeout=httpx.Timeout(30, pool=10),
@@ -167,18 +190,16 @@ async def cancelled_read(connections: int, items: int, tmp_path: Path, monkeypat
                     start="https://shop.example/items",
                     fetch=True,
                     http=client,
-                    llm=ScriptedLLM("https://shop.example/items"),
+                    llm=ScriptedLLM("https://shop.example/items", (COUNT,)),
                     settings={
                         "FASTBROWSE_DECISION_SOURCE": "custom",
                         "FASTBROWSE_DECISION_BASE_URL": f"http://127.0.0.1:{port}",
                         "FASTBROWSE_DECISION_MODEL": "jev-test",
                     },
-                    # A request per passage, so the read sends many more batches than the pool has connections.
-                    config=Config(tokens=TokenBudget(batch_tokens=1)),
                 )
             )
             async with asyncio.timeout(60):
-                while jev.held < connections:
+                while jev.held < CONNECTIONS:
                     assert not run.done(), run.result()
                     await asyncio.sleep(0.05)
             # The rest of the pass is sent meanwhile; the run is then cancelled, as a caller does when it loses a lease.
@@ -200,31 +221,24 @@ async def cancelled_read(connections: int, items: int, tmp_path: Path, monkeypat
     return Cancelled(dropped, states, response.status_code, loop_lag[0], jev.received, billed)
 
 
-async def test_a_cancelled_run_leaves_the_callers_pool_serving(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    left = await cancelled_read(4, 3000, tmp_path, monkeypatch)
+async def test_a_cancelled_run_leaves_the_callers_pool_serving_and_its_loop_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = await cancelled_count(tmp_path, monkeypatch)
     # The run had more requests out than the pool has connections, so some waited for one when it was cancelled.
-    assert left.dropped > 4
+    assert left.dropped > CONNECTIONS
     # A connection CONNECTING or NEW with no request, or ACTIVE with nobody reading it, holds its slot for good.
     assert left.states <= {"IDLE", "CLOSED"}
     assert left.status == 200
+    # The bridge does a fixed amount of work on the loop per request, a few milliseconds at most here. A second leaves
+    # room for a loaded CI machine.
+    assert left.loop_lag < 1.0
 
 
 async def test_a_cancelled_run_bills_only_the_requests_it_sent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    left = await cancelled_read(4, 3000, tmp_path, monkeypatch)
+    left = await cancelled_count(tmp_path, monkeypatch)
     # A request dropped while it waited for a connection never reached the provider, so it costs nothing.
     assert left.billed == left.received
-
-
-async def test_the_callers_loop_runs_while_a_long_read_waits_for_connections(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    left = await cancelled_read(16, 30000, tmp_path, monkeypatch)
-    assert left.dropped > 16
-    assert left.states <= {"IDLE", "CLOSED"}
-    assert left.status == 200
-    # The bridge does a fixed amount of work on the loop per request, a few milliseconds at most here. A second leaves
-    # room for a loaded CI machine; the thousand requests this read queued in httpcore held the loop five to seven.
-    assert left.loop_lag < 1.0
 
 
 async def test_a_request_the_client_found_no_connection_for_is_not_billed(

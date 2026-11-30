@@ -24,7 +24,7 @@ fn rereading_one_of_two_records_preserves_the_other_records_citation() {
             }]
         }))
         .unwrap();
-        Fact::read(&format!("Report {record}"), evidence, FactReader::JevChoice)
+        Fact::read(&format!("Report {record}"), evidence, FactReader::Code)
     };
     let first = read("report-a", 10, "before", "2026-11-21T20:29:37Z");
     let second = read("report-b", 30, "before", "2026-11-21T20:29:37Z");

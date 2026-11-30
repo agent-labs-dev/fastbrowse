@@ -1,4 +1,4 @@
-//! Reading a page into the notes: Jev picks what on it answers the task, and that stands.
+//! Reading a page into the notes: the quotes the driver's done cites, each found on a page it was shown.
 
 use fastbrowse_core::effects::state_key;
 use fastbrowse_core::page::{Capture, Observation};
@@ -7,11 +7,10 @@ use serde_json::Map;
 
 use super::Agent;
 use super::helpers::read_sources;
-use super::state::{FailureCause, RunState, Step, tab_key};
+use super::state::{FailureCause, RunState, tab_key};
 use fastbrowse_core::models::{Evidence, FactReader};
 
 use crate::memory::{Fact, address, latest_page};
-use crate::retrieval::{PageRead, read_page};
 
 /// What a done's claims cite: their `quotes`, the quotes of a count, total or extreme (`ranging`), and the `pages` such
 /// a claim names its records are on.
@@ -24,51 +23,9 @@ pub(super) struct Cited<'a> {
 }
 
 impl Agent {
-    /// Return whether the read added evidence, since only new evidence makes a read progress.
-    pub(super) async fn read(
-        &self,
-        state: &mut RunState,
-        capture: Capture,
-        observation: &Observation,
-        shows: bool,
-    ) -> Step<bool> {
-        // A page counts as read once a read of it finished, so the notes hold what it shows, or after a second try that
-        // did not. The try is counted before anything is awaited, so one that errors has still used it up.
-        let tries = state.begin_read(observation);
-        let mut capture = capture;
-        if text::strip(&capture.text).is_empty() {
-            // An empty page may still be rendering; only new content warrants a read.
-            if !self.outwait(observation, super::browsing_deadline(&state.ledger, state.compose)).await? {
-                state.end_read(observation, false, tries);
-                return Ok(false);
-            }
-            capture = self.capture().await?;
-            if text::strip(&capture.text).is_empty() {
-                state.end_read(observation, false, tries);
-                return Ok(false);
-            }
-        }
-        let known = read_sources(&state.notes);
-        let (tokens, ledger) = (&self.config.tokens, state.ledger.clone());
-        let read = read_page(
-            &*self.jev,
-            &capture,
-            &self.model_task(state),
-            &state.dates,
-            tokens,
-            Some(&ledger),
-            &self.trace,
-            shows,
-            self.reached_by(state, observation).as_deref(),
-        )
-        .await?;
-        Ok(self.end_read(state, capture, observation, tries, known, read))
-    }
-
     /// Read `quotes` as the facts that answer the task, each off `capture` or else the latest of `earlier`, the pages
-    /// the driver was shown before, returning the note each was read into, or else those no page holds verbatim. The driver saw the page and names what
-    /// answers; a Jev read picks one passage, and kept "Date: 12/04/2026" from a page whose date, day and month were
-    /// three blocks, so done was refused with the answer on screen.
+    /// the driver was shown before, returning the note each was read into, or else those no page holds verbatim. The
+    /// driver saw the page and names what answers.
     ///
     /// The page each of `ranging` is read off, the quotes of a count, total or extreme, is kept whole as well: code works
     /// one out from every record read, Jev judging which are in its scope, so a record the driver left unquoted is still
@@ -195,41 +152,23 @@ impl Agent {
             self.seen().read_captures.entry(page.sha256.clone()).or_insert_with(|| page.text.clone());
             self.record_read(state, page, facts, compose);
         }
-        let tries = state.begin_read(observation);
-        self.end_read(state, capture, observation, tries, known, PageRead { facts: current, compose, finished: true });
+        state.mark_read(observation);
+        self.end_read(state, capture, observation, known, current, compose);
         state.compose |= compose;
         Ok(ids)
     }
 
+    /// Record the facts read off the page in front. Only new evidence makes a read progress, renewing the stall budget.
     fn end_read(
         &self,
         state: &mut RunState,
         capture: Capture,
         observation: &Observation,
-        tries: u8,
         known: std::collections::BTreeSet<(String, Option<String>, String)>,
-        read: PageRead,
-    ) -> bool {
-        let PageRead { facts, compose, finished } = read;
-        state.end_read(observation, finished, tries);
+        facts: Vec<Fact>,
+        compose: bool,
+    ) {
         let added = facts.len();
-        // Jev's latest word on a read stands: one fact that alone answers the task needs nothing written around it.
-        if added > 0 {
-            // Two picks that differ are not one answer, and only writing them up can say which stands.
-            let differs = facts
-                .iter()
-                .find(|fact| fact.answers)
-                .is_some_and(|new| state.notes.facts().iter().any(|fact| fact.answers && fact.text != new.text));
-            // Jev picks from one page knowing only the task, so its pick cannot speak for another page an earlier read
-            // kept to compose from: counting a site's quotes, the author page's "Quotes by: GoodReads.com" was returned
-            // verbatim over the list page read whole.
-            let page = address(&capture.url);
-            let elsewhere = state.compose
-                && state.notes.facts().iter().any(|fact| {
-                    !fact.answers && fact.evidence.as_ref().is_some_and(|evidence| address(&evidence.url) != page)
-                });
-            state.compose = compose || differs || elsewhere;
-        }
         if added > 0 {
             self.seen().read_captures.entry(capture.sha256.clone()).or_insert_with(|| capture.text.clone());
         }
@@ -255,7 +194,6 @@ impl Agent {
                 state.recoveries = 0;
             }
         }
-        progressed
     }
 
     /// Record `facts` read off `capture` into the notes, and trace them: the trace keeps the typed capture and each

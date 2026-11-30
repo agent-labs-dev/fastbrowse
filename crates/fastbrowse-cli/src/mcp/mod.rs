@@ -207,7 +207,7 @@ impl Browse {
     }
 }
 
-/// The caller's fields as the JSON Schema a run's `output_schema` takes: a flat object, every field required.
+/// The caller's fields as the JSON Schema a run's `output_schema` takes: an object with each field required.
 pub fn output_schema(fields: &IndexMap<String, BrowseField>) -> Option<Map<String, Value>> {
     if fields.is_empty() {
         return None;

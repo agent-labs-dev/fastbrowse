@@ -36,9 +36,9 @@ test('a model that does not say whether it takes unknown fields gets a closed ty
 test('a constant becomes an exported value, and an enum an object of its members', async () => {
   const types = await render({
     $defs: { Ping: ping },
-    constants: { PROTOCOL_VERSION: 5, Code: { BUSY: -32001 }, Method: { RUN_CANCEL: 'run/cancel', RUN: 'run' } },
+    constants: { PROTOCOL_VERSION: 6, Code: { BUSY: -32001 }, Method: { RUN_CANCEL: 'run/cancel', RUN: 'run' } },
   });
-  assert.match(types, /^export const PROTOCOL_VERSION = 5;$/m);
+  assert.match(types, /^export const PROTOCOL_VERSION = 6;$/m);
   assert.match(types, /^export const Code = \{\n {2}BUSY: -32001,\n\} as const;$/m);
   assert.match(types, /^export const Method = \{\n {2}RUN_CANCEL: 'run\/cancel',\n {2}RUN: 'run',\n\} as const;$/m);
   assert.match(types, /export interface Ping \{/);

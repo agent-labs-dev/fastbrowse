@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use serde_json::{Map, Number, Value};
 
-use crate::llm::ResponseSchema;
 use crate::py::json::scalar_repr;
 use crate::py::text;
 use crate::schema::{self, Field as SchemaField, ModelTy, Ty};
@@ -140,8 +139,8 @@ pub struct ObjectType {
 pub struct OutputField {
     /// The property name, which data is read by and written under.
     pub key: String,
-    /// The Python field name: the property name where Python allows it, and otherwise the nearest one it does. A run
-    /// shows this name to the models when it asks for the value.
+    /// The Python field name: the property name where Python allows it, and otherwise the nearest one it does, with the
+    /// property name as its alias.
     pub name: String,
     pub required: bool,
     pub description: Option<String>,
@@ -152,11 +151,69 @@ pub struct OutputField {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputModel {
     pub root: Arc<ObjectType>,
+    caller_text: Value,
+}
+
+/// Keys whose values are maps from a name the caller chose to a schema.
+const NAMED: [&str; 5] = ["properties", "$defs", "definitions", "patternProperties", "dependentSchemas"];
+
+/// Keys whose values are the caller's own data, every string and key of which is theirs.
+const DATA: [&str; 5] = ["enum", "const", "default", "examples", "example"];
+
+/// The strings of `schema` the caller wrote, as an array: every string value, and every key that is a name the
+/// caller chose rather than a JSON Schema keyword. `type` is skipped: its strings come from a closed keyword set
+/// (`string`, `object`, ...) that code wrote, and a one-character secret would otherwise match every schema.
+fn caller_text(schema: &Value) -> Value {
+    fn data(value: &Value, found: &mut Vec<Value>) {
+        match value {
+            Value::String(_) => found.push(value.clone()),
+            Value::Array(items) => items.iter().for_each(|item| data(item, found)),
+            Value::Object(map) => map.iter().for_each(|(key, item)| {
+                found.push(Value::String(key.clone()));
+                data(item, found);
+            }),
+            _ => {}
+        }
+    }
+    fn walk(value: &Value, found: &mut Vec<Value>) {
+        match value {
+            Value::String(_) => found.push(value.clone()),
+            Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            Value::Object(map) => {
+                for (key, item) in map {
+                    match key.as_str() {
+                        "type" => {
+                            // A union's members are strings of the closed set; only a non-keyword string is the caller's.
+                            if let Value::Array(items) = item {
+                                items.iter().filter(|item| !item.is_string()).for_each(|item| walk(item, found));
+                            }
+                        }
+                        key if DATA.contains(&key) => data(item, found),
+                        key if NAMED.contains(&key) => {
+                            if let Value::Object(names) = item {
+                                for (name, schema) in names {
+                                    found.push(Value::String(name.clone()));
+                                    walk(schema, found);
+                                }
+                            }
+                        }
+                        _ => walk(item, found),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(schema, &mut found);
+    Value::Array(found)
 }
 
 /// `output_model(schema)`.
 pub fn output_model(schema: &Value) -> Result<OutputModel, UnsupportedSchema> {
-    Conversion::new(schema)?.model()
+    let mut model = Conversion::new(schema)?.model()?;
+    model.caller_text = caller_text(schema);
+    Ok(model)
 }
 
 fn pointer(path: &str, token: &str) -> String {
@@ -249,7 +306,7 @@ impl<'a> Conversion<'a> {
         for name in names {
             self.definition(&name, &pointer("#/$defs", &name))?;
         }
-        Ok(OutputModel { root })
+        Ok(OutputModel { root, caller_text: Value::Null })
     }
 
     /// The type for one schema. `name` is what a model built for it is called.
@@ -665,8 +722,7 @@ impl ObjectType {
         .ty()
     }
 
-    /// `model_validate(data).model_dump(mode="json")`. A run fills the model by field name, a caller by property name;
-    /// either is taken, and the caller's name is written. A property left out of `required` may be absent, which is
+    /// `model_validate(data).model_dump(mode="json")`, by the caller's property names. A property left out of `required` may be absent, which is
     /// not the same as null: the caller's own schema refuses a null where it allowed only a missing key, so an absent
     /// one stays absent.
     fn validate(&self, value: &Value, at: &str) -> Result<Value, ValidationError> {
@@ -676,8 +732,7 @@ impl ObjectType {
         let mut dumped = Map::new();
         for field in &self.fields {
             let here = if at.is_empty() { field.key.clone() } else { format!("{at}.{}", field.key) };
-            let given = data.get(&field.key).or_else(|| data.get(&field.name));
-            match given {
+            match data.get(&field.key) {
                 Some(item) => {
                     dumped.insert(field.key.clone(), field.ty.validate(item, &here)?);
                 }
@@ -686,7 +741,7 @@ impl ObjectType {
             }
         }
         if self.closed {
-            let named = |key: &String| self.fields.iter().any(|f| &f.key == key || &f.name == key);
+            let named = |key: &String| self.fields.iter().any(|f| &f.key == key);
             if let Some(extra) = data.keys().find(|key| !named(key)) {
                 let here = if at.is_empty() { extra.clone() } else { format!("{at}.{extra}") };
                 return invalid(&here, "Extra inputs are not permitted");
@@ -705,26 +760,98 @@ impl OutputModel {
         self.root.validate(data, "")
     }
 
+    /// Every string the caller wrote into the schema, read from the schema as given: each string value and each
+    /// object key that is not a JSON Schema keyword. Derived names (a `$defs` prefix, the `cites` enum) are built from
+    /// these strings, so a secret found in them is found here.
+    pub fn caller_text(&self) -> &Value {
+        &self.caller_text
+    }
+
     /// `model_json_schema()`.
     pub fn json_schema(&self) -> Value {
         schema::json_schema(&self.root.ty())
     }
+
+    /// The schema a model fills the record from. A strict decoder needs every property required, so a property the
+    /// caller left optional has to be nullable or the model must invent a value for it; null stands for "not found".
+    pub fn fill_schema(&self) -> Value {
+        schema::json_schema(&self.root.nullable_optionals().ty())
+    }
+
+    /// `validate` for a record written against [`OutputModel::fill_schema`]: a null in an optional property whose own
+    /// schema refuses null is that property absent.
+    pub fn validate_filled(&self, data: &Value) -> Result<Value, ValidationError> {
+        self.root.validate(&self.root.without_unfilled(data), "")
+    }
 }
 
-impl ResponseSchema for OutputModel {
-    fn name(&self) -> String {
-        self.root.name.clone()
+impl OutputType {
+    fn allows_null(&self) -> bool {
+        match self {
+            OutputType::Null | OutputType::Any => true,
+            OutputType::Union(members) => members.iter().any(OutputType::allows_null),
+            OutputType::OneOf { allowed, .. } => allowed.iter().any(Value::is_null),
+            _ => false,
+        }
     }
 
-    fn json_schema(&self) -> Value {
-        OutputModel::json_schema(self)
+    fn nullable_optionals(&self) -> OutputType {
+        match self {
+            OutputType::List(item) => OutputType::List(Box::new(item.nullable_optionals())),
+            OutputType::Object(object) => OutputType::Object(object.nullable_optionals()),
+            OutputType::Union(members) => OutputType::Union(members.iter().map(Self::nullable_optionals).collect()),
+            other => other.clone(),
+        }
     }
 
-    fn validate_json(&self, text: &str) -> Result<Value, String> {
-        // Unparseable JSON is reported as pydantic reports it; a caller's own schema checks keep their own wording.
-        let data: Value = serde_json::from_str(text)
-            .map_err(|e| crate::validation::errors_json(vec![crate::validation::json_invalid(text, &e)]))?;
-        self.validate(&data).map_err(|e| e.to_string())
+    fn without_unfilled(&self, value: &Value) -> Value {
+        match (self, value) {
+            (OutputType::List(item), Value::Array(items)) => {
+                Value::Array(items.iter().map(|each| item.without_unfilled(each)).collect())
+            }
+            (OutputType::Object(object), Value::Object(_)) => object.without_unfilled(value),
+            // A nullable list or object is a union with null: the member of the value's own shape holds its fields.
+            (OutputType::Union(members), Value::Object(_) | Value::Array(_)) => members
+                .iter()
+                .find(|member| match value {
+                    Value::Object(_) => matches!(member, OutputType::Object(_)),
+                    _ => matches!(member, OutputType::List(_)),
+                })
+                .map_or_else(|| value.clone(), |member| member.without_unfilled(value)),
+            _ => value.clone(),
+        }
+    }
+}
+
+impl ObjectType {
+    fn nullable_optionals(&self) -> Arc<ObjectType> {
+        let fields = self
+            .fields
+            .iter()
+            .map(|field| {
+                let ty = field.ty.nullable_optionals();
+                let ty = if field.required || ty.allows_null() { ty } else { union(vec![ty, OutputType::Null]) };
+                OutputField { ty, ..field.clone() }
+            })
+            .collect();
+        Arc::new(ObjectType { fields, ..self.clone() })
+    }
+
+    fn without_unfilled(&self, value: &Value) -> Value {
+        let Value::Object(data) = value else { return value.clone() };
+        let mut cleaned = Map::new();
+        for (key, item) in data {
+            match self.fields.iter().find(|field| &field.key == key) {
+                Some(field) if !field.required && item.is_null() && !field.ty.allows_null() => {}
+                Some(field) => {
+                    cleaned.insert(key.clone(), field.ty.without_unfilled(item));
+                }
+                None => {
+                    cleaned.insert(key.clone(), item.clone());
+                }
+            }
+        }
+        Value::Object(cleaned)
     }
 }
 
@@ -959,6 +1086,36 @@ mod tests {
     }
 
     #[test]
+    fn test_the_fill_schema_makes_an_optional_property_nullable_and_a_null_there_is_absence() {
+        let model = output_model(&json!({
+            "type": "object",
+            "properties": {
+                "sku": {"type": "string"},
+                "note": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "object", "properties": {"qty": {"type": "integer"}}}},
+            },
+            "required": ["sku"],
+        }))
+        .unwrap();
+        let filled = crate::schema::strict_schema(&model.fill_schema()).unwrap();
+        assert_eq!(filled["required"], json!(["sku", "note", "lines"]));
+        assert_eq!(filled["properties"]["sku"], json!({"type": "string", "title": "Sku"}));
+        let nullable = |schema: &Value| schema.to_string().contains("null");
+        assert!(nullable(&filled["properties"]["note"]), "{filled}");
+        assert!(
+            nullable(&filled["$defs"].as_object().unwrap().values().next().unwrap()["properties"]["qty"]),
+            "{filled}"
+        );
+        // The caller's own schema is untouched, so a null for a property it does not allow stays refused there.
+        assert_eq!(model.json_schema()["properties"]["note"]["type"], "string");
+        let data = json!({"sku": "kettle", "note": null, "lines": [{"qty": null}, {"qty": 2}]});
+        assert!(model.validate(&data).is_err());
+        assert_eq!(model.validate_filled(&data).unwrap(), json!({"sku": "kettle", "lines": [{}, {"qty": 2}]}),);
+        // A required property is never read as absent.
+        assert!(model.validate_filled(&json!({"sku": null})).is_err());
+    }
+
+    #[test]
     fn test_a_null_the_schema_allows_comes_back_as_null() {
         let model = output_model(
             &json!({"type": "object", "properties": {"note": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}),
@@ -1138,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_run_that_fills_the_model_by_field_name_gets_the_callers_names_back() {
+    fn test_a_property_python_cannot_name_keeps_the_callers_name_in_the_data() {
         let model = output_model(&json!({
             "type": "object",
             "properties": {"order-id": {"type": "string"}, "class": {"type": "integer"}, "total": {"type": "number"}},
@@ -1148,8 +1305,7 @@ mod tests {
         let name = |key: &str| model.fields().iter().find(|f| f.key == key).unwrap().name.clone();
         assert_eq!(name("order-id"), "order_id");
         assert_eq!(name("class"), "class_");
-        // `verification.extract` keys what it found by field name and dumps with no arguments.
-        let filled = json!({ name("order-id"): "A-17", name("class"): 2, name("total"): 9.5 });
+        let filled = json!({"order-id": "A-17", "class": 2, "total": 9.5});
         assert_eq!(dumped(&model, filled), json!({"order-id": "A-17", "class": 2, "total": 9.5}));
     }
 }

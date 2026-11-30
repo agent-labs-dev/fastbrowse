@@ -361,12 +361,9 @@ answers what the task asks, or a step the task asks for was not carried out beca
 
 **Common causes.**
 
-- A field of the requested data was not backed by the page.
-- The task asks to be told something and nothing the run read answers it. The driver's done is refused first, so the run
-  goes back to read; when it still finds no answer it ends here, and the error says nothing read so far answers the
-  task.
-- The output schema has a field the run cannot fill. A run fills a flat object of required string, number,
-  integer and boolean fields; with any other field it ends `unverified` with no data.
+- The task asks to be told something and the driver quoted nothing that answers it. Its done is refused first, so the
+  run goes back to quote the page text that answers; when it still quotes none it ends here, and the error says
+  nothing quoted so far answers the task.
 - The site refused a requested step, for example an option it marks unavailable or a control it shows disabled. The
   run ends with its answer, which says what was and was not done, and the error says a requested step was not carried
   out because the site does not allow it.
