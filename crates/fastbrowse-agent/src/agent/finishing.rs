@@ -26,6 +26,15 @@ fn sign_in_wall() -> Stop {
 }
 
 impl Agent {
+    /// A done refused on a sign-in wall ends the run there: no answer is to be rewritten, and the page the run stands
+    /// on is what the caller has to act on (#1582).
+    pub(super) async fn stop_at_wall(&self, state: &mut RunState, observation: &Observation) -> Step {
+        match self.signin_required(state, observation).await? {
+            true => Err(sign_in_wall().into()),
+            false => Ok(()),
+        }
+    }
+
     /// Refuse a done for `reason`: spend a recovery on it and tell the driver why, in those words.
     async fn refuse(
         &self,
@@ -171,9 +180,7 @@ impl Agent {
             && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage)
         {
-            if self.signin_required(state, observation).await? {
-                return Err(sign_in_wall().into());
-            }
+            self.stop_at_wall(state, observation).await?;
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
@@ -350,9 +357,7 @@ impl Agent {
             && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
         if unanswered && refuse_unanswered {
-            if self.signin_required(state, observation).await? {
-                return Err(sign_in_wall().into());
-            }
+            self.stop_at_wall(state, observation).await?;
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
@@ -364,10 +369,7 @@ impl Agent {
             && state.chat.answer.is_some()
             && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
         {
-            // A wall is no answer to rewrite: the page the run stands on is what the caller has to act on (#1582).
-            if self.signin_required(state, observation).await? {
-                return Err(sign_in_wall().into());
-            }
+            self.stop_at_wall(state, observation).await?;
             state.chat.queue.clear();
             state
                 .chat
@@ -379,8 +381,8 @@ impl Agent {
         let mut answer_text = None;
         let mut citations = Vec::new();
         let answer_problem = answered.as_ref().and_then(|answer| answer.problem.clone());
-        if answer_problem.is_some() && refuse_unanswered && self.signin_required(state, observation).await? {
-            return Err(sign_in_wall().into());
+        if answer_problem.is_some() && refuse_unanswered {
+            self.stop_at_wall(state, observation).await?;
         }
         if let Some(composed) = answered {
             let (text, cited) = self.public_answer(&composed);

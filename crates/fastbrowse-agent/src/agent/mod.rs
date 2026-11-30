@@ -685,7 +685,7 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if matches!(stop.status, Status::Stuck | Status::Unverified | Status::BudgetExceeded)
+            if matches!(stop.status, Status::Stuck | Status::Unverified | Status::BudgetExceeded | Status::NeedsLogin)
                 && !state.notes.evidence().is_empty()
             {
                 // What was read is still cited evidence; a caller told only "stuck" has to browse again for it.
@@ -711,7 +711,9 @@ impl Agent {
                     // A stop keeps its own status: what was read is returned as a partial answer, and only the driver's
                     // passing done completes a run.
                     let partial = marked_partial(composed);
-                    return self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
+                    let mut result = self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
+                    result.wall = self.wall(stop);
+                    return result;
                 }
                 // A task that only carries something out reports what it read after its last step, as at done, and
                 // whether it is one is asked only when that would leave out an answer read before such a step. Asking
@@ -721,7 +723,9 @@ impl Agent {
                 {
                     let _ = self.output_intent(state).await;
                 }
-                return self.partial_result(&notes, Some(state), ledger, stop.status, error, budget);
+                let mut result = self.partial_result(&notes, Some(state), ledger, stop.status, error, budget);
+                result.wall = self.wall(stop);
+                return result;
             }
             let wall = self.wall(stop);
             let outcome = Outcome { error, evidence: stop.evidence.clone(), wall, budget, ..Outcome::default() };

@@ -1411,6 +1411,7 @@ impl Agent {
                     let ids = match read {
                         Ok(ids) => ids,
                         Err((missing, unshown)) => {
+                            self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
                             state.chat.data = None;
                             let listed = |all: &[String]| {
@@ -1463,6 +1464,7 @@ impl Agent {
                     match written {
                         Ok(written) => state.chat.answer = written,
                         Err(errors) => {
+                            self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
                             state.chat.data = None;
                             state.chat.notices.push(
