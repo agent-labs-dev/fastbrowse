@@ -1071,7 +1071,7 @@ impl Agent {
         let actions = Actions { record: state.chat.record.clone() };
         // `cites.field` repeats the record's property names, so checking the caller's schema covers it.
         if let Some(record) = &state.chat.record {
-            self.refuse_secret_schema(&record.caller_text())?;
+            self.refuse_secret_schema(record.caller_text())?;
         }
         let generation =
             self.llm.generate_value(LLMPurpose::Action, &state.chat.messages, &actions, Some(&state.ledger)).await?;

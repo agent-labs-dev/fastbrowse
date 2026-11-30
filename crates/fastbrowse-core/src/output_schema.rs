@@ -151,11 +151,69 @@ pub struct OutputField {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputModel {
     pub root: Arc<ObjectType>,
+    caller_text: Value,
+}
+
+/// Keys whose values are maps from a name the caller chose to a schema.
+const NAMED: [&str; 5] = ["properties", "$defs", "definitions", "patternProperties", "dependentSchemas"];
+
+/// Keys whose values are the caller's own data, every string and key of which is theirs.
+const DATA: [&str; 5] = ["enum", "const", "default", "examples", "example"];
+
+/// The strings of `schema` the caller wrote, as an array: every string value, and every key that is a name the
+/// caller chose rather than a JSON Schema keyword. `type` is skipped: its strings come from a closed keyword set
+/// (`string`, `object`, ...) that code wrote, and a one-character secret would otherwise match every schema.
+fn caller_text(schema: &Value) -> Value {
+    fn data(value: &Value, found: &mut Vec<Value>) {
+        match value {
+            Value::String(_) => found.push(value.clone()),
+            Value::Array(items) => items.iter().for_each(|item| data(item, found)),
+            Value::Object(map) => map.iter().for_each(|(key, item)| {
+                found.push(Value::String(key.clone()));
+                data(item, found);
+            }),
+            _ => {}
+        }
+    }
+    fn walk(value: &Value, found: &mut Vec<Value>) {
+        match value {
+            Value::String(_) => found.push(value.clone()),
+            Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            Value::Object(map) => {
+                for (key, item) in map {
+                    match key.as_str() {
+                        "type" => {
+                            // A union's members are strings of the closed set; only a non-keyword string is the caller's.
+                            if let Value::Array(items) = item {
+                                items.iter().filter(|item| !item.is_string()).for_each(|item| walk(item, found));
+                            }
+                        }
+                        key if DATA.contains(&key) => data(item, found),
+                        key if NAMED.contains(&key) => {
+                            if let Value::Object(names) = item {
+                                for (name, schema) in names {
+                                    found.push(Value::String(name.clone()));
+                                    walk(schema, found);
+                                }
+                            }
+                        }
+                        _ => walk(item, found),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(schema, &mut found);
+    Value::Array(found)
 }
 
 /// `output_model(schema)`.
 pub fn output_model(schema: &Value) -> Result<OutputModel, UnsupportedSchema> {
-    Conversion::new(schema)?.model()
+    let mut model = Conversion::new(schema)?.model()?;
+    model.caller_text = caller_text(schema);
+    Ok(model)
 }
 
 fn pointer(path: &str, token: &str) -> String {
@@ -248,7 +306,7 @@ impl<'a> Conversion<'a> {
         for name in names {
             self.definition(&name, &pointer("#/$defs", &name))?;
         }
-        Ok(OutputModel { root })
+        Ok(OutputModel { root, caller_text: Value::Null })
     }
 
     /// The type for one schema. `name` is what a model built for it is called.
@@ -702,12 +760,11 @@ impl OutputModel {
         self.root.validate(data, "")
     }
 
-    /// Every string the caller wrote into the schema: property names, descriptions and allowed values. The
-    /// schema's own keywords are code's, so a one-character secret is not found in `properties`.
-    pub fn caller_text(&self) -> Value {
-        let mut found = Vec::new();
-        self.root.collect_text(&mut found);
-        Value::Array(found)
+    /// Every string the caller wrote into the schema, read from the schema as given: each string value and each
+    /// object key that is not a JSON Schema keyword. Derived names (a `$defs` prefix, the `cites` enum) are built from
+    /// these strings, so a secret found in them is found here.
+    pub fn caller_text(&self) -> &Value {
+        &self.caller_text
     }
 
     /// `model_json_schema()`.
@@ -747,16 +804,6 @@ impl OutputType {
         }
     }
 
-    fn collect_text(&self, found: &mut Vec<Value>) {
-        match self {
-            OutputType::List(item) => item.collect_text(found),
-            OutputType::Object(object) => object.collect_text(found),
-            OutputType::Union(members) => members.iter().for_each(|member| member.collect_text(found)),
-            OutputType::OneOf { allowed, .. } => found.extend(allowed.iter().cloned()),
-            _ => {}
-        }
-    }
-
     fn without_unfilled(&self, value: &Value) -> Value {
         match (self, value) {
             (OutputType::List(item), Value::Array(items)) => {
@@ -777,14 +824,6 @@ impl OutputType {
 }
 
 impl ObjectType {
-    fn collect_text(&self, found: &mut Vec<Value>) {
-        for field in &self.fields {
-            found.push(Value::String(field.key.clone()));
-            found.extend(field.description.iter().cloned().map(Value::String));
-            field.ty.collect_text(found);
-        }
-    }
-
     fn nullable_optionals(&self) -> Arc<ObjectType> {
         let fields = self
             .fields

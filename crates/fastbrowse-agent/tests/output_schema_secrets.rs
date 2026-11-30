@@ -160,3 +160,51 @@ async fn test_schema_addresses_with_credentials_are_refused() {
     }))
     .await;
 }
+
+#[tokio::test]
+async fn test_schema_definition_names_and_refs_are_refused() {
+    assert_schema_is_refused(json!({
+        "type": "object",
+        "properties": {"item": {"$ref": "#/$defs/SchemaCanaryPass123"}},
+        "required": ["item"],
+        "$defs": {"SchemaCanaryPass123": {"type": "string"}}
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn test_schema_titles_are_refused() {
+    assert_schema_is_refused(json!({
+        "type": "object",
+        "properties": {"name": {"type": "string", "title": "SchemaCanaryPass123"}}
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn test_schema_consts_are_refused() {
+    assert_schema_is_refused(json!({
+        "type": "object",
+        "properties": {"name": {"const": "SchemaCanaryPass123"}}
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn test_schema_defaults_are_refused() {
+    assert_schema_is_refused(json!({
+        "type": "object",
+        "properties": {"name": {"type": "string", "default": "SchemaCanaryPass123"}}
+    }))
+    .await;
+}
+
+/// `examples` is a keyword a run cannot fill, so it never reaches a model; the secret is refused with it.
+#[test]
+fn test_schema_examples_never_reach_a_model() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"name": {"type": "string", "examples": ["Kettle", "SchemaCanaryPass123"]}}
+    });
+    assert!(fastbrowse_core::output_schema::output_model(&schema).is_err());
+}
