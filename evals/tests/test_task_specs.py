@@ -136,17 +136,10 @@ def test_the_heldout_suite_holds_tasks_no_other_suite_tunes_on() -> None:
 def _demo_logins() -> dict[str, str]:
     lines = (_EVALS / "demo-logins.env").read_text().splitlines()
     pairs = (line.split("=", 1) for line in lines if line and not line.startswith("#"))
-    return {name: value.strip("'") for name, value in pairs}
+    return {name: value for name, value in pairs}
 
 
 def test_the_demo_login_file_supplies_every_login_variable_a_core_task_binds() -> None:
     wanted = {name for spec in specs() if spec.suite == "core" for name in secret_env(spec).values()}
     assert wanted
     assert wanted <= _demo_logins().keys()
-
-
-@pytest.mark.parametrize("workflow", ["benchmark-campaign.yml", "paper-campaign.yml"])
-def test_a_campaign_workflow_sets_the_same_demo_logins_as_the_file(workflow: str) -> None:
-    text = (_EVALS.parent / ".github" / "workflows" / workflow).read_text()
-    for name, value in _demo_logins().items():
-        assert f"{name}: {value}\n" in text

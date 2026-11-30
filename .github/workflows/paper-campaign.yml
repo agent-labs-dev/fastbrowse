@@ -251,6 +251,8 @@ jobs:
           cd upstream/online-mind2web
           uv venv --python 3.11 .venv
           uv pip install --python .venv/bin/python -r requirements.txt
+      - name: Load the demo logins
+        run: grep -v '^#' evals/demo-logins.env >> "$GITHUB_ENV"
       - name: Run the shard
         id: shard
         env:
@@ -268,13 +270,6 @@ jobs:
           PARALLAX_JUDGE_MODELS: ${{ inputs.judge_models }}
           PARALLAX_OFFICIAL_ONLINE_MIND2WEB_ROOT: ${{ github.workspace }}/upstream/online-mind2web
           PARALLAX_OFFICIAL_ONLINE_MIND2WEB_JUDGE_PYTHON: ${{ github.workspace }}/upstream/online-mind2web/.venv/bin/python
-          # The demo logins each practice site prints on its own login page; public, and scrubbed from evidence.
-          FASTBROWSE_EVAL_SAUCEDEMO_USERNAME: standard_user
-          FASTBROWSE_EVAL_SAUCEDEMO_PASSWORD: secret_sauce
-          FASTBROWSE_EVAL_EXPANDTESTING_USERNAME: practice
-          FASTBROWSE_EVAL_EXPANDTESTING_PASSWORD: SuperSecretPassword!
-          FASTBROWSE_EVAL_PRACTICE_USERNAME: student
-          FASTBROWSE_EVAL_PRACTICE_PASSWORD: Password123
           HARNESS: ${{ matrix.harness }}
           MODEL: ${{ matrix.model }}
           TASKS: ${{ matrix.tasks }}
