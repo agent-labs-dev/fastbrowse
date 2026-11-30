@@ -10,7 +10,7 @@
     "@biomejs/biome": "2.6.8",
     "@standard-schema/spec": "1.1.0",
     "@types/node": "26.6.6",
-    "arktype": "2.2.9",
+    "arktype": "2.2.10",
     "json-schema-to-typescript": "16.0.0",
     "typescript": "7.0.2",
     "valibot": "1.5.0",
