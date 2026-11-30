@@ -345,8 +345,8 @@ cancellation and finish their cleanup. Returning while a paid request still runs
 Split batches collect provider receipts once. Custom decision clients that return partial answers without recording
 receipts retain those answers' costs through the error.
 
-Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`,
-`verify` or `locate`. The owning call supplies it before dispatch, so retries, provider failover and
+Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`
+or `verify`. The owning call supplies it before dispatch, so retries, provider failover and
 cancellation keep the same attribution. LLM lines retain their separate `purpose` field. Calls made
 directly through a decision client without an agent purpose omit `decision_purpose`; older receipts
 remain readable. Purpose labels group calls without changing their charges.
@@ -534,9 +534,13 @@ a value percent-encoded twice, hex and a credential split across a page's text n
 or matches.
 
 The browser opens an address as written, credentials included, and a path the task names is resolved on the start
-with them. A value the driver types from a credentialed task address is mapped back to the task as written, at the same offsets:
-masking keeps the text's length in code points. A model's proposed address with a user name or password in it is discarded, except
-an address the task writes, given back as the model was shown it, which opens as written. The driver is told what the bullets are.
+with them. An address the driver writes with a user name or password in it is refused, except a whole address the task writes, given back
+as the model was shown it (masked, or as a `[secret:NAME]` marker), which opens as written. Nothing else maps back: a credential
+is a secret, so it is never typed into a field from an address, nor accepted inside one the driver built around the marker.
+The driver is told what the bullets are.
+
+A `goto` opens any http or https address the driver writes, so text on a page can steer it: where a run may go is bounded by
+`allowed_origins`, which refuses an address outside it before a request leaves and says why to the driver.
 
 ## Cursor feedback
 

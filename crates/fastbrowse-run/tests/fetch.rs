@@ -387,6 +387,27 @@ async fn test_a_click_on_a_link_opens_it_and_anything_else_needs_a_browser() {
     assert_eq!(page.address().await.expect("address"), "https://shop.example.com/");
 }
 
+/// A goto opens any address the driver writes, so what bounds where a run goes is `allowed_origins`: an address off the
+/// list is refused before a request leaves, with the reason the driver is told.
+#[tokio::test]
+async fn test_a_goto_outside_the_allowed_origins_is_refused_and_says_why() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = asked.clone();
+    let http = serving(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Response::new(200, "<h1>Shop</h1>").with_header("content-type", "text/html")
+    });
+    let page = FetchedPage::new(http, Some(vec!["https://shop.example.com".to_string()]), None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let observation = page.observe().await.expect("observe");
+    let seen = asked.load(std::sync::atomic::Ordering::SeqCst);
+    let off =
+        Action { url: Some("https://attacker.example.net/?q=page+text".into()), ..Action::new(Operation::Navigate) };
+    let refused = page.act(&off, &observation).await.unwrap_err().to_string();
+    assert!(refused.contains("https://attacker.example.net is outside the origins this run may read"), "{refused}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), seen, "no request left for the refused address");
+}
+
 #[tokio::test]
 async fn test_a_page_that_cannot_be_fetched_needs_the_browser_unless_it_was_a_guess() {
     let page = FetchedPage::new(client("gone", 404, "text/html"), None, None);

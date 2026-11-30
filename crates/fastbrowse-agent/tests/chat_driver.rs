@@ -893,6 +893,24 @@ async fn test_a_refusal_over_a_fetched_page_ends_the_run_without_a_browser() {
     assert!(result.wall.is_none(), "{result:?}");
 }
 
+/// A sign-in wall is no different: a browser run would resume the same give-up from the conversation it inherits, so
+/// the run ends `needs_login` and no browser opens.
+#[tokio::test]
+async fn test_a_needs_login_give_up_over_a_fetched_page_ends_the_run_without_a_browser() {
+    let page = Arc::new(DatePage { http: true, ..Default::default() });
+    let login =
+        json!({"next": "", "actions": [{"tool": "give_up", "status": "needs_login", "reason": "sign in first"}]});
+    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), Driver::new([login]));
+    let options = RunOptions { start: Some("https://example.test/".into()), ..Default::default() };
+    let result = agent.run("Open the date field.", options).await.unwrap();
+    // A handoff to a browser ends as `NeedsBrowser`; the give-up itself is the result.
+    assert_eq!(
+        (result.status, result.failure_kind.as_deref()),
+        (Status::NeedsLogin, Some("Chat/give-up")),
+        "{result:?}"
+    );
+}
+
 #[tokio::test]
 async fn test_a_plan_made_on_a_fetched_page_is_told_it_never_ran_once_a_browser_opens() {
     let fetched = Arc::new(DatePage { http: true, ..Default::default() });

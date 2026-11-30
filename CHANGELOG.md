@@ -29,7 +29,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
   the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
   (`JevPurpose.Locate`). A run with no start page is told no page is open and opens one with `goto`; a task that
-  writes an address, credentialed ones included, opens as written. `--start` is unchanged.
+  writes an address, credentialed ones included, opens as written. `--start` is unchanged. An address the driver writes goes only where `allowed_origins` allows. A driver give-up
+  over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
+  run, since a browser run resumed the same give-up.
 
 - **Breaking: five statuses are gone, and no rule ends a run for making no progress.** A run now ends `complete`,
   `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` or `error`. `unverified` and `stuck` are

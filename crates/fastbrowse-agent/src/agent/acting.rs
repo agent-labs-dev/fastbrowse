@@ -273,7 +273,7 @@ impl Agent {
                     crate::start::accept_start(Some(url)).is_some()
                         || task_urls(&state.raw_task, state.caller_start.as_deref(), true).contains(url)
                         // An address the caller wrote with credentials is theirs to open as written (#1381); the
-                        // driver saw it masked and `as_written` put it back.
+                        // driver saw it masked and `written_address` put it back.
                         || std::iter::once(state.raw_task.as_str())
                             .chain(state.raw_context.as_deref())
                             .flat_map(fastbrowse_core::navigation::written_addresses)

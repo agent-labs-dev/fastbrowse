@@ -23,7 +23,7 @@ beside `status` and `cost_complete` false when a call reported no cost.
 | `--open-chrome` | with the extension, start Chrome (or the browser `FASTBROWSE_CHROME` names) when no browser has it connected, and wait up to a minute for it to connect; a shell with no display still ends `error` |
 | `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY` |
 | `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
-| `--fetch` | read pages over HTTP with no browser, for a task that only reads; without `--start`, a first page it cannot read, such as one scripts build, is replaced by another page proposed knowing why, and the run ends `blocked` only when no readable page is known |
+| `--fetch` | read pages over HTTP with no browser, for a task that only reads; a page it cannot read, such as one scripts build, needs a browser, so the run is told to use one |
 | `--browser` | start a cloud browser from the first step, rather than reading over HTTP until the task needs one; extension runs already start in Chrome |
 | `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
 | `--attach` | with the extension, drive the window you have open instead of a tab of its own |
@@ -222,7 +222,7 @@ its sessions: close the app, or restart it without the flag, when you are done.
 
 ## Models
 
-The LLM defaults to `openai/gpt-6-luna` at low reasoning. It drives every turn of the run, proposes a first address
+The LLM defaults to `openai/gpt-6-luna` at low reasoning. It drives every turn of the run, opens a first page itself
 when no `start` is given, and writes an answer that must be composed from more than one fact.
 
 | Setting | Effect |

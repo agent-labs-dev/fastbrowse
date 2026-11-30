@@ -5533,6 +5533,7 @@ async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_che
     let agent =
         Agent::new(Arc::new(Unfetchable::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
     let give_up = |status| Act::GiveUp { status, reason: "the footer prohibits scraping".into() };
+    // needs_login included: a browser run would resume the same give-up from the conversation it inherits.
     for status in [GiveUp::Refused, GiveUp::NeedsInput, GiveUp::NeedsLogin] {
         let mut state = run_state();
         match agent.dispatch(&mut state, &page, give_up(status), None, None).await {
