@@ -44,7 +44,7 @@ from fastbrowse.models import (
     StepEvent,
 )
 from fastbrowse.telemetry import BudgetExceeded, Ledger, traced
-from tests.scripted import ScriptedJev, ScriptedLLM, steps
+from tests.scripted import ScriptedJev, ScriptedLLM, quoting, steps
 
 
 class Release(BaseModel):
@@ -217,7 +217,7 @@ class Counted:
 
     def __init__(self) -> None:
         self.jev = ScriptedJev(steps(""))
-        self.llm = ScriptedLLM("https://pypi.example/httpx")
+        self.llm = ScriptedLLM("https://pypi.example/httpx", (quoting("Version 0.28.1 is out."),))
         self.requests: list[str] = []
         self.purposes: list[LLMPurpose] = []
         evaluate, generate = self.jev.evaluate, self.llm.generate
@@ -767,7 +767,8 @@ async def test_a_transient_model_failure_reaches_traced_on_its_clock(
         # Each purpose is asked for its own schema: the driver's turn calls the run done.
         body = request.content.decode()
         if "BrowserActions" in body:
-            proposal = json.dumps({"next": "", "actions": [{"tool": "done", "answer": [], "numbered": False}]})
+            claim = {"text": "Version 0.28.1 is out.", "quotes": ["Version 0.28.1 is out."], "pages": [], "tally": None}
+            proposal = json.dumps({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": False}]})
         else:
             proposal = json.dumps({"urls": []} if "urls" in body else {"url": "https://pypi.example/httpx"})
         # An OpenAI model is asked over the Responses API, every other model over chat completions.

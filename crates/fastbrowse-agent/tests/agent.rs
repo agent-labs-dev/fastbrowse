@@ -392,7 +392,7 @@ async fn the_done_check_is_shown_the_runs_opening_of_its_first_page() {
             state["recent_actions"][0],
             serde_json::json!({
                 "operation": "navigate", "target": opened, "outcome": "executed", "page_changed": true,
-                "effect": format!("went to {landed}"), "read_progress": false,
+                "effect": format!("went to {landed}"),
             }),
             "{name}"
         );

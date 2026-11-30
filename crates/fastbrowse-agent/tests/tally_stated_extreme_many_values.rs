@@ -106,7 +106,7 @@ async fn answer(extra_numbers: usize) -> fastbrowse_agent::retrieval::ComposedAn
         {"source_id": "summary", "kind": "paragraph", "frame_id": null, "start": record.len() + 2, "end": text.len()}
     ]})).unwrap();
     let mut notes =
-        Notes::new(page_quotes(&capture).into_iter().map(|e| Fact::read(&e.quote.clone(), e, FactReader::JevChoice)));
+        Notes::new(page_quotes(&capture).into_iter().map(|e| Fact::read(&e.quote.clone(), e, FactReader::Code)));
     notes.remember_capture(&capture, 0);
     compose(&LiteralJudge, &Minimum, "Find the minimum flight price", &notes, None, &[]).await.unwrap()
 }

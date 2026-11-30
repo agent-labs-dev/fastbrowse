@@ -1,30 +1,14 @@
-//! What Jev sees when asked about the page beside its notes, and the record a caller asked for.
+//! What Jev sees when asked about the page beside its notes.
 
 use fastbrowse_core::config::TokenBudget;
-use fastbrowse_core::decision::DecisionClient;
-use fastbrowse_core::models::Evidence;
-use fastbrowse_core::output_schema::OutputModel;
-use fastbrowse_core::page::{Capture, Control, Observation, cut_text};
+use fastbrowse_core::page::{Control, Observation, cut_text};
 use fastbrowse_core::py::dump::{Dump, include};
 use fastbrowse_core::py::json::{Style, dumps, write};
 use fastbrowse_core::py::text;
-use fastbrowse_core::telemetry::Ledger;
-use indexmap::IndexMap;
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::error::{AgentError, Result};
 use crate::memory::Notes;
-use crate::retrieval::{
-    ScalarField, UnsupportedField, choose_candidate, field_candidates, field_candidates_from_notes, merge_candidates,
-};
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Extraction {
-    pub data: Option<Value>,
-    pub evidence: Vec<Evidence>,
-    pub problem: Option<String>,
-}
 
 fn controls<'a>(controls: impl IntoIterator<Item = &'a Control>, compact: bool) -> Value {
     let records: Vec<Value> = controls
@@ -155,104 +139,6 @@ fn page_state_with(
         )));
     }
     Ok(Value::Object(state))
-}
-
-/// The record a caller asked for, as `extract` reads it: each field by name as retrieval copies it, and the model
-/// whose validation the extracted values must pass.
-#[derive(Debug, Clone)]
-pub struct RecordSchema {
-    pub fields: IndexMap<String, ScalarField>,
-    pub model: OutputModel,
-}
-
-impl RecordSchema {
-    /// The record an output schema describes, its fields under their Python names.
-    pub fn from_output(model: OutputModel) -> RecordSchema {
-        let fields = model.fields().iter().map(|field| (field.name.clone(), ScalarField::from_output(field))).collect();
-        RecordSchema { fields, model }
-    }
-}
-
-/// `extract`'s keyword arguments.
-#[derive(Default)]
-pub struct ExtractOptions<'a> {
-    pub notes: Option<&'a Notes>,
-    pub tokens: TokenBudget,
-    pub ledger: Option<&'a Ledger>,
-    /// The claims of the run's checked answer, which each field is chosen to agree with.
-    pub answer: Option<&'a [String]>,
-}
-
-/// Every field is copied from the spans Jev points at. A field with no supported value fails the extraction.
-pub async fn extract(
-    jev: &dyn DecisionClient,
-    task: &str,
-    capture: &Capture,
-    schema: &RecordSchema,
-    options: &ExtractOptions<'_>,
-) -> Result<Extraction> {
-    let mut values: Map<String, Value> = Map::new();
-    let mut evidence: Vec<Evidence> = Vec::new();
-    let record_fields: Vec<String> = schema.fields.keys().cloned().collect();
-    for (name, field) in &schema.fields {
-        let mut candidates = match field_candidates(capture, field) {
-            Ok(candidates) => candidates,
-            Err(UnsupportedField { reason }) => {
-                return Ok(Extraction { data: None, evidence: Vec::new(), problem: Some(format!("{name}: {reason}")) });
-            }
-        };
-        if let Some(notes) = options.notes {
-            // The notes hold every page the run read; the final capture holds only the one it ended on, which for a
-            // sorted comparison is one side of it. Both pages are offered, the current one first.
-            match field_candidates_from_notes(notes, field, Some(capture)) {
-                Ok(quoted) => candidates = merge_candidates(&[&candidates, &quoted]),
-                Err(UnsupportedField { reason }) => {
-                    return Ok(Extraction {
-                        data: None,
-                        evidence: Vec::new(),
-                        problem: Some(format!("{name}: {reason}")),
-                    });
-                }
-            }
-        }
-        if candidates.is_empty() {
-            continue;
-        }
-        let mut state = json!({"task": task, "page": {"url": capture.url, "title": capture.title}});
-        if let Some(answer) = options.answer {
-            state["answer"] = json!(answer);
-        }
-        match choose_candidate(jev, &state, field, &candidates, name, task, &record_fields, options.ledger).await {
-            Ok(Some((value, quoted))) => {
-                values.insert(name.clone(), value.to_json());
-                evidence.push(quoted);
-            }
-            Ok(None) => {}
-            Err(AgentError::Invalid(error)) => {
-                return Ok(Extraction { data: None, evidence, problem: Some(format!("{name}: {error}")) });
-            }
-            Err(other) => return Err(other),
-        }
-    }
-    // A default the page never showed is the caller's placeholder, not data; only None may stand for absent.
-    let unsupported: Vec<&String> = schema
-        .fields
-        .iter()
-        .filter(|(name, field)| !values.contains_key(*name) && !field.required && !field.default.is_null())
-        .map(|(name, _)| name)
-        .collect();
-    if !unsupported.is_empty() {
-        let names: Vec<&str> = unsupported.iter().map(|n| n.as_str()).collect();
-        return Ok(Extraction {
-            data: None,
-            evidence,
-            problem: Some(format!("no value on the page for {}", names.join(", "))),
-        });
-    }
-    match schema.model.validate(&Value::Object(values)) {
-        Ok(data) => Ok(Extraction { data: Some(data), evidence, problem: None }),
-        Err(error) => Ok(Extraction { data: None, evidence, problem: Some(error.to_string()) }),
-    }
 }
 
 #[cfg(test)]

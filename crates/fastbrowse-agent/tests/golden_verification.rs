@@ -1,4 +1,4 @@
-//! Verification against every call the Python implementation's tests made, as `tests/golden/verification*.json` hold
+//! Page state against every call the Python implementation's tests made, as `tests/golden/verification.json` holds
 //! them. `FASTBROWSE_UPDATE_GOLDEN=1` re-records them (see `common::capture`).
 
 mod common;
@@ -6,10 +6,9 @@ mod common;
 use common::capture::*;
 use common::*;
 use fastbrowse_agent::memory::Notes;
-use fastbrowse_agent::verification::{self, *};
+use fastbrowse_agent::verification::page_state;
 use fastbrowse_core::config::TokenBudget;
-use fastbrowse_core::output_schema::output_model;
-use fastbrowse_core::page::{Capture, Observation};
+use fastbrowse_core::page::Observation;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::telemetry::{Ledger, Trace};
 use serde_json::{Map, Value, json};
@@ -23,18 +22,6 @@ fn strings(value: &Value) -> Vec<String> {
 
 fn opt<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Option<T> {
     args.get(key).filter(|value| !value.is_null()).map(parse)
-}
-
-fn record_schema(value: &Value) -> Result<RecordSchema, String> {
-    let schema = &value["$schema"];
-    let model = output_model(&schema["json_schema"]).map_err(|error| format!("unsupported schema: {error}"))?;
-    let fields = schema["fields"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|item| (item["name"].as_str().unwrap_or_default().to_string(), scalar_field(item)))
-        .collect();
-    Ok(RecordSchema { fields, model })
 }
 
 fn outcome<T: Dump>(result: fastbrowse_agent::error::Result<T>) -> Value {
@@ -72,13 +59,6 @@ fn replay(case: &Value, update: bool) -> Result<Option<Value>, String> {
                 &[],
             ))
         }
-        "extract" => {
-            let schema = record_schema(&args["schema"])?;
-            let options =
-                ExtractOptions { notes: notes.as_ref(), tokens: tokens.clone(), ledger: ledger.as_ref(), answer: None };
-            let capture: Capture = parse(&args["capture"]);
-            outcome(block_on(verification::extract(&jev, args["task"].as_str().unwrap(), &capture, &schema, &options)))
-        }
         other => return Err(format!("no replay for {other}")),
     };
     if let Some(log) = log {
@@ -92,12 +72,7 @@ fn replay(case: &Value, update: bool) -> Result<Option<Value>, String> {
         )));
     }
     let mut problems = Vec::new();
-    let mut expected_outcome = case["outcome"].clone();
-    if let Some(schema) = expected_outcome.pointer_mut("/result/$schema").and_then(Value::as_object_mut) {
-        // A model class is recorded with its fields too; its schema is what a request carries.
-        schema.retain(|key, _| key == "json_schema");
-    }
-    if result != expected_outcome {
+    if result != case["outcome"] {
         problems.push(format!("outcome\n  rust:   {}\n  python: {}", clip(&result), clip(&case["outcome"])));
     }
     if let Some(notes) = &notes
@@ -145,19 +120,7 @@ fn clip(value: &Value) -> String {
     }
 }
 
-/// Cases Rust cannot reproduce, with why.
-fn rust_skip(case: &Value) -> Option<String> {
-    let outcome = &case["outcome"];
-    // pydantic's str(ValidationError) for a hand-written model is not what an output schema's validation writes.
-    if case["function"] == "extract"
-        && outcome["result"]["problem"].as_str().is_some_and(|problem| problem.contains("validation error"))
-    {
-        return Some("pydantic's ValidationError text for a hand-written model".into());
-    }
-    None
-}
-
 #[test]
 fn every_recorded_call_makes_the_same_requests_and_decisions() {
-    replay_files("verification", &["verification.json", "verification_large.json"], rust_skip, replay);
+    replay_files("verification", &["verification.json"], |_| None, replay);
 }

@@ -66,7 +66,7 @@ async fn check_numeric_fragment(kind: &str) {
     }))
     .unwrap();
     let mut notes = Notes::new(
-        page_quotes(&capture).into_iter().map(|quote| Fact::read(&quote.quote.clone(), quote, FactReader::JevChoice)),
+        page_quotes(&capture).into_iter().map(|quote| Fact::read(&quote.quote.clone(), quote, FactReader::Code)),
     );
     notes.remember_capture(&capture, 1);
     let jev = Questions::default();

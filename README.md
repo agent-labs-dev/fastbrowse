@@ -408,7 +408,7 @@ try {
   `OutputValidationError` when the data fails your schema.
 - The result is Python's `RunResult`, with Python field names. `output` is `data` validated by your Zod (4.2+),
   ArkType or Valibot schema, or a plain JSON Schema; data the schema refuses rejects with `OutputValidationError`.
-  A run fills a flat object of required string, number, integer and boolean fields.
+  The driver writes the data itself when it finishes, and data the schema refuses is sent back to it to rewrite.
 
 Secrets and the final check stay in your code:
 
