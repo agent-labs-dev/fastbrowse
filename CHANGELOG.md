@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
+- The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
 - **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
   claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
   asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
