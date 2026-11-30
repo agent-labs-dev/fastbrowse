@@ -338,7 +338,9 @@ Tools:
 - click(id, on); on is null, except on a control marked drawn, such as a map or canvas, where it names the thing to \
 click inside it as your screenshot shows it, such as \"the blue square labelled Depot\". type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
 - type_secret(id, name) types the secret with that name; you never see its value. Use only the secret names given.
-- key(id, key) presses a key or chord in the control, such as Enter, Escape, Tab or ArrowDown.
+- key(id, key) moves keyboard focus to the control, then presses a key or chord in it, such as Enter, Escape, Tab \
+or ArrowDown. Moving focus can end what keys began in another control: an item lifted for a keyboard drag is held \
+only while it keeps focus, so the keys that move and drop it are pressed on the lifted item, not on the item it goes by.
 - drag(id, to) drags a control that can drag and drops it on the control `to`; on a control marked drawn, such as a \
 canvas, give to as null and the path is drawn from a screenshot.
 - upload(id, file) attaches the file with that name to a control that can upload. Use only the file names given.
@@ -1629,6 +1631,15 @@ mod tests {
         assert!(SYSTEM.contains("effect says the failure is the site's reply to what it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("unavailable stays the status when the way to its result is barred too"));
+    }
+
+    /// A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of: the press
+    /// moved focus there first, and the list dropped the lifted item where it was (#1466).
+    #[test]
+    fn the_driver_is_told_a_key_moves_focus_to_its_control_first() {
+        assert!(SYSTEM.contains("key(id, key) moves keyboard focus to the control, then presses a key"));
+        assert!(SYSTEM.contains("an item lifted for a keyboard drag is held"));
+        assert!(SYSTEM.contains("only while it keeps focus"));
     }
 
     #[test]

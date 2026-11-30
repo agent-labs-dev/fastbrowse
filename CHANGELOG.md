@@ -16,6 +16,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - After a commit that stayed on its page, the driver is told that the page has not been loaded since the step sent and which of the values the step entered do not appear in the page's text as a text of their own ([#1458](https://github.com/agent-labs-dev/fastbrowse/issues/1458)). Both are worked out in code from what was sent and whether the document changed; nothing is held back on them.
 - A page holding a frame 0 high, such as a hidden ad or tracking frame, reads as before. Its scroll areas divided their place by the frame's height of 0, and the read failed with `invalid type: null, expected i32`.
 - A trace records how each settle after an action ended: the seconds, whether the page went quiet, hit its deadline or opened a dialog, the page's own last answer, and the condition that last held it, such as a navigation, an open request or a frame still loading ([#1390](https://github.com/agent-labs-dev/fastbrowse/issues/1390)).
+- The driver is told that `key(id, key)` moves keyboard focus to the control it names before pressing, and that an item lifted for a keyboard drag is held only while it keeps focus ([#1466](https://github.com/agent-labs-dev/fastbrowse/issues/1466)). A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of, which moved focus there, and the list dropped the lifted item where it was.
 
 ## [0.12.1] - 2026-11-28
 
