@@ -5522,6 +5522,38 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     );
 }
 
+/// A driver that declined a task over HTTP did not find the page unreadable, so no browser run is opened to resume the
+/// same refusal, and it is not reported as a bot check (BU Bench bu2-008: a refusal over a site's scraping notice ended
+/// `blocked` with `wall_kind: bot_check` after a browser run repeated it). A give-up that names a bot check on a page
+/// fetched without scripts still goes to a browser first.
+#[tokio::test]
+async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_check() {
+    use super::driver::{Act, GiveUp};
+    let page = at("https://shop.test/", &[]);
+    let agent =
+        Agent::new(Arc::new(Unfetchable::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    let give_up = |status| Act::GiveUp { status, reason: "the footer prohibits scraping".into() };
+    for status in [GiveUp::Refused, GiveUp::NeedsInput, GiveUp::NeedsLogin] {
+        let mut state = run_state();
+        match agent.dispatch(&mut state, &page, give_up(status), None, None).await {
+            Err(Flow::Stop(stop)) => assert_eq!((stop.status, stop.wall), (status_of(status), None), "{status:?}"),
+            ended => panic!("{status:?}: {ended:?}"),
+        }
+    }
+    let mut state = run_state();
+    let ended = agent.dispatch(&mut state, &page, give_up(GiveUp::BotCheck), None, None).await;
+    assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{ended:?}");
+}
+
+fn status_of(status: super::driver::GiveUp) -> Status {
+    use super::driver::GiveUp;
+    match status {
+        GiveUp::NeedsLogin => Status::NeedsLogin,
+        GiveUp::NeedsInput => Status::NeedsInput,
+        GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
+    }
+}
+
 #[test]
 fn review_http_403_with_a_password_form_does_not_claim_a_bot_check() {
     use fastbrowse_core::models::WallKind;

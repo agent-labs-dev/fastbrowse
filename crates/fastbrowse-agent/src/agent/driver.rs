@@ -1393,9 +1393,11 @@ impl Agent {
                 }
                 return Ok(finished);
             }
-            // A page fetched over HTTP has not run its scripts, so one still loading, checking the browser or looking
-            // empty is not the site's last word: a browser opens it before the run is given up on.
-            Act::GiveUp { reason, .. } if self.page.over_http() => {
+            // A page fetched over HTTP has not run its scripts, so one checking the browser is not the site's last
+            // word: a browser opens it before the run is given up on. A give-up for another reason (a refusal, a
+            // missing input, a sign-in) is not about the HTTP read, and a browser run would resume the same refusal
+            // (BU Bench bu2-008: the driver declined over a site's terms, and the browser run repeated it).
+            Act::GiveUp { status: GiveUp::BotCheck, reason } if self.page.over_http() => {
                 return Err(self.page.needs_browser(self.redact(reason)).into());
             }
             Act::Wait { .. } if self.page.over_http() => {
