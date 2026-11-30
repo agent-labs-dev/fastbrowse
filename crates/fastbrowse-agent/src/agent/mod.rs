@@ -240,22 +240,33 @@ impl Agent {
         self.redactor().mask(value)
     }
 
-    /// `text` the driver wrote, with each address the caller wrote in the task, an input or the context put back as
-    /// written where the driver copied it as shown, credentials masked. The model reads those addresses only masked, so
-    /// an input whose value was such an address was typed as its bullets, and a page the task named behind a password
-    /// could not be opened; a mask is code's own rewriting, so mapping it back names exactly what the caller wrote.
-    fn as_written(&self, state: &RunState, text: &str) -> String {
-        let mut text = text.to_string();
-        for written in std::iter::once(state.raw_task.as_str())
+    /// The address the caller wrote in the task, an input or the context that `address`, as the driver copied it, is
+    /// exactly: credentials masked, or as a `[secret:NAME]` marker. The model reads those addresses only masked, so a
+    /// page the task named behind a password could not be opened (#1381). Only a whole address maps back, and only
+    /// goto uses it: a credential is a secret, and reaches a page only through navigation to the address the caller
+    /// wrote, never as text typed into a field on whatever origin, nor inside an address the driver built around it.
+    fn written_address(&self, state: &RunState, address: &str) -> Option<String> {
+        // Both sides are read as the browser reads an address, so a slash the driver added or dropped does not matter;
+        // the whole address still has to match, never a prefix, a suffix or another host.
+        let normal = |address: &str| url::Url::parse(address).map_or_else(|_| address.to_string(), String::from);
+        let address = normal(address);
+        let mut matches: Vec<String> = std::iter::once(state.raw_task.as_str())
             .chain(state.raw_context.as_deref())
             .flat_map(fastbrowse_core::navigation::written_addresses)
-        {
-            let shown = self.mask(&written);
-            if shown != written {
-                text = text.replace(&shown, &written);
-            }
+            .filter(|written| {
+                [self.redact(written), self.mask(written)].iter().any(|shown| normal(shown) == address)
+                    && normal(written) != address
+            })
+            .collect();
+        // One address written twice, in any spelling the browser reads alike, is one address; the first written is kept.
+        matches.sort_by_key(|written| normal(written));
+        matches.dedup_by_key(|written| normal(written));
+        // Two addresses that show the same (one host and user, equal password lengths) cannot be told apart: neither
+        // is chosen, and the address stays masked.
+        match matches.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
         }
-        text
     }
 
     // A task scoped to "the whole site" loses its referent after navigation unless its starting address stays
