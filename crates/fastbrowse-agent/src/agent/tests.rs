@@ -2966,7 +2966,7 @@ async fn test_a_task_to_open_a_page_again_is_classified_as_asking_for_a_step() {
 
     let verdict = |history: Vec<crate::policy::HistoryEntry>, pick: &'static str| async move {
         let page = capture(&[(BlockKind::Paragraph, "42")]);
-        let fact = Fact::read("42", block_evidence(&page, "s0"), FactReader::JevChoice);
+        let fact = Fact::read("42", block_evidence(&page, "s0"), FactReader::Code);
         let mut state = run_state();
         state.output_intent = super::state::OutputIntent::Text;
         state.asks_steps = true;
@@ -2976,7 +2976,7 @@ async fn test_a_task_to_open_a_page_again_is_classified_as_asking_for_a_step() {
         let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, pick));
         let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev, Arc::new(ScriptedLLM));
         state.recoveries = agent.config.stall.max_recoveries;
-        agent.finish(&mut state, &observation(&[]), None, None).await
+        agent.finish(&mut state, &observation(&[]), None).await
     };
     let read_only = vec![crate::policy::HistoryEntry::new(Some(Operation::Read), None, StepOutcome::Executed, true)];
     let result = verdict(read_only, "undone").await;

@@ -2170,8 +2170,9 @@ mod tests {
     fn the_driver_is_told_to_edit_part_of_a_field_rather_than_retype_it() {
         assert!(SYSTEM.contains("edit(id, old, new) changes part of the text a field holds"));
         assert!(SYSTEM.contains("To change part of a text a field already holds, use edit, not type"));
-        let value =
-            Actions.validate_json(r#"{"next":"","actions":[{"tool":"edit","id":"3","old":"a","new":""}]}"#).unwrap();
+        let value = (Actions { record: None })
+            .validate_json(r#"{"next":"","actions":[{"tool":"edit","id":"3","old":"a","new":""}]}"#)
+            .unwrap();
         assert_eq!(
             serde_json::from_value::<Turn>(value).unwrap().actions,
             vec![Act::Edit { id: "3".into(), old: "a".into(), new: String::new() }]
