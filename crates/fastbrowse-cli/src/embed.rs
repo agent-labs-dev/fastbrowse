@@ -60,13 +60,13 @@ impl Embedded {
             match named("FASTBROWSE_TEST_SERVER").as_deref() {
                 Some("scripted_run") => {
                     let run = format!("scripted_run:{}", named("FASTBROWSE_TEST_RUN").unwrap_or_default());
-                    (Some(crate::scripted::known(&run, requests.clone())), Some(requests))
+                    (crate::scripted::known(&run, requests.clone()), Some(requests))
                 }
-                _ => (None, None),
+                _ => (default_runner(), None),
             }
         };
         #[cfg(not(feature = "scripted"))]
-        let runner: Option<Arc<dyn Runner>> = None;
+        let runner = default_runner();
         let settings: SettingsSource = Arc::new(move || {
             let dotenv = std::fs::read_to_string(".env").ok();
             let mut vars: Vec<(String, String)> = std::env::vars().collect();
@@ -74,7 +74,7 @@ impl Embedded {
             Settings::from_sources(&vars, dotenv.as_deref())
         });
         Embedded {
-            runner: runner.unwrap_or_else(default_runner),
+            runner,
             settings,
             #[cfg(feature = "scripted")]
             requests,

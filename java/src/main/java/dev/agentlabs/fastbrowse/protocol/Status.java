@@ -7,24 +7,14 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public enum Status {
     @JsonProperty("complete")
     COMPLETE,
-    @JsonProperty("unverified")
-    UNVERIFIED,
-    @JsonProperty("needs_confirmation")
-    NEEDS_CONFIRMATION,
     @JsonProperty("needs_login")
     NEEDS_LOGIN,
     @JsonProperty("blocked")
     BLOCKED,
     @JsonProperty("needs_input")
     NEEDS_INPUT,
-    @JsonProperty("stuck")
-    STUCK,
     @JsonProperty("budget_exceeded")
     BUDGET_EXCEEDED,
-    @JsonProperty("observation_limit")
-    OBSERVATION_LIMIT,
-    @JsonProperty("unavailable")
-    UNAVAILABLE,
     @JsonProperty("cancelled")
     CANCELLED,
     @JsonProperty("error")

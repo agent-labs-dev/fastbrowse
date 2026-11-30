@@ -45,7 +45,7 @@ def test_a_recorded_live_run_reports_the_charge_the_worker_time_and_the_citation
 
 async def test_the_hosted_arm_preserves_action_outcomes_for_the_judge(monkeypatch: pytest.MonkeyPatch) -> None:
     run = json.loads(RUN.read_text())
-    run["status"] = "needs_confirmation"
+    run["status"] = "needs_input"
     run["steps"] = [
         {
             "operation": "click",

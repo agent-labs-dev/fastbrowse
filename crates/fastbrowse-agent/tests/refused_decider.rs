@@ -71,7 +71,7 @@ async fn a_refused_action_keeps_the_driver_as_its_decider() {
         )
         .await
         .unwrap();
-    assert_eq!(result.status, Status::NeedsConfirmation, "{result:?}");
+    assert_eq!(result.status, Status::NeedsInput, "{result:?}");
     assert_eq!(page.page.lock().unwrap().viewport_text, "", "a refused action must not dispatch");
     assert_eq!(result.steps.len(), 1);
     assert_eq!(result.steps[0].outcome, StepOutcome::Refused);

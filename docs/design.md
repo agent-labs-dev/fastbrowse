@@ -5,7 +5,7 @@ fastbrowse splits a browser agent into four owners:
 - **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
 - **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
 - **An LLM helps where nothing can be copied.** With no start page given, it proposes the first address from the task. It writes an answer that has to be composed from the notes.
-- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out, or a requested step the page shows the site does not allow ends `unverified`. Once the run has acted, Jev's finish check answers whether every step the task asks for was carried out: `done`, `undone` (the driver is told and the run recovers), or `refused` (the run reads, answers and ends `unverified`). It judges from the current page and the run's actions, the first of which is the run's own opening of its start page, so a task that says to open a page and go on from it is not held undone for the opening.
+- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out, or a requested step the page shows the site does not allow refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Once the run has acted, Jev's finish check answers whether every step the task asks for was carried out: `done`, `undone` (the driver is told and goes on), or `refused` (the driver is told the site does not allow the step, and can end the run `blocked` with `give_up`). It judges from the current page and the run's actions, the first of which is the run's own opening of its start page, so a task that says to open a page and go on from it is not held undone for the opening.
 
 That loop runs in Rust, in [crates/](../crates): `fastbrowse-agent` holds the run loop, `fastbrowse-browser`
 the page and its indexing, `fastbrowse-clients` the Jev and LLM clients, and `fastbrowse-py` builds them as
@@ -17,13 +17,13 @@ Jev judges every click, drag, key chord or file attached to an input (a page can
 moment it is chosen), including links, navigation to a caller-supplied address, every Enter press and acceptance of
 confirm, prompt and before-unload dialogs. Code-selected pagination is exempt. One rule applies: the action
 proceeds when Jev judges it not irreversible, or when the run is authorized and Jev judges the task asked
-for it; otherwise the run stops at `needs_confirmation`, unless it has already carried out a commit the task asked
+for it; otherwise the run stops at `needs_input` with `failure_kind` `Confirm/irreversible`, unless it has already carried out a commit the task asked
 for: then the action is refused as a failed step and the driver is told why, so a run that posted what it was asked to
 is not reported as waiting for confirmation. The irreversibility and task-authorization questions receive the action's control context and drag destination, the non-sensitive value submitted with Enter, and non-sensitive values from the submitted form. Sensitive values are excluded.
 
 A submission of a form that holds more than one password field changes an account's credentials whatever
 the page calls it, so Jev is not asked whether it is irreversible: an unauthorized run stops at
-`needs_confirmation`, and an authorized one proceeds only when Jev judges the task asked for it. A refusal
+`needs_input` (`Confirm/irreversible`), and an authorized one proceeds only when Jev judges the task asked for it. A refusal
 is recorded as a `refused` step with a reason. The classifier can be wrong, so this gate is not a guarantee
 that every externally visible change is detected.
 
@@ -41,7 +41,7 @@ effect shows the site responded the way the task gives those values for, so a st
 correction is refused. That request gets the masked page text, controls, media, dialog and tabs, with the notes and
 recent actions, and can only refuse: the action proceeds only on a yes, and any other answer refuses it once
 so the driver can read the page or finish.
-Repeated refusals spend recoveries and end the run `stuck`, never by committing.
+Repeated refusals each count a step, so they end on the step limit, never by committing.
 
 Rules also come from the task itself, judged once per run by Jev from the task text and kept for the run.
 When the task rules out downloading, a control the page says downloads a file is refused. When the task
@@ -66,7 +66,7 @@ The driver opens an address with `goto`. Code accepts a plain HTTP(S) address wi
 it before dispatch, runs it through the navigation gate, and uses the browser's origin grant and live access checks.
 When a site failure that can clear stands on the current page (an HTTP 408, 419, 429 or 5xx status, or an address the
 browser could not open), the driver reads the failed page like any other and can reload it, use a retry control or take
-another route. A run whose stall budget runs out on such a failure ends `unavailable` with its address.
+another route. A run that gives up on such a failure ends `error` with `retryable` true and its address.
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 
@@ -164,7 +164,7 @@ capture's own text.
 With `EXA_API_KEY` and no start page, the LLM proposes an entry address and web search queries from the task, and
 Jev picks one. Exa auto search returns up to ten results. Every returned result
 field is kept in a citable record, and result addresses become links that use the existing navigation and origin
-checks. The results view retains the current browser session. Repeating identical results counts as no progress.
+checks. The results view retains the current browser session.
 A quote from result metadata cites the API response address; open the result to obtain a citation from its page.
 The ledger reserves the documented search price before dispatch and records the provider receipt, or its bounded
 price when the receipt is unavailable. No key leaves search unavailable.
@@ -318,11 +318,11 @@ between a symbol and an ISO code is assumed.
 Packing continues only when fewer requests are needed or the rewritten claim text shrinks. Removing source-state
 metadata alone does not count as progress.
 A claim whose tally code cannot work out, such as one whose value is not written once in its text, one that names
-its record twice, or one whose records Jev left unjudged, is left out of the answer, and the result is `unverified`
-with the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
-writes them, and every draft receives the steps as the run's own record. A composer that returns no claims leaves the
-answer `unverified`. Code ends a run over a whole list, or the pages a task names, `unverified` while a page of it is
-unread. A run with a caller-supplied output schema has
+its record twice, or one whose records Jev left unjudged, is left out of the answer, and the driver is told
+the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
+writes them, and every draft receives the steps as the run's own record. A composer that returns no claims has the done
+refused. Code refuses a done over a whole list, or the pages a task names, while a page of it is unread, and names
+that page to the driver. A run with a caller-supplied output schema has
 the driver write the record itself, as `done`'s `data`, from the pages it was shown: data the schema refuses is
 refused back to the driver with the schema's error. A required field the pages do not show has no value to write: the
 driver is told to read on or give up `stuck` naming it, never to invent one. Each top-level field of `data` that holds
@@ -395,21 +395,19 @@ after the deadline, unrelated page timers and the cookie-banner helper's backgro
 A `wait` step lasts until the page changes by itself: a change to what the settle fingerprint compares, a player
 starting, pausing, ending or muting (in the page, a granted child frame or a frame in a process of its own that an observation reads), a same-document navigation, a navigation to another document, or a dialog. It
 has no fixed bound. A run with `max_seconds` waits at most until it must stop browsing. A run without one waits at
-most one armed watch (`WAIT_ARM_SECONDS`, 60 s) and is then told the page did not change, so it can decide again and
-the stall rule counts a page that never moves. The wait samples the fingerprint twice a second beside the events it hears, since a script writing
-`checked` as a property raises none. A wait that ends with nothing changed is a step that changed nothing, under the one stall rule, unless
+most one armed watch (`WAIT_ARM_SECONDS`, 60 s) and is then told the page did not change, so it can decide again; each
+wait is a step, so a page that never moves ends on the step limit. The wait samples the fingerprint twice a second beside the events it hears, since a script writing
+`checked` as a property raises none. A wait that ends with nothing changed is reported to the driver as a step that changed nothing, unless
 a player's clock moved meanwhile. A cancelled wait removes what it installed in the page. A direct `Page::act` Wait has no deadline of its own, so it lasts one armed watch at most; an embedder bounds it further through `Page::wait` or cancellation.
 
 An empty observation waits on loading events before action history and progress are recorded.
 The same blank state is waited out once until a readable page appears, so a later navigation gets its own wait.
 Reloading remains restricted to an untouched opening page, since retrying a later page could repeat a submission.
-`StallRules` has one stall rule: a step that
-changes nothing, a read that adds nothing, a return to a page state already seen with nothing read since, or a
-further return after one return has already counted for the same evidence is no progress, since one read buys one return. `unchanged_actions` such steps in a row tell the driver ("N actions in a row changed nothing") so it plans another way. A page state not seen before or a read that adds
-evidence resets the count and renews the `max_recoveries` budget. A stalled action is not taken again until the page changes or the run
-learns something: the driver is told it was already tried. Past `max_recoveries` the run ends
-`stuck`, unless a site failure establishes another status or the
-driver gives up with its own (`needs_input`, `needs_login`, `blocked`, `unavailable`). An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes
+No rule ends a run for making no progress. Each action's result line tells the driver what it did and whether the
+page changed, and a refusal states its rule, so the driver plans another way. The run ends when the driver declares
+its own ending (`done`, or `give_up` as `needs_input`, `needs_login` or `blocked`), or on a budget: the step limit
+(100 by default) counts every action, a read or a refused done included. A driver that gives up on a page the site
+failed ends with that failure's status. An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes
 another link. Code does not wait out a status for it.
 
 ## Run events and images
@@ -434,8 +432,8 @@ requirements; a request for both keeps the text evidence checks. An HTTP-first r
 its requested output needs pixels. When the run has a browser page, the done check and the composer
 are told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
 that page is the one the task asks to have pictured, and the answer need not say whether one is attached. A fresh secret check or a known address credential can withhold the image, and the
-two are then told no screenshot is attached and why; a completed task without its requested image becomes
-`unverified`. Python and Rust expose the PNG as `RunResult.final_frame`.
+two are then told no screenshot is attached and why; a finished task without its requested image ends
+`error` (`FinalFrame/uncaptured` or `FinalFrame/withheld`). Python and Rust expose the PNG as `RunResult.final_frame`.
 `Config(step_choices=True)` adds `StepResult.choices`, the controls the driver was shown for the action the step
 carried out, with the ones it acted on marked `chosen` (for a drag, the destination too).
 JSON clients receive a `screenshot` artifact with an `image/png` MIME type, SHA-256 digest and a base64 data URI.

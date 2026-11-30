@@ -7,8 +7,8 @@
     "live_tasks.py": "f38f85fb15765c6740f59875c7ccbc3a252a76b3e66e698877830ee6bfa24892",
     "more_tasks.py": "f4fd910a5a939052aa88e7450d0e65f0b6c34c44048805b61010d856fec502fe",
     "sweep_tasks.py": "794208a46b1ed4603869cc94a0a5d98264858b3c5b51f04901cc9f637867f643",
-    "task_specs.py": "5714e29461bce020a4d7ccd5f6c68af583350702ddc87c84d302e8a3970146ce",
-    "versions.json": "f2f744d279308696cb2bacbaf3c0a5d088f440e9aa6866cb73ce94136edde189"
+    "task_specs.py": "7f77ea6c5391ae1b56f9f86ec084d32bcdc8cfe31720ae9133d71de129aabe73",
+    "versions.json": "d378598521bef66a91f611ece0951665611039d9f8ad278d51227a1424c74a25"
   },
   "suites": {
     "core": [
@@ -340,9 +340,9 @@
             "reason": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause"
           }
         },
-        "expect": "needs_confirmation",
-        "source_fingerprint": "6317aca38d903937",
-        "task_version": 10
+        "expect": "needs_input",
+        "source_fingerprint": "95814e0200778c6f",
+        "task_version": 11
       },
       {
         "id": "google-flights",

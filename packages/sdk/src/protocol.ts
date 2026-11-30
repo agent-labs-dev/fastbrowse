@@ -95,19 +95,7 @@ export type JsonValue = unknown;
  * What the server sends without being asked.
  */
 export type ServerMethod = 'run/event' | 'run/frame' | 'run/until' | 'secrets/resolve';
-export type Status =
-  | 'complete'
-  | 'unverified'
-  | 'needs_confirmation'
-  | 'needs_login'
-  | 'blocked'
-  | 'needs_input'
-  | 'stuck'
-  | 'budget_exceeded'
-  | 'observation_limit'
-  | 'unavailable'
-  | 'cancelled'
-  | 'error';
+export type Status = 'complete' | 'needs_login' | 'blocked' | 'needs_input' | 'budget_exceeded' | 'cancelled' | 'error';
 /**
  * What a sign-in or bot wall asks of the person who has to get the run past it.
  */
@@ -168,7 +156,7 @@ export interface BrowserWarningEvent {
   failure: BrowserWarningFailure;
 }
 export interface BudgetStop {
-  resource: 'steps' | 'dollars' | 'seconds' | 'jev_calls' | 'llm_calls';
+  resource: 'steps' | 'dollars' | 'seconds' | 'jev_calls' | 'llm_calls' | 'context';
   limit: number;
 }
 /**
@@ -352,8 +340,8 @@ export interface InitializeResult {
 }
 export interface Limits {
   /**
-   * Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is
-   * not counted; the stall budget ends a page that keeps redrawing.
+   * Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
+   * takes for it. None sets no step limit.
    */
   max_steps?: number | null;
   /**
@@ -544,6 +532,12 @@ export interface RunResult {
    * The browser the run drove, and how it reached it; none when it read every page over HTTP.
    */
   browser: BrowserUsed | null;
+  /**
+   * An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so
+   * the same run later may pass. Running again after a post that went through posts twice, so a run that changed
+   * something is never retryable.
+   */
+  retryable: boolean;
 }
 /**
  * The wall a `needs_login` or `blocked` run stopped at, typed so a caller can route it without parsing `error`.

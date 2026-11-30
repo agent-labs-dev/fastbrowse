@@ -5,7 +5,7 @@ package dev.agentlabs.fastbrowse.protocol;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * @param maxSteps Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is not counted; the stall budget ends a page that keeps redrawing.
+ * @param maxSteps Actions the run takes: each the driver chooses, a read or a refused done included, and each step code takes for it. None sets no step limit.
  * @param maxJevCalls Logical Jev evaluations. A retried request adds cost but not a call.
  * @param maxDollars Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its cost is reported in the result but cannot stop the run that incurred it.
  * @param maxSeconds Stops active work at the time budget. Returning also waits for owned request and browser cleanup.

@@ -6,16 +6,11 @@ what to do next. The full table is in [Results](cli.md#results).
 
 | Status | Exit | In short |
 |:--|:--|:--|
-| [error](#error-exit-1) | 1 | a failure retries do not cover, or a refused option |
-| [needs_confirmation](#needs_confirmation-exit-3) | 3 | an irreversible action needs your authorization |
+| [error](#error-exit-1) | 1 | a failure retries do not cover, or a refused option; with `retryable` true, [an outage](#outages-retryable-errors) |
 | [needs_login](#needs_login-exit-4) | 4 | a sign-in wall that no secret covers |
-| [needs_input](#needs_input-exit-5) | 5 | a value or file the task did not give |
+| [needs_input](#needs_input-exit-5) | 5 | a value or file the task did not give, or [authorization for an irreversible action](#stopped-before-an-irreversible-action) |
 | [blocked](#blocked-exit-6) | 6 | a bot check or a refusal |
-| [budget_exceeded](#budget_exceeded-exit-7) | 7 | a limit you set was reached |
-| [unavailable](#unavailable-exit-8) | 8 | a model or browser provider stayed down |
-| [stuck](#stuck-exit-9) | 9 | the run found no way forward |
-| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, nothing read answers a question the task asks, or the site refused a requested step |
-| [observation_limit](#observation_limit-exit-11) | 11 | the page does not fit the prompt budget |
+| [budget_exceeded](#budget_exceeded-exit-7) | 7 | a limit was reached: steps, seconds, dollars, model calls or the driver model's context |
 | [cancelled](#cancelled-exit-12) | 12 | you stopped an `--extension` run in your browser |
 
 ## Reading a stopped run
@@ -23,9 +18,8 @@ what to do next. The full table is in [Results](cli.md#results).
 The CLI prints the status, cost and step count, then the error and anything the run read before it stopped.
 `--json` prints the whole result, including every step and the quotes behind the answer.
 
-A run that stops `stuck`, `unverified`, `budget_exceeded`, `observation_limit`, `unavailable` or `error` after
-reading something still returns those cited quotes, so check `evidence` before you browse again. A `stuck` or
-`unverified` run can also write an answer from them when the task asks for one. Other stops can retain an already
+A run that stops `budget_exceeded` or `error` after reading something still returns those cited quotes, so check
+`evidence` before you browse again. Other stops can retain an already
 checked partial answer while its source evidence remains unchanged, including a sign-in wall or pending
 authorization. Preserve any returned answer as partial. Some partial answers start with `Partial evidence only.`;
 use the status to determine whether the task completed.
@@ -41,8 +35,8 @@ drives the run, reports sign-in and bot walls through `give_up`, reads and write
 
 ## error (exit 1)
 
-**What it means.** A model or browser failure that is not a provider outage, or a run that never started.
-Configuration refusals also exit 1.
+**What it means.** A model, browser or site failure, or a run that never started. Configuration refusals also
+exit 1. An `error` with `retryable` true is an outage the run did not cause; see [Outages](#outages-retryable-errors).
 
 **Common causes.**
 
@@ -51,6 +45,10 @@ Configuration refusals also exit 1.
 - The browser could not be reached as configured, for example `no DevTools endpoint at
   http://127.0.0.1:<port>/json/version (<cause>)` from `--cdp-port`, or a pair of browser options that
   cannot go together, such as `cdp_url and cdp_port both name a browser to attach to; pass one`.
+- The page the task needs does not exist: `Could not complete the task after HTTP 404 at <url>: the page does not
+  exist.`, or the same with HTTP 410. Check the address, or whether the page is public yet.
+- A requested final screenshot could not be taken: `FinalFrame/uncaptured`, or `FinalFrame/withheld` when the run
+  was given an address with credentials.
 - A callback in the embedding API or the JavaScript SDK threw, or `check_access` raised.
 - The CLI refused its options before starting, printing `fastbrowse: <reason>`, such as
   `--secret names unset variables: <names>` or
@@ -63,26 +61,6 @@ Configuration refusals also exit 1.
 - For a refused option or browser choice, fix the command and run again.
 - For a model or browser failure, run again. If it repeats, open an issue with the task, the start page and the
   `--json` step trace, as [CONTRIBUTING.md](../CONTRIBUTING.md) describes.
-
-## needs_confirmation (exit 3)
-
-**What it means.** The run stopped before an action Jev judged irreversible, such as submit, pay, delete or
-send, because the run was not authorized to take it, or was authorized but Jev judged the task did not ask
-for it. That action was not taken. A run that has already carried out a commit the task asked for does not stop
-here: it refuses the extra action as a `refused` step and goes on.
-
-**Common causes.** The task leads to an irreversible action, and the run had no authorization. The error
-names the step and why it waits, such as `click 'Post' needs confirmation: this run is not authorized to take
-actions that cannot be undone`, and the refusal appears as a `refused` step. The answer ends with the pending
-step and what lets the run take it.
-
-**Next step.** Read the step the run stopped on, since the irreversible check can be wrong. If the action is
-what you want, run again with authorization:
-
-- the CLI: `--authorize`;
-- the embedding API: `authorization=Authorization(irreversible_actions=True)`;
-- MCP: pass `authorize` on the call. The server must be started with `--allow-authorize`, or every such
-  action stops here; ask the user to take the step, or to restart the server with that flag.
 
 ## needs_login (exit 4)
 
@@ -119,8 +97,9 @@ Once a secret covers an origin, its sign-in wall is work for the run and no long
 
 ## needs_input (exit 5)
 
-**What it means.** The run needs a value or a file that the task did not give, or an upload is over the size
-limit.
+**What it means.** The run needs a value or a file that the task did not give, an upload is over the size
+limit, or the run needs authorization for an irreversible action
+([below](#stopped-before-an-irreversible-action)).
 
 **Common causes.**
 
@@ -148,6 +127,26 @@ limit.
 - Supply a new password as `--secret new_password=ENV_VAR@https://host`, and fix the origin of a secret
   scoped to the wrong one.
 
+### Stopped before an irreversible action
+
+**What it means.** `failure_kind` is `Confirm/irreversible` or `Confirm/unsent-form`: the run stopped before an action Jev judged irreversible, such as submit, pay, delete or
+send, because the run was not authorized to take it, or was authorized but Jev judged the task did not ask
+for it. That action was not taken. A run that has already carried out a commit the task asked for does not stop
+here: it refuses the extra action as a `refused` step and goes on.
+
+**Common causes.** The task leads to an irreversible action, and the run had no authorization. The error
+names the step and why it waits, such as `click 'Post' needs confirmation: this run is not authorized to take
+actions that cannot be undone`, and the refusal appears as a `refused` step. The answer ends with the pending
+step and what lets the run take it.
+
+**Next step.** Read the step the run stopped on, since the irreversible check can be wrong. If the action is
+what you want, run again with authorization:
+
+- the CLI: `--authorize`;
+- the embedding API: `authorization=Authorization(irreversible_actions=True)`;
+- MCP: pass `authorize` on the call. The server must be started with `--allow-authorize`, or every such
+  action stops here; ask the user to take the step, or to restart the server with that flag.
+
 ## blocked (exit 6)
 
 **What it means.** The site stopped the run with a bot check, or refused it.
@@ -171,18 +170,21 @@ A bot check can block a cloud browser before any task step runs. Credentials do 
 
 ## budget_exceeded (exit 7)
 
-**What it means.** The run reached a limit you set, or it cannot enforce its dollar cap.
+**What it means.** The run reached a limit, or it cannot enforce its dollar cap. No rule ends a run for making no
+progress: a driver that keeps trying ends on the step limit, which counts every action, a read or a refused done
+included.
 
 **Common causes.** The JSON result's `budget.resource` names the limit and `budget.limit` its value:
 
 | `budget.resource` | Error | Set by |
 |:--|:--|:--|
-| `steps` | `step limit <n> reached` | `--max-steps`, `Limits(max_steps=...)` |
+| `steps` | `step limit <n> reached` | `--max-steps`, `Limits(max_steps=...)`; 100 by default |
 | `dollars` | `spend limit $<n> reached` | `--max-dollars`, `Limits(max_dollars=...)` |
 | `dollars` | `spend limit $<n> cannot be enforced: a call reported no cost` | the same dollar cap |
 | `seconds` | `time limit <n>s reached` | `Limits(max_seconds=...)`, the MCP server's `--max-seconds` |
 | `jev_calls` | `Jev call limit <n> reached` | `Limits(max_jev_calls=...)` |
 | `llm_calls` | `LLM call limit <n> reached` | `Limits(max_llm_calls=...)` |
+| `context` | `the page in view is longer than the driver model's context` | the driver model's own context |
 
 Other results have `budget: null`. The embedding and MCP APIs carry the same object.
 
@@ -197,13 +199,17 @@ known charges may still be under the cap. A run without a dollar cap does not st
 **Next step.**
 
 - Run again with a higher limit for the resource named, or split the task.
+- For `steps`, read the trace: each refused done and each action that changed nothing is stated to the driver, so
+  the last turns show what it kept trying. Try a `--start` URL closer to the goal, or a narrower task. A task that
+  says to change nothing cannot type into fields, pick options or tick boxes, though typing a search is allowed.
+- For `context`, start closer to the goal, or use a driver model with a longer context.
 - For an unknown cost, run again so the receipt lookup can succeed. Supplied `inputs` give exact field text
   without a field-writing generation.
 
-## unavailable (exit 8)
+## Outages: retryable errors
 
-**What it means.** A model or browser provider stayed unavailable through every retry. The task itself may
-be fine, and the same run later may pass. A run that had already taken a step that may have changed the site,
+**What it means.** The run ended `error` with `retryable` true: a model, browser or site stayed unavailable
+through every retry. The task itself may be fine, and the same run later may pass. A run that had already taken a step that may have changed the site,
 such as a click on Post, ends `error` instead: its error names those steps, so check the site before running
 the task again.
 
@@ -246,7 +252,7 @@ the task again.
 ### An attached Chrome that waits for approval
 
 With SDK `cdp_url` or `cdp_port`, the run connects to a browser you started. The CLI requires the extension instead. If that browser never completes
-the DevTools handshake, the run ends `unavailable` with:
+the DevTools handshake, the run ends `error` with:
 
 ```text
 CDP.start failed (<cause>): the browser did not complete the DevTools handshake. If this is a Chrome you
@@ -261,7 +267,7 @@ everyday Chrome use `--extension` instead, which needs no approval; see [Your ow
 ### The extension is not connected
 
 `--extension` reaches Chrome through the fastbrowse extension, which Chrome connects to fastbrowse when the
-browser starts. When the run ends `unavailable` with `no browser has the fastbrowse extension connected`:
+browser starts. When the run ends `error` with `no browser has the fastbrowse extension connected`:
 
 - Run `fastbrowse extension status` to see which fastbrowse installs are registered, in the order the extension
   tries them. Run `fastbrowse extension install` again after moving or reinstalling fastbrowse, since it records
@@ -277,7 +283,7 @@ browser starts. When the run ends `unavailable` with `no browser has the fastbro
 From inside an agent's sandbox, such as Codex's `workspace-write` or Claude Code's, the run must be able to read
 that directory and connect to the sockets in it. A run counts a browser as connected when its host's socket
 accepts a connection, so a sandbox that only hides other processes, as Codex's does, still reaches the extension.
-When the sandbox refuses the directory or the socket, the run ends `unavailable` with
+When the sandbox refuses the directory or the socket, the run ends `error` with
 `no browser's fastbrowse extension can be reached from this process` and names the refusal: allow that directory
 in the sandbox's settings, or run fastbrowse with the sandbox off.
 
@@ -297,7 +303,7 @@ the browser's access restrictions. The error does not establish that the destina
 
 Chrome lets no extension debug a tab while the page holds a frame from another extension, and takes the tab
 away from fastbrowse as soon as one appears. Screen recorders, password managers and writing assistants add
-such frames to every page. The run ends `unavailable` with `Chrome detached fastbrowse from the run's tab when
+such frames to every page. The run ends `error` with `Chrome detached fastbrowse from the run's tab when
 the page loaded a frame from another extension (chrome-extension://<id>)`.
 
 **Next step.** When the address in the error is an extension id (32 letters from a to p), open
@@ -322,72 +328,6 @@ A local Chrome that fastbrowse starts itself picks its own DevTools port and wri
 on the port it wrote within 90 seconds, the run fails before any status is reported, with
 `Chrome exited with status <code> before DevTools started` or `Chrome did not start DevTools within 90s`.
 Both messages end with Chrome's complete diagnostic output, which names the cause; fix that and run again.
-
-## stuck (exit 9)
-
-**What it means.** The stall budget ran out without reaching a page state the run had not seen.
-
-**Common causes.**
-
-- The driver, told each time what failed, found no way forward before `max_recoveries` ran out.
-- The task says to change nothing, so the run cannot type into fields, pick options or tick boxes. A run
-  that needs a value entered must not forbid edits. Typing a search is still allowed.
-- The page does not exist: `Could not complete the task after HTTP 404 at <url>: the page does not exist.`, or
-  the same with HTTP 410. When the address the run started at answers this, a run that leaves it and stalls on
-  another page still ends with this error. Check the address, or whether the page is public yet.
-- The site answered an HTTP error that maps to no other status:
-  `Could not complete the task after HTTP <status> at <url> in this browser session; the cause is unknown.`
-- The run stopped with a canvas, a picture or a video in view, and reading its screenshot did not answer the
-  task. The error then ends with `This page shows a canvas, picture or video beside its text, and its
-  screenshot was not read as answering the task.` The page may still carry everything in its text: the
-  stall can have another cause.
-
-**Next step.**
-
-- Try a `--start` URL closer to the goal, or a narrower task.
-- On a drawn page, fastbrowse reads the DOM first, so it has two limits: a control that exists only in the
-  pixels has no element to act on, and text that exists only in the pixels is not in the page text it quotes.
-  The screenshot is the fallback for reading. When Jev's route accepts images, the check that the task's steps were carried out
-  sends Jev the viewport of a drawn page, and before the run answers or gives up, the LLM reads the screenshot for text that answers
-  the task, cited as read from the image. A drawn control still cannot be clicked, so start from a page of the
-  site that offers the same action as an HTML control.
-- Open an issue with the task, the start page, the status and the `--json` step trace, as
-  [CONTRIBUTING.md](../CONTRIBUTING.md) describes.
-
-## unverified (exit 10)
-
-**What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, nothing read
-answers what the task asks, or a step the task asks for was not carried out because the site does not allow it. Treat the result as unconfirmed.
-
-**Common causes.**
-
-- The task asks to be told something and the driver quoted nothing that answers it. Its done is refused first, so the
-  run goes back to quote the page text that answers; when it still quotes none it ends here, and the error says
-  nothing quoted so far answers the task.
-- The site refused a requested step, for example an option it marks unavailable or a control it shows disabled. The
-  run ends with its answer, which says what was and was not done, and the error says a requested step was not carried
-  out because the site does not allow it.
-
-**Next step.**
-
-- Read the answer and `evidence` in `--json`, and check what is cited before relying on it.
-- Flatten an output schema to the field types above.
-- Try a `--start` URL closer to the page that holds the answer, or a narrower task.
-
-## observation_limit (exit 11)
-
-**What it means.** The page cannot fit a model's prompt budget.
-
-**Common causes.**
-
-- The page in view is longer than the driver model's context even after older pages are dropped from the
-  conversation and what lies outside the viewport is left out: stop `Chat/context`, error `the page in view is longer
-  than the driver model's context`.
-
-**Next step.**
-
-- Try a `--start` URL closer to the goal, or a narrower task that needs fewer facts in one answer.
-- The driver model's context is the model's own, so use a model with a longer one.
 
 ## cancelled (exit 12)
 

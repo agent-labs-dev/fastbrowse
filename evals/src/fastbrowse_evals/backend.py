@@ -151,8 +151,9 @@ class FastbrowseHarness(BrowserHarness):
                     open_browser=lambda: _ready_browser(browser),
                     output_schema=answer_model(task.id),
                     # Parallax's turn limit, less the browser's start: fastbrowse ends the run itself, with its
-                    # answer and evidence, rather than being cancelled mid-step.
-                    limits=Limits(max_seconds=self.seconds_left()),
+                    # answer and evidence, rather than being cancelled mid-step. A start-gate-v1 run has no step
+                    # limit, so the default one is cleared.
+                    limits=Limits(max_steps=None, max_seconds=self.seconds_left()),
                     authorization=authorization,
                     secrets=secrets,
                     http=http,
@@ -223,22 +224,17 @@ async def _ready_browser(browser: Browser) -> str:
     return browser.cdp_url
 
 
-def _turn_status(status: Status) -> str:
+def _turn_status(status: Status, *, retryable: bool) -> str:
+    # An outage the run did not cause is an environment interruption, which Parallax judges as no agent failure.
     match status:
-        case Status.UNAVAILABLE:
-            return "unavailable"
         case Status.ERROR:
-            return "error"
+            return "unavailable" if retryable else "error"
         case (
             Status.COMPLETE
-            | Status.UNVERIFIED
-            | Status.NEEDS_CONFIRMATION
             | Status.NEEDS_LOGIN
             | Status.BLOCKED
             | Status.NEEDS_INPUT
-            | Status.STUCK
             | Status.BUDGET_EXCEEDED
-            | Status.OBSERVATION_LIMIT
             | Status.CANCELLED
         ):
             return "done"
@@ -360,7 +356,7 @@ def _run_result(
             item["page"] = seen_at[step.index]
         steps.append(item)
     return {
-        "status": _turn_status(output.status),
+        "status": _turn_status(output.status, retryable=output.retryable),
         "answer": result_answer(output.answer, output.data),
         "error": output.error,
         "final_page": page,

@@ -1509,7 +1509,7 @@ impl CdpPage {
         let main = self.session.active_session_id()?;
         let token = NEXT_WAIT.fetch_add(1, Ordering::Relaxed);
         // A run with no time limit gives a wait no deadline. It then ends after one armed watch, so a page that never
-        // changes hands the step back as unchanged: Jev can wait again, and the stall rule counts each one.
+        // changes hands the step back as unchanged: the driver can wait again, and the step limit counts each one.
         // A wait too long for a deadline to hold is as unbounded as an infinite one: the driver asked for `wait(1e30)`
         // in a run with no time limit, and the deadline overflowed and panicked.
         let now = Instant::now();

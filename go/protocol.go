@@ -290,8 +290,8 @@ const (
 )
 
 type Limits struct {
-	// Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is
-	// not counted; the stall budget ends a page that keeps redrawing.
+	// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
+	// takes for it. None sets no step limit.
 	MaxSteps *int64 `json:"max_steps,omitempty"`
 	// Logical Jev evaluations. A retried request adds cost but not a call.
 	MaxJevCalls *int64 `json:"max_jev_calls,omitempty"`
@@ -463,6 +463,10 @@ type RunResult struct {
 	Wall *Wall `json:"wall"`
 	// The browser the run drove, and how it reached it; none when it read every page over HTTP.
 	Browser *BrowserUsed `json:"browser"`
+	// An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so
+	// the same run later may pass. Running again after a post that went through posts twice, so a run that changed
+	// something is never retryable.
+	Retryable bool `json:"retryable"`
 }
 
 // The params of `run/until`: the address a run ended on. The reply is a boolean, and false keeps the run
@@ -515,18 +519,13 @@ type SourceControl struct {
 type Status string
 
 const (
-	StatusComplete          Status = "complete"
-	StatusUnverified        Status = "unverified"
-	StatusNeedsConfirmation Status = "needs_confirmation"
-	StatusNeedsLogin        Status = "needs_login"
-	StatusBlocked           Status = "blocked"
-	StatusNeedsInput        Status = "needs_input"
-	StatusStuck             Status = "stuck"
-	StatusBudgetExceeded    Status = "budget_exceeded"
-	StatusObservationLimit  Status = "observation_limit"
-	StatusUnavailable       Status = "unavailable"
-	StatusCancelled         Status = "cancelled"
-	StatusError             Status = "error"
+	StatusComplete       Status = "complete"
+	StatusNeedsLogin     Status = "needs_login"
+	StatusBlocked        Status = "blocked"
+	StatusNeedsInput     Status = "needs_input"
+	StatusBudgetExceeded Status = "budget_exceeded"
+	StatusCancelled      Status = "cancelled"
+	StatusError          Status = "error"
 )
 
 type StepChoice struct {

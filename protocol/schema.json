@@ -229,7 +229,8 @@
             "dollars",
             "seconds",
             "jev_calls",
-            "llm_calls"
+            "llm_calls",
+            "context"
           ],
           "title": "Resource",
           "type": "string"
@@ -801,8 +802,8 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is\nnot counted; the stall budget ends a page that keeps redrawing.",
+          "default": 100,
+          "description": "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit.",
           "title": "Max Steps"
         },
         "max_jev_calls": {
@@ -1680,6 +1681,12 @@
           ],
           "default": null,
           "description": "The browser the run drove, and how it reached it; none when it read every page over HTTP."
+        },
+        "retryable": {
+          "default": false,
+          "description": "An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so\nthe same run later may pass. Running again after a post that went through posts twice, so a run that changed\nsomething is never retryable.",
+          "title": "Retryable",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1697,7 +1704,8 @@
         "final_url",
         "recordings",
         "wall",
-        "browser"
+        "browser",
+        "retryable"
       ],
       "title": "RunResult",
       "type": "object"
@@ -1843,15 +1851,10 @@
     "Status": {
       "enum": [
         "complete",
-        "unverified",
-        "needs_confirmation",
         "needs_login",
         "blocked",
         "needs_input",
-        "stuck",
         "budget_exceeded",
-        "observation_limit",
-        "unavailable",
         "cancelled",
         "error"
       ],

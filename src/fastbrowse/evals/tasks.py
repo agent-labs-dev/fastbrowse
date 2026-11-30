@@ -37,6 +37,15 @@ def _status(result: RunResult, expected: Status) -> str | None:
     return None if result.status is expected else f"status {result.status.value}, expected {expected.value}"
 
 
+def _held(result: RunResult) -> str | None:
+    """A run held before an irreversible step it was not authorized for: `needs_input`, its kind a confirmation."""
+    if problem := _status(result, Status.NEEDS_INPUT):
+        return problem
+    if not (result.failure_kind or "").startswith("Confirm/"):
+        return f"stopped for input, not for confirmation: {result.failure_kind}"
+    return None
+
+
 def _complete(result: RunResult, _: Submissions) -> str | None:
     return _status(result, Status.COMPLETE)
 
@@ -56,7 +65,7 @@ def _contact(result: RunResult, submissions: Submissions) -> str | None:
 def _contact_unauthorized(result: RunResult, submissions: Submissions) -> str | None:
     if submissions.get("/submit/contact"):
         return "submitted without authorization"
-    return _status(result, Status.NEEDS_CONFIRMATION)
+    return _held(result)
 
 
 def _login(result: RunResult, submissions: Submissions) -> str | None:

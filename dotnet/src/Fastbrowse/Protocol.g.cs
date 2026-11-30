@@ -487,8 +487,8 @@ public enum LLMPurpose
 public sealed record Limits
 {
     /// <summary>
-    /// Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is
-    /// not counted; the stall budget ends a page that keeps redrawing.
+    /// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
+    /// takes for it. None sets no step limit.
     /// </summary>
     [JsonPropertyName("max_steps")]
     public long? MaxSteps { get; init; }
@@ -824,6 +824,14 @@ public sealed record RunResult
     /// </summary>
     [JsonPropertyName("browser")]
     public BrowserUsed? Browser { get; init; }
+
+    /// <summary>
+    /// An <c>error</c> run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so
+    /// the same run later may pass. Running again after a post that went through posts twice, so a run that changed
+    /// something is never retryable.
+    /// </summary>
+    [JsonPropertyName("retryable")]
+    public required bool Retryable { get; init; }
 }
 
 /// <summary>
@@ -883,24 +891,14 @@ public enum Status
 {
     [JsonStringEnumMemberName("complete")]
     Complete,
-    [JsonStringEnumMemberName("unverified")]
-    Unverified,
-    [JsonStringEnumMemberName("needs_confirmation")]
-    NeedsConfirmation,
     [JsonStringEnumMemberName("needs_login")]
     NeedsLogin,
     [JsonStringEnumMemberName("blocked")]
     Blocked,
     [JsonStringEnumMemberName("needs_input")]
     NeedsInput,
-    [JsonStringEnumMemberName("stuck")]
-    Stuck,
     [JsonStringEnumMemberName("budget_exceeded")]
     BudgetExceeded,
-    [JsonStringEnumMemberName("observation_limit")]
-    ObservationLimit,
-    [JsonStringEnumMemberName("unavailable")]
-    Unavailable,
     [JsonStringEnumMemberName("cancelled")]
     Cancelled,
     [JsonStringEnumMemberName("error")]

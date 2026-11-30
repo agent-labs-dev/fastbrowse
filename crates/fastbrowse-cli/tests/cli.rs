@@ -478,7 +478,7 @@ async fn test_replay_accounting_is_printed_only_for_a_replayed_run() {
     assert!(!saved.err.contains("recipe"), "{}", saved.err);
     let replayed = run(&["t", "--local", "--recipe", "/nonexistent/r.json"], Status::Complete).await;
     assert!(replayed.err.contains("recipe: 2 actions reused, 1 unmatched observations"), "{}", replayed.err);
-    let stopped = run(&["t", "--local", "--save-recipe", "/nonexistent/r.json"], Status::Stuck).await;
+    let stopped = run(&["t", "--local", "--save-recipe", "/nonexistent/r.json"], Status::BudgetExceeded).await;
     assert!(stopped.err.contains("recipe not saved to /nonexistent/r.json"), "{}", stopped.err);
 }
 
@@ -574,7 +574,7 @@ async fn test_a_run_that_ends_short_of_complete_keeps_its_trace_and_names_it() {
     let environ = [("HOME", home), (variable, state_text.as_str())];
     let listed = || std::fs::read_dir(&traces).map(|entries| entries.count()).unwrap_or(0);
 
-    let stuck = cli_with(&["t", "--json"], model_settings(), &environ, result(Status::Stuck)).await;
+    let stuck = cli_with(&["t", "--json"], model_settings(), &environ, result(Status::BudgetExceeded)).await;
     let kept = std::path::PathBuf::from(stuck.json()["trace"].as_str().expect("the trace is named"));
     assert!(kept.starts_with(&traces) && kept.is_file());
     assert!(stuck.err.contains(&format!("  trace: {}", kept.display())));
@@ -601,7 +601,7 @@ async fn test_a_run_that_ends_short_of_complete_keeps_its_trace_and_names_it() {
 
     // A destination the caller chose replaces the kept one; `0` keeps none at all.
     let chosen = [("HOME", home), (variable, state_text.as_str()), ("FASTBROWSE_TRACE", "0")];
-    let opted_out = cli_with(&["t", "--json"], model_settings(), &chosen, result(Status::Stuck)).await;
+    let opted_out = cli_with(&["t", "--json"], model_settings(), &chosen, result(Status::BudgetExceeded)).await;
     assert_eq!(opted_out.json().get("trace"), None);
     assert_eq!(listed(), 2);
     std::fs::remove_dir_all(&state).unwrap();

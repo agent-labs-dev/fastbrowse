@@ -62,7 +62,8 @@
             "dollars",
             "seconds",
             "jev_calls",
-            "llm_calls"
+            "llm_calls",
+            "context"
           ],
           "title": "Resource",
           "type": "string"
@@ -131,15 +132,11 @@
     "Status": {
       "enum": [
         "complete",
-        "unverified",
-        "needs_confirmation",
         "needs_login",
         "blocked",
         "needs_input",
-        "stuck",
         "budget_exceeded",
-        "observation_limit",
-        "unavailable",
+        "cancelled",
         "error"
       ],
       "title": "Status",

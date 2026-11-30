@@ -24,6 +24,18 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
 - `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
 - The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+- **Breaking: five statuses are gone, and no rule ends a run for making no progress.** A run now ends `complete`,
+  `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` or `error`. `unverified` and `stuck` are
+  removed: a refused done goes back to the driver with the reason, which decides what to do next, and the stall rule
+  (`Config.stall`, `StallRules`, `unchanged_actions`, `max_recoveries`) is deleted, so a driver that keeps trying ends
+  on the step limit. The others fold into the statuses that remain: `observation_limit` is `budget_exceeded` with
+  `budget.resource` `context`; `needs_confirmation` is `needs_input` with `failure_kind` `Confirm/irreversible` or
+  `Confirm/unsent-form`; `unavailable` is `error` with the new `retryable` field true, which also marks a site
+  answering 408, 419, 429 or 5xx. A page that does not exist (404, 410) ends `error`. Exit codes 3, 8, 9, 10 and 11
+  are no longer used. `Limits.max_steps` now defaults to 100, and every action counts as a step, a read or a refused
+  done included. An action that changed nothing is stated to the driver, naming the action and that the page did
+  not change; an irreversible repeat stays behind the authorization gate.
+
 - **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
   claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
   asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
@@ -32,9 +44,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
   leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
   writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
-  back to the driver with what code found, and the refused done counts toward the stall rule. A composed claim code
-  cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
-  the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
+  back to the driver with what code found, and the refused done counts as a step. A composed claim code cannot work
+  out is left out and the driver is told the reason. A run stopped by a limit or the driver giving up keeps that
+  status, with what it read returned as a partial answer: only the driver's done
   ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
 - A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
 - The driver's refusals and rules stay readable when a run holds a secret of one character. The whole message was masked, so a one-character secret blanked that character in every code-written notice, such as "done was refused" or "does not take text", and the driver could not read what it was told. Code now marks which parts of a message it wrote and masks the rest, so text quoted from a page, the task or a model, a control label for instance, is still masked wherever it holds the secret.

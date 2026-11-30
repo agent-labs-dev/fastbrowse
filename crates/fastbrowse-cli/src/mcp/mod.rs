@@ -237,7 +237,7 @@ pub fn output_schema(fields: &IndexMap<String, BrowseField>) -> Option<Map<Strin
     schema.as_object().cloned()
 }
 
-/// The call's limits, never above the server's.
+/// The call's limits, never above the server's, with the default step limit when neither sets one.
 pub fn bounded(
     ceilings: &Limits,
     max_steps: Option<i64>,
@@ -252,7 +252,7 @@ pub fn bounded(
         }
     }
     Limits {
-        max_steps: lower(max_steps, ceilings.max_steps),
+        max_steps: lower(max_steps, ceilings.max_steps).or(Limits::default().max_steps),
         max_dollars: lower(max_dollars, ceilings.max_dollars),
         max_seconds: lower(max_seconds, ceilings.max_seconds),
         ..ceilings.clone()
@@ -327,18 +327,18 @@ pub fn description(config: &ServerConfig) -> String {
          answer."
             .into(),
         String::new(),
-        "Statuses: complete (task verified, answer claims supported by quotes), unverified, needs_confirmation, \
-         needs_login, blocked, needs_input, stuck, budget_exceeded, observation_limit, unavailable, error. A result \
-         other than complete carries next_step."
+        "Statuses: complete (task verified, answer claims supported by quotes), needs_login, needs_input, blocked, \
+         budget_exceeded, cancelled, error. A result other than complete carries next_step, which says when an error is \
+         an outage worth retrying."
             .into(),
     ];
     lines.push(String::new());
     lines.push(if config.allow_authorize {
-        "Irreversible actions (pay, send, submit, delete) stop at needs_confirmation unless authorize is true. Ask the \
+        "Irreversible actions (pay, send, submit, delete) stop at needs_input unless authorize is true. Ask the \
          user before passing it."
             .into()
     } else {
-        "Irreversible actions (pay, send, submit, delete) always stop at needs_confirmation.".into()
+        "Irreversible actions (pay, send, submit, delete) always stop at needs_input.".into()
     });
     if !config.secrets.is_empty() {
         let offered: Vec<String> = config.secrets.iter().map(|s| format!("{} on {}", s.name, s.origin)).collect();
@@ -382,7 +382,7 @@ pub fn browse_result(
         "answer": result.answer,
         "data": result.data,
         "citations": citations,
-        "next_step": next_step(&result, config.allow_authorize),
+        "next_step": next_step(result, config.allow_authorize),
         "error": result.error,
         "final_url": result.final_url,
         "live_url": live_url,

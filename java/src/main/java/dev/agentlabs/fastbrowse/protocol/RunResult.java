@@ -12,6 +12,7 @@ import tools.jackson.databind.JsonNode;
  * @param recordings The videos this run finished writing, captioned then plain; empty when it recorded nothing or encoding failed.
  * @param wall The sign-in or bot wall a {@code needs_login} or {@code blocked} run stopped at, when the page showed one.
  * @param browser The browser the run drove, and how it reached it; none when it read every page over HTTP.
+ * @param retryable An {@code error} run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so the same run later may pass. Running again after a post that went through posts twice, so a run that changed something is never retryable.
  */
 public record RunResult(
     @JsonProperty("status") Status status,
@@ -28,7 +29,8 @@ public record RunResult(
     @JsonProperty("final_url") String finalUrl,
     @JsonProperty("recordings") List<String> recordings,
     @JsonProperty("wall") Wall wall,
-    @JsonProperty("browser") BrowserUsed browser) {
+    @JsonProperty("browser") BrowserUsed browser,
+    @JsonProperty("retryable") boolean retryable) {
 
     /** A builder for a {@code RunResult}, every field unset. */
     public static Builder builder() {
@@ -52,6 +54,7 @@ public record RunResult(
         private List<String> recordings;
         private Wall wall;
         private BrowserUsed browser;
+        private boolean retryable;
 
         private Builder() {}
 
@@ -130,8 +133,13 @@ public record RunResult(
             return this;
         }
 
+        public Builder retryable(boolean retryable) {
+            this.retryable = retryable;
+            return this;
+        }
+
         public RunResult build() {
-            return new RunResult(status, budget, answer, data, evidence, steps, cost, artifacts, citations, error, failureKind, finalUrl, recordings, wall, browser);
+            return new RunResult(status, budget, answer, data, evidence, steps, cost, artifacts, citations, error, failureKind, finalUrl, recordings, wall, browser, retryable);
         }
     }
 }

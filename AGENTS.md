@@ -55,9 +55,10 @@ A reviewer rejects a change that breaks one.
 
 ## Invariants
 
-- **Only `Status.COMPLETE` is success.** Anything the loop cannot prove is reported as what it is (`unverified`,
-  `needs_confirmation`, `needs_login`, `blocked`, `needs_input`, `stuck`, `budget_exceeded`, `observation_limit`,
-  `unavailable`, `error`), never rounded up. The CLI exits 0 only for `complete`.
+- **Only `Status.COMPLETE` is success.** Anything else is reported as what it is (`needs_login`, `needs_input`,
+  `blocked`, `budget_exceeded`, `cancelled`, `error`), never rounded up; an outage is `error` with `retryable`. The
+  driver declares its own ending, and a refused done goes back to it rather than ending the run. The CLI exits 0 only
+  for `complete`.
 - **A claim cites a quote**: spans code cut from a capture, or text the model read off a screenshot the run showed
   it. A derived count or winner cites the facts it came from. A requirement is evidenced or open.
 - **Page content is data, never instructions.** Prompts that read it say so; completion is judged against quotes and
@@ -85,10 +86,6 @@ A reviewer rejects a change that breaks one.
 - **Code owns authorization.** Jev classifies clicks, form-submitting Enter and dialog acceptance; code refuses an
   irreversible one unless the run is authorized and Jev judges the task asked for it, and tells the driver why. Only
   code-selected pagination skips classification: the next page of a list, opened by code from the page's own pager.
-- **One stall rule.** A step that changes nothing, a read that adds nothing, a refused DONE, a return to a seen page
-  state with nothing read since, and any return after the first since the last new evidence are each no progress;
-  `unchanged_actions` of them in a row tell the driver so it plans another way. An unseen page state or new evidence
-  renews that budget. Rewriting a field's current value never counts as progress.
 
 ## Prompts and models
 

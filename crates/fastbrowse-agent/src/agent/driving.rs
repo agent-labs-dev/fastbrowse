@@ -384,7 +384,7 @@ impl Agent {
         self.unless_redrawn(redecided, building, observation, target).await
     }
 
-    /// Take one step and judge whether it moved the run on, which the one stall rule counts.
+    /// Take one step and record whether it changed the page, which the driver is told.
     pub(super) async fn step(&self, state: &mut RunState, observation: &Observation, decision: &Decision) -> Step {
         let started = Instant::now();
         let facts_before = state.notes.facts().len();
@@ -1187,10 +1187,9 @@ impl Agent {
             ..step
         };
         state.steps.push(step.clone());
-        // A stale step dispatched nothing; the stall budget bounds redraw loops.
-        if step.outcome != StepOutcome::Stale {
-            state.ledger.state().steps += 1;
-        }
+        // A stale step dispatched nothing but is still one the run spent: the step limit is what ends a page that keeps
+        // redrawing.
+        state.ledger.state().steps += 1;
         let Some(on_event) = &self.on_event else { return Ok(()) };
         let frame = if capture_frame && self.config.step_frames { self.frame().await? } else { frame };
         // A read can learn a credential after it buffered this frame.

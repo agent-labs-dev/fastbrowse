@@ -66,7 +66,7 @@ the first result or requires a new user decision. Each CLI call is a new run, no
 For read-only work, leave authorization off. For a write, only pass CLI `--authorize` or MCP `authorize: true`
 when the user has authorized that concrete action, recipient or destination, and content or purchase terms.
 Authorization applies to the whole run, so keep that task limited to the approved action. A skill invocation
-alone grants no permission to send, pay, delete, or submit. On `needs_confirmation`, establish any missing
+alone grants no permission to send, pay, delete, or submit. On `needs_input` with a `failure_kind` starting `Confirm/`, establish any missing
 authorization before rerunning; an MCP server also needs its operator to enable `--allow-authorize`.
 Action classification can miss a change, so state read-only constraints and "stop before submission" explicitly
 in a preparation task: an action the task says not to take is refused even with authorization. A save is judged with the fields the run replaced and their earlier values, so a form opened on an item the task did not name is not saved. An absent authorization flag is not a guarantee that every submission will be refused.
@@ -80,19 +80,16 @@ For sign-in, an existing browser or downloads, read [references/browser-access.m
 
 Only `status: complete` means fastbrowse verified the whole task. Check the status before presenting the answer.
 Keep citations from the returned answer and evidence. Describe partial findings as partial and distinguish
-verified facts from your own inference. A plausible answer with `unverified` is not verified success.
+verified facts from your own inference. A plausible answer with any other status is not verified success.
 
 | Status | What to do |
 |:--|:--|
 | `complete` | Return the answer with its citations and any requested files. |
-| `needs_confirmation` | Report the pending action and obtain any missing authorization. |
 | `needs_login` | Read `wall.kind`. For `one_time_code`, fetch the code the site sent (email or text) if you can and pass it as a secret scoped to `wall.origin`; otherwise, and for `password` or `sign_in`, ask the user to sign in or configure an origin-scoped secret. |
-| `needs_input` | Ask for the missing value or file described in the result. |
-| `blocked` | Report the bot check (`wall.kind` is `bot_check`); let the user resolve it in a browser they control. For a run in the user's Chrome, try `--cloud`; for a cloud run, try the extension. |
-| `unverified` | Report what could not be verified and preserve partial evidence. |
-| `budget_exceeded` | Report the exhausted resource; respect the user's total budget across retries. |
-| `observation_limit` | Narrow the task or required evidence to fit the observation limit. |
-| `stuck`, `unavailable`, `error` | Read the error or MCP `next_step`; report the obstacle if no concrete fix is available. Present any answer as partial, whether or not it starts with `Partial evidence only.`. |
+| `needs_input` | For a `failure_kind` starting `Confirm/`, report the pending action and obtain any missing authorization; otherwise ask for the missing value or file described in the result. |
+| `blocked` | Report the bot check (`wall.kind` is `bot_check`) or what the site refused; let the user resolve it in a browser they control. For a run in the user's Chrome, try `--cloud`; for a cloud run, try the extension. |
+| `budget_exceeded` | Report the exhausted resource (`budget`); for `context`, narrow the task or start closer to the page; respect the user's total budget across retries. |
+| `error` | With `retryable` true, the outage may clear, so retry once later. Otherwise read the error or MCP `next_step`; report the obstacle if no concrete fix is available. Present any answer as partial, whether or not it starts with `Partial evidence only.`. |
 
 A result short of `complete` also has `failure_kind`, the cause without page text or secrets (`Budget/dollars`,
 `Chat/give-up`, `Llm.Rejected/openrouter/action/http-401`). Quote it when reporting a failure, and read `error`

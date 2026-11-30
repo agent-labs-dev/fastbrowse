@@ -39,7 +39,7 @@ from fastbrowse.evals.local import Recorder, fixture_server
 from fastbrowse.evals.mock import mock_site
 from fastbrowse.evals.mock_tasks import TASKS as MOCK_TASKS
 from fastbrowse.evals.mock_tasks import VISUAL_TASKS, MockTask
-from fastbrowse.evals.status import TIMING_BASIS, normalize
+from fastbrowse.evals.status import TIMING_BASIS, Ending, normalize
 from fastbrowse.evals.tasks import TASKS, LocalTask
 from fastbrowse.evals.versions import load_lock, provenance, suite_version, task_version
 from fastbrowse.models import (
@@ -119,7 +119,8 @@ class _FixtureBudget:
             raise ValueError("Fixture campaign has no unreserved budget")
         self.receipt = self.receipt.model_copy(update={"reserved_usd": remaining, "task": task, "repeat": repeat})
         self._save()
-        return Limits(max_dollars=remaining, max_seconds=RUN_SECONDS)
+        # start-gate-v1 runs carry no step limit, so the default one a caller gets is cleared here.
+        return Limits(max_steps=None, max_dollars=remaining, max_seconds=RUN_SECONDS)
 
     def settle(self, cost: CostBreakdown) -> None:
         reserved = self.receipt.reserved_usd
@@ -185,7 +186,7 @@ def _row(
     """The fields every suite's row carries, so one report can read both."""
     last = result.steps[-1] if result.steps else None
     return {
-        "normalized_status": normalize(result.status),
+        "normalized_status": Ending.UNAVAILABLE if result.retryable else normalize(result.status),
         "task": task_id,
         "passed": failure is None,
         "failure": failure,

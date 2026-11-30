@@ -223,7 +223,7 @@ func TestUntilDecidesWhetherTheRunIsComplete(t *testing.T) {
 		asked = url
 		return false, nil
 	}})
-	if result.Status != StatusUnverified || asked != "https://shop.example/orders/17" {
+	if result.Status != StatusError || asked != "https://shop.example/orders/17" {
 		t.Fatalf("got %s after %q", result.Status, asked)
 	}
 }

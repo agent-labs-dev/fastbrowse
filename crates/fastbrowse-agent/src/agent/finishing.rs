@@ -105,7 +105,7 @@ impl Agent {
             self.site_failed(state, observation).await?.then_some(Carried::SiteFailed)
         };
         // A page reporting that the site failed is not where the task ends: the failure can clear, so the run is sent
-        // back to retry it, or to give up as blocked, rather than complete on an error panel.
+        // back to retry it, or to give up, rather than complete on an error panel.
         let here = state.site_failure.as_ref().filter(|failure| failure.url == observation.url);
         if carried == Some(Carried::SiteFailed) {
             // A failed send stands wherever the run is now: looking for its result elsewhere and finding another failure

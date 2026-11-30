@@ -30,7 +30,7 @@ beside `status` and `cost_complete` false when a call reported no cost.
 | `--target-match TEXT` | with the extension, attach to the first window whose title or URL contains `TEXT` (implies `--attach`) |
 | `--foreground` | bring the run's tab to the front instead of working behind the current one |
 | `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
-| `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_confirmation`. It does not override a task that says to change nothing, not to download, or not to take an action |
+| `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
 | `--secret NAME=ENV_VAR[@ORIGIN]` | let the agent type `$ENV_VAR` on `ORIGIN` (`https://*.site.com` covers its hosts), or on the `--start` origin; models see `NAME` only |
 | `--bitwarden ITEM` | use a vault login on the origin its saved URIs match, including its one-time code |
 | `--max-steps N`, `--max-dollars N` | bound steps and model and web-search spend; unlimited by default |
@@ -104,7 +104,7 @@ Install extension **0.1.2 or later** for the full command set. Extension **0.1.1
    fastbrowse "What is the title of the top story?" --start https://news.ycombinator.com/ --extension --browser
    ```
 
-A run that reaches the page confirms the connection. If it ends `unavailable` with no browser connected,
+A run that reaches the page confirms the connection. If it ends `error` with no browser connected,
 restart Chrome or turn the extension off and on, then [check the connection](troubleshooting.md#the-extension-is-not-connected).
 The terminal prints the answer and status. Only `complete` means the whole task was verified.
 To read a signed-in site, use its address and describe what you need:
@@ -118,7 +118,7 @@ fastbrowse "Find my last order's delivery date. Do not change anything." \
 whose title or URL contains `TEXT`.
 
 Each run works in a tab group of its own, named after the task, and closes its tabs when it ends. A run that stops at
-`needs_confirmation`, `needs_input` or `needs_login` leaves the tab it stopped in open, out of the group, so you can
+`needs_input` or `needs_login` leaves the tab it stopped in open, out of the group, so you can
 finish the step in the page it filled. While a run is attached, Chrome shows a bar saying an extension started
 debugging the browser. Each run has three ways to stop it, and each ends the run `cancelled` with an error that says
 which one stopped it: **Stop** in the extension's popup, **Cancel** on that bar (which stops every run in that
@@ -136,8 +136,8 @@ A run with `--file` needs an extension that can intercept the browser's file cho
 interception failed, update the extension. For an unpacked extension, run `fastbrowse extension path` with the
 current CLI and click **Reload** on the extension's card in `chrome://extensions`.
 
-With no browser connected, the run ends `unavailable` before it spends anything; it never falls back to another
-browser. `--open-chrome` starts Chrome first on a desktop and waits for its extension to connect. It also ends `unavailable` when the extension is older than fastbrowse and cannot relay a command fastbrowse
+With no browser connected, the run ends `error` before it spends anything; it never falls back to another
+browser. `--open-chrome` starts Chrome first on a desktop and waits for its extension to connect. It also ends `error` when the extension is older than fastbrowse and cannot relay a command fastbrowse
 sends, naming the commands: update the extension from the Chrome Web Store. With the extension in more than one browser, label each one in its popup and pick one with
 `--extension-browser LABEL`. `fastbrowse extension install --policy` (Linux) prints a Chrome policy for you to write
 as root, which installs the extension for every profile with no debugging bar and marks Chrome as managed by your
@@ -166,7 +166,7 @@ called focus stealing prevention.
 
 **Other extensions can take the run's tab away.** Chrome lets no extension debug a tab while the page holds a frame
 from another extension, and some extensions add one to every page: screen recorders, password managers and writing
-assistants are common ones. When that happens the run ends `unavailable` and names the address of the frame, which is the
+assistants are common ones. When that happens the run ends `error` and names the address of the frame, which is the
 extension's id unless that extension loads its frames from a per-session address. Open
 `chrome://extensions`, choose **Details** on that extension, and set **Site access** to **On click**: it then adds
 its frame only where you click it, and runs work again. See
@@ -258,22 +258,19 @@ The exit code is the status. Only `complete` exits 0; configuration refusals exi
 | Status | Exit | Meaning |
 |:--|--:|:--|
 | `complete` | 0 | the driver ended the run with an answer that the pages it read back |
-| `unverified` | 10 | the driver finished, but the requested data could not be filled from the page, nothing read answers the task's question, or the site refused a requested step |
-| `needs_confirmation` | 3 | stopped before an irreversible action; re-run with `--authorize` |
 | `needs_login` | 4 | a sign-in wall that no `--secret` covers |
-| `blocked` | 6 | a bot check (a CAPTCHA) that did not clear; not a sign-in, so no secret passes it |
-| `needs_input` | 5 | a required value or file is missing, or an upload exceeds the configured size limit |
-| `stuck` | 9 | the stall budget ran out without reaching a page state the run had not seen |
-| `budget_exceeded` | 7 | a resource limit was reached, or a missing cost prevents enforcing the dollar cap |
-| `observation_limit` | 11 | the page or required evidence cannot fit a model's prompt budget |
-| `unavailable` | 8 | a model or browser provider stayed unavailable through every retry, or the site is down or the page the task needs does not exist; the same run later may pass |
+| `needs_input` | 5 | a required value or file is missing, an upload exceeds the configured size limit, or the run stopped before an irreversible action (`failure_kind` `Confirm/irreversible` or `Confirm/unsent-form`); re-run with `--authorize` for the last |
+| `blocked` | 6 | a bot check (a CAPTCHA) that did not clear, or the site refused what the task asks; not a sign-in, so no secret passes it |
+| `budget_exceeded` | 7 | a resource limit was reached (`steps`, `seconds`, `dollars`, model calls, or a page longer than the driver model's context), or a missing cost prevents enforcing the dollar cap |
 | `cancelled` | 12 | you stopped an `--extension` run in your browser: from its popup, the debugging bar or by closing its tabs |
-| `error` | 1 | a model or browser failure |
+| `error` | 1 | a model, browser or site failure; with `retryable` true, an outage the run did not cause, so the same run later may pass |
 
 The JSON result says why a run stopped where a caller can act on it:
 
-- `budget` names the limit a `budget_exceeded` run hit (`steps`, `seconds`, `dollars`, `jev_calls` or
-  `llm_calls`) and its value.
+- `budget` names the limit a `budget_exceeded` run hit (`steps`, `seconds`, `dollars`, `jev_calls`, `llm_calls`
+  or `context`) and its value. `steps` counts every action, a read or a refused done included, and defaults to 100.
+- `retryable` is true on an `error` that is an outage the run did not cause: a provider that stayed down through
+  every retry, a browser that could not be started, or a site answering 408, 429 or 5xx. The same run later may pass.
 - `failure_kind` names why a run ended short of `complete`, in parts joined by `/`, and holds no page text,
   address, prompt or secret, so it can be logged where `error` cannot. A model failure names the error, provider,
   purpose and HTTP status or error class (`Llm.Rejected/openrouter/action/http-401`,
@@ -281,7 +278,7 @@ The JSON result says why a run stopped where a caller can act on it:
   browser failure names the command and its reason (`Failed/Page.navigate/net::ERR_ABORTED`), a limit its resource
   (`Budget/seconds`), a callback that threw its method and the internal error code
   (`Callback/run/event/error/-32603`, the same from every SDK and transport), and a stop the rule that made it
-  (`SiteFailure/http-503`, `Chat/give-up`, `Done/unanswered`, `Recovery/exhausted`). A `complete` run has none.
+  (`SiteFailure/http-503`, `Chat/give-up`, `Confirm/irreversible`). A `complete` run has none.
 - `trace` is the file holding the run's trace, when it ended short of `complete` and neither `--trace` nor
   `FASTBROWSE_TRACE` chose where traces go. The plain output names it on stderr as `trace:`. Every CLI and MCP run
   writes its trace to a file of its own under `$XDG_STATE_HOME/fastbrowse/traces` (`~/.local/state` without it;
@@ -295,14 +292,13 @@ The JSON result says why a run stopped where a caller can act on it:
   `bot_check`), `origin`, the `fields` it asked for and `seen_at_ms`. A caller that can read the user's email or
   texts can answer a `one_time_code` wall with a secret scoped to that origin and run again.
 - A run that stops before completion can retain a cited partial answer from checked claims while their
-  source evidence remains unchanged. A `stuck` or `unverified` run can also compose an answer from evidence
-  it read. Partial answers may start with `Partial evidence only.`, and one from a run that left a step of its
+  source evidence remains unchanged. Partial answers may start with `Partial evidence only.`, and one from a run that left a step of its
   task undone starts by saying so; the status determines whether the task completed.
 
 A cost a provider omits is looked up from its receipt, or bounded from OpenRouter's listed prices. A cost that
 cannot be bounded is unknown, and a run with a dollar cap then stops with `budget_exceeded`. A page that stops
 answering (15 seconds for an input event, 120 for any other command) is reopened once during an action; a second
-hang returns `unavailable`. Step and dollar limits do not bound elapsed time:
+hang ends the run `error` with `retryable` true. Step and dollar limits do not bound elapsed time:
 `Limits(max_seconds=...)` does.
 
 A run's `proxy` cost line on a Browser Use Cloud browser has the basis `unsettled`: the service meters proxy data

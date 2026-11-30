@@ -310,7 +310,7 @@ async fn run_task(page: Arc<DatePage>, driver: Arc<Driver>, jev: Arc<dyn Decisio
 }
 
 fn give_up() -> Value {
-    json!({"next": "", "actions": [{"tool": "give_up", "status": "stuck", "reason": "test over"}]})
+    json!({"next": "", "actions": [{"tool": "give_up", "status": "refused", "reason": "test over"}]})
 }
 
 #[tokio::test]
@@ -322,7 +322,7 @@ async fn test_a_plan_stops_at_the_page_change_and_the_next_turn_sees_the_popups_
         give_up(),
     ]);
     let result = run(page.clone(), driver.clone()).await;
-    assert_eq!(result.status, Status::Stuck);
+    assert_eq!(result.status, Status::Blocked);
     let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|action| action.target_id.clone()).collect();
     assert_eq!(
         acted,
@@ -390,19 +390,22 @@ async fn test_a_give_up_ends_the_run_as_its_status() {
 async fn test_a_blocked_give_up_names_the_bot_check() {
     // A caller routes a blocked run on `wall.kind`, and the driver's give_up left no wall.
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "give_up", "status": "blocked", "reason": "a CAPTCHA on every route"}]}),
+        json!({"next": "", "actions": [{"tool": "give_up", "status": "bot_check", "reason": "a CAPTCHA on every route"}]}),
     ]);
     let result = run(Arc::new(DatePage::default()), driver).await;
     assert_eq!(result.status, Status::Blocked);
     assert_eq!(result.wall.map(|wall| wall.kind), Some(fastbrowse_core::models::WallKind::BotCheck));
 }
 
+/// With no stall rule, the step limit is what ends a driver repeating an action that changes nothing.
 #[tokio::test]
-async fn test_actions_that_change_nothing_end_the_run_stuck() {
+async fn test_actions_that_change_nothing_end_the_run_on_its_step_limit() {
     let page = Arc::new(DatePage::default());
     let clicks = (0..40).map(|_| json!({"next": "", "actions": [{"tool": "click", "id": "2"}]}));
-    let result = run(page, Driver::new(clicks)).await;
-    assert_eq!(result.status, Status::Stuck, "{:?}", result.error);
+    let driver = Driver::new(clicks);
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::BudgetExceeded, "{:?}", result.error);
+    assert!(driver.sent.lock().unwrap().len() <= 10, "each action spends a step");
 }
 
 #[tokio::test]
@@ -485,7 +488,7 @@ async fn test_an_irreversible_click_the_run_is_not_authorized_for_stops_it_unact
     let driver = Driver::new([json!({"next": "", "actions": [{"tool": "click", "id": "1"}]})]);
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("irreversible", 1.0)]));
     let result = run_with(page.clone(), driver, jev).await;
-    assert_eq!(result.status, Status::NeedsConfirmation, "{:?}", result.error);
+    assert_eq!(result.status, Status::NeedsInput, "{:?}", result.error);
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
 }
 
@@ -497,28 +500,31 @@ async fn test_an_irreversible_escape_the_run_is_not_authorized_for_stops_it_unac
     let driver = Driver::new([json!({"next": "", "actions": [{"tool": "key", "id": "1", "key": "Escape"}]})]);
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("irreversible", 1.0)]));
     let result = run_with(page.clone(), driver, jev).await;
-    assert_eq!(result.status, Status::NeedsConfirmation, "{:?}", result.error);
+    assert_eq!(result.status, Status::NeedsInput, "{:?}", result.error);
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
 }
 
 /// The driver ended a flights search complete on the site's "Oops, something went wrong. Reload" panel: a done on a
-/// page Jev reads as the site's failure is sent back to retry it, and a second ends the run as that failure.
+/// page Jev reads as the site's failure is sent back to retry it, each time, and giving up there ends the run as that
+/// failure, an error a caller may retry, whatever status the driver gave.
 #[tokio::test]
-async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_then_ends_unavailable() {
+async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_a_give_up_ends_as_the_failure() {
     let page = Arc::new(DatePage::default());
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "done"}]}),
         json!({"next": "", "actions": [{"tool": "done"}]}),
+        give_up(),
     ]);
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0)]));
     let result = run_with(page, driver.clone(), jev).await;
-    assert_eq!(result.status, Status::Unavailable, "{:?}", result.error);
+    assert_eq!((result.status, result.retryable), (Status::Error, true), "{:?}", result.error);
+    assert!(driver.told(2).contains("reports that the site failed"), "{}", driver.told(2));
     let told = driver.told(1);
     assert!(told.contains("reports that the site failed") && told.contains("goto(its address)"), "{told}");
 }
 
 #[tokio::test]
-async fn test_a_stuck_run_does_not_complete_on_notes_from_a_page_reporting_the_site_failed() {
+async fn test_a_run_that_gives_up_does_not_complete_on_notes_from_a_page_reporting_the_site_failed() {
     let page = Arc::new(DatePage { offscreen: "No results returned.".into(), ..DatePage::default() });
     let turns = [
         json!({"next": "", "actions": [{"tool": "done", "answer": [
@@ -531,7 +537,7 @@ async fn test_a_stuck_run_does_not_complete_on_notes_from_a_page_reporting_the_s
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0), ("claim0", 1.0)]));
     let result = run_task(page, driver.clone(), jev, "Report what the page says.").await;
     assert!(driver.told(1).contains("reports that the site failed"));
-    assert_eq!(result.status, Status::Stuck, "{:?}", result.answer);
+    assert_eq!((result.status, result.retryable), (Status::Error, true), "{:?}", result.answer);
 }
 
 /// One secret, `pw`, for the test page's origin only.
@@ -832,7 +838,7 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
     let driver =
         Driver::new([json!({"next": "", "actions": [done("The page says pick a day.", &["Pick a day"])]}), give_up()]);
     let result = run(page, driver.clone()).await;
-    assert_eq!(result.status, Status::Stuck);
+    assert_eq!(result.status, Status::Blocked);
     assert!(
         driver.told(1).contains(r#"no page shown to you in this run shows "Pick a day" word for word"#),
         "{}",
@@ -842,14 +848,12 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
 
 #[tokio::test]
 async fn test_a_fetched_page_the_driver_waits_on_or_gives_up_on_goes_to_a_browser() {
-    for act in [
-        json!({"tool": "wait", "seconds": 5}),
-        json!({"tool": "give_up", "status": "unavailable", "reason": "Loading..."}),
-    ] {
+    for act in
+        [json!({"tool": "wait", "seconds": 5}), json!({"tool": "give_up", "status": "refused", "reason": "Loading..."})]
+    {
         let page = Arc::new(DatePage { http: true, ..Default::default() });
         let driver = Driver::new([json!({"next": "", "actions": [act]})]);
         let result = run(page, driver).await;
-        assert_ne!(result.status, Status::Unavailable, "{:?}", result.error);
         assert_eq!(result.failure_kind.as_deref(), Some("NeedsBrowser"), "{:?}", result);
     }
 }
@@ -871,7 +875,7 @@ async fn test_a_plan_made_on_a_fetched_page_is_told_it_never_ran_once_a_browser_
     let resume = agent.resume().expect("a browser handoff");
     let browser = Agent::new(Arc::new(DatePage::default()), Arc::new(ScriptedJev::new(Vec::new())), driver.clone());
     let result = browser.run("Open the date field.", RunOptions { resume: Some(resume), ..options() }).await.unwrap();
-    assert_eq!(result.status, Status::Stuck);
+    assert_eq!(result.status, Status::Blocked);
     assert!(driver.told(1).contains("none of your last actions ran"), "{}", driver.told(1));
     assert!(!driver.told(1).contains("page changed"), "{}", driver.told(1));
 }
@@ -885,7 +889,7 @@ async fn test_the_driver_opens_an_address_it_wrote_itself() {
     ]);
     let result = run(page, driver).await;
     assert_ne!(result.failure_kind.as_deref(), Some("Navigate/unsupplied-address"), "{:?}", result.error);
-    assert_eq!(result.status, Status::Stuck, "{:?}", result.error);
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
     assert_eq!(
         result.steps.first().map(|step| step.operation),
         Some(fastbrowse_core::models::Operation::Navigate),
@@ -899,7 +903,7 @@ async fn test_an_address_written_as_a_link_on_the_page_opens_against_its_url() {
     let page = Arc::new(DatePage::default());
     let driver = Driver::new([json!({"next": "", "actions": [{"tool": "goto", "url": "/item/42"}]}), give_up()]);
     let result = run(page.clone(), driver).await;
-    assert_eq!(result.status, Status::Stuck, "{:?}", result.error);
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
     let acted = page.acted.lock().unwrap();
     assert!(acted.iter().any(|action| action.url.as_deref() == Some("https://example.test/item/42")), "{acted:?}");
 }
@@ -914,12 +918,12 @@ async fn test_an_address_goto_cannot_open_is_told_back_and_the_run_goes_on() {
 }
 
 #[tokio::test]
-async fn test_naming_ids_the_page_lacks_turn_after_turn_ends_the_run_stuck() {
+async fn test_naming_ids_the_page_lacks_turn_after_turn_ends_the_run_on_its_step_limit() {
     let turns = (0..40).map(|_| json!({"next": "", "actions": [{"tool": "click", "id": "99"}]}));
     let driver = Driver::new(turns);
     let result = run(Arc::new(DatePage::default()), driver.clone()).await;
-    assert_eq!(result.status, Status::Stuck, "{:?}", result.error);
-    assert!(driver.sent.lock().unwrap().len() < 40, "each refusal counts toward the stall rule");
+    assert_eq!(result.status, Status::BudgetExceeded, "{:?}", result.error);
+    assert!(driver.sent.lock().unwrap().len() <= 10, "each refused action spends a step");
 }
 
 #[tokio::test]
@@ -949,7 +953,7 @@ async fn test_a_screenshot_kept_in_the_conversation_is_counted_against_the_model
     ];
     let driver = Arc::new(Driver { context: Some(128_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
     let result = run(page, driver.clone()).await;
-    assert_eq!(result.status, Status::Stuck, "{:?}", result.error);
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
     assert!(!driver.sent.lock().unwrap()[2].iter().all(|message| message.images.is_empty()));
 }
 
@@ -1420,7 +1424,7 @@ async fn test_close_presses_escape_on_a_modal_only_once_authorization_allows_it(
     let page = Arc::new(modal());
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("irreversible", 1.0)]));
     let result = run_with(page.clone(), Driver::new([close()]), jev).await;
-    assert_eq!(result.status, Status::NeedsConfirmation, "{:?}", result.error);
+    assert_eq!(result.status, Status::NeedsInput, "{:?}", result.error);
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
 
     let page = Arc::new(modal());

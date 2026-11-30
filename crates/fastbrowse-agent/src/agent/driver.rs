@@ -859,8 +859,15 @@ impl Agent {
                 Some(act) => act,
                 None => self.turn(state, &observation).await?,
             };
+            let counted = state.ledger.state().steps;
             if let Some(result) = self.dispatch(state, &observation, act, output_schema, until).await? {
                 return Ok(result);
+            }
+            // An action that recorded no step, such as a read or a refused done, still spends one: with no stall rule,
+            // the step limit is what ends a driver that keeps choosing them.
+            let mut ledger = state.ledger.state();
+            if ledger.steps == counted {
+                ledger.steps += 1;
             }
         }
     }

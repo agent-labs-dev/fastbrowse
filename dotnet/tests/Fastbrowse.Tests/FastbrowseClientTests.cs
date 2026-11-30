@@ -211,7 +211,7 @@ public sealed class FastbrowseClientTests : IAsyncLifetime
                 return ValueTask.FromResult(false);
             },
         }, TestContext.Current.CancellationToken);
-        Assert.Equal(Status.Unverified, result.Status);
+        Assert.Equal(Status.Error, result.Status);
         Assert.Equal("https://shop.example/orders/17", asked);
     }
 

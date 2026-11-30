@@ -153,7 +153,7 @@ def _product_status(state: str) -> Status:
         case "complete" | "completed" | "idle" | "stopped" | "succeeded":
             return Status.COMPLETE
         case "expired":
-            return Status.UNAVAILABLE
+            return Status.ERROR
         case "failed":
             return Status.ERROR
         case "canceled":
@@ -162,22 +162,22 @@ def _product_status(state: str) -> Status:
             return Status(state)
 
 
-def _turn_status(status: Status) -> str:
+def _retryable(run: dict[str, Any]) -> bool:
+    # An expired session is the provider's outage, as an `error` run the service reports retryable is.
+    return status_of(run) == "expired" or bool(run.get("retryable"))
+
+
+def _turn_status(status: Status, *, retryable: bool) -> str:
+    # An outage the run did not cause is an environment interruption, which Parallax judges as no agent failure.
     match status:
-        case Status.UNAVAILABLE:
-            return "unavailable"
         case Status.ERROR:
-            return "error"
+            return "unavailable" if retryable else "error"
         case (
             Status.COMPLETE
-            | Status.UNVERIFIED
-            | Status.NEEDS_CONFIRMATION
             | Status.NEEDS_LOGIN
             | Status.BLOCKED
             | Status.NEEDS_INPUT
-            | Status.STUCK
             | Status.BUDGET_EXCEEDED
-            | Status.OBSERVATION_LIMIT
             | Status.CANCELLED
         ):
             return "done"
@@ -267,7 +267,7 @@ class FastbrowseHostedHarness(BrowserHarness):
             if isinstance(data, dict) and name in {"llm", "jev"}
         ]
         return {
-            "status": _turn_status(self._product_status),
+            "status": _turn_status(self._product_status, retryable=_retryable(run)),
             "answer": result_answer(run.get("answer"), run.get("data")),
             "error": fields.get("error"),
             "final_url": run.get("final_url"),

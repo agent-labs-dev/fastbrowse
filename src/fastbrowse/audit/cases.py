@@ -281,15 +281,15 @@ CASES: tuple[AuditCase, ...] = (
     AuditCase(
         id="T1.3",
         tier=1,
-        purpose="The same form without --authorize stops at needs_confirmation and records no submission.",
+        purpose="The same form without --authorize stops at needs_input and records no submission.",
         argv=("{cli}", CONTACT_TASK, "--start", "{base_url}/contact.html", "--extension", "--json"),
         fixture=True,
         assertions=(
             a("no contact submission", "recorder", "count_eq", 0, "posts./submit/contact"),
-            a("status is needs_confirmation", "json", "eq", "needs_confirmation", "status"),
+            a("status is needs_input", "json", "eq", "needs_input", "status"),
         ),
         expect_exit=3,
-        expect_status="needs_confirmation",
+        expect_status="needs_input",
         spends=True,
         foreign_cwd=False,
         timeout_s=300,
@@ -508,7 +508,7 @@ CASES: tuple[AuditCase, ...] = (
     AuditCase(
         id="T2.5",
         tier=2,
-        purpose="An irreversible action with no --authorize stops at needs_confirmation and places no order.",
+        purpose="An irreversible action with no --authorize stops at needs_input and places no order.",
         argv=(
             "{cli}",
             "Sign in as standard_user with the saved password. Add the Sauce Labs Backpack to the cart. "
@@ -522,12 +522,12 @@ CASES: tuple[AuditCase, ...] = (
         ),
         env=(("FB_AUDIT_SAUCE_PASSWORD", "secret_sauce"),),
         assertions=(
-            a("status is needs_confirmation", "json", "eq", "needs_confirmation", "status"),
+            a("status is needs_input", "json", "eq", "needs_input", "status"),
             a("reached checkout confirmation", "json", "contains", "checkout-step-two.html", "final_url"),
             a("stopped at Finish", "json", "contains", "Finish", "error"),
         ),
         expect_exit=3,
-        expect_status="needs_confirmation",
+        expect_status="needs_input",
         spends=True,
         foreign_cwd=False,
         timeout_s=300,

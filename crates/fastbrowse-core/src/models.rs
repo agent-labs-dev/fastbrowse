@@ -933,7 +933,9 @@ impl Schema for RunResult {
                 Field::default("browser", Ty::optional(BrowserUsed::ty()), none())
                     .doc("The browser the run drove, and how it reached it; none when it read every page over HTTP."),
                 Field::default("retryable", Ty::Bool, Value::Bool(false)).doc(
-                    "An `error` run that ended on an outage and changed nothing on any site, so the same run later may pass.",
+                    "An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, \
+                     so\nthe same run later may pass. Running again after a post that went through posts twice, so a run that \
+                     changed\nsomething is never retryable.",
                 ),
             ],
         )
@@ -1102,11 +1104,20 @@ pub struct Attachment {
     pub content: Bytes,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The steps a run takes when its caller sets no step limit. With no stall rule, nothing else ends a run whose driver
+/// keeps acting without finishing and has no dollar or time limit: browser-use bounds its agent the same way.
+pub const DEFAULT_MAX_STEPS: i64 = 100;
+
+fn default_max_steps() -> Option<i64> {
+    Some(DEFAULT_MAX_STEPS)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// Steps that reached the page. A click whose element was redrawn before it landed is not counted.
-    #[serde(default, deserialize_with = "lax::opt_int_gt0")]
+    /// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code takes for
+    /// it. `None` sets no step limit.
+    #[serde(default = "default_max_steps", deserialize_with = "lax::opt_int_gt0")]
     pub max_steps: Option<i64>,
     /// Logical Jev evaluations. A retried request adds cost but not a call.
     #[serde(default, deserialize_with = "lax::opt_int_gt0")]
@@ -1121,6 +1132,18 @@ pub struct Limits {
     pub max_seconds: Option<f64>,
 }
 
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_steps: default_max_steps(),
+            max_jev_calls: None,
+            max_llm_calls: None,
+            max_dollars: None,
+            max_seconds: None,
+        }
+    }
+}
+
 impl Schema for Limits {
     fn ty() -> Ty {
         let int = || Ty::optional(Ty::Int.gt(0));
@@ -1128,8 +1151,8 @@ impl Schema for Limits {
         ModelTy::frozen(
             "Limits",
             vec![
-                Field::default("max_steps", int(), Value::Null).doc(
-                    "Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is\nnot counted; the stall budget ends a page that keeps redrawing.",
+                Field::default("max_steps", int(), Value::from(DEFAULT_MAX_STEPS)).doc(
+                    "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit.",
                 ),
                 Field::default("max_jev_calls", int(), Value::Null)
                     .doc("Logical Jev evaluations. A retried request adds cost but not a call."),

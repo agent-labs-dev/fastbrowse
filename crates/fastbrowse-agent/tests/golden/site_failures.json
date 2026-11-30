@@ -217,7 +217,7 @@
   "chat": "click Prices; navigate https://shop.test/prices; done=[{\"text\": \"The price list shows Kettle $20 and Mug $5.\", \"quotes\": [\"Kettle $20\", \"Mug $5\"], \"pages\": [], \"tally\": null, \"within\": null}]"
  },
  {
-  "name": "a navigation the browser cannot complete is stated to the driver, and when it never completes the run ends unavailable",
+  "name": "a navigation the browser cannot complete is stated to the driver, and a driver that never gives up ends on the step limit",
   "task": "Read the status page at https://down.test/status.",
   "start": "https://shop.test/",
   "site": {
@@ -325,16 +325,15 @@
    "max_steps": 30
   },
   "expect": {
-   "status": "unavailable",
+   "status": "budget_exceeded",
    "steps": [
     "navigate https://down.test/status"
-   ],
-   "error": "net::ERR_CONNECTION_RESET"
+   ]
   },
   "chat": "navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status"
  },
  {
-  "name": "a run that says done on a 404 page that does not show the task done ends as that failure",
+  "name": "a run that says done on a 404 page that does not show the task done is refused and ends on the step limit",
   "task": "Open the price list and show it.",
   "start": "https://shop.test/missing",
   "site": {
@@ -415,8 +414,7 @@
    "max_steps": 30
   },
   "expect": {
-   "status": "stuck",
-   "error": "HTTP 404"
+   "status": "budget_exceeded"
   },
   "chat": "done"
  }

@@ -148,9 +148,10 @@ class Row(PublicModel):
             self.llm_calls = None
         # fastbrowse-pool is fastbrowse itself on another browser, so its completion is its own run status too.
         if self.arm in FASTBROWSE_ARMS:
-            finished = Status(self.status) is Status.COMPLETE
-            if self.completed != finished:
-                raise ValueError("Fastbrowse completion must agree with its run status")
+            # A complete run the judge failed is not completed; nothing else can be. Rows from earlier builds carry
+            # statuses since removed, so the status is compared as text.
+            if self.completed and self.status != Status.COMPLETE:
+                raise ValueError("A fastbrowse row is completed only when its run is complete")
             if self.dollars is None:
                 raise ValueError("Fastbrowse rows report their cost")
         return self

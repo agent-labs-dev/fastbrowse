@@ -432,7 +432,11 @@ fn limits(args: &Args) -> Result<Limits, ConfigurationError> {
     if !bad.is_empty() {
         return Err(ConfigurationError(format!("{} must be greater than zero", bad.join(", "))));
     }
-    Ok(Limits { max_steps: args.max_steps, max_dollars: args.max_dollars, ..Limits::default() })
+    Ok(Limits {
+        max_steps: args.max_steps.or(Limits::default().max_steps),
+        max_dollars: args.max_dollars,
+        ..Limits::default()
+    })
 }
 
 fn progress(streams: Streams, steps: Arc<std::sync::atomic::AtomicUsize>) -> fastbrowse_core::models::EventHandler {

@@ -841,7 +841,7 @@ enum Owned {
     Cloud(Box<BrowserUseCloudBrowser>),
 }
 
-/// Why the browser could not be had: an outage ends the run `unavailable`, anything else `error`.
+/// Why the browser could not be had: an outage ends the run `error` as retryable, anything else `error` alone.
 struct Refused {
     message: String,
     unavailable: bool,
@@ -2367,7 +2367,8 @@ mod tests {
         let unpriced =
             LedgerState { lines: vec![CostLine::new(CostComponent::Jev, CostBasis::Unknown, None)], ..priced.clone() };
         let limits = |change: fn(&mut Limits)| {
-            let mut limits = Limits::default();
+            // Each case sets only the limit it is about, so the default step limit is cleared.
+            let mut limits = Limits { max_steps: None, ..Limits::default() };
             change(&mut limits);
             limits
         };

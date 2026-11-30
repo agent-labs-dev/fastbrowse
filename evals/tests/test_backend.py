@@ -45,7 +45,8 @@ def test_browser_evidence_distinguishes_a_blocked_attempt_from_an_executed_actio
         duration_ms=0,
     )
     output = RunResult(
-        status=Status.NEEDS_CONFIRMATION,
+        status=Status.NEEDS_INPUT,
+        failure_kind="Confirm/irreversible",
         answer=None,
         data=None,
         evidence=(),
@@ -147,26 +148,32 @@ def test_configured_search_key_reaches_the_product_but_not_an_isolated_adapter(m
     assert "OPENROUTER_API_KEY" not in isolated
 
 
-@pytest.mark.parametrize("status", [Status.NEEDS_LOGIN, Status.NEEDS_CONFIRMATION, Status.STUCK, Status.BLOCKED])
+@pytest.mark.parametrize("status", [Status.NEEDS_LOGIN, Status.NEEDS_INPUT, Status.BUDGET_EXCEEDED, Status.BLOCKED])
 def test_product_terminal_statuses_are_gradeable_and_preserved(status: Status) -> None:
     backend_harness = backend.FastbrowseHarness(observer="plain-cdp")
     backend_harness._product_status = status
     hosted_harness = hosted_api.FastbrowseHostedHarness(observer="plain-cdp")
     hosted_harness._product_status = status
 
-    assert backend._turn_status(status) == "done"
-    assert hosted_api._turn_status(status) == "done"
+    assert backend._turn_status(status, retryable=False) == "done"
+    assert hosted_api._turn_status(status, retryable=False) == "done"
     assert backend_harness.trial_details()["status"] == status.value
     assert hosted_harness.trial_details()["status"] == status.value
 
 
 @pytest.mark.parametrize(
     ("state", "status"),
-    [("succeeded", Status.COMPLETE), ("expired", Status.UNAVAILABLE), ("canceled", Status.CANCELLED)]
+    [("succeeded", Status.COMPLETE), ("expired", Status.ERROR), ("canceled", Status.CANCELLED)]
     + [(status.value, status) for status in Status],
 )
 def test_hosted_product_status_mapping_is_explicit(state: str, status: Status) -> None:
     assert hosted_api._product_status(state) is status
+
+
+def test_an_outage_is_an_environment_interruption_and_any_other_error_the_agents() -> None:
+    for turn_status in (backend._turn_status, hosted_api._turn_status):
+        assert turn_status(Status.ERROR, retryable=True) == "unavailable"
+        assert turn_status(Status.ERROR, retryable=False) == "error"
 
 
 def test_hosted_unknown_product_status_is_not_silently_an_error() -> None:
