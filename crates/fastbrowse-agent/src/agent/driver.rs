@@ -449,7 +449,7 @@ states as its own, such as a page's own count of its results, sets across false.
 has a tally: code checks its value against every record read and against an extreme a page states across them.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
-pages to the address of every page shown to you that its records are on, and quote no record: its quotes hold only \
+pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
 what else the claim states, or are empty. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
 of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value), field (the \
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
@@ -2079,6 +2079,7 @@ mod tests {
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
         assert!(SYSTEM.contains("or which of two records is cheaper"));
+        assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("A claim with across true always has a tally"));
         assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
         assert!(SYSTEM.contains("a claim with across true has no tally"));
