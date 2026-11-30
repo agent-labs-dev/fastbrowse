@@ -322,6 +322,9 @@ pub(crate) struct State {
     /// Session -> context id -> unique id, for each page world of a document that session shows: its own and every
     /// same-process frame's, each of which reads its own listeners (snapshot.js `reader`).
     pub(crate) main_worlds: HashMap<String, HashMap<i64, String>>,
+    /// (session, frame) -> the frame's main-world execution context, so a page-side read runs in the frame that
+    /// asked for it and not in its session's top frame.
+    pub(crate) frame_contexts: HashMap<(String, String), i64>,
     pub(crate) active_target_id: String,
     /// Set while the page may show a secret: frames are still acked, so the cast keeps pace, but not delivered.
     pub(crate) frames_withheld: bool,
@@ -1695,21 +1698,32 @@ impl Shared {
                 {
                     let id = context["id"].as_i64().unwrap_or_default();
                     let unique = str_of(&context["uniqueId"]);
-                    self.state.lock().unwrap().main_worlds.entry(session.to_owned()).or_default().insert(id, unique);
+                    let frame = str_of(&context["auxData"]["frameId"]);
+                    let mut state = self.state.lock().unwrap();
+                    state.main_worlds.entry(session.to_owned()).or_default().insert(id, unique);
+                    state.frame_contexts.insert((session.to_owned(), frame), id);
+                    drop(state);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
             "Runtime.executionContextDestroyed" => {
-                if let Some(session) = session
-                    && let Some(worlds) = self.state.lock().unwrap().main_worlds.get_mut(session)
-                {
-                    worlds.remove(&params["executionContextId"].as_i64().unwrap_or_default());
-                    self.worlds_changed.send_modify(|n| *n += 1);
+                if let Some(session) = session {
+                    let id = params["executionContextId"].as_i64().unwrap_or_default();
+                    let mut state = self.state.lock().unwrap();
+                    state.frame_contexts.retain(|(owner, _), context| owner != session || *context != id);
+                    if let Some(worlds) = state.main_worlds.get_mut(session) {
+                        worlds.remove(&id);
+                        drop(state);
+                        self.worlds_changed.send_modify(|n| *n += 1);
+                    }
                 }
             }
             "Runtime.executionContextsCleared" => {
                 if let Some(session) = session {
-                    self.state.lock().unwrap().main_worlds.remove(session);
+                    let mut state = self.state.lock().unwrap();
+                    state.main_worlds.remove(session);
+                    state.frame_contexts.retain(|(owner, _), _| owner != session);
+                    drop(state);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
@@ -1857,6 +1871,7 @@ impl Shared {
                 state.request_bytes_due.retain(|(sid, _), _| *sid != child);
                 state.documents.remove(&child);
                 state.main_worlds.remove(&child);
+                state.frame_contexts.retain(|(owner, _), _| *owner != child);
                 state.error_pages.remove(&child);
                 state.navigating.retain(|(sid, _), _| *sid != child);
                 state.frames_loading.retain(|(sid, _), _| *sid != child);
@@ -2127,13 +2142,15 @@ impl Shared {
             return;
         }
         let key = (str_of(&params["guid"]), session.to_owned());
+        let frame = str_of(&params["frameId"]);
         let suggested = str_of(&params["suggestedFilename"]);
         let name = if suggested.is_empty() { "download".to_owned() } else { safe_filename(&suggested) };
         let shared = self.clone();
         let mut state = self.state.lock().unwrap();
         state.paused.insert(key.clone());
-        self.spawn(&mut state, async move {
-            if capture_local_download(&shared, &key.1, &url, &name).await.is_err() {
+        let marker = key.clone();
+        let spawned = self.spawn(&mut state, async move {
+            if capture_local_download(&shared, &key.1, &frame, &url, &name).await.is_err() {
                 browser_warning(
                     &shared,
                     BrowserWarningOperation::DownloadCapture,
@@ -2146,6 +2163,11 @@ impl Shared {
             // Wakes `download_settled`.
             shared.lifecycle.send_modify(|generation| *generation += 1);
         });
+        // A closing session drops the task, so nothing would clear the marker and `download_settled` would wait its
+        // whole timeout for a capture that is not coming.
+        if spawned.is_none() {
+            state.paused.remove(&marker);
+        }
     }
 
     fn on_request_paused(self: &Arc<Self>, params: &Value, session: Option<&str>) {
@@ -2586,33 +2608,88 @@ async fn capture_download(
     keep_download(shared, name, url, mime, &raw, complete).await
 }
 
-/// Reads a `blob:` or `data:` download back from the page that made it, as the page itself can: the address is
-/// the page's own and a revoked blob is gone. A page whose policy forbids the read, or a revoked blob, is refused and
-/// recorded by the caller, never counted as kept.
-async fn capture_local_download(shared: &Arc<Shared>, session_id: &str, url: &str, name: &str) -> Result<(), BoxError> {
-    let limit = shared.max_download_bytes;
-    let expression = format!(
-        "(async () => {{ const blob = await (await fetch({address})).blob(); \
-         if (blob.size > {limit}) return {{size: blob.size, type: blob.type}}; \
-         const data = await new Promise((done, fail) => {{ const reader = new FileReader(); \
-         reader.onload = () => done(reader.result.slice(reader.result.indexOf(',') + 1)); \
-         reader.onerror = () => fail(reader.error); reader.readAsDataURL(blob); }}); \
-         return {{size: blob.size, type: blob.type, data}}; }})()",
-        address = Value::String(url.to_owned()),
-    );
-    let params = json!({"expression": expression, "awaitPromise": true, "returnByValue": true});
-    let out = shared.session().send("Runtime.evaluate", params, Some(session_id)).await?;
-    let value = &out["result"]["value"];
-    if out.get("exceptionDetails").is_some() || !value.is_object() {
+/// Raw bytes read from the page per command. Each comes back as one base64 string inside one frame of the extension
+/// relay, which Chrome caps at 64 MiB (`MAX_FROM_EXTENSION`): 16 MiB is about 21 MiB encoded, so a file of any size
+/// the run keeps crosses in as many commands as it needs and never as one frame the relay would end the run over.
+const LOCAL_READ_CHUNK: u64 = 16 * 1024 * 1024;
+
+/// Reads a `blob:` or `data:` download back from the frame that made it, as the page itself can: the address is
+/// the page's own and a revoked blob is gone. A page whose policy forbids the read (a strict `connect-src` refuses
+/// the fetch), a revoked blob or bytes that do not add up to the blob's size is refused and recorded by the caller,
+/// never counted as kept.
+async fn capture_local_download(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    frame_id: &str,
+    url: &str,
+    name: &str,
+) -> Result<(), BoxError> {
+    let context = shared
+        .state
+        .lock()
+        .unwrap()
+        .frame_contexts
+        .get(&(session_id.to_owned(), frame_id.to_owned()))
+        .copied()
+        .ok_or("the frame that made the file has no live context")?;
+    let session = shared.session();
+    let expression =
+        format!("fetch({address}).then((response) => response.blob())", address = Value::String(url.to_owned()));
+    let params = json!({"expression": expression, "contextId": context, "awaitPromise": true});
+    let out = session.send("Runtime.evaluate", params, Some(session_id)).await?;
+    let Some(blob) = out["result"]["objectId"].as_str().filter(|_| out.get("exceptionDetails").is_none()) else {
         return Err("the page would not hand the file over".into());
-    }
-    let size = value["size"].as_u64().unwrap_or_default();
-    if size > limit as u64 {
+    };
+    let read = read_blob(shared, session_id, blob, url, name).await;
+    let _ = session.send("Runtime.releaseObject", json!({"objectId": blob}), Some(session_id)).await;
+    let Some((raw, mime)) = read? else { return Ok(()) };
+    keep_download(shared, name.to_owned(), url, &mime, &raw, true).await
+}
+
+/// The blob's bytes and type, or `None` after recording the refusal for a blob over the ceiling. The length that
+/// arrives is checked against the size the blob reports: a short or missing chunk is an error, not a smaller file.
+async fn read_blob(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    blob: &str,
+    url: &str,
+    name: &str,
+) -> Result<Option<(Vec<u8>, String)>, BoxError> {
+    let session = shared.session();
+    let call = |function: &str, arguments: Value| json!({"objectId": blob, "functionDeclaration": function, "arguments": arguments, "awaitPromise": true, "returnByValue": true});
+    let head = session
+        .send(
+            "Runtime.callFunctionOn",
+            call("function() { return {size: this.size, type: this.type}; }", json!([])),
+            Some(session_id),
+        )
+        .await?;
+    let (Some(size), mime) = (head["result"]["value"]["size"].as_u64(), head["result"]["value"]["type"].as_str())
+    else {
+        return Err("the page did not report the file's size".into());
+    };
+    if size > shared.max_download_bytes as u64 {
         refuse_download(shared, name.to_owned(), url, too_large(shared, size));
-        return Ok(());
+        return Ok(None);
     }
-    let raw = BASE64.decode(value["data"].as_str().unwrap_or_default().as_bytes())?;
-    keep_download(shared, name.to_owned(), url, value["type"].as_str().unwrap_or_default(), &raw, true).await
+    let mut raw = Vec::with_capacity(size as usize);
+    let mut start = 0;
+    while start < size {
+        let end = (start + LOCAL_READ_CHUNK).min(size);
+        let function = "function(start, end) { return new Promise((done, fail) => { const reader = new FileReader(); \
+             reader.onload = () => done(reader.result.slice(reader.result.indexOf(',') + 1)); \
+             reader.onerror = () => fail(reader.error); reader.readAsDataURL(this.slice(start, end)); }); }";
+        let arguments = json!([{"value": start}, {"value": end}]);
+        let out = session.send("Runtime.callFunctionOn", call(function, arguments), Some(session_id)).await?;
+        let encoded = out["result"]["value"].as_str().filter(|_| out.get("exceptionDetails").is_none());
+        let chunk = BASE64.decode(encoded.ok_or("the page did not return a chunk of the file")?.as_bytes())?;
+        if chunk.len() as u64 != end - start {
+            return Err("a chunk of the file is not the length asked for".into());
+        }
+        raw.extend_from_slice(&chunk);
+        start = end;
+    }
+    Ok(Some((raw, mime.unwrap_or_default().to_owned())))
 }
 
 /// Stores a downloaded body as an artifact and records it for the run to read.
