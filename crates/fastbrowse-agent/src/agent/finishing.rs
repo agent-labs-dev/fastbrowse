@@ -183,8 +183,11 @@ impl Agent {
         // DONE on nothing that answers, when the task wants to be told something, is a step short of the answer. Notes
         // can hold facts that answer nothing, such as the link a page offered the steps, and no answer is drafted from
         // them: DONE there ended a run complete with no answer (#1174).
+        // A caller's record that states no value (an empty object, only nulls) is a complete answer with nothing to
+        // quote: a value it did state was cited at done.
         if !state.notes.answered()
             && !state.compose
+            && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage)
         {
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
@@ -359,7 +362,9 @@ impl Agent {
         };
         // A task that wants to be told something is not done on facts none of which answers it: such a run ended
         // `complete` with no answer (#1343).
-        let unanswered = answered.is_none() && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
+        let unanswered = answered.is_none()
+            && !state.chat.data.as_ref().is_some_and(states_nothing)
+            && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
         if unanswered && refuse_unanswered {
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
@@ -555,6 +560,17 @@ pub(super) fn outcome_notes(state: &RunState) -> Notes {
     let mut outcome = notes.clone();
     outcome.retain(|key, _| keep.contains(key));
     outcome
+}
+
+/// Whether a record holds no value: null, an object of such, or an empty list. A value it holds is a claim about the
+/// page, so it cites a quote; one it lacks has nothing to cite.
+pub(super) fn states_nothing(record: &Value) -> bool {
+    match record {
+        Value::Null => true,
+        Value::Object(fields) => fields.values().all(states_nothing),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
 }
 
 /// The answer's notes and each schema field cite independently; the same read is one citation, its latest.

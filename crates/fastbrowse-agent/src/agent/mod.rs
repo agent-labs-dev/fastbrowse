@@ -46,7 +46,7 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use finishing::outcome_notes;
+use finishing::{outcome_notes, states_nothing};
 use state::{Flow, RunState, Stop};
 
 use crate::error::AgentError;

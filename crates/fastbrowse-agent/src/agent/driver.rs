@@ -24,6 +24,7 @@ use super::notice::Notice;
 use super::recovery::Idle;
 use super::render::{page_text, render};
 use super::state::{FailureCause, Flow, RunState, Step, Stop};
+use super::states_nothing;
 use crate::policy::{Commit, Decision, Given};
 use crate::retrieval::{WrittenAnswer, WrittenClaim};
 use fastbrowse_core::output_schema::OutputModel;
@@ -514,7 +515,7 @@ impl ResponseSchema for Actions {
             vec![("answer", json!({"type": "array", "items": claim})), ("numbered", json!({"type": "boolean"}))];
         if let Some(record) = &self.record {
             let fields: Vec<&str> = record.fields().iter().map(|field| field.key.as_str()).collect();
-            let (record, record_defs) = prefixed_defs(record.json_schema(), "Record");
+            let (record, record_defs) = prefixed_defs(record.fill_schema(), "Record");
             defs.extend(record_defs);
             done.push(("data", record));
             let cite = json!({
@@ -1231,13 +1232,15 @@ impl Agent {
                 state.chat.data = None;
                 let mut cited_quotes = Vec::new();
                 if let Some(record) = output_schema {
+                    // The schema's error and the field names are the caller's words, quoted; the rest is code's.
                     let checked = match data {
-                        Some(data) => record.validate(data).map_err(|error| error.to_string()),
-                        None => Err("it has no data, which the caller's schema asks for".into()),
-                    }
-                    .map_err(|error| format!("{error}. Rewrite data to fit the schema"));
+                        Some(data) => record.validate_filled(data).map_err(|error| {
+                            Notice::new().quoted(self, &error.to_string()).rule(". Rewrite data to fit the schema")
+                        }),
+                        None => Err(Notice::new().rule("it has no data, which the caller's schema asks for")),
+                    };
                     let checked = checked.and_then(|data| {
-                        let filled = data.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null());
+                        let filled = data.as_object().into_iter().flatten().filter(|(_, value)| !states_nothing(value));
                         let uncited: Vec<String> = filled
                             .map(|(key, _)| key)
                             .filter(|key| !cites.iter().any(|cite| &cite.field == *key && !cite.quotes.is_empty()))
@@ -1246,10 +1249,9 @@ impl Agent {
                         if uncited.is_empty() {
                             Ok(data)
                         } else {
-                            Err(format!(
-                                "data's {} cites no page text, and each field that holds a value cites in cites the \
-                                 quotes it was filled from",
-                                uncited.join(", ")
+                            Err(Notice::new().rule("data's ").quoted(self, &uncited.join(", ")).rule(
+                                " cites no page text, and each field that holds a value cites in cites the quotes it \
+                                 was filled from",
                             ))
                         }
                     });
@@ -1258,10 +1260,7 @@ impl Agent {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
                             state.chat.queue.clear();
-                            state
-                                .chat
-                                .notices
-                                .push(Notice::new().rule("done was refused: ").quoted(self, &error).rule("."));
+                            state.chat.notices.push(Notice::new().rule("done was refused: ").then(error).rule("."));
                             self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }

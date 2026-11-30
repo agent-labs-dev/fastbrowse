@@ -706,6 +706,84 @@ impl OutputModel {
     pub fn json_schema(&self) -> Value {
         schema::json_schema(&self.root.ty())
     }
+
+    /// The schema a model fills the record from. A strict decoder needs every property required, so a property the
+    /// caller left optional has to be nullable or the model must invent a value for it; null stands for "not found".
+    pub fn fill_schema(&self) -> Value {
+        schema::json_schema(&self.root.nullable_optionals().ty())
+    }
+
+    /// `validate` for a record written against [`OutputModel::fill_schema`]: a null in an optional property whose own
+    /// schema refuses null is that property absent.
+    pub fn validate_filled(&self, data: &Value) -> Result<Value, ValidationError> {
+        self.root.validate(&self.root.without_unfilled(data), "")
+    }
+}
+
+impl OutputType {
+    fn allows_null(&self) -> bool {
+        match self {
+            OutputType::Null | OutputType::Any => true,
+            OutputType::Union(members) => members.iter().any(OutputType::allows_null),
+            OutputType::OneOf { allowed, .. } => allowed.iter().any(Value::is_null),
+            _ => false,
+        }
+    }
+
+    fn nullable_optionals(&self) -> OutputType {
+        match self {
+            OutputType::List(item) => OutputType::List(Box::new(item.nullable_optionals())),
+            OutputType::Object(object) => OutputType::Object(object.nullable_optionals()),
+            OutputType::Union(members) => OutputType::Union(members.iter().map(Self::nullable_optionals).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn without_unfilled(&self, value: &Value) -> Value {
+        match (self, value) {
+            (OutputType::List(item), Value::Array(items)) => {
+                Value::Array(items.iter().map(|each| item.without_unfilled(each)).collect())
+            }
+            (OutputType::Object(object), Value::Object(_)) => object.without_unfilled(value),
+            (OutputType::Union(members), Value::Object(_)) => members
+                .iter()
+                .find(|member| matches!(member, OutputType::Object(_)))
+                .map_or_else(|| value.clone(), |member| member.without_unfilled(value)),
+            _ => value.clone(),
+        }
+    }
+}
+
+impl ObjectType {
+    fn nullable_optionals(&self) -> Arc<ObjectType> {
+        let fields = self
+            .fields
+            .iter()
+            .map(|field| {
+                let ty = field.ty.nullable_optionals();
+                let ty = if field.required || ty.allows_null() { ty } else { union(vec![ty, OutputType::Null]) };
+                OutputField { ty, ..field.clone() }
+            })
+            .collect();
+        Arc::new(ObjectType { fields, ..self.clone() })
+    }
+
+    fn without_unfilled(&self, value: &Value) -> Value {
+        let Value::Object(data) = value else { return value.clone() };
+        let mut cleaned = Map::new();
+        for (key, item) in data {
+            match self.fields.iter().find(|field| &field.key == key) {
+                Some(field) if !field.required && item.is_null() && !field.ty.allows_null() => {}
+                Some(field) => {
+                    cleaned.insert(key.clone(), field.ty.without_unfilled(item));
+                }
+                None => {
+                    cleaned.insert(key.clone(), item.clone());
+                }
+            }
+        }
+        Value::Object(cleaned)
+    }
 }
 
 #[cfg(test)]
@@ -936,6 +1014,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dumped(&model, json!({"sku": "kettle"})), json!({"sku": "kettle"}));
+    }
+
+    #[test]
+    fn test_the_fill_schema_makes_an_optional_property_nullable_and_a_null_there_is_absence() {
+        let model = output_model(&json!({
+            "type": "object",
+            "properties": {
+                "sku": {"type": "string"},
+                "note": {"type": "string"},
+                "lines": {"type": "array", "items": {"type": "object", "properties": {"qty": {"type": "integer"}}}},
+            },
+            "required": ["sku"],
+        }))
+        .unwrap();
+        let filled = crate::schema::strict_schema(&model.fill_schema()).unwrap();
+        assert_eq!(filled["required"], json!(["sku", "note", "lines"]));
+        assert_eq!(filled["properties"]["sku"], json!({"type": "string", "title": "Sku"}));
+        let nullable = |schema: &Value| schema.to_string().contains("null");
+        assert!(nullable(&filled["properties"]["note"]), "{filled}");
+        assert!(
+            nullable(&filled["$defs"].as_object().unwrap().values().next().unwrap()["properties"]["qty"]),
+            "{filled}"
+        );
+        // The caller's own schema is untouched, so a null for a property it does not allow stays refused there.
+        assert_eq!(model.json_schema()["properties"]["note"]["type"], "string");
+        let data = json!({"sku": "kettle", "note": null, "lines": [{"qty": null}, {"qty": 2}]});
+        assert!(model.validate(&data).is_err());
+        assert_eq!(model.validate_filled(&data).unwrap(), json!({"sku": "kettle", "lines": [{}, {"qty": 2}]}),);
+        // A required property is never read as absent.
+        assert!(model.validate_filled(&json!({"sku": null})).is_err());
     }
 
     #[test]

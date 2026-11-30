@@ -605,6 +605,78 @@ async fn test_done_data_is_checked_against_the_schema_and_returned() {
     assert!(result.evidence.iter().any(|evidence| evidence.quote.contains("a date")), "{:?}", result.evidence);
 }
 
+/// One secret, `pw`, of one character: the letter every notice has in it.
+struct LetterSecret;
+
+impl fastbrowse_core::models::SecretResolver for LetterSecret {
+    fn available(&self) -> Vec<fastbrowse_core::models::SecretRef> {
+        Secret.available()
+    }
+
+    fn resolve<'a>(&'a self, name: &'a str, origin: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { (name == "pw" && origin == "https://example.test").then(|| "e".to_string()) })
+    }
+}
+
+/// A refused done's own words stay readable under a one-character secret: the schema's error is the caller's text and
+/// is masked, but "done was refused" and the instruction to rewrite are code's.
+#[tokio::test]
+async fn test_a_refused_done_keeps_its_rules_readable_under_a_one_character_secret() {
+    let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
+    let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
+    let mut turn = done("The field asks for a date.", &["a date"]);
+    turn["data"] = json!({"label": 3});
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}),
+        json!({"next": "", "actions": [turn]}),
+        give_up(),
+    ]);
+    let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone())
+        .with_secrets(Some(Arc::new(LetterSecret)));
+    let options = RunOptions {
+        start: Some("https://example.test/".into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        output_schema: Some(Arc::new(model)),
+        ..Default::default()
+    };
+    agent.run("Open the date field and go to the next month.", options).await.expect("a result");
+    let told = driver.told(2);
+    assert!(told.contains("done was refused: "), "{told}");
+    assert!(told.contains(". Rewrite data to fit the schema."), "{told}");
+}
+
+/// A property the caller left optional is the driver's to leave out: its null, the strict schema's way to say so, is
+/// the property absent. A record that states no value needs no quote, while a value it states still does.
+#[tokio::test]
+async fn test_an_optional_property_may_be_null_and_a_record_with_no_value_needs_no_cite() {
+    let schema = json!({"type": "object", "properties": {"label": {"type": "string"}, "note": {"type": "string"}}});
+    let run_record = |data: Value, cites: Value| {
+        let schema = schema.clone();
+        async move {
+            let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
+            let turn = json!({"tool": "done", "answer": [], "numbered": false, "data": data, "cites": cites});
+            let driver = Driver::new([json!({"next": "", "actions": [turn]}), give_up()]);
+            let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone());
+            let options = RunOptions {
+                start: Some("https://example.test/".into()),
+                limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+                output_schema: Some(Arc::new(model)),
+                ..Default::default()
+            };
+            agent.run("Open the date field and go to the next month.", options).await.expect("a result")
+        }
+    };
+    let result =
+        run_record(json!({"label": "Date", "note": null}), json!([{"field": "label", "quotes": ["a date"]}])).await;
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({"label": "Date"}));
+    let result = run_record(json!({"label": null, "note": null}), json!([])).await;
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({}));
+    let result = run_record(json!({"label": "Date", "note": null}), json!([])).await;
+    assert_ne!(result.status, Status::Complete, "a stated value with no quote completed");
+}
+
 /// A plan is made on each action doing what it was meant to: after a click on a dialog row out of view failed, the
 /// plan's next action pressed OK and submitted the dialog's default row (#1403).
 #[tokio::test]
