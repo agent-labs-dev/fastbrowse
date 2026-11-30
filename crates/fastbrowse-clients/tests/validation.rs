@@ -46,13 +46,13 @@ async fn concurrent_decisions_keep_distinct_purposes_without_changing_costs() {
     let page = json!("page");
     let questions = one();
     let (read, verify) = tokio::join!(
-        jev_purpose(JevPurpose::Locate, client.evaluate(&page, &questions)),
+        jev_purpose(JevPurpose::Authorization, client.evaluate(&page, &questions)),
         jev_purpose(JevPurpose::Verify, client.evaluate(&page, &questions)),
     );
     let read = read.unwrap();
     let verify = verify.unwrap();
     let unscoped = client.evaluate(&page, &questions).await.unwrap();
-    assert_eq!(read.cost.decision_purpose, Some(JevPurpose::Locate));
+    assert_eq!(read.cost.decision_purpose, Some(JevPurpose::Authorization));
     assert_eq!(verify.cost.decision_purpose, Some(JevPurpose::Verify));
     assert_eq!(unscoped.cost.decision_purpose, None);
     assert_eq!(read.cost.purpose, None);
@@ -61,7 +61,7 @@ async fn concurrent_decisions_keep_distinct_purposes_without_changing_costs() {
     assert_eq!(read.cost.input_tokens, unscoped.cost.input_tokens);
     let spans = events(&trace, "call");
     assert_eq!(spans.len(), 3);
-    assert_eq!(spans[0]["decision_purpose"], "locate");
+    assert_eq!(spans[0]["decision_purpose"], "authorization");
     assert_eq!(spans[1]["decision_purpose"], "verify");
     assert!(spans[2].get("decision_purpose").is_none());
 }
@@ -136,10 +136,10 @@ async fn test_an_exhausted_split_counts_every_request_it_sent() {
         } else {
             Box::new(direct(http))
         };
-        let error = jev_purpose(JevPurpose::Locate, client.evaluate(&json!("page"), &pair())).await.unwrap_err();
+        let error = jev_purpose(JevPurpose::Authorization, client.evaluate(&json!("page"), &pair())).await.unwrap_err();
         let DecisionError::RetriesExhausted(exhausted) = &error else { panic!("expected exhausted split") };
         assert!(!exhausted.answered.is_empty());
-        assert!(exhausted.answered.iter().all(|answer| answer.cost.decision_purpose == Some(JevPurpose::Locate)));
+        assert!(exhausted.answered.iter().all(|answer| answer.cost.decision_purpose == Some(JevPurpose::Authorization)));
         let message = error.to_string();
         let sent = sent.load(Ordering::SeqCst);
         assert!(sent > 3);
@@ -329,12 +329,12 @@ async fn test_cancelled_dispatched_request_retains_estimated_input_cost() {
     let page = json!("page");
     let questions = one();
     tokio::select! {
-        _ = jev_spend(Lines::Paid(paid.clone()), None, jev_purpose(JevPurpose::Locate, client.evaluate(&page, &questions))) => panic!("cancelled"),
+        _ = jev_spend(Lines::Paid(paid.clone()), None, jev_purpose(JevPurpose::Authorization, client.evaluate(&page, &questions))) => panic!("cancelled"),
         _ = sent.notified() => {}
     }
     let costs = paid.lines();
     assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].decision_purpose, Some(JevPurpose::Locate));
+    assert_eq!(costs[0].decision_purpose, Some(JevPurpose::Authorization));
     // Text without usage retains the request-length estimate, independent of the image path.
     let body: Value = serde_json::from_slice(&bodies.lock().unwrap()[0]).unwrap();
     let tokens = (dumps(&body).len() as f64 / 3.0).ceil() as i64;
@@ -431,12 +431,12 @@ async fn test_split_cancellation_retains_answered_and_cancelled_costs_once() {
     let page = json!("page");
     let questions = IndexMap::from([("first".to_string(), noul("First")), ("second".to_string(), noul("Second"))]);
     tokio::select! {
-        _ = jev_spend(Lines::Paid(paid.clone()), None, jev_purpose(JevPurpose::Locate, client.evaluate(&page, &questions))) => panic!("cancelled"),
+        _ = jev_spend(Lines::Paid(paid.clone()), None, jev_purpose(JevPurpose::Authorization, client.evaluate(&page, &questions))) => panic!("cancelled"),
         _ = sent.notified() => {}
     }
     let costs = paid.lines();
     assert_eq!(costs.len(), 2);
-    assert!(costs.iter().all(|cost| cost.decision_purpose == Some(JevPurpose::Locate)));
+    assert!(costs.iter().all(|cost| cost.decision_purpose == Some(JevPurpose::Authorization)));
     assert_eq!((costs[0].basis, costs[0].dollars), (CostBasis::Metered, Some(0.01)));
     assert_eq!(costs[1].basis, CostBasis::Estimated);
     assert_eq!(costs[1].dollars, Some(costs[1].input_tokens as f64 * JEV_DOLLARS_PER_INPUT_TOKEN));
@@ -464,16 +464,16 @@ async fn image_cancellation_charges_the_text_it_sent_instead_of_the_whole_contex
         let page = json!({"screenshot": "viewport"});
         let questions = one();
         tokio::select! {
-            _ = jev_spend(Lines::Paid(paid.clone()), None, jev_purpose(JevPurpose::Locate, client.evaluate_images(&page, &questions, &images))) => panic!("cancelled"),
+            _ = jev_spend(Lines::Paid(paid.clone()), None, jev_purpose(JevPurpose::Authorization, client.evaluate_images(&page, &questions, &images))) => panic!("cancelled"),
             _ = script.cancel.notified() => {}
         }
         let body = script.bodies().remove(0);
         assert!(dumps(&body["assets"]).len() > bytes, "the image is in the body the request sent");
         let costs = paid.lines();
         assert_eq!(costs.len(), 1);
-        assert_eq!(costs[0].decision_purpose, Some(JevPurpose::Locate));
-        assert_eq!(events(&trace, "cancelled_request_cost")[0]["decision_purpose"], "locate");
-        assert_eq!(events(&trace, "call")[0]["decision_purpose"], "locate");
+        assert_eq!(costs[0].decision_purpose, Some(JevPurpose::Authorization));
+        assert_eq!(events(&trace, "cancelled_request_cost")[0]["decision_purpose"], "authorization");
+        assert_eq!(events(&trace, "call")[0]["decision_purpose"], "authorization");
         assert_ne!(costs[0].input_tokens, 0);
         assert_eq!(costs[0].images, Some(1), "the image it sent is counted though its tokens are not");
         if unpriced {

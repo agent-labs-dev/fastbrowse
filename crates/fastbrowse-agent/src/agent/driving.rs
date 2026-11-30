@@ -83,7 +83,6 @@ impl Agent {
     fn discard_decision(state: &mut RunState) {
         state.committing = false;
         state.keeping = false;
-        state.sighted = None;
         state.look = None;
         state.choices.clear();
     }
@@ -410,46 +409,7 @@ impl Agent {
             self.seen().secret_typed = true;
         }
         let raw = self.raw().unwrap_or_else(|| observation.clone());
-        // A drawn control pressed as one element changes pixels, not elements: a canvas switch or gesture that read
-        // as "nothing visible changed" was withheld as idle, and the run went looking elsewhere. Its frame before
-        // the action lets the one after judge it.
-        // The driver names a thing it saw inside a drawn control: Jev places it there, as pressing the whole surface
-        // clicked its centre and selected nothing.
-        let inside = match (&decision.given, decision.target.as_ref()) {
-            (Some(crate::policy::Given::Text(on)), Some(target))
-                if action.operation == Operation::Click && target.drawn == Some(true) =>
-            {
-                Some((on.clone(), target.clone()))
-            }
-            _ => None,
-        };
-        let drawn_before = match decision.target.as_ref() {
-            Some(target)
-                if inside.is_none()
-                    && matches!(action.operation, Operation::Click | Operation::Drag)
-                    && target.drawn == Some(true) =>
-            {
-                self.viewport().await?
-            }
-            _ => None,
-        };
-        let acted = if let Some((on, surface)) = &inside {
-            let sighted = self.trace.phase("act", self.click_inside_drawn(state, &raw, surface, on)).await;
-            sighted.map(|clicked| {
-                clicked.unwrap_or_else(|| ActResult {
-                    outcome: StepOutcome::Failed,
-                    failure: Some(fastbrowse_core::models::StepFailure::MissingTarget),
-                    page_changed: false,
-                    detail: Some(format!(
-                        "{} was not seen inside {}, so nothing was clicked",
-                        text::repr(on),
-                        text::repr(&describe(surface))
-                    )),
-                    moved: false,
-                    landed: None,
-                })
-            })
-        } else {
+        let acted = {
             let dispatched = async {
                 if action.operation == Operation::Wait {
                     // A WAIT lasts until the page changes, which may be later than a few seconds: a status line
@@ -484,16 +444,6 @@ impl Agent {
         {
             result = retried;
         }
-        if let Some(before) = drawn_before.filter(|_| !result.page_changed) {
-            self.judge_by_pixels(state, before, &mut result).await?;
-        }
-        if result.outcome == StepOutcome::Covered
-            && action.operation == Operation::Click
-            && let Some(target) = &decision.target
-            && let Some(clicked) = self.click_where_seen(state, &raw, target).await?
-        {
-            result = clicked;
-        }
         let executed = result.outcome == StepOutcome::Executed;
         if action.operation == Operation::Navigate
             && result.outcome == StepOutcome::Failed
@@ -526,10 +476,7 @@ impl Agent {
         // Showing another tab leaves the one it left as it was.
         let stayed = matches!(decision.operation, Operation::Scroll | Operation::ScrollUp | Operation::SwitchTab);
         state.changed_page = (executed && changed && !stayed).then(|| read_key(observation));
-        // A click placed by sight that changed no element was judged by the pixels it changed.
-        let drawn = state.drawn_changed.take();
-        // The DOM diff of a surface whose picture changed as meant would add that nothing visible changed.
-        state.acted_from = (drawn != Some(true)).then(|| observation.clone());
+        state.acted_from = Some(observation.clone());
         // The address a click or navigation asked for, so reading where it landed also reads that address: a
         // site that redirects `/page/2` to `/page/2/` left the asked one unread, and a whole-list answer unverified.
         let asked = match action.operation {
@@ -861,17 +808,8 @@ impl Agent {
                 state.site_failure = None;
             }
         }
-        // Taken before any return, so it names only the click it was placed for: a map pin judged by its pixels left no
-        // page to diff, kept the step, and the next click on the map was shown as made for it instead.
-        let sighted = std::mem::take(&mut state.sighted);
+        // Taken before any return, so it is set only for the action the gate let go.
         let keeping = std::mem::take(&mut state.keeping);
-        // An observation with no action since the last one (a decision made again after a read) has no click to
-        // name, so it leaves the step the previous observation gave that click.
-        if (sighted.is_some() || state.acted_from.is_some())
-            && let Some(last) = state.history.last_mut()
-        {
-            last.for_step = sighted.clone();
-        }
         state.sent_text.clear();
         let Some(before) = state.acted_from.take() else { return };
         state.settle_change(observation);
@@ -944,16 +882,14 @@ impl Agent {
                 shown: Vec::new(),
                 put: Vec::new(),
             }
-        } else if (state.committing || keeping || sighted.is_some() || last.look.is_some())
+        } else if (state.committing || keeping || last.look.is_some())
             && last.outcome == StepOutcome::Executed
             && observation.dialog.is_none()
         {
             // Still set from the gate that let this step go: the next decision is what takes it. Only a commit that
             // was sent has a reply: one the page redrew or covered before it went, or one waiting on a dialog, did
-            // not put there the text a page added meanwhile. A click inside a drawn surface changes no element it
-            // names, so the text the page added in reply is all that records it: the popup a click on an OpenLayers
-            // marker opened read as "only the page text changed", and the step was judged never carried out. So does a
-            // control told apart only by its pixels (it has a card): Leaflet's unnamed triangle swapped one popup for
+            // not put there the text a page added meanwhile. A control told apart only by its pixels (it has a card)
+            // changes no element it names, so the text the page added in reply is all that records it: Leaflet's unnamed triangle swapped one popup for
             // another, read as "showed 1 control: Close popup; removed 1 control: Close popup", and was clicked again.
             if state.committing || keeping {
                 state.sent_text = fastbrowse_core::effects::shown_text(&before, observation);

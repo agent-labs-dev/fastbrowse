@@ -818,7 +818,7 @@ async fn test_a_dropped_plan_names_the_action_as_the_driver_wrote_it() {
     ]);
     run(page, driver.clone()).await;
     let told = driver.told(1);
-    assert!(told.contains(r#"because {"tool":"click","id":"2","on":null} changed nothing"#), "{told}");
+    assert!(told.contains(r#"because {"tool":"click","id":"2"} changed nothing"#), "{told}");
 }
 
 #[tokio::test]

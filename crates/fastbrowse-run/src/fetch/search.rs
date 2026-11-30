@@ -232,9 +232,6 @@ impl Page for SearchPage {
     fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
         self.view().edges(ids)
     }
-    fn click_viewport<'a>(&'a self, x: f64, y: f64, within: Option<&'a str>) -> BoxFuture<'a, PageResult<ActResult>> {
-        self.view().click_viewport(x, y, within)
-    }
     fn withhold_frames(&self, withheld: bool) {
         self.inner.withhold_frames(withheld || self.active.load(Ordering::Relaxed));
     }

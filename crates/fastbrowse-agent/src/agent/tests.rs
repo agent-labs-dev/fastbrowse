@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::decision::{
-    Answer, BoxAnswer, ChoiceAnswer, DecisionClient, DecisionError, DecisionProfile, Edges, Evaluation, Images,
-    NoulAnswer, NoulQuestion, Question,
+    Answer, ChoiceAnswer, DecisionClient, DecisionError, DecisionProfile, Edges, Evaluation, Images, NoulAnswer,
+    NoulQuestion, Question,
 };
 use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
 use fastbrowse_core::models::{
@@ -453,21 +453,6 @@ async fn test_a_link_that_redirected_still_leads_to_the_page_it_read() {
 async fn test_a_click_recorded_only_by_its_reply_is_told_the_text_it_added() {
     let map = Observation { document_key: "map".into(), ..observation(&[]) };
     let popup = Observation { viewport_text: "Null Island".into(), ..map.clone() };
-    let step = "Open the popup of the marker drawn on the map.";
-    for (sighted, told) in [(Some(step), "added the text: \"Null Island\""), (None, "only the page text changed")] {
-        let mut state = run_state();
-        state.acted_from = Some(map.clone());
-        state.sighted = sighted.map(str::to_string);
-        state.history.push(executed(Some(Operation::Click), Some("canvas"), true));
-        agent().note_effect(&mut state, &popup);
-        let entry = &state.history[0];
-        assert_eq!(entry.effect.as_deref(), Some(told));
-        // Shown with the step it was for, and still counted and withheld as a click on the canvas.
-        let target = sighted.map_or("canvas".to_string(), |step| format!("canvas, for the task step {step:?}"));
-        assert_eq!(entry.shown()["target"], target);
-        assert_eq!(entry.target.as_deref(), Some("canvas"));
-        assert!(state.sighted.is_none());
-    }
     // A change the gate let go as one the site keeps is told the reply the page added, as an editor's "Saved." is.
     let mut state = run_state();
     state.acted_from = Some(map.clone());
@@ -482,17 +467,10 @@ async fn test_a_click_recorded_only_by_its_reply_is_told_the_text_it_added() {
     let mut state = run_state();
     state.acted_from = Some(map.clone());
     let mut triangle = executed(Some(Operation::Click), Some("button"), true);
-    triangle.look = Some(crate::policy::Look { before: Vec::new(), after: None });
+    triangle.look = Some(crate::policy::Look { before: Vec::new() });
     state.history.push(triangle);
     agent().note_effect(&mut state, &popup);
     assert_eq!(state.history[0].effect.as_deref(), Some("added the text: \"Null Island\""));
-    // A click its pixels judged leaves no page to diff, and still names the step it was for, not the click after it.
-    let mut state = run_state();
-    state.sighted = Some(step.to_string());
-    state.history.push(executed(Some(Operation::Click), Some("canvas"), true));
-    agent().note_effect(&mut state, &popup);
-    assert_eq!(state.history[0].for_step.as_deref(), Some(step));
-    assert!(state.sighted.is_none());
 }
 
 #[test]
@@ -500,15 +478,12 @@ fn a_discarded_pictured_decision_does_not_attach_to_the_previous_action() {
     let agent = agent();
     let mut state = run_state();
     state.history.push(executed(Some(Operation::Click), Some("Open map"), true));
-    state.sighted = Some("Click the pictured marker".into());
-    state.look = Some(crate::policy::Look { before: vec![1], after: None });
+    state.look = Some(crate::policy::Look { before: vec![1] });
 
     // A read can discard the pictured decision before its step, so its metadata must not reach the prior history entry.
     agent.redecide(&mut state, &observation(&[button("marker")]));
     agent.note_effect(&mut state, &observation(&[button("marker")]));
 
-    assert_eq!(state.history[0].for_step, None);
-    assert!(state.sighted.is_none());
     assert!(state.look.is_none());
 }
 
@@ -3306,21 +3281,16 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
 
 // -- A stall is put to Jev again, with what went wrong -----------------------------------------------------------
 
-/// A page whose uses are its 1280x900 viewport screenshot and the points clicked on it, and that has moved on from
-/// the observation asked about when its flag is set.
+/// A page whose use is its 1280x900 viewport screenshot, and that has moved on from the observation asked about when
+/// its flag is set.
 #[derive(Default)]
 struct Screenshots(
-    std::sync::Mutex<Vec<(f64, f64, Option<String>)>>,
     bool,
     std::sync::Mutex<Option<Vec<u8>>>,
     bool,
     Option<Arc<ImageStorage>>,
-    /// Where the surface a click is held to sits, which `Seeing` moves down while it answers.
+    /// Where the surface a drag is drawn on sits.
     std::sync::Mutex<Option<Edges>>,
-    /// A click on the viewport also adds text to the page, as a map's "Directions ready." does.
-    bool,
-    /// The viewport resizes just after each screenshot, moving the surface down, as a cloud browser's settles.
-    bool,
 );
 
 #[derive(Default)]
@@ -3342,7 +3312,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 impl Page for Screenshots {
     fn keep_screenshot<'a>(&'a self, name: &'a str, png: &'a [u8]) -> BoxFuture<'a, PageResult<Option<Artifact>>> {
         Box::pin(async move {
-            let Some(storage) = &self.4 else { return Ok(None) };
+            let Some(storage) = &self.3 else { return Ok(None) };
             storage.writes.lock().unwrap().push((name.into(), png.into()));
             if storage.hang {
                 std::future::pending::<()>().await;
@@ -3366,8 +3336,8 @@ impl Page for Screenshots {
     }
 
     fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
-        assert!(self.3, "this screenshot-only path must not observe for reading");
-        let page = Observation { visual_content: self.4.is_some(), ..observation(&[]) };
+        assert!(self.2, "this screenshot-only path must not observe for reading");
+        let page = Observation { visual_content: self.3.is_some(), ..observation(&[]) };
         Box::pin(async move { Ok(page) })
     }
 
@@ -3377,7 +3347,7 @@ impl Page for Screenshots {
     }
 
     fn document_changed<'a>(&'a self, _: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
-        let moved = self.1;
+        let moved = self.0;
         Box::pin(async move { Ok(moved) })
     }
 
@@ -3386,12 +3356,12 @@ impl Page for Screenshots {
     }
 
     fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
-        assert!(self.3, "this screenshot-only path must not read text");
+        assert!(self.2, "this screenshot-only path must not read text");
         Box::pin(async { Ok(capture(&[])) })
     }
 
     fn act<'a>(&'a self, action: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
-        if self.4.is_some() && action.operation == Operation::Escape {
+        if self.3.is_some() && action.operation == Operation::Escape {
             return Box::pin(async {
                 Ok(ActResult {
                     outcome: StepOutcome::Executed,
@@ -3405,7 +3375,7 @@ impl Page for Screenshots {
         }
         assert_eq!(action.operation, Operation::Click, "recovery does not act: {action:?}");
         // A drawn control pressed as one element: its pixels change, and no element does.
-        *self.2.lock().unwrap() = Some(png(1280, 902));
+        *self.1.lock().unwrap() = Some(png(1280, 902));
         Box::pin(async {
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
@@ -3423,61 +3393,17 @@ impl Page for Screenshots {
     }
 
     fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
-        let image = self.2.lock().unwrap().clone().unwrap_or_else(|| png(1280, 900));
-        if self.7
-            && let Some(edges) = self.5.lock().unwrap().as_mut()
-        {
-            (edges.top, edges.bottom) = (edges.top + 0.05, edges.bottom + 0.05);
-        }
+        let image = self.1.lock().unwrap().clone().unwrap_or_else(|| png(1280, 900));
         Box::pin(async move { Ok(image) })
     }
 
-    fn click_viewport<'a>(&'a self, x: f64, y: f64, within: Option<&'a str>) -> BoxFuture<'a, PageResult<ActResult>> {
-        // A point off the surface it is held to is refused, as the browser's hit test refuses it.
-        if within.is_some()
-            && let Some(edges) = *self.5.lock().unwrap()
-            && !(edges.left..=edges.right).contains(&x) | !(edges.top..=edges.bottom).contains(&y)
-        {
-            let refused = ActResult {
-                outcome: StepOutcome::Covered,
-                failure: None,
-                page_changed: false,
-                detail: None,
-                moved: false,
-                landed: None,
-            };
-            return Box::pin(async move { Ok(refused) });
-        }
-        self.0.lock().unwrap().push((x, y, within.map(str::to_string)));
-        // A drawn surface: the click redraws the place it hit, as a pin turns blue, and changes no element.
-        let mut frame = image::RgbaImage::new(1280, 901);
-        let (cx, cy) = ((x * 1280.0) as i64, (y * 901.0) as i64);
-        for (px, py, pixel) in frame.enumerate_pixels_mut() {
-            if (px as i64 - cx).abs() < 8 && (py as i64 - cy).abs() < 8 {
-                *pixel = image::Rgba([0, 0, 255, 255]);
-            }
-        }
-        let mut drawn = Vec::new();
-        frame.write_to(&mut std::io::Cursor::new(&mut drawn), image::ImageFormat::Png).unwrap();
-        *self.2.lock().unwrap() = Some(drawn);
-        let clicked = ActResult {
-            outcome: StepOutcome::Executed,
-            failure: None,
-            page_changed: self.6,
-            detail: None,
-            moved: false,
-            landed: None,
-        };
-        Box::pin(async move { Ok(clicked) })
-    }
-
     fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
-        let edges = *self.5.lock().unwrap();
+        let edges = *self.4.lock().unwrap();
         Box::pin(async move { Ok(ids.iter().filter_map(|id| Some((id.clone(), edges?))).collect()) })
     }
 
     fn pictures<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
-        let edges = *self.5.lock().unwrap();
+        let edges = *self.4.lock().unwrap();
         Box::pin(async move { Ok(ids.iter().filter_map(|id| Some((id.clone(), edges?))).collect()) })
     }
 
@@ -3686,7 +3612,7 @@ async fn test_an_answer_the_chat_driver_named_in_quotes_is_not_joined_by_a_scree
 #[tokio::test]
 async fn test_a_null_image_read_is_not_repeated_for_identical_pixels_in_one_run() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let screenshots = Arc::new(Screenshots::default());
     let agent = Agent::new(screenshots.clone(), jev, llm.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -3695,7 +3621,7 @@ async fn test_a_null_image_read_is_not_repeated_for_identical_pixels_in_one_run(
     agent.read_drawn_page(&mut state, &page).await.expect("unchanged pixels");
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(!state.notes.answered());
-    *screenshots.2.lock().unwrap() = Some(png(1281, 900));
+    *screenshots.1.lock().unwrap() = Some(png(1281, 900));
     agent.read_drawn_page(&mut state, &page).await.expect("changed pixels");
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 2);
     agent.read_drawn_page(&mut run_state(), &page).await.expect("a separate run");
@@ -4012,7 +3938,7 @@ async fn test_an_http_task_with_a_step_to_take_escalates_whatever_it_reports() {
 
 #[tokio::test]
 async fn test_text_and_image_cannot_finish_without_text_evidence() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let page = Screenshots(false, Default::default(), true, None, Default::default());
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("text_image")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     let refused = refused_done(&agent, &mut state, &observation(&[])).await;
@@ -4023,7 +3949,7 @@ async fn test_text_and_image_cannot_finish_without_text_evidence() {
 /// DONE on nothing read is: a run ended complete with no answer on the page it was told to leave (#1174).
 #[tokio::test]
 async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let page = Screenshots(false, Default::default(), true, None, Default::default());
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("text")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     let seen = observation(&[]);
@@ -4038,7 +3964,7 @@ async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
 /// whose delete button never appeared had not deleted anything, and ended complete saying the image was not there.
 #[tokio::test]
 async fn test_a_task_to_carry_out_is_not_done_by_hovering() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let page = Screenshots(false, Default::default(), true, None, Default::default());
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("carried_out")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.history.push(HistoryEntry::new(
@@ -4104,7 +4030,7 @@ async fn test_text_report_frames_stay_optional_and_step_frames_still_capture() {
 #[tokio::test]
 async fn test_a_failed_image_read_can_be_retried_for_identical_pixels() {
     let llm = Arc::new(EmptyImageLLM(Default::default(), true));
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
     let mut state = run_state();
@@ -4209,17 +4135,13 @@ async fn test_a_give_up_on_a_page_that_reports_a_failure_keeps_the_status() {
     );
 }
 
-// -- A covered click is put to Jev's eyes: pressed where the screenshot shows the control, only when Jev is sure ----
+// -- Jev is shown a pictured control's card and the viewport of a drawn surface ----
 
-/// A Jev that is sent images when `images`, answers that the control is shown with `shown`, finds it in the box from
-/// 0.2 to 0.4 across and 0.5 to 0.7 down, and keeps what it was asked.
+/// A Jev that is sent images when `images`, answers the gate's questions for a harmless click, and keeps what it was asked.
 struct Seeing {
     images: bool,
     shown: f64,
     asked: std::sync::Mutex<Vec<Asked>>,
-    on_evaluate: Option<Arc<Screenshots>>,
-    /// The box answered for `zoomed_view`, the part of the screenshot asked again; None leaves it unanswered.
-    zoomed: Option<Edges>,
 }
 
 /// A state, its questions and the images it refers to.
@@ -4231,7 +4153,7 @@ impl DecisionClient for Seeing {
         _: &'a serde_json::Value,
         _: &'a IndexMap<String, Question>,
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        unreachable!("a covered control is asked about with its screenshot")
+        unreachable!("a pictured control is asked about with its screenshot")
     }
 
     fn evaluate_images<'a>(
@@ -4241,35 +4163,12 @@ impl DecisionClient for Seeing {
         images: &'a Images,
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         self.asked.lock().unwrap().push((state.clone(), questions.clone(), images.clone()));
-        if let Some(page) = &self.on_evaluate {
-            *page.2.lock().unwrap() = Some(png(640, 480));
-            if let Some(edges) = page.5.lock().unwrap().as_mut() {
-                (edges.top, edges.bottom) = (edges.top + 0.1, edges.bottom + 0.1);
-            }
-        }
         let noul = |probability| Answer::Noul(NoulAnswer { kind: Default::default(), probability });
         // The gate's questions, answered for a click the task asks for and that commits nothing.
         let gate = [("irreversible", 0.01), ("lasting", 0.01), ("requested", 0.99), ("conditional", 0.01)];
-        let mut answers = IndexMap::from([
-            ("shown".to_string(), noul(self.shown)),
-            ("changed".to_string(), noul(self.shown)),
-            (
-                "where".to_string(),
-                Answer::Box(BoxAnswer {
-                    kind: Default::default(),
-                    edges: Edges { top: 0.5, bottom: 0.7, left: 0.2, right: 0.4 },
-                    confidence: Some(0.9),
-                }),
-            ),
-        ]);
+        let mut answers =
+            IndexMap::from([("shown".to_string(), noul(self.shown)), ("changed".to_string(), noul(self.shown))]);
         answers.extend(gate.map(|(key, probability)| (key.to_string(), noul(probability))));
-        if state.get("zoomed_view").is_some() {
-            answers.shift_remove("where");
-            if let Some(edges) = self.zoomed {
-                let fine = BoxAnswer { kind: Default::default(), edges, confidence: Some(0.9) };
-                answers.insert("where".to_string(), Answer::Box(fine));
-            }
-        }
         answers.retain(|key, _| questions.contains_key(key));
         let cost = CostLine::new(CostComponent::Jev, CostBasis::Estimated, Some(0.0));
         Box::pin(async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 1, requests: 1, cost }) })
@@ -4278,26 +4177,6 @@ impl DecisionClient for Seeing {
     fn profile(&self) -> DecisionProfile {
         DecisionProfile { images: self.images, ..DecisionProfile::jev() }
     }
-}
-
-async fn click_where_seen(images: bool, shown: f64, moved: bool) -> (Option<ActResult>, Arc<Screenshots>, Arc<Seeing>) {
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        moved,
-        Default::default(),
-        false,
-        None,
-        Default::default(),
-        false,
-        false,
-    ));
-    let jev = Arc::new(Seeing { images, shown, asked: Default::default(), on_evaluate: None, zoomed: None });
-    let agent = Agent::new(page.clone(), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let target = button("Pick a date");
-    let seen = observation(std::slice::from_ref(&target));
-    let clicked = agent.click_where_seen(&mut state, &seen, &target).await.expect("asked");
-    (clicked, page, jev)
 }
 
 #[test]
@@ -4353,19 +4232,10 @@ async fn test_the_gate_sees_a_pictured_control_it_is_asked_about() {
     image::RgbImage::new(1280, 900)
         .write_to(&mut std::io::Cursor::new(&mut viewport), image::ImageFormat::Png)
         .expect("a png");
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        None,
-        Default::default(),
-        false,
-        false,
-    ));
-    *page.2.lock().unwrap() = Some(viewport);
-    *page.5.lock().unwrap() = Some(Edges { left: 0.1, right: 0.2, top: 0.1, bottom: 0.2 });
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let page = Arc::new(Screenshots(false, Default::default(), false, None, Default::default()));
+    *page.1.lock().unwrap() = Some(viewport);
+    *page.4.lock().unwrap() = Some(Edges { left: 0.1, right: 0.2, top: 0.1, bottom: 0.2 });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(page, jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     let switch = Control { pictured: Some(true), drawn: Some(true), ..button("canvas") };
@@ -4378,102 +4248,14 @@ async fn test_the_gate_sees_a_pictured_control_it_is_asked_about() {
     assert!(questions.values().all(|q| matches!(q, Question::Noul(q) if q.instructions.contains("`looks_like`"))));
 }
 
-#[tokio::test]
-async fn test_a_covered_control_jev_sees_is_clicked_at_the_centre_of_its_box() {
-    let (clicked, page, jev) = click_where_seen(true, 0.9, false).await;
-    assert_eq!(clicked.map(|result| result.outcome), Some(StepOutcome::Executed));
-    let (x, y, within) = page.0.lock().unwrap()[0].clone();
-    assert!((x - 0.3).abs() < 1e-9 && (y - 0.6).abs() < 1e-9, "{x}, {y}");
-    // The point is on the cover by definition, so it is not held to the control.
-    assert_eq!(within, None);
-    let asked = jev.asked.lock().unwrap();
-    let (state, questions, images) = &asked[0];
-    let reference = state["viewport_screenshot"].as_str().unwrap();
-    assert_eq!(images.get(reference), Some(&png(1280, 900)));
-    assert_eq!(state["control"]["label"], "Pick a date");
-    assert!(matches!(questions["shown"], Question::Noul(_)) && matches!(questions["where"], Question::Box(_)));
-}
-
-#[tokio::test]
-async fn test_a_covered_control_jev_doubts_or_cannot_see_is_not_clicked() {
-    let (clicked, page, _) = click_where_seen(true, 0.2, false).await;
-    assert!(clicked.is_none() && page.0.lock().unwrap().is_empty());
-    let (clicked, page, jev) = click_where_seen(false, 0.9, false).await;
-    assert!(clicked.is_none() && page.0.lock().unwrap().is_empty() && jev.asked.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn test_a_covered_control_is_not_clicked_once_the_page_moved_on_from_its_screenshot() {
-    let (clicked, page, jev) = click_where_seen(true, 0.9, true).await;
-    assert_eq!(clicked.map(|result| result.outcome), Some(StepOutcome::Stale));
-    assert!(page.0.lock().unwrap().is_empty() && !jev.asked.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn test_a_covered_control_is_not_clicked_when_pixels_change_while_jev_answers() {
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        std::sync::Mutex::new(Some(png(1280, 900))),
-        false,
-        None,
-        Default::default(),
-        false,
-        false,
-    ));
-    let jev = Arc::new(Seeing {
-        images: true,
-        shown: 0.9,
-        asked: Default::default(),
-        on_evaluate: Some(page.clone()),
-        zoomed: None,
-    });
-    let agent = Agent::new(page.clone(), jev, Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let target = button("Pick a date");
-    let seen = observation(std::slice::from_ref(&target));
-    let result = agent.click_where_seen(&mut state, &seen, &target).await.expect("asked");
-    assert_eq!(result.map(|result| result.outcome), Some(StepOutcome::Stale));
-    assert!(page.0.lock().unwrap().is_empty());
-}
-
-/// A canvas switch Jev pressed as one element was turned on, read as "nothing visible changed" by the element diff,
-/// withheld as idle, and the run went to the account page instead. The frames before and after the click judge it.
-#[tokio::test]
-async fn test_a_drawn_control_pressed_whole_is_judged_by_its_pixels() {
-    let page = Arc::new(Screenshots::default());
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
-    let agent = Agent::new(page.clone(), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let switch = Control { drawn: Some(true), ..button("canvas") };
-    let seen = observation(std::slice::from_ref(&switch));
-    agent.step(&mut state, &seen, &code_decision(Operation::Click, Some(switch))).await.expect("stepped");
-    let asked = jev.asked.lock().unwrap();
-    let (compared, questions, images) = asked.last().expect("the frames compared");
-    assert!(questions.contains_key("changed"), "{questions:?}");
-    assert_eq!(images.len(), 2);
-    assert_ne!(compared["before"], compared["after"]);
-    assert_eq!(state.steps.last().and_then(|step| step.page_changed), Some(true));
-}
-
 /// What a click did to a drawn surface shows only as pixels, so the done check on a page offering one is shown the
 /// viewport: a popup an OpenLayers map opened read as one bare line of text, and the step was judged never carried out.
 /// A pictured control is named only by its place, so an editor's Bold and Save are shown as pixels too.
 #[tokio::test]
 async fn test_the_done_check_sees_the_viewport_of_a_page_with_a_drawn_surface() {
     for (drawn, pictured, images) in [(Some(true), None, 1), (None, Some(true), 1), (None, None, 0)] {
-        let page = Arc::new(Screenshots(
-            Default::default(),
-            false,
-            Default::default(),
-            false,
-            None,
-            Default::default(),
-            false,
-            false,
-        ));
-        let jev =
-            Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+        let page = Arc::new(Screenshots(false, Default::default(), false, None, Default::default()));
+        let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
         let agent = Agent::new(page, jev.clone(), Arc::new(ScriptedLLM));
         let map = Control { drawn, pictured, ..button("canvas") };
         // Seeing answers no done question, so only what it was asked is checked.
@@ -5441,8 +5223,7 @@ async fn building_a_speculative_authorized_commit_does_not_hand_over_the_tab() {
 #[tokio::test]
 async fn test_the_llm_image_reader_does_not_require_decision_model_images() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
     agent.read_drawn_page(&mut run_state(), &page).await.expect("LLM image reading");
@@ -5452,8 +5233,7 @@ async fn test_the_llm_image_reader_does_not_require_decision_model_images() {
 #[tokio::test]
 async fn test_the_llm_image_reader_withholds_a_screenshot_while_a_secret_shows() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     agent.seen().secret_on_screen = true;
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -5463,8 +5243,7 @@ async fn test_the_llm_image_reader_withholds_a_screenshot_while_a_secret_shows()
 
 #[tokio::test]
 async fn test_no_step_frame_is_taken_after_a_secret_is_typed_whatever_a_reading_shows() {
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(EmptyImageLLM::default()));
     assert!(agent.frame().await.expect("frame").is_some());
     agent.seen().secret_typed = true;
@@ -5474,8 +5253,7 @@ async fn test_no_step_frame_is_taken_after_a_secret_is_typed_whatever_a_reading_
 #[tokio::test]
 async fn test_the_llm_image_reader_checks_for_a_secret_with_a_fresh_glance() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     agent.redactor().register("credential", "private-token", None);
     assert!(!agent.seen().secret_on_screen);
@@ -5486,8 +5264,7 @@ async fn test_the_llm_image_reader_checks_for_a_secret_with_a_fresh_glance() {
 
 #[tokio::test]
 async fn test_image_read_text_is_masked_before_becoming_evidence() {
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ImageLLM));
     agent.redactor().register("credential", "3.459", None);
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -5500,8 +5277,7 @@ async fn test_image_read_text_is_masked_before_becoming_evidence() {
 #[tokio::test]
 async fn an_image_read_trace_event_rebuilds_the_notes_it_made() {
     // A drawn page answers only through a screenshot read, which made no trace event, so a trace lost the answer.
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let trace = Trace::collecting();
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ImageLLM)).with_trace(trace.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -6909,16 +6685,7 @@ fn test_a_search_does_not_count_as_a_site_mutation() {
 #[tokio::test]
 async fn test_image_storage_keeps_exact_reader_bytes_once() {
     let storage = Arc::new(ImageStorage::default());
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ImageLLM));
     let mut state = run_state();
     let drawn = Observation { visual_content: true, ..observation(&[]) };
@@ -6944,16 +6711,7 @@ async fn test_image_storage_keeps_exact_reader_bytes_once() {
 #[tokio::test]
 async fn test_image_storage_failure_preserves_image_reading() {
     let storage = Arc::new(ImageStorage { fail: true, ..Default::default() });
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ImageLLM));
     let mut state = run_state();
     let drawn = Observation { visual_content: true, ..observation(&[]) };
@@ -6966,16 +6724,7 @@ async fn test_image_storage_failure_preserves_image_reading() {
 #[tokio::test]
 async fn test_image_storage_withholds_newly_visible_secrets() {
     let storage = Arc::new(ImageStorage::default());
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let llm = Arc::new(EmptyImageLLM::default());
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
     agent.redactor().register("credential", "private-token", None);
@@ -6989,16 +6738,7 @@ async fn test_image_storage_withholds_newly_visible_secrets() {
 #[tokio::test]
 async fn test_image_storage_cancelled_write_publishes_no_artifact() {
     let storage = Arc::new(ImageStorage { hang: true, ..Default::default() });
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let llm = Arc::new(EmptyImageLLM::default());
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
     let mut state = run_state();
@@ -8036,16 +7776,7 @@ async fn test_a_jev_spend_stop_ends_budget_exceeded_naming_the_limit_as_set() {
 #[tokio::test]
 async fn test_image_storage_obeys_public_run_deadline() {
     let storage = Arc::new(ImageStorage { hang: true, ..Default::default() });
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        true,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), true, Some(storage.clone()), Default::default()));
     let llm = Arc::new(EmptyImageLLM::default());
     let agent = Agent::new(page, Arc::new(IntentJev::new("text")), llm.clone());
     for attempt in 1..=2 {
@@ -8544,7 +8275,7 @@ async fn test_a_path_on_a_credentialed_start_opens_with_its_credentials() {
 async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential() {
     let page = Arc::new(Screenshots::default());
     let config = fastbrowse_core::config::Config { step_frames: true, ..Default::default() };
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(page.clone(), jev, Arc::new(ScriptedLLM)).with_config(config.clone());
     assert!(agent.viewport().await.unwrap().is_some() && agent.frame().await.unwrap().is_some(), "no image to hold");
     agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
@@ -8552,7 +8283,7 @@ async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential
     assert!(agent.viewport().await.unwrap().is_none(), "a model screenshot was taken");
     assert!(agent.frame().await.unwrap().is_none(), "a frame was taken");
     let mut state = run_state();
-    let look = || Some(crate::policy::Look { before: png(10, 10), after: None });
+    let look = || Some(crate::policy::Look { before: png(10, 10) });
     state.look = look();
     let mut entry = HistoryEntry::new(Some(Operation::Click), Some("e1"), StepOutcome::Executed, true);
     entry.look = look();
@@ -8789,54 +8520,6 @@ async fn the_site_failure_check_is_told_the_task_and_the_steps_taken() {
     let sent = sent.last().expect("one request");
     assert!(sent["task"].as_str().is_some_and(|task| task.contains("Bristol to York")), "{sent}");
     assert!(sent["recent_actions"].as_array().is_some_and(|steps| steps.len() == 1), "{sent}");
-}
-
-/// Asks every question as `ScriptedJev` would, keeping each question's instructions.
-struct Questioned(ScriptedJev, std::sync::Mutex<Vec<String>>);
-
-impl fastbrowse_core::decision::DecisionClient for Questioned {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, fastbrowse_core::decision::Question>,
-    ) -> BoxFuture<'a, Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>> {
-        for question in questions.values() {
-            if let fastbrowse_core::decision::Question::Noul(question) = question {
-                self.1.lock().unwrap().push(question.instructions.clone());
-            }
-        }
-        self.0.evaluate(state, questions)
-    }
-
-    fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
-        self.0.profile()
-    }
-}
-
-/// Every thing drawn on a canvas shares its one control, so authorization asked the same questions for a harmless pin
-/// and a destructive one, then clicked the one the driver named. Each click names what it lands on.
-#[tokio::test]
-async fn test_a_click_inside_a_drawn_surface_is_authorized_for_the_thing_it_lands_on() {
-    let canvas = Control { drawn: Some(true), ..button("canvas") };
-    let page = observation(std::slice::from_ref(&canvas));
-    let mut asked = Vec::new();
-    for on in ["the pin labelled Depot", "the Delete route button"] {
-        let jev = Arc::new(Questioned(ScriptedJev::new(Vec::new()), Default::default()));
-        let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-        let mut state = run_state();
-        state.raw_task = "Show the depot's opening hours.".into();
-        state.authorization.irreversible_actions = true;
-        let decision = Decision {
-            given: Some(crate::policy::Given::Text(on.into())),
-            ..code_decision(Operation::Click, Some(canvas.clone()))
-        };
-        let _ = agent.action(&mut state, &page, &decision).await;
-        let questions = jev.1.lock().unwrap().clone();
-        assert!(!questions.is_empty());
-        assert!(questions.iter().all(|q| q.contains(&format!("The click lands on '{on}'"))), "{questions:?}");
-        asked.push(questions);
-    }
-    assert_ne!(asked[0], asked[1]);
 }
 
 /// The page of a run that reads over HTTP and then moves to a browser: the same document, which only the browser can

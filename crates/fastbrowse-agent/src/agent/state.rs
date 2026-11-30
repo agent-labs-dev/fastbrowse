@@ -266,12 +266,6 @@ pub(crate) struct RunState {
     pub(super) covered: Vec<super::covered::Covered>,
     /// The page the last action was taken on, until the next observation says what it did.
     pub acted_from: Option<Observation>,
-    /// Jev's word, comparing the viewport before and after a click placed by sight, that the click changed what the
-    /// page shows as the step meant. Pixels a drawn surface redraws change no element, so the DOM cannot say.
-    pub drawn_changed: Option<bool>,
-    /// The task step a click Jev placed inside a drawn surface, or an action on a pictured control, was for, until the
-    /// next observation says what it did.
-    pub sighted: Option<String>,
     /// The card of the pictured control the decision chose, for its history entry.
     pub look: Option<Look>,
     /// The gate let the step go as a change the site keeps, such as a save, so the text the page adds in reply is what
@@ -595,8 +589,6 @@ impl RunState {
             fetched: self.read_urls.clone(),
             covered: Vec::new(),
             acted_from: None,
-            drawn_changed: None,
-            sighted: None,
             followed: None,
             changed_page: None,
             committing: false,
@@ -635,8 +627,6 @@ impl RunState {
             reached: HashSet::new(),
             covered: Vec::new(),
             acted_from: None,
-            drawn_changed: None,
-            sighted: None,
             keeping: false,
             look: None,
             sent_text: Vec::new(),

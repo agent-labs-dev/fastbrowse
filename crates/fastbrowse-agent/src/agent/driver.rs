@@ -160,10 +160,6 @@ impl Chat {
 pub(super) enum Act {
     Click {
         id: String,
-        /// What to click inside a drawn control, as the model saw it in a screenshot: a map's pin has no element, and
-        /// pressed as one element the canvas took a click at its centre, which selected nothing.
-        #[serde(default)]
-        on: Option<String>,
     },
     Type {
         id: String,
@@ -379,8 +375,8 @@ the same controls; once an action opens, closes or loads something, the rest are
 Act only on ids listed in the current page. Check what the actions did in the next turn before relying on them.
 
 Tools:
-- click(id, on); on is null, except on a control marked drawn, such as a map or canvas, where it names the thing to \
-click inside it as your screenshot shows it, such as \"the blue square labelled Depot\". type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
+- click(id) presses the control; a control marked drawn, such as a map or canvas, is one element, so a click presses \
+its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
 - type_secret(id, name) types the secret with that name; you never see its value. Use only the secret names given.
 - key(id, key) moves keyboard focus to the control, then presses a key or chord in it, such as Enter, Escape, Tab \
 or ArrowDown. Moving focus can end what keys began in another control: an item lifted for a keyboard drag is held \
@@ -540,7 +536,7 @@ impl ResponseSchema for Actions {
             done.push(("cites", json!({"type": "array", "items": cite})));
         }
         let tools = [
-            Actions::tool("click", &[("id", string.clone()), ("on", nullable.clone())]),
+            Actions::tool("click", &[("id", string.clone())]),
             Actions::tool("type", &[("id", string.clone()), ("text", string.clone())]),
             Actions::tool("type_secret", &[("id", string.clone()), ("name", string.clone())]),
             Actions::tool("select", &[("id", string.clone()), ("option", string.clone())]),
@@ -761,7 +757,7 @@ fn disabled_ids(observation: &Observation) -> HashSet<String> {
 /// What the action acts on, for a refusal that names it.
 fn target_of(act: &Act) -> Option<&str> {
     match act {
-        Act::Click { id, .. }
+        Act::Click { id }
         | Act::Type { id, .. }
         | Act::TypeSecret { id, .. }
         | Act::Select { id, .. }
@@ -1541,9 +1537,7 @@ impl Agent {
                     .unwrap_or_else(|_| url.clone());
                 Some(decision(Operation::Navigate, None, Some(url), None))
             }
-            Act::Click { id, on } => {
-                control(id).map(|target| decision(Operation::Click, Some(target), None, on.clone().map(Given::Text)))
-            }
+            Act::Click { id } => control(id).map(|target| decision(Operation::Click, Some(target), None, None)),
             Act::Hover { id } => control(id).map(|target| decision(Operation::Hover, Some(target), None, None)),
             Act::Upload { id, file } => control(id)
                 .map(|target| decision(Operation::Upload, Some(target), None, Some(Given::Text(file.clone())))),
@@ -1651,7 +1645,7 @@ impl Agent {
         // finish check read an editor's Bold and Save as "button (2 of 5)" and "button (5 of 5)" and held a bolded,
         // saved document undone.
         let card = self.looks_of(&decision).await?.into_values().next();
-        state.look = card.map(|before| crate::policy::Look { before, after: None });
+        state.look = card.map(|before| crate::policy::Look { before });
         let before = (state.history.len(), state.redecided);
         let stepped = Box::pin(self.step(state, observation, &decision)).await;
         // What the model was shown before this secret resolved may hold its value, as a page showing a demo password
@@ -1822,20 +1816,20 @@ mod tests {
     fn a_planned_id_no_control_has_is_told_missing_and_a_change_as_a_change() {
         let bio = Control::new("main:1", "textbox", "Bio", [Operation::Fill]);
         let before = page(std::slice::from_ref(&bio));
-        let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
+        let mut chat = planned(&before, vec![Act::Click { id: "*".into() }]);
         assert_eq!(chat.queued(&Redactor::new(), &before), None);
         assert_eq!(
             chat.notices.iter().map(Notice::text).collect::<Vec<_>>(),
             ["1 planned action(s) were not run: there is no control [*] on the page; use an id listed below."]
         );
         let after = page(&[bio.clone(), Control::new("main:2", "button", "Save", [Operation::Click])]);
-        let mut chat = planned(&before, vec![Act::Click { id: "main:1".into(), on: None }]);
+        let mut chat = planned(&before, vec![Act::Click { id: "main:1".into() }]);
         assert_eq!(
             chat.queued(&Redactor::new(), &page(&[Control::new("main:1", "textbox", "Notes", [Operation::Fill])])),
             None
         );
         assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
-        let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
+        let mut chat = planned(&before, vec![Act::Click { id: "*".into() }]);
         assert_eq!(chat.queued(&Redactor::new(), &after), None);
         assert!(chat.notices[0].text().contains("no control [*]"), "{:?}", chat.notices);
         let mut chat = planned(&before, vec![Act::Type { id: "main:1".into(), text: "x".into() }]);
@@ -1855,7 +1849,7 @@ mod tests {
         let mut disabled = save.clone();
         disabled.disabled = Some(true);
         disabled.operations.clear();
-        let click = || vec![Act::Click { id: "main:1".into(), on: None }];
+        let click = || vec![Act::Click { id: "main:1".into() }];
         let mut chat = planned(&page(std::slice::from_ref(&save)), click());
         assert_eq!(chat.queued(&Redactor::new(), &page(std::slice::from_ref(&disabled))), None);
         assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
@@ -1871,7 +1865,7 @@ mod tests {
         let bike = Control::new("main:2", "button", "Add to cart", [Operation::Click]);
         let next = Control::new("main:3", "button", "Next", [Operation::Click]);
         let before = page(&[add.clone(), bike.clone(), next.clone()]);
-        let click = |id: &str| Act::Click { id: id.into(), on: None };
+        let click = |id: &str| Act::Click { id: id.into() };
         let relabelled = |control: &Control, label: &str| Control { label: label.into(), ..control.clone() };
         let mut chat = planned(&before, vec![click("main:2"), click("main:3")]);
         let after = page(&[relabelled(&add, "Remove"), bike.clone(), next.clone()]);
@@ -1991,12 +1985,10 @@ mod tests {
     #[test]
     fn actions_parse_by_tool() {
         let text = r#"{"next":"","actions":[{"tool":"click","id":"4"},{"tool":"type","id":"5","text":"x"},
-            {"tool":"key","id":"5","key":"Enter"},{"tool":"wait","seconds":5},{"tool":"give_up","status":"needs_login","reason":"wall"},
-            {"tool":"click","id":"6","on":"the green circle"}]}"#;
+            {"tool":"key","id":"5","key":"Enter"},{"tool":"wait","seconds":5},{"tool":"give_up","status":"needs_login","reason":"wall"}]}"#;
         let value = (Actions { record: None }).validate_json(text).unwrap();
         let turn: Turn = serde_json::from_value(value).unwrap();
-        assert_eq!(turn.actions[0], Act::Click { id: "4".into(), on: None });
-        assert_eq!(turn.actions[5], Act::Click { id: "6".into(), on: Some("the green circle".into()) });
+        assert_eq!(turn.actions[0], Act::Click { id: "4".into() });
         assert_eq!(turn.actions[2], Act::Key { id: "5".into(), key: "Enter".into() });
         assert_eq!(turn.actions[3], Act::Wait { seconds: 5.0 });
         assert_eq!(turn.actions[4], Act::GiveUp { status: GiveUp::NeedsLogin, reason: "wall".into() });
@@ -2005,7 +1997,7 @@ mod tests {
     #[test]
     fn the_driver_can_ask_to_see_the_page_and_keeps_its_last_two_screenshots() {
         assert!(SYSTEM.contains("screenshot() shows you the viewport as an image in your next turn"));
-        assert!(SYSTEM.contains("on a control marked drawn, such as a map or canvas, where it names the thing to"));
+        assert!(SYSTEM.contains("a control marked drawn, such as a map or canvas, is one element"));
         assert!(SYSTEM.contains("is quoted as one passage you read off it that names what the value belongs to"));
         let value =
             (Actions { record: None }).validate_json(r#"{"next":"","actions":[{"tool":"screenshot"}]}"#).unwrap();

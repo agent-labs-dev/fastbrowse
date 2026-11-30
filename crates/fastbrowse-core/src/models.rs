@@ -539,7 +539,6 @@ str_enum! {
         Action = "action",
         Authorization = "authorization",
         Verify = "verify",
-        Locate = "locate",
     }
 }
 
