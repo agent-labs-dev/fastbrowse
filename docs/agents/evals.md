@@ -47,6 +47,15 @@ uv run --project evals --no-sync ruff check evals/src evals/tests
   src/fastbrowse_evals/task_specs.py)
 ```
 
+A run that selects a login task (the `core` suite holds six) needs that site's demo login in its environment, or
+Parallax marks the task invalid and `parallax compare` refuses the pair. The logins are public, so
+`evals/demo-logins.env` holds them and the campaign workflows set the same values. Load the file first:
+
+```sh
+set -a; . evals/demo-logins.env; set +a
+keys run fastbrowse-dev -- uv run --project evals --no-sync parallax run source=fastbrowse <suite args> --harness fastbrowse
+```
+
 Do not run the full repository suite or a paid browser campaign locally.
 
 ## Campaign protocol

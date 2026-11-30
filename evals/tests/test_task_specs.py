@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -7,7 +8,9 @@ from parallax.models import Capability
 from parallax.task import task_from_record
 
 from fastbrowse_evals import hosted_api
-from fastbrowse_evals.task_specs import record, secrets_origin, spec_for, start_url
+from fastbrowse_evals.task_specs import record, secret_env, secrets_origin, spec_for, specs, start_url
+
+_EVALS = Path(__file__).resolve().parents[1]
 
 
 def test_a_login_task_names_its_secret_variables_and_needs_protected_credentials() -> None:
@@ -128,3 +131,22 @@ def test_the_heldout_suite_holds_tasks_no_other_suite_tunes_on() -> None:
     for spec in heldout:
         assert record(spec).data["intended_outcome"]
         assert spec.arms == ("fastbrowse", "browser-use")
+
+
+def _demo_logins() -> dict[str, str]:
+    lines = (_EVALS / "demo-logins.env").read_text().splitlines()
+    pairs = (line.split("=", 1) for line in lines if line and not line.startswith("#"))
+    return {name: value.strip("'") for name, value in pairs}
+
+
+def test_the_demo_login_file_supplies_every_login_variable_a_core_task_binds() -> None:
+    wanted = {name for spec in specs() if spec.suite == "core" for name in secret_env(spec).values()}
+    assert wanted
+    assert wanted <= _demo_logins().keys()
+
+
+@pytest.mark.parametrize("workflow", ["benchmark-campaign.yml", "paper-campaign.yml"])
+def test_a_campaign_workflow_sets_the_same_demo_logins_as_the_file(workflow: str) -> None:
+    text = (_EVALS.parent / ".github" / "workflows" / workflow).read_text()
+    for name, value in _demo_logins().items():
+        assert f"{name}: {value}\n" in text
