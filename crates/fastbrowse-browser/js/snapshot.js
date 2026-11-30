@@ -1726,7 +1726,11 @@
       // A scripted value control announces its current value instead of exposing a field's value property.
       const announced = ['slider', 'spinbutton'].includes(rname)
         ? (e.getAttribute('aria-valuetext') ?? e.getAttribute('aria-valuenow')) : null;
-      base.value = reveal(source) ?? announced ?? (nativeProperty(e, 'isContentEditable') || rname === 'combobox' ? innerTextOf(e).trim() : null);
+      // A checkbox or radio holds no text: its `value` is what its form submits, "on" for a box the page names nothing for,
+      // ticked or not. Its state is `checked`, set above.
+      base.value = ['checkbox', 'radio'].includes(nativeProperty(source, 'type'))
+        ? null
+        : reveal(source) ?? announced ?? (nativeProperty(e, 'isContentEditable') || rname === 'combobox' ? innerTextOf(e).trim() : null);
       base.operations = editable ? ['fill', 'click', 'enter'] : ['click'];
       // Only an element that names itself draggable, a drawn surface to draw on, or one the page gives a grab cursor
       // is offered as a drag source: `draggable` reports true for every <a> and <img> by default, which would offer
