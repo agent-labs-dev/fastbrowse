@@ -432,7 +432,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ci
-          sparse-checkout: scripts/eval_progress.py
+          sparse-checkout: |
+            scripts/eval_progress.py
+            evals/demo-logins.env
           persist-credentials: false
       # The token stays out of the suite's step: a job's logs are unreadable until it ends, so this is the live view.
       - name: Report progress
@@ -462,6 +464,8 @@ jobs:
           token="$(gcloud secrets versions access latest --secret FBH_BROWSER_POOL_TOKEN --project fastbrowse-hosted)"
           echo "::add-mask::$token"
           { echo "FASTBROWSE_POOL_URL=http://127.0.0.1:18090"; echo "FASTBROWSE_POOL_TOKEN=$token"; } >> "$GITHUB_ENV"
+      - name: Load the demo logins
+        run: grep -Ev '^(#|$)' ci/evals/demo-logins.env >> "$GITHUB_ENV"
       - name: Run the group
         env:
           FASTBROWSE_HOSTED_API_KEY: ${{ secrets.FASTBROWSE_HOSTED_API_KEY }}
@@ -476,15 +480,6 @@ jobs:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           PARALLAX_LANGFUSE_PROJECT: fastbrowse-evals
-          # The demo logins each practice site prints on its own login page. They are public, so they live here
-          # rather than in repository secrets; they are still task secrets, scoped to the start origin and scrubbed
-          # from evidence.
-          FASTBROWSE_EVAL_SAUCEDEMO_USERNAME: standard_user
-          FASTBROWSE_EVAL_SAUCEDEMO_PASSWORD: secret_sauce
-          FASTBROWSE_EVAL_EXPANDTESTING_USERNAME: practice
-          FASTBROWSE_EVAL_EXPANDTESTING_PASSWORD: SuperSecretPassword!
-          FASTBROWSE_EVAL_PRACTICE_USERNAME: student
-          FASTBROWSE_EVAL_PRACTICE_PASSWORD: Password123
           ARMS: ${{ matrix.arms }}
           GROUP: ${{ matrix.group }}
         run: |
