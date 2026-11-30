@@ -39,6 +39,9 @@ struct DatePage {
     /// The note belongs to a customer record, and the inline Next shows the next customer in the same row.
     records: bool,
     next_record: std::sync::atomic::AtomicBool,
+    /// The inline Next relabels itself to "Remove" once clicked, as an Add to cart button does.
+    relabels: bool,
+    relabeled: std::sync::atomic::AtomicBool,
     /// A real PNG for a screenshot, in place of none.
     png: bool,
     /// Each control sits in the screenshot's lower right quarter, as `edges` measures it, in place of nowhere.
@@ -68,6 +71,12 @@ impl DatePage {
             let next = self.next_record.load(std::sync::atomic::Ordering::SeqCst);
             controls[2]["context"] = json!(if next { "Customer Bob" } else { "Customer Alice" });
         }
+        if self.relabeled.load(std::sync::atomic::Ordering::SeqCst) {
+            controls[1]["label"] = json!("Remove");
+        }
+        if self.relabels {
+            controls[1]["item_position"] = json!(1);
+        }
         if self.framed {
             controls.push(json!({"id": "auth:password", "frame_id": "auth", "frame_origin": "https://auth.test",
                                  "role": "textbox", "label": "Password", "operations": ["fill"], "sensitive": true,
@@ -80,7 +89,7 @@ impl DatePage {
         }
         if self.open.load(std::sync::atomic::Ordering::SeqCst) {
             controls.push(json!({"id": "main:popup-next", "frame_id": null, "role": "link", "label": "Next",
-                                 "operations": ["click"], "sensitive": false, "offscreen": false}));
+                                 "operations": ["click"], "sensitive": false, "offscreen": false, "layer": 1}));
         }
         Value::Array(controls)
     }
@@ -156,12 +165,16 @@ impl Page for DatePage {
         if paged {
             self.next_record.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        let relabels = self.relabels && action.target_id.as_deref() == Some("main:inline-next");
+        if relabels {
+            self.relabeled.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         Box::pin(async move {
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
                 failure: None,
                 // A note taking text changes the page's text but no control on it.
-                page_changed: opens || paged || action.target_id.as_deref() == Some("main:note"),
+                page_changed: opens || paged || relabels || action.target_id.as_deref() == Some("main:note"),
                 detail: None,
                 moved: false,
                 landed: None,
@@ -601,6 +614,34 @@ async fn test_a_plan_stops_once_a_control_it_named_shows_another_record() {
     let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|action| action.target_id.clone()).collect();
     assert_eq!(acted, [Some("main:inline-next".into())], "the note planned for Alice now belongs to Bob");
     assert!(driver.told(1).contains("Customer Bob"));
+}
+
+/// A click that only relabels the button it hit (Add to cart turning to Remove) left the controls the rest of the plan
+/// names as they were, and dropping the plan cost a model turn per click.
+#[tokio::test]
+async fn test_a_plan_survives_a_clicked_button_relabelling_itself() {
+    let page = Arc::new(DatePage { relabels: true, ..DatePage::default() });
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "click", "id": "2"}, {"tool": "type", "id": "3", "text": "hello"}]}),
+        give_up(),
+    ]);
+    run(page.clone(), driver.clone()).await;
+    let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|action| action.target_id.clone()).collect();
+    assert_eq!(acted, [Some("main:inline-next".into()), Some("main:note".into())]);
+    assert_eq!(driver.sent.lock().unwrap().len(), 2, "one turn planned both");
+}
+
+/// A list entry that relabelled, named again by the plan, may be another entry of a redrawn list.
+#[tokio::test]
+async fn test_a_plan_stops_when_a_list_entry_it_names_relabelled() {
+    let page = Arc::new(DatePage { relabels: true, ..DatePage::default() });
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "click", "id": "2"}, {"tool": "click", "id": "2"}]}),
+        give_up(),
+    ]);
+    run(page.clone(), driver.clone()).await;
+    assert_eq!(page.acted.lock().unwrap().len(), 1);
+    assert!(driver.told(1).contains("because the page changed"));
 }
 
 #[tokio::test]
