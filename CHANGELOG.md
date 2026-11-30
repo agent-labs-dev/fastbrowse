@@ -17,6 +17,10 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - A page holding a frame 0 high, such as a hidden ad or tracking frame, reads as before. Its scroll areas divided their place by the frame's height of 0, and the read failed with `invalid type: null, expected i32`.
 - A trace records how each settle after an action ended: the seconds, whether the page went quiet, hit its deadline or opened a dialog, the page's own last answer, and the condition that last held it, such as a navigation, an open request or a frame still loading ([#1390](https://github.com/agent-labs-dev/fastbrowse/issues/1390)).
 - The driver is told that `key(id, key)` moves keyboard focus to the control it names before pressing, and that an item lifted for a keyboard drag is held only while it keeps focus ([#1466](https://github.com/agent-labs-dev/fastbrowse/issues/1466)). A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of, which moved focus there, and the list dropped the lifted item where it was.
+
+## [0.12.2] - 2026-11-30
+
+- Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
 - `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
 - The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
 - **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
@@ -31,7 +35,6 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
   the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
   ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
-- Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
 - A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
 - The driver's refusals and rules stay readable when a run holds a secret of one character. The whole message was masked, so a one-character secret blanked that character in every code-written notice, such as "done was refused" or "does not take text", and the driver could not read what it was told. Code now marks which parts of a message it wrote and masks the rest, so text quoted from a page, the task or a model, a control label for instance, is still masked wherever it holds the secret.
 - A line cut from the page's reply to a sent commit, kept in the notes, is read by `code`, a new `reader` value on a step's facts in the protocol and every SDK. It was recorded as `jev_choice`, though no Jev call chose it. The protocol version is now 5, so an older client and this binary refuse each other at `initialize`.
@@ -2394,7 +2397,8 @@ Fixed in the same release, from tasks that failed in the field:
 - First release: a browser agent that picks its next action from the controls the page actually has, with an
   LLM to plan and read, and code owning verification, safety and secrets.
 
-[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.12.1...HEAD
+[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.2
 [0.12.1]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.1
 [0.12.0]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.0
 [0.11.2]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.11.2
