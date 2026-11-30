@@ -484,8 +484,7 @@ fn status_case() -> Value {
         .into();
     case["start"] = "https://status.test/".into();
     // The driver writes both status lines as claims, each quoting the page it was shown before and after the wait.
-    let claim =
-        |text: &str, quote: &str| serde_json::json!({"text": text, "quotes": [quote], "tally": null, "within": null});
+    let claim = |text: &str, quote: &str| serde_json::json!({"text": text, "quotes": [quote], "across": false, "tally": null, "within": null});
     let answer = serde_json::json!([
         claim("First: live, updated 16:59:21", "live, updated 16:59:21"),
         claim("After waiting: live, updated 16:59:27", "live, updated 16:59:27"),

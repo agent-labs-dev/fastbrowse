@@ -522,11 +522,12 @@ async fn test_a_stuck_run_does_not_complete_on_notes_from_a_page_reporting_the_s
     let page = Arc::new(DatePage { offscreen: "No results returned.".into(), ..DatePage::default() });
     let turns = [
         json!({"next": "", "actions": [{"tool": "done", "answer": [
-            {"text": "No results returned.", "quotes": ["Pick a date", "No results returned."]}
+            {"text": "No results returned.", "quotes": ["Pick a date", "No results returned."], "across": false}
         ]}]}),
         give_up(),
     ];
-    let composition = json!({"claims": [{"text": [{"prose": "No results returned."}], "evidence_ids": ["e0"]}]});
+    let composition =
+        json!({"claims": [{"text": [{"prose": "No results returned."}], "across": false, "evidence_ids": ["e0"]}]});
     let driver = Arc::new(Driver { composition: Some(composition), ..Arc::into_inner(Driver::new(turns)).unwrap() });
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0), ("claim0", 1.0)]));
     let result = run_task(page, driver.clone(), jev, "Report what the page says.").await;
@@ -1006,7 +1007,7 @@ fn supporting() -> Arc<dyn DecisionClient> {
 
 /// A done whose answer is one claim, `text`, resting on `quotes`.
 fn done(text: &str, quotes: &[&str]) -> Value {
-    json!({"tool": "done", "answer": [{"text": text, "quotes": quotes, "tally": null, "within": null}], "numbered": false})
+    json!({"tool": "done", "answer": [{"text": text, "quotes": quotes, "across": false, "tally": null, "within": null}], "numbered": false})
 }
 
 #[tokio::test]
@@ -1027,7 +1028,7 @@ async fn test_a_tally_whose_value_the_claim_text_does_not_write_is_refused_and_t
     let page = Arc::new(DatePage::default());
     let tally = json!({"op": "count", "of": "date", "scope": null, "field": null, "rank": null, "by": null,
         "group": null, "written": "3"});
-    let claim = json!({"text": "The page asks for one date.", "quotes": ["a date"], "tally": tally, "within": null});
+    let claim = json!({"text": "The page asks for one date.", "quotes": ["a date"], "across": true, "tally": tally, "within": null});
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]}),
         give_up(),
@@ -1035,6 +1036,25 @@ async fn test_a_tally_whose_value_the_claim_text_does_not_write_is_refused_and_t
     run(page, driver.clone()).await;
     let told = driver.told(1);
     assert!(told.contains(r#"written value "3" must appear exactly once in its text"#), "{told}");
+}
+
+/// The driver answered "the cheapest nonstop is British Airways at $1,087" with no tally, quoting that one flight,
+/// while the page listed one at $872: with no tally, nothing compared it with the other records (#1584).
+#[tokio::test]
+async fn test_a_claim_stating_a_place_across_records_without_a_tally_is_refused_and_told_back() {
+    let page = Arc::new(DatePage::default());
+    let claim = json!({"text": "The earliest date asked for is a date.", "quotes": ["a date"], "across": true,
+        "tally": null, "within": null});
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]}),
+        give_up(),
+    ]);
+    run(page, driver.clone()).await;
+    let told = driver.told(1);
+    assert!(told.contains("done was refused"), "{told}");
+    assert!(told.contains("it sets across, stating a count or total of several records"), "{told}");
+    assert!(told.contains("but has no tally"), "{told}");
+    assert!(driver.composed.lock().unwrap().is_empty(), "a composer was asked to write the answer instead");
 }
 
 #[tokio::test]
@@ -1500,7 +1520,7 @@ fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
         "by": null, "group": null, "written": written});
     let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages,
-        "tally": tally, "within": null});
+        "across": true, "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
 }
 

@@ -44,7 +44,7 @@ impl LLMClient for Minimum {
         Box::pin(async move {
             let draft = json!({
                 "claims": [{
-                    "text": [{"computed": true}], "evidence_ids": ["e1"],
+                    "text": [{"computed": true}], "across": true, "evidence_ids": ["e1"],
                     "tally": {"op": "min", "of": "ticket", "field": "price", "written": "$10"}
                 }], "columns": null, "numbered": false
             });

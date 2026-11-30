@@ -85,7 +85,7 @@ impl LLMClient for Minimum {
         _: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
         Box::pin(async move {
-            let draft = json!({"claims": [{"text": [{"computed": true}], "evidence_ids": ["e1"], "tally": {"op": "min", "of": "flight", "field": "price", "written": "$1,087"}}], "columns": null, "numbered": false});
+            let draft = json!({"claims": [{"text": [{"computed": true}], "across": true, "evidence_ids": ["e1"], "tally": {"op": "min", "of": "flight", "field": "price", "written": "$1,087"}}], "columns": null, "numbered": false});
             Ok(Generation {
                 data: schema.validate_json(&draft.to_string()).map_err(LLMError::schema)?,
                 cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)),
