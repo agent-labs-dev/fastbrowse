@@ -1333,7 +1333,7 @@ async fn finished_answer(
     driver_wrote: bool,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
-    let (claims, problem) = worked_claims(jev, llm, task, claims, notes, ledger, driver_wrote).await?;
+    let (claims, problem) = worked_claims(jev, llm, task, claims, notes, ledger, steps, driver_wrote).await?;
     let claims = if numbers { numbered(claims) } else { claims };
     // Nothing was asked to be told, so the write-up is shown only where it holds and is never a shortfall.
     let problem = if reports { problem.or_else(|| (!reduced).then(|| UNREDUCED.to_string())) } else { None };
@@ -1344,6 +1344,7 @@ async fn finished_answer(
 /// or that cites nothing, is left out, and the problem says why. A tally the driver wrote as a value other than the one
 /// code works out is also left out, with the value code found: the text the driver wrote around its value describes
 /// that value, so writing code's value into it could pair it with the wrong record.
+#[allow(clippy::too_many_arguments)]
 async fn worked_claims(
     jev: &dyn DecisionClient,
     llm: &dyn LLMClient,
@@ -1351,6 +1352,7 @@ async fn worked_claims(
     claims: Vec<BoundClaim>,
     notes: &Notes,
     ledger: Option<&Ledger>,
+    steps: &[Value],
     driver_wrote: bool,
 ) -> Result<(Vec<Claim>, Option<String>)> {
     if claims.is_empty() {
@@ -1451,8 +1453,8 @@ async fn worked_claims(
     let mut uncited = Vec::new();
     let (mut unjudged, mut oversized) = (false, false);
     // A reason about "this note" names no note the reader can find, so the notes it means are quoted beside it.
+    let facts = notes.facts_by_id();
     let quoted = |ids: &[String]| -> String {
-        let facts = notes.facts_by_id();
         ids.iter().filter_map(|id| facts.get(id)).map(|fact| text::repr(&fact.text)).collect::<Vec<_>>().join("; ")
     };
     let claims: Vec<Claim> = claims
@@ -1497,8 +1499,10 @@ async fn worked_claims(
                 oversized = true;
                 None
             }
-            // A claim citing nothing rests on nothing the run read, so it is not published as found.
-            (None, _) if claim.evidence_ids.is_empty() => {
+            // A claim whose ids name no note and no step rests on nothing the run read, so it is not published as found.
+            (None, _)
+                if !claim.evidence_ids.iter().any(|id| facts.contains_key(id) || step_cited(id, steps).is_some()) =>
+            {
                 uncited.push(text::repr(&claim.text));
                 None
             }
@@ -1785,7 +1789,7 @@ mod tests {
     }
 
     async fn worked(jev: &dyn DecisionClient, task: &str, claims: Vec<BoundClaim>, notes: &Notes) -> Worked {
-        let (claims, problem) = worked_claims(jev, &READS, task, claims, notes, None, false).await.unwrap();
+        let (claims, problem) = worked_claims(jev, &READS, task, claims, notes, None, &[], false).await.unwrap();
         Worked { claims, problem }
     }
 
@@ -1850,10 +1854,14 @@ mod tests {
         let notes = Notes::new([fact(0, "The shop opens at 9.".into())]);
         let cited = Claim::new("The shop opens at 9.", vec![fact_id(notes.facts()[0])]);
         let uncited = Claim::new("The shop closes at 5.", Vec::new());
-        let checked = tallied_claims(&Unasked, "When is the shop open?", vec![cited, uncited], &notes).await;
+        let unknown = Claim::new("The shop closes at 6.", vec!["missing".into(), "s1".into()]);
+        let checked = tallied_claims(&Unasked, "When is the shop open?", vec![cited, uncited, unknown], &notes).await;
         assert_eq!(checked.claims.len(), 1);
         assert_eq!(checked.claims[0].text, "The shop opens at 9.");
-        assert_eq!(checked.problem.as_deref(), Some("Claims citing no note are left out: 'The shop closes at 5.'."));
+        assert_eq!(
+            checked.problem.as_deref(),
+            Some("Claims citing no note are left out: 'The shop closes at 5.'; 'The shop closes at 6.'.")
+        );
     }
 
     /// One row of a table, as the composer writes it.
@@ -3444,7 +3452,8 @@ mod tests {
         let claims = vec![placed("Ada has the most quotes, with 5.", "Ada", 1, "5")];
         let checked = {
             let claims = claims.into_iter().map(BoundClaim::from).collect();
-            let (claims, problem) = worked_claims(&jev, &misreads, task, claims, &notes, None, false).await.unwrap();
+            let (claims, problem) =
+                worked_claims(&jev, &misreads, task, claims, &notes, None, &[], false).await.unwrap();
             Worked { claims, problem }
         };
         assert!(checked.claims.is_empty(), "{:?}", checked.claims);
