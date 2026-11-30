@@ -10,7 +10,5 @@ public enum JevPurpose {
     @JsonProperty("authorization")
     AUTHORIZATION,
     @JsonProperty("verify")
-    VERIFY,
-    @JsonProperty("locate")
-    LOCATE
+    VERIFY
 }

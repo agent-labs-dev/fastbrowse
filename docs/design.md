@@ -2,9 +2,9 @@
 
 fastbrowse splits a browser agent into four owners:
 
-- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
-- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
-- **An LLM helps where nothing can be copied.** With no start page given, it proposes the first address from the task. It writes an answer that has to be composed from the notes.
+- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
+- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, and which notes are a tally's records and which number in each is its field. It never picks a step of the run.
+- **An LLM helps where nothing can be copied.** With no start page given, the driver is told no page is open and opens one with `goto`. It writes an answer that has to be composed from the notes.
 - **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out, or a requested step the page shows the site does not allow refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Once the run has acted, Jev's finish check answers whether every step the task asks for was carried out: `done`, `undone` (the driver is told and goes on), or `refused` (the driver is told the site does not allow the step, and can end the run `blocked` with `give_up`). It judges from the current page and the run's actions, the first of which is the run's own opening of its start page, so a task that says to open a page and go on from it is not held undone for the opening.
 
 That loop runs in Rust, in [crates/](../crates): `fastbrowse-agent` holds the run loop, `fastbrowse-browser`
@@ -161,14 +161,6 @@ name can retain its full native tooltip text as citable evidence. The capture li
 title or a date's `datetime`, as `advice`: a quote or a sent notice matched without those words still cites the
 capture's own text.
 
-With `EXA_API_KEY` and no start page, the LLM proposes an entry address and web search queries from the task, and
-Jev picks one. Exa auto search returns up to ten results. Every returned result
-field is kept in a citable record, and result addresses become links that use the existing navigation and origin
-checks. The results view retains the current browser session.
-A quote from result metadata cites the API response address; open the result to obtain a citation from its page.
-The ledger reserves the documented search price before dispatch and records the provider receipt, or its bounded
-price when the receipt is unavailable. No key leaves search unavailable.
-
 Fetch reads the same way: by default a run reads pages over HTTP and follows links there, with the page's form controls
 offered as what it has. A disabled control is kept offering nothing, as a browser capture keeps it, and one inside an
 `inert` element is left out. A control is disabled by its own `disabled`, by a `<fieldset disabled>` around it (outside
@@ -226,11 +218,6 @@ so choosing the next page is an ordinary step. A page number drawn as text rathe
 when it is focusable and has visible text, including a label wrapped in child elements. Hidden menu links do not
 exclude the trigger that reveals them. An element already inside a control, or holding visible controls, leaves
 actions to those controls.
-
-`read_pages(id, max_pages)` follows a link the page marks as the next page of a list, and each next page's own, in one turn:
-code opens each page as a step it chose (no authorization question, as for any code-selected pagination), takes its capture
-into the evidence a `done` is checked against, and tells the driver the pages read and whether the list ended. `max_pages`
-is the model's own stopping point. A page the pager already reached ends it. The pages count as read for finishing.
 
 A page with text outside the viewport goes to the driver as a window: the controls and the page text from one screen
 above the viewport to one screen below it (a scroll moves one viewport). Each control reports the viewport-height band
@@ -358,8 +345,8 @@ cancellation and finish their cleanup. Returning while a paid request still runs
 Split batches collect provider receipts once. Custom decision clients that return partial answers without recording
 receipts retain those answers' costs through the error.
 
-Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`,
-`verify` or `locate`. The owning call supplies it before dispatch, so retries, provider failover and
+Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`
+or `verify`. The owning call supplies it before dispatch, so retries, provider failover and
 cancellation keep the same attribution. LLM lines retain their separate `purpose` field. Calls made
 directly through a decision client without an agent purpose omit `decision_purpose`; older receipts
 remain readable. Purpose labels group calls without changing their charges.
@@ -502,7 +489,7 @@ JSON-RPC id is echoed whole to be matched, so a request whose id is itself an ad
 with a fixed message and a null id; a short password learnt elsewhere does not refuse an ordinary id that holds its
 letters. A closed
 set's value and a model's field name are code's and stay whole; a key the caller chose is redacted like a value, in a
-trace record as in the result. A task, browser connection, recipe, settings or HTTP request printed for a log prints
+trace record as in the result. A task, browser connection, settings or HTTP request printed for a log prints
 its addresses masked; `FASTBROWSE_LLM_EXTRA_BODY` is printed, and written to the HTTP trace, with its keys kept and its
 values withheld.
 
@@ -511,7 +498,7 @@ a profile, a selector, an attachment's name, a serve `run_id`, a secret's name o
 masked without breaking what the caller matches it against, so a run whose such field holds a credential is refused
 before it starts, by a message that does not repeat it. Only the start, task, context, inputs and `cdp_url` may carry
 an address's credentials. Before constructing clients, a run checks text settings against credentials learned from
-its arguments, recipe and settings. The check includes nested keys and values in `FASTBROWSE_LLM_EXTRA_BODY`. The two
+its arguments and settings. The check includes nested keys and values in `FASTBROWSE_LLM_EXTRA_BODY`. The two
 base URLs may carry endpoint credentials. A short credential refuses any checked field containing it, so a one-letter
 password refuses every checked path holding that letter.
 
@@ -523,8 +510,7 @@ holding one of those is still learnt and masked wherever it appears. An email ad
 userinfo, so a page showing one teaches the run nothing and holds no image. A literal quote, angle bracket or backtick
 inside userinfo is masked when the address arrives as its own caller string or is a page URL the browser reports, and
 not when it appears only inside free text the run never saw as a discrete value. The
-run learns each credential it sees, from every string the caller gives, read by the run's schema with its keys, a
-recipe, the settings' text and every string a page, tab or history address shows, and masks it wherever it appears in each form a page can echo it: as
+run learns each credential it sees, from every string the caller gives, read by the run's schema with its keys, the settings' text and every string a page, tab or history address shows, and masks it wherever it appears in each form a page can echo it: as
 written, percent-decoded, as the browser encodes it, and as the `Authorization: Basic` value the browser sends for it,
 in standard and URL-safe base64. The secret of an address is its password when one is written, else its user name,
 which is how an access token is written (`https://TOKEN@host/`); a user name beside a password is an identifier and
@@ -548,46 +534,13 @@ a value percent-encoded twice, hex and a credential split across a page's text n
 or matches.
 
 The browser opens an address as written, credentials included, and a path the task names is resolved on the start
-with them. A value the driver types from a credentialed task address is mapped back to the task as written, at the same offsets:
-masking keeps the text's length in code points. A model's proposed address with a user name or password in it is discarded, except
-an address the task writes, given back as the model was shown it, which opens as written. The driver and the start
-page request are told what the bullets are.
+with them. An address the driver writes with a user name or password in it is refused, except a whole address the task writes, given back
+as the model was shown it (masked, or as a `[secret:NAME]` marker), which opens as written. Nothing else maps back: a credential
+is a secret, so it is never typed into a field from an address, nor accepted inside one the driver built around the marker.
+The driver is told what the bullets are.
 
-## Recipes
-
-A recipe is the steps a `complete` run took, stored as JSON. `--save-recipe FILE` writes one and `--recipe FILE`
-loads it. The task must match the recorded task. When `--recipe` is supplied without `--start`, its recorded start
-address is used for a new tab. An attached tab keeps its current page unless an explicit `--start` overrides it. A recipe start must be a credential-free HTTP or HTTPS URL with a usable host and port. Naming the same file for both flags replaces it atomically after
-another completed run, including actions the agent chose when a saved step no longer matched.
-
-A step identifies its full page address and a control's role, label, context, link and input attributes. Node ids
-and selectors are not stored. Query strings, fragments and generated path segments must match too: two orders can
-have identical controls without being the same order. A missing or ambiguous control is left to the driver.
-
-Saved steps run first, ahead of the driver's turns, through the same gates as the driver's own actions. A step runs only
-while it is certain: the same page, exactly one live control it names, no password field, and its text written down as a
-task literal, a caller input or a secret by name. At the first step that is not certain, or that is refused or does not take
-effect on the page (the browser reports it was not carried out), the rest are dropped and the driver is told which step stopped and why, so it carries on from the page in front
-of it. A step carried out from the recipe reports `decided_by: "recipe"`, and one the driver took `"llm"`. Freshness checks, hit testing, authorization and secret handling still apply. Password
-fields always use the live credential checks. A stored secret is kept only by name, caller inputs by name, and
-text copied word for word from the task as a literal. Values taken from page evidence, values the LLM composed and select options are decided live on every run. Recipes can
-contain personal information from ordinary fields, so keep them private like the task that produced them. A step whose page address or control metadata reveals a resolved secret is omitted and decided live on replay.
-A recipe serves any run of the same task, so a value that changes between runs belongs in a named input rather than
-in the task: `fastbrowse "Search Wikipedia for the person named in input person" --input person="Ada Lovelace"
---save-recipe r.json`, then the same task with `--input person="Grace Hopper" --recipe r.json`. A fill that types an input's
-value is saved as the input's name, so the replay types the new value. The recipe keeps the task as written. Pages after it, such as the article, have a different address
-and are decided live.
-If the task or start URL contains a resolved secret, or writes an address with a user name or password, no recipe is saved: a redacted task would fail the exact task match required for replay, and a redacted start URL would not open the original page.
-
-Reading, answering and the check for `complete` always run live. Saved steps stop at the first one that is not certain, so a later step is never taken on a page the run has not
-confirmed. A recipe is not evidence that the present task
-has succeeded. A recipe save failure is written to server stderr without losing the completed run's result. SDK responses do not carry that warning; callers that require the file should check it exists on the server.
-
-The public Python `fastbrowse.recipes.validate_recipe()` accepts a JSON string, UTF-8 bytes or a dictionary
-and returns the normalized recipe, including defaults. Unsupported versions and invalid fields raise
-`ValueError` before a browser opens. `recipe_schema()` exports the Rust-owned file schema, also kept in
-`protocol/recipe.schema.json`. The schema checks field shapes; use `validate_recipe()` for URL semantics, including credentials and ports. Validation does not prove that a control exists or authorize an action.
-To regenerate the schema, run `FASTBROWSE_UPDATE_GOLDEN=1 cargo test -p fastbrowse-core --test recipe_schema`.
+A `goto` opens any http or https address the driver writes, so text on a page can steer it: where a run may go is bounded by
+`allowed_origins`, which refuses an address outside it before a request leaves and says why to the driver.
 
 ## Cursor feedback
 

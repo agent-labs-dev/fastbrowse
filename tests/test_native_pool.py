@@ -190,7 +190,7 @@ async def cancelled_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ca
                     start="https://shop.example/items",
                     fetch=True,
                     http=client,
-                    llm=ScriptedLLM("https://shop.example/items", (COUNT,)),
+                    llm=ScriptedLLM((COUNT,)),
                     settings={
                         "FASTBROWSE_DECISION_SOURCE": "custom",
                         "FASTBROWSE_DECISION_BASE_URL": f"http://127.0.0.1:{port}",
@@ -266,7 +266,7 @@ async def test_a_request_the_client_found_no_connection_for_is_not_billed(
                 start="https://shop.example/items",
                 fetch=True,
                 http=client,
-                llm=ScriptedLLM("https://shop.example/items"),
+                llm=ScriptedLLM(),
                 settings={
                     "FASTBROWSE_DECISION_SOURCE": "custom",
                     "FASTBROWSE_DECISION_BASE_URL": f"http://127.0.0.1:{port}",

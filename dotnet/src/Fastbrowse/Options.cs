@@ -124,12 +124,6 @@ public sealed record RunOptions
     /// <summary>Where to write a video of the run. The server needs ffmpeg for it.</summary>
     public string? Record { get; init; }
 
-    /// <summary>Replay a recipe file and heal unmatched steps.</summary>
-    public string? Recipe { get; init; }
-
-    /// <summary>Save completed steps to a recipe file.</summary>
-    public string? SaveRecipe { get; init; }
-
     /// <summary>The agent's cursor, drawn inside the page so a watcher or recording sees each action land: unset draws it wherever the page can be seen, true in every run, false never. The model never sees it.</summary>
     public bool? Cursor { get; init; }
 

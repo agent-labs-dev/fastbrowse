@@ -2,7 +2,7 @@
 
 Research for #786, feeding the extension backend in #630. It lists every CDP method and event fastbrowse uses, says whether `chrome.debugger` allows it from an extension, which extension API can stand in, and what breaks a run.
 
-Code read: `origin/main` at `44d89533` and `origin/cb/recipes`. Every method used on `main` is also used on `cb/recipes`. Methods only on `cb/recipes` are marked **recipes**. Only `crates/fastbrowse-browser` sends CDP. No other crate does, and no code calls the `Accessibility`, `DOMSnapshot`, `Browser.setDownloadBehavior` or `Page.printToPDF` methods. The element tree, hit tests and geometry all run as page JavaScript through `Runtime.evaluate` (`page/scripts.rs`, `js/`).
+Code read: `origin/main` at `44d89533`. Only `crates/fastbrowse-browser` sends CDP. No other crate does, and no code calls the `Accessibility`, `DOMSnapshot`, `Browser.setDownloadBehavior` or `Page.printToPDF` methods. The element tree, hit tests and geometry all run as page JavaScript through `Runtime.evaluate` (`page/scripts.rs`, `js/`).
 
 ## How chrome.debugger differs from a DevTools socket
 
@@ -28,7 +28,6 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 | `Page.setLifecycleEventsEnabled`, event `Page.lifecycleEvent` | `session.rs:1028,1251` | Yes | `chrome.webNavigation` events, coarser |
 | `Page.addScriptToEvaluateOnNewDocument` (main world and `worldName`) | `session.rs:1030,1051` | Yes | `chrome.scripting.registerContentScripts` with `runAt: document_start`, in a MAIN or ISOLATED world |
 | `Page.getFrameTree`, `Page.createIsolatedWorld` | `session.rs:966,969`, `page/mod.rs:1158,1162` | Yes | `chrome.scripting.executeScript` with `world: ISOLATED` |
-| events `Page.frameAttached`, `frameRequestedNavigation`, `frameStartedLoading`, `frameStoppedLoading`, `navigatedWithinDocument` (**recipes**) | recipes `session.rs:1306-1318` | Yes | `chrome.webNavigation.onCommitted` / `onHistoryStateUpdated` |
 | `Page.javascriptDialogOpening` / `Closed`, `Page.handleJavaScriptDialog` | `session.rs:1129,1339,1350` | Yes | none: no extension API answers an alert or confirm dialog |
 
 ## Script, DOM and the element tree
@@ -57,7 +56,6 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 | `Page.startScreencast`, `stopScreencast`, `screencastFrameAck`, event `screencastFrame` | `recording.rs:462-464`, `session.rs:819,833,1351,1522,1633,1687` | Yes for the page. Casting the browser window is refused (`page_handler.cc`) | `chrome.tabCapture` / `getMediaStreamId` plus an offscreen document (video, not JPEG frames) |
 | Paint keeper: a second `Target.attachToTarget` on the same tab to run a one-frame cast (`show`, `wake`) | `session.rs:806,819,833` | **No**: `attachToTarget` is refused, and a second client gives `kAlreadyAttachedError` | Run the keep-painting cast on the one session, or rely on focus emulation alone |
 | `Emulation.setFocusEmulationEnabled` | `session.rs:1041` | Yes | none |
-| `Emulation.setDeviceMetricsOverride` (**recipes**) | recipes `session.rs:1089` | Yes | `chrome.windows.update` to resize (whole window) |
 | `Page.getLayoutMetrics` | `page/act.rs:374` | Yes | JS `visualViewport` |
 
 ## Frames, targets and popups
@@ -84,7 +82,6 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 | `Fetch.enable` (Document requests at the Response stage, plus the Request stage for scoped runs) | `session.rs:1032`, patterns at `:125,:131` | Yes, for the tab and its auto-attached children | `declarativeNetRequest` can block but not read |
 | event `Fetch.requestPaused`, `Fetch.continueRequest`, `Fetch.failRequest` | `session.rs:469,1383,1529,1548,1687` | Yes | DNR block rules for scope refusal |
 | `Fetch.getResponseBody` (download capture) | `session.rs:1712` | Yes | `chrome.downloads` reports the file and its path but cannot read the bytes. A `fetch()` from the extension with the user's cookies can re-download them |
-| PDF text (**recipes**): the same Fetch capture, extended to `application/pdf` documents and read in `pdf.rs`'s helper process | recipes `session.rs:1766,2011`, `pdf.rs` | Yes. The body is read before the viewer loads, and the viewer frame stays hidden (`IsPdfExtensionPrincipal` skip in `debugger_api.cc`) | n/a |
 | Saving to disk | none (Fetch continues and Chrome saves the file) | `Browser.setDownloadBehavior` is refused because `MayWriteLocalFiles` is false (`browser_handler.cc`). fastbrowse does not call it | `chrome.downloads.onCreated` with `cancel`/`erase` to stop the duplicate save in the user's profile |
 
 ## Network
@@ -93,7 +90,6 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 |---|---|---|---|
 | `Network.setBypassServiceWorker` | `session.rs:1066` | Yes | none |
 | events `Network.requestWillBeSent`, `loadingFinished`, `loadingFailed` | `session.rs:1253-1274` | Yes | `chrome.webRequest` (observe only) |
-| events `Network.responseReceived`, `dataReceived` (**recipes**) | recipes `session.rs:1342-1357` | Yes | `chrome.webRequest.onResponseStarted` (no byte counts) |
 
 ## Browser and system
 

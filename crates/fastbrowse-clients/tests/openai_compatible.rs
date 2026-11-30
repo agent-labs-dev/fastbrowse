@@ -96,9 +96,9 @@ async fn test_a_cached_prefix_is_marked_and_its_cache_tokens_are_counted() {
                          "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 12}});
     let script =
         Script::new([completion(json!(r#"{"count":"wrong"}"#), written), completion(json!(r#"{"count":3}"#), cached)]);
-    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Start, "reader");
+    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Compose, "reader");
     let messages = [Message::user("State").cached(), Message::user("Count")];
-    let result = generate(&llm, LLMPurpose::Start, &messages, None).await.unwrap();
+    let result = generate(&llm, LLMPurpose::Compose, &messages, None).await.unwrap();
     assert_eq!((result.cost.cache_read_tokens, result.cost.cache_write_tokens), (Some(12), Some(12)));
     let body = &script.bodies()[0];
     assert_eq!(
@@ -117,19 +117,19 @@ async fn test_schema_repair_keeps_images_and_accounts_for_both_calls() {
         completion(json!(r#"{"count":"wrong"}"#), usage.clone()),
         completion(json!(r#"{"count":3}"#), usage),
     ]);
-    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Start, "reader");
+    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Compose, "reader");
     let message = Message {
         role: Role::User,
         content: "Count".into(),
         images: vec![Bytes(png.clone()), Bytes(jpeg.clone())],
         cache_through: false,
     };
-    let result = generate(&llm, LLMPurpose::Start, &[message], None).await.unwrap();
+    let result = generate(&llm, LLMPurpose::Compose, &[message], None).await.unwrap();
     assert_eq!(result.data["count"], 3);
     assert_eq!(result.cost.basis, CostBasis::Metered);
     assert_eq!(result.cost.dollars, Some(0.002));
     assert_eq!((result.cost.input_tokens, result.cost.output_tokens), (40, 10));
-    assert_eq!(result.cost.purpose, Some(LLMPurpose::Start));
+    assert_eq!(result.cost.purpose, Some(LLMPurpose::Compose));
     for request in script.requests() {
         assert_eq!(request.url, "https://llm.test/v1/chat/completions");
         assert_eq!(request.header("authorization"), Some("Bearer key"));
@@ -170,8 +170,8 @@ async fn test_unknown_price_retains_all_token_counts() {
             completion(json!("not json"), json!({"prompt_tokens": 7, "completion_tokens": 2, "cost": first})),
             completion(json!(r#"{"count":0}"#), json!({"prompt_tokens": 7, "completion_tokens": 2, "cost": second})),
         ]);
-        let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "planner");
-        let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+        let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "planner");
+        let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
         assert_eq!((result.cost.basis, result.cost.dollars), (CostBasis::Unknown, None));
         assert_eq!((result.cost.input_tokens, result.cost.output_tokens), (14, 4));
     }
@@ -179,19 +179,19 @@ async fn test_unknown_price_retains_all_token_counts() {
 
 #[tokio::test]
 async fn test_a_priced_response_names_the_model_that_served_it_on_the_cost_line() {
-    let llm_for = |script: &Script| client(script.http(), "https://llm.test", LLMPurpose::Start, "requested");
+    let llm_for = |script: &Script| client(script.http(), "https://llm.test", LLMPurpose::Compose, "requested");
     let usage = json!({"prompt_tokens": 7, "completion_tokens": 2, "cost": 0.01});
 
     let served = Script::new([reply(
         200,
         json!({"model": "provider/served-build", "choices": [{"message": {"content": r#"{"count":0}"#}}], "usage": usage}),
     )]);
-    let result = generate(&llm_for(&served), LLMPurpose::Start, &[], None).await.unwrap();
+    let result = generate(&llm_for(&served), LLMPurpose::Compose, &[], None).await.unwrap();
     assert_eq!((result.cost.basis, result.cost.model.as_deref()), (CostBasis::Metered, Some("provider/served-build")));
 
     // A response that names no model falls back to the one asked for.
     let silent = Script::new([completion(json!(r#"{"count":0}"#), usage)]);
-    let result = generate(&llm_for(&silent), LLMPurpose::Start, &[], None).await.unwrap();
+    let result = generate(&llm_for(&silent), LLMPurpose::Compose, &[], None).await.unwrap();
     assert_eq!(result.cost.model.as_deref(), Some("requested"));
 }
 
@@ -201,8 +201,8 @@ async fn test_exactly_one_retry_then_llm_error() {
     // A rejected property is named in the error's path, and the model can name one after anything it read.
     let content = format!(r#"{{"{key}":1}}"#);
     let script = Script::new([completion(json!(content), Value::Null), completion(json!(content), Value::Null)]);
-    let llm = keyed(key, script.http(), "https://llm.test", LLMPurpose::Start, "planner");
-    let error = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap_err();
+    let llm = keyed(key, script.http(), "https://llm.test", LLMPurpose::Compose, "planner");
+    let error = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap_err();
     assert!(error.to_string().contains("after one retry"), "{error}");
     assert_eq!(script.requests().len(), 2);
     assert!(!error.to_string().contains(key));
@@ -211,14 +211,14 @@ async fn test_exactly_one_retry_then_llm_error() {
 #[tokio::test]
 async fn test_invalid_image_is_not_silently_dropped() {
     let script = Script::new([]);
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "planner");
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "planner");
     let message = Message {
         role: Role::User,
         content: "See image".into(),
         images: vec![Bytes(b"GIF89a".to_vec())],
         cache_through: false,
     };
-    let error = generate(&llm, LLMPurpose::Start, &[message], None).await.unwrap_err();
+    let error = generate(&llm, LLMPurpose::Compose, &[message], None).await.unwrap_err();
     assert!(error.to_string().contains("PNG and JPEG"));
     assert!(script.requests().is_empty(), "an unsupported image must fail before sending");
 }
@@ -229,9 +229,9 @@ async fn test_an_overloaded_model_is_retried_then_reported_without_a_schema_repa
     // ladder to three requests; the full one is six.
     let rate_limited = format!("rate limited{}", "x".repeat(2000));
     let script = Script::new((0..6).map(|_| text(429, &rate_limited)));
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "planner");
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "planner");
     let ledger = capped(None);
-    let error = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap_err();
+    let error = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap_err();
     assert_eq!(ledger.state().lines.iter().map(|line| line.physical_requests).sum::<Option<i64>>(), Some(6));
     assert_eq!(ledger.breakdown().known_dollars(), 0.0);
     assert!(matches!(error, LLMError::RetriesExhausted(_)));
@@ -244,13 +244,13 @@ async fn test_a_retry_reserves_its_own_call_and_keeps_an_unreadable_attempts_cos
     // A re-ask is a second billable generation: it must spend budget and never lose its cost.
     let unreadable = || reply(200, json!({"choices": [], "usage": {"cost": 0.02, "prompt_tokens": "invalid"}}));
     let script = Script::new([unreadable(), unreadable(), completion(json!(r#"{"count":1}"#), json!({"cost": 0.01}))]);
-    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Start, "reader");
+    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Compose, "reader");
     let messages = [Message::user("Count")];
     let ledger = Ledger::new(Limits { max_llm_calls: Some(1), ..Limits::default() });
-    let error = generate(&llm, LLMPurpose::Start, &messages, Some(&ledger)).await.unwrap_err();
+    let error = generate(&llm, LLMPurpose::Compose, &messages, Some(&ledger)).await.unwrap_err();
     assert!(matches!(error, LLMError::Budget(_)));
     assert_eq!(script.requests().len(), 1);
-    let result = generate(&llm, LLMPurpose::Start, &messages, Some(&Ledger::new(Limits::default()))).await.unwrap();
+    let result = generate(&llm, LLMPurpose::Compose, &messages, Some(&Ledger::new(Limits::default()))).await.unwrap();
     // The first attempt's usage could not be read, so the total cannot claim to be metered.
     assert_eq!(script.requests().len(), 3);
     assert_eq!(result.data["count"], 1);
@@ -261,8 +261,8 @@ async fn test_a_retry_reserves_its_own_call_and_keeps_an_unreadable_attempts_cos
 async fn test_an_error_status_retry_does_not_add_llm_cost() {
     let script = Script::new([text(503, ""), completion(json!(r#"{"count":1}"#), json!({"cost": 0.01}))]);
     let ledger = Ledger::new(Limits { max_llm_calls: Some(2), ..Limits::default() });
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "reader");
-    let result = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap();
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "reader");
+    let result = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap();
     ledger.record([result.cost.clone()]).unwrap();
     assert_eq!(ledger.state().llm_calls, 2);
     assert_eq!(result.cost.physical_requests, Some(2));
@@ -274,8 +274,8 @@ async fn test_an_error_status_retry_does_not_add_llm_cost() {
 async fn test_a_response_cut_off_at_the_routed_cap_is_asked_once_more() {
     // A provider's decoder can write whitespace inside the JSON until the cap; asked again, it answered.
     let script = Script::new([truncated(r#"{"count":""#), stopped(r#"{"count":5}"#, None)]);
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "composer");
-    let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "composer");
+    let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
     assert_eq!(result.data["count"], 5);
     assert_eq!(script.requests().len(), 2);
     assert_eq!(caps(&script), [json!(32_768), json!(32_768)]);
@@ -287,8 +287,8 @@ async fn test_a_response_that_ran_out_of_tokens_before_any_text_is_truncation() 
     // A reasoning model can spend its whole output maximum before it writes; that is not an empty or refused completion.
     let empty = || reply(200, json!({"choices": [{"message": {"content": null}, "finish_reason": "length"}]}));
     let script = Script::new([empty(), empty()]);
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "reader");
-    let error = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap_err();
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "reader");
+    let error = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap_err();
     assert!(error.to_string().contains("cut off"));
     assert_eq!(script.requests().len(), 2);
 }
@@ -297,9 +297,9 @@ async fn test_a_response_that_ran_out_of_tokens_before_any_text_is_truncation() 
 async fn test_json_that_ends_mid_value_is_truncation_even_when_the_provider_says_it_stopped() {
     let cut = || stopped(r#"{"count":"cut off mid-str"#, Some(7));
     let script = Script::new([cut(), cut()]);
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "reader");
-    let error = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap_err();
-    assert!(error.to_string().contains("cut off before its JSON ended (start)"), "{error}");
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "reader");
+    let error = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap_err();
+    assert!(error.to_string().contains("cut off before its JSON ended (compose)"), "{error}");
     assert!(!error.to_string().contains("schema"));
     assert_eq!(script.requests().len(), 2);
 }
@@ -309,8 +309,8 @@ async fn test_a_response_the_provider_filtered_is_named_as_filtered_not_cut_off(
     let filtered =
         reply(200, json!({"choices": [{"message": {"content": r#"{"count":"#}, "finish_reason": "content_filter"}]}));
     let script = Script::new([filtered]);
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "reader");
-    let error = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap_err();
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "reader");
+    let error = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap_err();
     assert_eq!(error.fault().map(|fault| fault.class), Some(fastbrowse_core::llm::FaultClass::Filtered));
     assert!(!error.to_string().contains("cut off"), "{error}");
     assert_eq!(script.requests().len(), 1);
@@ -319,9 +319,9 @@ async fn test_a_response_the_provider_filtered_is_named_as_filtered_not_cut_off(
 #[tokio::test]
 async fn test_complete_json_marked_truncated_never_becomes_a_citable_read() {
     let script = Script::new([truncated(r#"{"count":5}"#), truncated(r#"{"count":5}"#)]);
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "reader");
-    let error = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap_err().to_string();
-    assert!(error.contains("cut off") && error.ends_with("(start)"), "{error}");
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "reader");
+    let error = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap_err().to_string();
+    assert!(error.contains("cut off") && error.ends_with("(compose)"), "{error}");
     assert_eq!(script.requests().len(), 2);
 }
 
@@ -356,8 +356,8 @@ async fn test_cancelled_generation_records_dispatched_costs_and_paid_retries_onc
             steps.push(Step::Cancel);
             let script = Script::new(steps);
             let ledger = capped(max_dollars);
-            let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "planner");
-            assert!(cancelled(generate(&llm, LLMPurpose::Start, &[], Some(&ledger)), &script.cancel).await);
+            let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "planner");
+            assert!(cancelled(generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)), &script.cancel).await);
             let lines = ledger.state().lines.clone();
             assert_eq!(lines.len(), if paid_retry { 2 } else { 1 });
             assert_eq!(
@@ -380,8 +380,8 @@ async fn test_cancelled_generation_before_dispatch_does_not_wait_or_record_spend
     // Python stops the call inside a patched `_send`; a Rust future dropped before it is polled has sent nothing.
     let script = Script::new([]);
     let ledger = capped(Some(0.25));
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "planner");
-    drop(generate(&llm, LLMPurpose::Start, &[], Some(&ledger)));
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "planner");
+    drop(generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)));
     assert!(script.requests().is_empty());
     assert!(ledger.state().lines.is_empty());
     ledger.check(0.0).unwrap();
@@ -391,7 +391,7 @@ async fn test_cancelled_generation_before_dispatch_does_not_wait_or_record_spend
 async fn test_abandoned_generation_is_charged_for_its_request_in_flight() {
     // Python waits for the abandoned response and records its metered receipt. Drop cannot wait, so the request in
     // flight is charged as unknown, which a dollar cap then refuses to enforce past.
-    for purpose in [LLMPurpose::Start, LLMPurpose::Start] {
+    for purpose in [LLMPurpose::Compose, LLMPurpose::Compose] {
         let script = Script::new([Step::Cancel]);
         let ledger = capped(Some(0.25));
         let llm = client(script.http(), "https://llm.test", purpose, "model");
@@ -428,8 +428,8 @@ async fn test_missing_field_cost_recovers_matching_provider_receipt() {
         ok(Response::json(200, &without_cost("generation-1")))
     });
     let ledger = capped(Some(0.25));
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
-    let result = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap();
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
+    let result = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap();
     ledger.record([result.cost.clone()]).unwrap();
     assert_eq!(seen.lock().unwrap().last().unwrap(), "https://openrouter.ai/api/v1/generation?id=generation-1");
     assert_eq!((result.cost.dollars, result.cost.basis), (Some(0.001), CostBasis::Metered));
@@ -446,11 +446,11 @@ async fn test_untrusted_or_missing_receipt_keeps_spend_guard() {
         let llm = client(
             receipts(without_cost("generation-1"), json!({"data": receipt})),
             OPENROUTER,
-            LLMPurpose::Start,
+            LLMPurpose::Compose,
             "writer",
         );
         let ledger = capped(Some(0.25));
-        let result = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap();
+        let result = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap();
         assert!(ledger.record([result.cost]).unwrap_err().to_string().contains("cannot be enforced"));
     }
 }
@@ -464,8 +464,8 @@ async fn test_cancelled_receipt_lookup_bounds_the_generation_charge_from_the_lis
     {
         let script = Script::new([reply(200, listing), reply(200, without_cost("generation-1")), Step::Cancel]);
         let ledger = capped(Some(0.25));
-        let llm = client(script.http(), OPENROUTER, LLMPurpose::Start, "writer");
-        assert!(cancelled(generate(&llm, LLMPurpose::Start, &[], Some(&ledger)), &script.cancel).await);
+        let llm = client(script.http(), OPENROUTER, LLMPurpose::Compose, "writer");
+        assert!(cancelled(generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)), &script.cancel).await);
         assert!(script.requests()[0].url.ends_with("/models/writer/endpoints"));
         let lines = ledger.state().lines.clone();
         assert_eq!(lines.len(), 1);
@@ -485,8 +485,8 @@ async fn test_a_dropped_receipt_lookup_bounds_every_request_its_answer_stands_fo
         steps.extend([reply(200, without_cost("generation-1")), Step::Cancel]);
         let script = Script::new(steps);
         let ledger = capped(Some(28.0));
-        let llm = client(script.http(), OPENROUTER, LLMPurpose::Start, "writer");
-        assert!(cancelled(generate(&llm, LLMPurpose::Start, &[], Some(&ledger)), &script.cancel).await);
+        let llm = client(script.http(), OPENROUTER, LLMPurpose::Compose, "writer");
+        assert!(cancelled(generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)), &script.cancel).await);
         let lines = ledger.state().lines.clone();
         assert_eq!((lines.len(), lines[0].basis), (1, CostBasis::Bounded));
         charged.push(lines[0].dollars.unwrap());
@@ -505,8 +505,8 @@ async fn test_a_capped_first_call_dropped_in_flight_is_bounded_so_the_run_can_go
     ] {
         let script = Script::new(steps);
         let ledger = capped(max_dollars);
-        let llm = client(script.http(), OPENROUTER, LLMPurpose::Start, "writer");
-        assert!(cancelled(generate(&llm, LLMPurpose::Start, &[], Some(&ledger)), &script.cancel).await);
+        let llm = client(script.http(), OPENROUTER, LLMPurpose::Compose, "writer");
+        assert!(cancelled(generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)), &script.cancel).await);
         assert_eq!(script.requests().iter().map(|request| request.url.clone()).collect::<Vec<_>>(), urls);
         let lines = ledger.state().lines.clone();
         assert_eq!(lines.len(), 1);
@@ -519,8 +519,8 @@ async fn test_a_capped_first_call_dropped_in_flight_is_bounded_so_the_run_can_go
 async fn test_gateway_byok_receipt_includes_estimated_provider_spend() {
     for base_url in ["https://ai-gateway.vercel.sh/v1", OPENROUTER] {
         let receipt = json!({"data": {"id": "generation-byok", "is_byok": true, "total_cost": 0.001, "upstream_inference_cost": 0.3}});
-        let llm = client(receipts(without_cost("generation-byok"), receipt), base_url, LLMPurpose::Start, "writer");
-        let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+        let llm = client(receipts(without_cost("generation-byok"), receipt), base_url, LLMPurpose::Compose, "writer");
+        let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
         assert_eq!(result.cost.basis, CostBasis::Estimated);
         assert!(approx(result.cost.dollars.unwrap(), 0.301));
         assert!(capped(Some(0.25)).record([result.cost]).is_err());
@@ -535,8 +535,8 @@ async fn test_a_byok_replys_inline_fee_is_settled_from_its_receipt() {
     completion["usage"]["cost"] = json!(0.001);
     completion["usage"]["is_byok"] = json!(true);
     let receipt = json!({"data": {"id": "generation-byok", "is_byok": true, "total_cost": 0.001, "upstream_inference_cost": 0.3}});
-    let llm = client(receipts(completion, receipt), OPENROUTER, LLMPurpose::Start, "writer");
-    let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+    let llm = client(receipts(completion, receipt), OPENROUTER, LLMPurpose::Compose, "writer");
+    let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
     assert_eq!(result.cost.basis, CostBasis::Estimated);
     assert!(approx(result.cost.dollars.unwrap(), 0.301));
 }
@@ -550,8 +550,8 @@ async fn test_byok_receipt_without_valid_upstream_keeps_unknown_cost() {
                 receipt["upstream_inference_cost"] = upstream.clone();
             }
             let completion = json!({"id": "byok", "choices": [{"message": {"content": r#"{"count":3}"#}}]});
-            let llm = client(receipts(completion, json!({"data": receipt})), base_url, LLMPurpose::Start, "writer");
-            let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+            let llm = client(receipts(completion, json!({"data": receipt})), base_url, LLMPurpose::Compose, "writer");
+            let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
             assert_eq!(result.cost.basis, CostBasis::Unknown, "{upstream:?} {base_url}");
             assert!(capped(Some(0.25)).record([result.cost]).unwrap_err().to_string().contains("cannot be enforced"));
         }
@@ -574,8 +574,8 @@ async fn test_receipt_does_not_double_count_normal_provider_spend() {
             let completion = json!({"id": "generation", "choices": [{"message": {"content": r#"{"count":3}"#}}]});
             // A distrusted receipt on OpenRouter goes on to a price lookup; this one has no price list, so it stays
             // unknown as the Python test's handler leaves it.
-            let llm = client(receipts(completion, json!({"data": receipt})), base_url, LLMPurpose::Start, "writer");
-            let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+            let llm = client(receipts(completion, json!({"data": receipt})), base_url, LLMPurpose::Compose, "writer");
+            let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
             assert_eq!(result.cost.basis, basis, "{byok:?} {base_url}");
             match amount {
                 None => assert_eq!(result.cost.dollars, None),
@@ -615,8 +615,8 @@ async fn test_requests_without_a_response_are_bounded_so_a_capped_run_can_go_on(
         cache_through: false,
     };
     let ledger = capped(Some(28.0));
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
-    let error = generate(&llm, LLMPurpose::Start, &[image], Some(&ledger)).await.unwrap_err();
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
+    let error = generate(&llm, LLMPurpose::Compose, &[image], Some(&ledger)).await.unwrap_err();
     assert!(matches!(error, LLMError::RetriesExhausted(_)), "{error}");
     assert_eq!(*looked_up.lock().unwrap(), ["/api/v1/models/writer/endpoints"]);
     let lines = ledger.state().lines.clone();
@@ -634,14 +634,14 @@ async fn test_the_prompt_room_is_the_largest_window_less_its_listed_output_and_i
         *count.lock().unwrap() += 1;
         ok(Response::json(200, &endpoints()))
     });
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "reader");
-    assert_eq!(llm.context_tokens(LLMPurpose::Start).await, Some(1500));
-    assert_eq!(llm.context_tokens(LLMPurpose::Start).await, Some(1500));
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "reader");
+    assert_eq!(llm.context_tokens(LLMPurpose::Compose).await, Some(1500));
+    assert_eq!(llm.context_tokens(LLMPurpose::Compose).await, Some(1500));
     assert_eq!(*looked_up.lock().unwrap(), 1);
     // A host that lists no windows is not asked.
     let script = Script::default();
-    let llm = client(script.http(), "https://llm.test", LLMPurpose::Start, "reader");
-    assert_eq!(llm.context_tokens(LLMPurpose::Start).await, None);
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Compose, "reader");
+    assert_eq!(llm.context_tokens(LLMPurpose::Compose).await, None);
     assert!(script.requests().is_empty());
 }
 
@@ -656,8 +656,8 @@ async fn test_malformed_success_retains_an_unreceipted_physical_request() {
                 ok(Response::new(200, body))
             });
             let ledger = capped(None);
-            let llm = client(http, base, LLMPurpose::Start, "writer");
-            let error = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap_err();
+            let llm = client(http, base, LLMPurpose::Compose, "writer");
+            let error = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap_err();
             assert!(matches!(error, LLMError::Failed(_)), "{error}");
             let lines = ledger.state().lines.clone();
             assert_eq!(lines.len(), 1);
@@ -683,8 +683,8 @@ async fn test_a_response_without_cost_or_receipt_is_bounded() {
         ok(Response::json(200, &without_cost("generation-1")))
     });
     let ledger = capped(Some(28.0));
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
-    let result = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap();
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
+    let result = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap();
     ledger.record([result.cost.clone()]).unwrap();
     assert_eq!(result.cost.basis, CostBasis::Bounded);
     assert!(approx(result.cost.dollars.unwrap(), 2000.0 * 0.000004 * 1.05));
@@ -712,8 +712,8 @@ async fn test_a_small_request_is_bounded_by_its_own_bytes_and_output_cap_not_the
         *seen.lock().unwrap() = request.body.len();
         ok(Response::json(200, &without_cost("generation-1")))
     });
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
-    let result = generate(&llm, LLMPurpose::Start, &[], None).await.unwrap();
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
+    let result = generate(&llm, LLMPurpose::Compose, &[], None).await.unwrap();
     let tokens = *sent.lock().unwrap() as f64 + ROUTED_OUTPUT_TOKENS as f64;
     assert_eq!(result.cost.basis, CostBasis::Bounded);
     assert!(approx(result.cost.dollars.unwrap(), tokens * 0.000004 * 1.05), "{:?}", result.cost.dollars);
@@ -737,14 +737,14 @@ async fn test_a_request_with_an_image_keeps_the_window_bound() {
         }
         ok(Response::json(200, &without_cost("generation-1")))
     });
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
     let message = Message {
         role: Role::User,
         content: "Count".into(),
         images: vec![Bytes(b"\x89PNG\r\n\x1a\nimage".to_vec())],
         cache_through: false,
     };
-    let result = generate(&llm, LLMPurpose::Start, &[message], None).await.unwrap();
+    let result = generate(&llm, LLMPurpose::Compose, &[message], None).await.unwrap();
     assert_eq!(result.cost.basis, CostBasis::Bounded);
     assert!(approx(result.cost.dollars.unwrap(), (1_000_000.0 * 0.000004 + 0.01) * 1.05), "{:?}", result.cost.dollars);
 }
@@ -778,8 +778,8 @@ async fn test_a_gateway_response_without_cost_or_receipt_is_bounded() {
         ok(Response::json(200, &without_cost("gen_1")))
     });
     let ledger = capped(Some(28.0));
-    let llm = client(http, "https://ai-gateway.vercel.sh/v1", LLMPurpose::Start, "google/writer");
-    let result = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap();
+    let llm = client(http, "https://ai-gateway.vercel.sh/v1", LLMPurpose::Compose, "google/writer");
+    let result = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap();
     ledger.record([result.cost.clone()]).unwrap();
     assert_eq!(*looked_up.lock().unwrap(), ["/v1/models/google/writer/endpoints"]);
     assert_eq!(result.cost.basis, CostBasis::Bounded);
@@ -814,9 +814,9 @@ async fn test_a_price_overridden_for_part_of_the_week_is_bounded_by_its_dearest(
         ok(Response::json(200, &without_cost("gen_1")))
     });
     let ledger = capped(Some(28.0));
-    let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
-    assert_eq!(llm.context_tokens(LLMPurpose::Start).await, Some(1500));
-    let result = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap();
+    let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
+    assert_eq!(llm.context_tokens(LLMPurpose::Compose).await, Some(1500));
+    let result = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap();
     assert_eq!(result.cost.basis, CostBasis::Bounded);
     assert!(approx(result.cost.dollars.unwrap(), 2000.0 * 0.000004 * 1.05));
 }
@@ -835,8 +835,8 @@ async fn test_a_price_with_no_ceiling_keeps_the_spend_guard() {
             Box::pin(async { Err(TransportError::Timeout("ReadTimeout")) })
         });
         let ledger = capped(Some(28.0));
-        let llm = client(http, OPENROUTER, LLMPurpose::Start, "writer");
-        let error = generate(&llm, LLMPurpose::Start, &[], Some(&ledger)).await.unwrap_err();
+        let llm = client(http, OPENROUTER, LLMPurpose::Compose, "writer");
+        let error = generate(&llm, LLMPurpose::Compose, &[], Some(&ledger)).await.unwrap_err();
         assert!(matches!(error, LLMError::Budget(_)) && error.to_string().contains("cannot be enforced"), "{error}");
         assert!(ledger.breakdown().has_unknown());
         // No ceiling is cached from a price that cannot hold one, so the capped call's read before it sends and each
@@ -865,10 +865,10 @@ async fn test_the_trace_keeps_the_extra_bodys_keys_and_withholds_its_values() {
         serde_json::from_value(json!({"top_k": 20, "routing": {"token": "xb-t0ken"}})).unwrap();
     let script = Script::new([completion(json!(r#"{"count": 1}"#), json!({}))]);
     let trace = Trace::collecting();
-    let models = HashMap::from([(LLMPurpose::Start, "m".to_string())]);
+    let models = HashMap::from([(LLMPurpose::Compose, "m".to_string())]);
     let options = LLMOptions { extra_body: extra, ..LLMOptions::default() };
     let llm = OpenAICompatibleLLM::new("key", script.traced(&trace), "https://llm.test/v1", models, options).unwrap();
-    generate(&llm, LLMPurpose::Start, &[Message::user("?")], None).await.unwrap();
+    generate(&llm, LLMPurpose::Compose, &[Message::user("?")], None).await.unwrap();
     let sent = script.bodies()[0].clone();
     assert_eq!((sent["top_k"].clone(), sent["routing"]["token"].clone()), (json!(20), json!("xb-t0ken")));
     let http: Vec<Value> = trace.events().into_iter().filter(|event| event["event"] == "http").collect();
@@ -884,9 +884,9 @@ async fn test_the_trace_keeps_the_extra_bodys_keys_and_withholds_its_values() {
 async fn test_an_error_that_echoes_a_key_from_a_custom_header_is_scrubbed() {
     let script = Script::new([Step::Reply(Response::json(400, &json!({"error": {"message": "bad key sk-custom"}})))]);
     let options = LLMOptions { auth_header: Some("x-gateway-key"), ..LLMOptions::default() };
-    let models = HashMap::from([(LLMPurpose::Start, "m".to_string())]);
+    let models = HashMap::from([(LLMPurpose::Compose, "m".to_string())]);
     let llm = OpenAICompatibleLLM::new("sk-custom", script.http(), "https://llm.test", models, options).unwrap();
-    let error = generate(&llm, LLMPurpose::Start, &[Message::user("?")], None).await.unwrap_err().to_string();
+    let error = generate(&llm, LLMPurpose::Compose, &[Message::user("?")], None).await.unwrap_err().to_string();
     assert_eq!(script.requests()[0].header("x-gateway-key"), Some("sk-custom"));
     assert!(!error.contains("sk-custom"), "{error}");
 }
@@ -896,9 +896,9 @@ async fn test_a_keyless_client_sends_no_authorization_and_scrubs_nothing() {
     let reply = || completion(json!(r#"{"count": 1, "local": 2}"#), Value::Null);
     let script = Script::new([reply(), reply()]);
     let options = LLMOptions { provider_routing: None, ..LLMOptions::default() };
-    let models = HashMap::from([(LLMPurpose::Start, "qwen".to_string())]);
+    let models = HashMap::from([(LLMPurpose::Compose, "qwen".to_string())]);
     let llm = OpenAICompatibleLLM::new("", script.http(), "http://127.0.0.1:8000/v1", models, options).unwrap();
-    let error = generate(&llm, LLMPurpose::Start, &[Message::user("?")], None).await.unwrap_err().to_string();
+    let error = generate(&llm, LLMPurpose::Compose, &[Message::user("?")], None).await.unwrap_err().to_string();
     let requests = script.requests();
     assert!(!requests.is_empty() && requests.iter().all(|request| request.header("authorization").is_none()));
     // No placeholder key stands in for a missing one, so nothing in an error is mistaken for it and blanked.
@@ -960,9 +960,9 @@ async fn test_an_optional_object_goes_out_as_nullable_leaves_and_comes_back_whol
     let reply = json!({"cite__first": "main/:5", "cite__last": "main/:6", "field__span__first": null,
         "field__span__last": null, "field__prefix": null});
     let script = Script::new([completion(json!(reply.to_string()), json!({}))]);
-    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Start, "deepseek/deepseek-v4.1-flash-1017");
+    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Compose, "deepseek/deepseek-v4.1-flash-1017");
     let message = Message { role: Role::User, content: "Read".into(), images: vec![], cache_through: false };
-    let result = llm.generate_value(LLMPurpose::Start, &[message], &Model(claim), None).await.unwrap();
+    let result = llm.generate_value(LLMPurpose::Compose, &[message], &Model(claim), None).await.unwrap();
     assert_eq!(result.data, json!({"cite": {"first": "main/:5", "last": "main/:6"}, "field": null}));
     let body = &script.bodies()[0];
     let schema = &body["response_format"]["json_schema"]["schema"];
@@ -989,9 +989,9 @@ async fn test_optional_object_aliases_do_not_overwrite_literal_property_names() 
     .ty();
     let reply = json!({"a__b__1": "nested value", "a__b": "literal value"});
     let script = Script::new([completion(json!(reply.to_string()), json!({}))]);
-    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Start, "deepseek/deepseek-v4.1-flash-1017");
+    let llm = client(script.http(), "https://llm.test/v1/", LLMPurpose::Compose, "deepseek/deepseek-v4.1-flash-1017");
     let message = Message { role: Role::User, content: "Read".into(), images: vec![], cache_through: false };
-    let result = llm.generate_value(LLMPurpose::Start, &[message], &Model(model), None).await.unwrap();
+    let result = llm.generate_value(LLMPurpose::Compose, &[message], &Model(model), None).await.unwrap();
     assert_eq!(result.data, json!({"a": {"b": "nested value"}, "a__b": "literal value"}));
     let body = &script.bodies()[0];
     let schema = &body["response_format"]["json_schema"]["schema"];
@@ -1015,15 +1015,15 @@ async fn test_a_half_answered_optional_object_comes_back_as_none_rather_than_fai
         "field__span__last": null, "field__prefix": "Total"});
     let script = Script::new([completion(json!(reply.to_string()), json!({}))]);
     let trace = Trace::collecting();
-    let models = HashMap::from([(LLMPurpose::Start, "deepseek/deepseek-v4.1-flash-1017".to_string())]);
+    let models = HashMap::from([(LLMPurpose::Compose, "deepseek/deepseek-v4.1-flash-1017".to_string())]);
     let llm =
         OpenAICompatibleLLM::new("key", script.traced(&trace), "https://llm.test/v1/", models, LLMOptions::default())
             .unwrap();
     let message = Message { role: Role::User, content: "Read".into(), images: vec![], cache_through: false };
-    let result = llm.generate_value(LLMPurpose::Start, &[message], &Model(claim), None).await.unwrap();
+    let result = llm.generate_value(LLMPurpose::Compose, &[message], &Model(claim), None).await.unwrap();
     assert_eq!(result.data, json!({"cite": null, "field": null}));
     assert_eq!(script.requests().len(), 1);
     // What the reply lost is in the trace, not only in the result.
     let dropped: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "half_objects_dropped").collect();
-    assert_eq!(dropped, [json!({"event": "half_objects_dropped", "purpose": "start", "paths": ["cite", "field"]})]);
+    assert_eq!(dropped, [json!({"event": "half_objects_dropped", "purpose": "compose", "paths": ["cite", "field"]})]);
 }

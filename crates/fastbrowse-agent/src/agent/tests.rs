@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::decision::{
-    Answer, BoxAnswer, ChoiceAnswer, DecisionClient, DecisionError, DecisionProfile, Edges, Evaluation, Images,
-    NoulAnswer, NoulQuestion, Question,
+    Answer, ChoiceAnswer, DecisionClient, DecisionError, DecisionProfile, Edges, Evaluation, Images, NoulAnswer,
+    NoulQuestion, Question,
 };
 use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
 use fastbrowse_core::models::{
@@ -13,8 +13,8 @@ use fastbrowse_core::models::{
     FactReader, LLMPurpose, Limits, Operation, Status, StepOutcome, StepResult,
 };
 use fastbrowse_core::page::{
-    ActResult, Action, BlockKind, BrowserError, CaptchaSolve, Capture, Control, Failure, Media, Observation, Page,
-    PageResult, SourceField,
+    ActResult, Action, BlockKind, BrowserError, Capture, Control, Failure, Media, Observation, Page, PageResult,
+    SourceField,
 };
 use fastbrowse_core::py::{dump::Dump, sha256_hex};
 use fastbrowse_core::telemetry::{Ledger, Trace};
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::acting::{Carried, gate_questions};
 use super::helpers::{describe, unsent_fact};
-use super::state::{Edits, Extent, FailureCause, Flow, RunState, SiteFailure};
+use super::state::{Edits, FailureCause, Flow, RunState, SiteFailure};
 use super::{Agent, Outcome};
 use crate::memory::{Fact, Notes};
 use crate::policy::{Commit, Decision, HistoryEntry};
@@ -232,17 +232,7 @@ fn button(label: &str) -> Control {
 }
 
 pub(super) fn code_decision(operation: Operation, target: Option<Control>) -> Decision {
-    Decision {
-        replayed: false,
-        by_code: false,
-        operation,
-        url: None,
-        target,
-        tab_id: None,
-        operation_confidence: 1.0,
-        destination: None,
-        given: None,
-    }
+    Decision { operation, url: None, target, tab_id: None, operation_confidence: 1.0, destination: None, given: None }
 }
 
 /// The decision the chat driver makes when it names `text` for `operation` on `target`: the text a fill types, the
@@ -454,21 +444,6 @@ async fn test_a_link_that_redirected_still_leads_to_the_page_it_read() {
 async fn test_a_click_recorded_only_by_its_reply_is_told_the_text_it_added() {
     let map = Observation { document_key: "map".into(), ..observation(&[]) };
     let popup = Observation { viewport_text: "Null Island".into(), ..map.clone() };
-    let step = "Open the popup of the marker drawn on the map.";
-    for (sighted, told) in [(Some(step), "added the text: \"Null Island\""), (None, "only the page text changed")] {
-        let mut state = run_state();
-        state.acted_from = Some(map.clone());
-        state.sighted = sighted.map(str::to_string);
-        state.history.push(executed(Some(Operation::Click), Some("canvas"), true));
-        agent().note_effect(&mut state, &popup);
-        let entry = &state.history[0];
-        assert_eq!(entry.effect.as_deref(), Some(told));
-        // Shown with the step it was for, and still counted and withheld as a click on the canvas.
-        let target = sighted.map_or("canvas".to_string(), |step| format!("canvas, for the task step {step:?}"));
-        assert_eq!(entry.shown()["target"], target);
-        assert_eq!(entry.target.as_deref(), Some("canvas"));
-        assert!(state.sighted.is_none());
-    }
     // A change the gate let go as one the site keeps is told the reply the page added, as an editor's "Saved." is.
     let mut state = run_state();
     state.acted_from = Some(map.clone());
@@ -483,17 +458,10 @@ async fn test_a_click_recorded_only_by_its_reply_is_told_the_text_it_added() {
     let mut state = run_state();
     state.acted_from = Some(map.clone());
     let mut triangle = executed(Some(Operation::Click), Some("button"), true);
-    triangle.look = Some(crate::policy::Look { before: Vec::new(), after: None });
+    triangle.look = Some(crate::policy::Look { before: Vec::new() });
     state.history.push(triangle);
     agent().note_effect(&mut state, &popup);
     assert_eq!(state.history[0].effect.as_deref(), Some("added the text: \"Null Island\""));
-    // A click its pixels judged leaves no page to diff, and still names the step it was for, not the click after it.
-    let mut state = run_state();
-    state.sighted = Some(step.to_string());
-    state.history.push(executed(Some(Operation::Click), Some("canvas"), true));
-    agent().note_effect(&mut state, &popup);
-    assert_eq!(state.history[0].for_step.as_deref(), Some(step));
-    assert!(state.sighted.is_none());
 }
 
 #[test]
@@ -501,15 +469,12 @@ fn a_discarded_pictured_decision_does_not_attach_to_the_previous_action() {
     let agent = agent();
     let mut state = run_state();
     state.history.push(executed(Some(Operation::Click), Some("Open map"), true));
-    state.sighted = Some("Click the pictured marker".into());
-    state.look = Some(crate::policy::Look { before: vec![1], after: None });
+    state.look = Some(crate::policy::Look { before: vec![1] });
 
     // A read can discard the pictured decision before its step, so its metadata must not reach the prior history entry.
     agent.redecide(&mut state, &observation(&[button("marker")]));
     agent.note_effect(&mut state, &observation(&[button("marker")]));
 
-    assert_eq!(state.history[0].for_step, None);
-    assert!(state.sighted.is_none());
     assert!(state.look.is_none());
 }
 
@@ -860,170 +825,6 @@ impl Page for Unfetchable {
     }
 }
 
-/// A stuck page and what reports progress on it: the browser's CAPTCHA solver, a document still loading, or neither.
-/// Each signal's end is a lifecycle event, and the page moves on at `moves_at` seconds, if ever.
-struct Stuck {
-    began: tokio::time::Instant,
-    moves_at: f64,
-    /// When the solver finishes and whether it solved the CAPTCHA; `f64::INFINITY` never finishes.
-    solve: Option<(f64, bool)>,
-    loading_until: f64,
-    /// When the browser stops waiting on the load, as it does once a load has had as long as a navigation is given.
-    load_awaited: f64,
-}
-
-impl Stuck {
-    fn new(moves_at: f64, solve: Option<(f64, bool)>, loading_until: f64) -> Self {
-        Stuck { began: tokio::time::Instant::now(), moves_at, solve, loading_until, load_awaited: f64::INFINITY }
-    }
-
-    fn now(&self) -> f64 {
-        self.began.elapsed().as_secs_f64()
-    }
-
-    fn events(&self) -> impl Iterator<Item = f64> {
-        self.solve.map(|(end, _)| end).into_iter().chain([self.loading_until]).filter(|at| at.is_finite() && *at > 0.0)
-    }
-}
-
-impl Page for Stuck {
-    fn artifacts(&self) -> Vec<Artifact> {
-        Vec::new()
-    }
-
-    fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
-        let url = if self.now() >= self.moves_at { "https://shop.test/results" } else { "https://shop.test/check" };
-        Box::pin(async move { Ok(at(url, &[])) })
-    }
-
-    fn document_changed<'a>(&'a self, _: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    fn navigate<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> BoxFuture<'a, PageResult<()>> {
-        unreachable!("the wait navigates nowhere")
-    }
-
-    fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
-        unreachable!("the wait reads nothing")
-    }
-
-    fn act<'a>(&'a self, _: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
-        unreachable!("the wait acts on nothing")
-    }
-
-    fn redrawn<'a>(&'a self, _: &'a Observation, _: f64, _: Option<&'a str>) -> BoxFuture<'a, PageResult<bool>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
-        unreachable!("the wait takes no screenshot")
-    }
-
-    fn withhold_frames(&self, _: bool) {}
-
-    fn address(&self) -> BoxFuture<'_, PageResult<String>> {
-        unreachable!("the wait asks no address")
-    }
-
-    fn response_status(&self) -> BoxFuture<'_, PageResult<Option<i64>>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn lifecycle_mark(&self) -> u64 {
-        self.events().filter(|at| *at <= self.now()).count() as u64
-    }
-
-    fn wait_for_lifecycle(&self, mark: u64, seconds: f64) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            if mark != self.lifecycle_mark() {
-                return true;
-            }
-            let now = self.now();
-            match self.events().filter(|at| *at > now).reduce(f64::min) {
-                Some(next) if next - now <= seconds => {
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(next - now)).await;
-                    true
-                }
-                _ => {
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(seconds)).await;
-                    false
-                }
-            }
-        })
-    }
-
-    fn captcha_solve(&self) -> Option<CaptchaSolve> {
-        let (end, solved) = self.solve?;
-        let working = self.now() < end;
-        (working || !solved).then(|| CaptchaSolve {
-            url: "https://shop.test/check".into(),
-            vendor: "cloudflare".into(),
-            working,
-        })
-    }
-
-    fn loading(&self) -> Option<f64> {
-        let left = self.loading_until.min(self.load_awaited) - self.now();
-        (left > 0.0).then_some(left)
-    }
-}
-
-fn waiting_on(page: Stuck) -> Agent {
-    Agent::new(Arc::new(page), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM))
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_bot_check_is_waited_on_for_as_long_as_the_solver_works_on_it() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    assert!(waiting_on(Stuck::new(30.0, Some((30.0, true)), 0.0)).outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 30.0);
-    // One the solver gave up on is not waited on past its end.
-    let began = tokio::time::Instant::now();
-    let agent = waiting_on(Stuck::new(f64::INFINITY, Some((30.0, false)), 0.0));
-    assert!(!agent.outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 30.0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_bot_check_with_no_solver_signal_ends_the_wait_at_once() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    let until = Some(began + std::time::Duration::from_secs(40));
-    assert!(!waiting_on(Stuck::new(5.0, None, 0.0)).outwait(&stuck, until).await.expect("waited"));
-    assert_eq!(began.elapsed(), std::time::Duration::ZERO);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_bot_check_solver_wait_ends_at_the_run_deadline() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    let until = Some(began + std::time::Duration::from_secs(40));
-    let agent = waiting_on(Stuck::new(f64::INFINITY, Some((f64::INFINITY, true)), 0.0));
-    assert!(!agent.outwait(&stuck, until).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 40.0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_loading_page_is_waited_on_until_it_draws() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    assert!(waiting_on(Stuck::new(20.0, None, 20.0)).outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 20.0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_load_that_never_ends_is_waited_on_only_as_long_as_a_navigation_is_given() {
-    // A server that never answers leaves Chrome loading with no further event: with no run deadline, the wait ends
-    // when the browser stops counting the load as on its way.
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    let page = Stuck { load_awaited: 225.0, ..Stuck::new(f64::INFINITY, None, f64::INFINITY) };
-    assert!(!waiting_on(page).outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 225.0);
-}
-
 #[tokio::test]
 async fn test_a_page_that_needs_a_browser_ends_the_run_blocked_with_its_reason() {
     let agent = Agent::new(
@@ -1038,99 +839,6 @@ async fn test_a_page_that_needs_a_browser_ends_the_run_blocked_with_its_reason()
     assert!(result.steps.is_empty() && result.evidence.is_empty() && result.final_url.is_none());
 }
 
-/// Proposes a search results page to begin on, and another address once told that page was unreadable.
-#[derive(Default)]
-struct StartProposer {
-    again: Option<&'static str>,
-    told: Mutex<Vec<String>>,
-}
-
-impl LLMClient for StartProposer {
-    fn generate_value<'a>(
-        &'a self,
-        purpose: LLMPurpose,
-        messages: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        ledger: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        if purpose != LLMPurpose::Start {
-            return ScriptedLLM.generate_value(purpose, messages, schema, ledger);
-        }
-        let retold = messages[0].content.starts_with("# Another start page");
-        if retold {
-            self.told.lock().unwrap().push(messages[1].content.to_string());
-        }
-        let url = if retold { self.again } else { Some("https://search.test/search?q=ruff") };
-        Box::pin(async move {
-            let data = schema.validate_json(&json!({"url": url}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-/// A run reading over HTTP began on a search results page it chose, which scripts build, and ended `blocked` before
-/// its first step though the project's own page was readable (#1330). Told the page was unreadable, the proposer
-/// gives another page and the run opens it.
-#[tokio::test]
-async fn test_a_chosen_start_page_scripts_build_is_proposed_again_knowing_it_was_unreadable() {
-    let releases = "https://code.test/ruff/releases";
-    let page = Arc::new(Unfetchable { readable: Some(releases), ..Default::default() });
-    let llm = Arc::new(StartProposer { again: Some(releases), ..Default::default() });
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
-    agent.run("What is the latest version of ruff?", options).await.expect("a result");
-    assert_eq!(*page.opened.lock().unwrap(), vec!["https://search.test/search?q=ruff".to_string(), releases.into()]);
-    let told = llm.told.lock().unwrap().clone();
-    assert_eq!(told.len(), 1);
-    assert!(
-        told[0].ends_with(
-            "# Unreadable addresses\n- https://search.test/search?q=ruff: the page renders its content with scripts"
-        ),
-        "{}",
-        told[0]
-    );
-
-    // With no other page known, the run ends on the page it could not read, as before.
-    let page = Arc::new(Unfetchable::default());
-    let llm = Arc::new(StartProposer { again: Some("https://search.test/search?q=ruff"), ..Default::default() });
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), llm);
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
-    let result = agent.run("What is the latest version of ruff?", options).await.expect("a result");
-    assert_eq!(result.status, Status::Blocked);
-    assert_eq!(result.error.as_deref(), Some("the page renders its content with scripts"));
-    assert_eq!(page.opened.lock().unwrap().len(), 1, "an address already found unreadable is not opened again");
-    // A run that moves to a browser opens the address it could not read, not a second choice of start page.
-    let resume = agent.resume().expect("a browser handoff");
-    assert_eq!(resume.state.started_url.as_deref(), Some("https://search.test/search?q=ruff"));
-}
-
-/// A proposed start page the server does not have is no page a browser could read either. The proposer was told every
-/// failed address was built by scripts, and a run that moved to a browser opened the last guess, a missing page,
-/// instead of the page the run chose.
-#[tokio::test]
-async fn test_a_start_page_proposed_again_is_told_why_each_failed_and_a_browser_opens_the_first() {
-    let guess = "https://code.test/ruff/latest";
-    let page = Arc::new(Unfetchable { missing: Some(guess), ..Default::default() });
-    let llm = Arc::new(StartProposer { again: Some(guess), ..Default::default() });
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
-    let result = agent.run("What is the latest version of ruff?", options).await.expect("a result");
-    assert_eq!(result.status, Status::Blocked);
-    assert_eq!(result.error.as_deref(), Some("the page renders its content with scripts"));
-    assert_eq!(*page.opened.lock().unwrap(), vec!["https://search.test/search?q=ruff".to_string(), guess.into()]);
-    let told = llm.told.lock().unwrap().clone();
-    assert!(
-        told[1].ends_with(
-            "- https://search.test/search?q=ruff: the page renders its content with scripts\n\
-             - https://code.test/ruff/latest: the fetch got HTTP 404"
-        ),
-        "{}",
-        told[1]
-    );
-    let resume = agent.resume().expect("a browser handoff");
-    assert_eq!(resume.state.started_url.as_deref(), Some("https://search.test/search?q=ruff"));
-}
-
 #[tokio::test]
 async fn test_an_unreachable_opening_is_a_retryable_error_without_a_resume() {
     for max_jev_calls in [None, Some(0)] {
@@ -1143,10 +851,8 @@ async fn test_an_unreachable_opening_is_a_retryable_error_without_a_resume() {
                 Arc::new(ScriptedJev::new(Vec::new())),
                 Arc::new(ScriptedLLM),
             );
-            let sink: super::RecipeSink = Arc::default();
             let options = super::RunOptions {
                 start: Some("https://example.test/".into()),
-                recipe_sink: Some(sink.clone()),
                 limits: Some(Limits { max_jev_calls, ..Default::default() }),
                 ..Default::default()
             };
@@ -1161,7 +867,6 @@ async fn test_an_unreachable_opening_is_a_retryable_error_without_a_resume() {
                 })
             );
             assert!(agent.resume().is_none(), "only a browser handoff keeps an unopened run");
-            assert!(sink.lock().unwrap().is_none(), "an unopened run has no recipe");
         }
     }
 }
@@ -3310,21 +3015,16 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
 
 // -- A stall is put to Jev again, with what went wrong -----------------------------------------------------------
 
-/// A page whose uses are its 1280x900 viewport screenshot and the points clicked on it, and that has moved on from
-/// the observation asked about when its flag is set.
+/// A page whose use is its 1280x900 viewport screenshot, and that has moved on from the observation asked about when
+/// its flag is set.
 #[derive(Default)]
 struct Screenshots(
-    std::sync::Mutex<Vec<(f64, f64, Option<String>)>>,
     bool,
     std::sync::Mutex<Option<Vec<u8>>>,
     bool,
     Option<Arc<ImageStorage>>,
-    /// Where the surface a click is held to sits, which `Seeing` moves down while it answers.
+    /// Where the surface a drag is drawn on sits.
     std::sync::Mutex<Option<Edges>>,
-    /// A click on the viewport also adds text to the page, as a map's "Directions ready." does.
-    bool,
-    /// The viewport resizes just after each screenshot, moving the surface down, as a cloud browser's settles.
-    bool,
 );
 
 #[derive(Default)]
@@ -3346,7 +3046,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 impl Page for Screenshots {
     fn keep_screenshot<'a>(&'a self, name: &'a str, png: &'a [u8]) -> BoxFuture<'a, PageResult<Option<Artifact>>> {
         Box::pin(async move {
-            let Some(storage) = &self.4 else { return Ok(None) };
+            let Some(storage) = &self.3 else { return Ok(None) };
             storage.writes.lock().unwrap().push((name.into(), png.into()));
             if storage.hang {
                 std::future::pending::<()>().await;
@@ -3370,8 +3070,8 @@ impl Page for Screenshots {
     }
 
     fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
-        assert!(self.3, "this screenshot-only path must not observe for reading");
-        let page = Observation { visual_content: self.4.is_some(), ..observation(&[]) };
+        assert!(self.2, "this screenshot-only path must not observe for reading");
+        let page = Observation { visual_content: self.3.is_some(), ..observation(&[]) };
         Box::pin(async move { Ok(page) })
     }
 
@@ -3381,7 +3081,7 @@ impl Page for Screenshots {
     }
 
     fn document_changed<'a>(&'a self, _: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
-        let moved = self.1;
+        let moved = self.0;
         Box::pin(async move { Ok(moved) })
     }
 
@@ -3390,12 +3090,12 @@ impl Page for Screenshots {
     }
 
     fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
-        assert!(self.3, "this screenshot-only path must not read text");
+        assert!(self.2, "this screenshot-only path must not read text");
         Box::pin(async { Ok(capture(&[])) })
     }
 
     fn act<'a>(&'a self, action: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
-        if self.4.is_some() && action.operation == Operation::Escape {
+        if self.3.is_some() && action.operation == Operation::Escape {
             return Box::pin(async {
                 Ok(ActResult {
                     outcome: StepOutcome::Executed,
@@ -3409,7 +3109,7 @@ impl Page for Screenshots {
         }
         assert_eq!(action.operation, Operation::Click, "recovery does not act: {action:?}");
         // A drawn control pressed as one element: its pixels change, and no element does.
-        *self.2.lock().unwrap() = Some(png(1280, 902));
+        *self.1.lock().unwrap() = Some(png(1280, 902));
         Box::pin(async {
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
@@ -3427,61 +3127,17 @@ impl Page for Screenshots {
     }
 
     fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
-        let image = self.2.lock().unwrap().clone().unwrap_or_else(|| png(1280, 900));
-        if self.7
-            && let Some(edges) = self.5.lock().unwrap().as_mut()
-        {
-            (edges.top, edges.bottom) = (edges.top + 0.05, edges.bottom + 0.05);
-        }
+        let image = self.1.lock().unwrap().clone().unwrap_or_else(|| png(1280, 900));
         Box::pin(async move { Ok(image) })
     }
 
-    fn click_viewport<'a>(&'a self, x: f64, y: f64, within: Option<&'a str>) -> BoxFuture<'a, PageResult<ActResult>> {
-        // A point off the surface it is held to is refused, as the browser's hit test refuses it.
-        if within.is_some()
-            && let Some(edges) = *self.5.lock().unwrap()
-            && !(edges.left..=edges.right).contains(&x) | !(edges.top..=edges.bottom).contains(&y)
-        {
-            let refused = ActResult {
-                outcome: StepOutcome::Covered,
-                failure: None,
-                page_changed: false,
-                detail: None,
-                moved: false,
-                landed: None,
-            };
-            return Box::pin(async move { Ok(refused) });
-        }
-        self.0.lock().unwrap().push((x, y, within.map(str::to_string)));
-        // A drawn surface: the click redraws the place it hit, as a pin turns blue, and changes no element.
-        let mut frame = image::RgbaImage::new(1280, 901);
-        let (cx, cy) = ((x * 1280.0) as i64, (y * 901.0) as i64);
-        for (px, py, pixel) in frame.enumerate_pixels_mut() {
-            if (px as i64 - cx).abs() < 8 && (py as i64 - cy).abs() < 8 {
-                *pixel = image::Rgba([0, 0, 255, 255]);
-            }
-        }
-        let mut drawn = Vec::new();
-        frame.write_to(&mut std::io::Cursor::new(&mut drawn), image::ImageFormat::Png).unwrap();
-        *self.2.lock().unwrap() = Some(drawn);
-        let clicked = ActResult {
-            outcome: StepOutcome::Executed,
-            failure: None,
-            page_changed: self.6,
-            detail: None,
-            moved: false,
-            landed: None,
-        };
-        Box::pin(async move { Ok(clicked) })
-    }
-
     fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
-        let edges = *self.5.lock().unwrap();
+        let edges = *self.4.lock().unwrap();
         Box::pin(async move { Ok(ids.iter().filter_map(|id| Some((id.clone(), edges?))).collect()) })
     }
 
     fn pictures<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
-        let edges = *self.5.lock().unwrap();
+        let edges = *self.4.lock().unwrap();
         Box::pin(async move { Ok(ids.iter().filter_map(|id| Some((id.clone(), edges?))).collect()) })
     }
 
@@ -3581,11 +3237,6 @@ impl LLMClient for EmptyImageLLM {
         schema: &'a dyn ResponseSchema,
         _: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        if purpose == LLMPurpose::RecoveryPages {
-            return Box::pin(async {
-                Err(LLMError::failed(fastbrowse_core::llm::FaultClass::Client, "no route provider"))
-            });
-        }
         // The chat driver ends on the page unread, and reading it is what takes the screenshot.
         if purpose == LLMPurpose::Action {
             return Box::pin(async move {
@@ -3690,7 +3341,7 @@ async fn test_an_answer_the_chat_driver_named_in_quotes_is_not_joined_by_a_scree
 #[tokio::test]
 async fn test_a_null_image_read_is_not_repeated_for_identical_pixels_in_one_run() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let screenshots = Arc::new(Screenshots::default());
     let agent = Agent::new(screenshots.clone(), jev, llm.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -3699,7 +3350,7 @@ async fn test_a_null_image_read_is_not_repeated_for_identical_pixels_in_one_run(
     agent.read_drawn_page(&mut state, &page).await.expect("unchanged pixels");
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(!state.notes.answered());
-    *screenshots.2.lock().unwrap() = Some(png(1281, 900));
+    *screenshots.1.lock().unwrap() = Some(png(1281, 900));
     agent.read_drawn_page(&mut state, &page).await.expect("changed pixels");
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 2);
     agent.read_drawn_page(&mut run_state(), &page).await.expect("a separate run");
@@ -3868,7 +3519,6 @@ async fn test_startup_batches_task_judgments_and_keeps_their_answers() {
     assert!(answers.contains_key("dates"));
     assert!(answers.contains_key("pick"));
     assert!(answers.contains_key("evidence"));
-    assert!(answers.contains_key("extent"));
     state.output_answers = Some(answers);
     assert_eq!(state.output_intent, super::state::OutputIntent::Unknown);
     assert!(!state.appearance, "startup keeps answers without changing when they apply");
@@ -4016,7 +3666,7 @@ async fn test_an_http_task_with_a_step_to_take_escalates_whatever_it_reports() {
 
 #[tokio::test]
 async fn test_text_and_image_cannot_finish_without_text_evidence() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let page = Screenshots(false, Default::default(), true, None, Default::default());
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("text_image")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     let refused = refused_done(&agent, &mut state, &observation(&[])).await;
@@ -4027,7 +3677,7 @@ async fn test_text_and_image_cannot_finish_without_text_evidence() {
 /// DONE on nothing read is: a run ended complete with no answer on the page it was told to leave (#1174).
 #[tokio::test]
 async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let page = Screenshots(false, Default::default(), true, None, Default::default());
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("text")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     let seen = observation(&[]);
@@ -4042,7 +3692,7 @@ async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
 /// whose delete button never appeared had not deleted anything, and ended complete saying the image was not there.
 #[tokio::test]
 async fn test_a_task_to_carry_out_is_not_done_by_hovering() {
-    let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
+    let page = Screenshots(false, Default::default(), true, None, Default::default());
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("carried_out")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.history.push(HistoryEntry::new(
@@ -4099,7 +3749,7 @@ async fn test_text_report_frames_stay_optional_and_step_frames_still_capture() {
                 .with_config(config);
         // A text task concludes on a passage that answers it; with none, its done is refused.
         let (mut state, page) = (run_state(), observation(&[]));
-        read_answer(&mut state, &page, Extent::Shown);
+        read_answer(&mut state, &page);
         let result = conclude(&agent, &mut state, &page).await.unwrap();
         assert_eq!(result.final_frame.is_some(), frames);
     }
@@ -4108,7 +3758,7 @@ async fn test_text_report_frames_stay_optional_and_step_frames_still_capture() {
 #[tokio::test]
 async fn test_a_failed_image_read_can_be_retried_for_identical_pixels() {
     let llm = Arc::new(EmptyImageLLM(Default::default(), true));
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
     let mut state = run_state();
@@ -4147,7 +3797,7 @@ impl LLMClient for DateWriter {
 }
 
 #[tokio::test]
-async fn a_value_typed_as_an_input_gave_it_is_saved_as_that_input() {
+async fn a_value_typed_as_an_input_gave_is_typed_as_given() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(Answers(Some("write"))), Arc::new(DateWriter::default()));
     let inputs = IndexMap::from([("date".to_string(), "2026-11-04".to_string())]);
     let mut state = RunState::new(
@@ -4164,11 +3814,6 @@ async fn a_value_typed_as_an_input_gave_it_is_saved_as_that_input() {
     let fill = given_decision(Operation::Fill, target, "2026-11-04");
     let action = agent.action(&mut state, &observation(&[]), &fill).await.unwrap();
     assert_eq!(action.text.as_deref(), Some("2026-11-04"));
-    assert_eq!(state.text_source, Some(fastbrowse_core::recipe::RecipeText::Input("date".into())));
-    // The task's own 2026-11-04 is the task's, whatever an input also holds, and a recipe of the same task types it.
-    state.given_task = "Book a table for input date, from 2026-11-04".into();
-    agent.action(&mut state, &observation(&[]), &fill).await.unwrap();
-    assert_eq!(state.text_source, Some(fastbrowse_core::recipe::RecipeText::Literal("2026-11-04".into())));
 }
 
 /// The scripted Jev, its every choice held at `confidence`, and the states it was shown.
@@ -4218,17 +3863,13 @@ async fn test_a_give_up_on_a_page_that_reports_a_failure_keeps_the_status() {
     );
 }
 
-// -- A covered click is put to Jev's eyes: pressed where the screenshot shows the control, only when Jev is sure ----
+// -- Jev is shown a pictured control's card and the viewport of a drawn surface ----
 
-/// A Jev that is sent images when `images`, answers that the control is shown with `shown`, finds it in the box from
-/// 0.2 to 0.4 across and 0.5 to 0.7 down, and keeps what it was asked.
+/// A Jev that is sent images when `images`, answers the gate's questions for a harmless click, and keeps what it was asked.
 struct Seeing {
     images: bool,
     shown: f64,
     asked: std::sync::Mutex<Vec<Asked>>,
-    on_evaluate: Option<Arc<Screenshots>>,
-    /// The box answered for `zoomed_view`, the part of the screenshot asked again; None leaves it unanswered.
-    zoomed: Option<Edges>,
 }
 
 /// A state, its questions and the images it refers to.
@@ -4240,7 +3881,7 @@ impl DecisionClient for Seeing {
         _: &'a serde_json::Value,
         _: &'a IndexMap<String, Question>,
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        unreachable!("a covered control is asked about with its screenshot")
+        unreachable!("a pictured control is asked about with its screenshot")
     }
 
     fn evaluate_images<'a>(
@@ -4250,35 +3891,12 @@ impl DecisionClient for Seeing {
         images: &'a Images,
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         self.asked.lock().unwrap().push((state.clone(), questions.clone(), images.clone()));
-        if let Some(page) = &self.on_evaluate {
-            *page.2.lock().unwrap() = Some(png(640, 480));
-            if let Some(edges) = page.5.lock().unwrap().as_mut() {
-                (edges.top, edges.bottom) = (edges.top + 0.1, edges.bottom + 0.1);
-            }
-        }
         let noul = |probability| Answer::Noul(NoulAnswer { kind: Default::default(), probability });
         // The gate's questions, answered for a click the task asks for and that commits nothing.
         let gate = [("irreversible", 0.01), ("lasting", 0.01), ("requested", 0.99), ("conditional", 0.01)];
-        let mut answers = IndexMap::from([
-            ("shown".to_string(), noul(self.shown)),
-            ("changed".to_string(), noul(self.shown)),
-            (
-                "where".to_string(),
-                Answer::Box(BoxAnswer {
-                    kind: Default::default(),
-                    edges: Edges { top: 0.5, bottom: 0.7, left: 0.2, right: 0.4 },
-                    confidence: Some(0.9),
-                }),
-            ),
-        ]);
+        let mut answers =
+            IndexMap::from([("shown".to_string(), noul(self.shown)), ("changed".to_string(), noul(self.shown))]);
         answers.extend(gate.map(|(key, probability)| (key.to_string(), noul(probability))));
-        if state.get("zoomed_view").is_some() {
-            answers.shift_remove("where");
-            if let Some(edges) = self.zoomed {
-                let fine = BoxAnswer { kind: Default::default(), edges, confidence: Some(0.9) };
-                answers.insert("where".to_string(), Answer::Box(fine));
-            }
-        }
         answers.retain(|key, _| questions.contains_key(key));
         let cost = CostLine::new(CostComponent::Jev, CostBasis::Estimated, Some(0.0));
         Box::pin(async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 1, requests: 1, cost }) })
@@ -4287,26 +3905,6 @@ impl DecisionClient for Seeing {
     fn profile(&self) -> DecisionProfile {
         DecisionProfile { images: self.images, ..DecisionProfile::jev() }
     }
-}
-
-async fn click_where_seen(images: bool, shown: f64, moved: bool) -> (Option<ActResult>, Arc<Screenshots>, Arc<Seeing>) {
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        moved,
-        Default::default(),
-        false,
-        None,
-        Default::default(),
-        false,
-        false,
-    ));
-    let jev = Arc::new(Seeing { images, shown, asked: Default::default(), on_evaluate: None, zoomed: None });
-    let agent = Agent::new(page.clone(), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let target = button("Pick a date");
-    let seen = observation(std::slice::from_ref(&target));
-    let clicked = agent.click_where_seen(&mut state, &seen, &target).await.expect("asked");
-    (clicked, page, jev)
 }
 
 #[test]
@@ -4362,19 +3960,10 @@ async fn test_the_gate_sees_a_pictured_control_it_is_asked_about() {
     image::RgbImage::new(1280, 900)
         .write_to(&mut std::io::Cursor::new(&mut viewport), image::ImageFormat::Png)
         .expect("a png");
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        None,
-        Default::default(),
-        false,
-        false,
-    ));
-    *page.2.lock().unwrap() = Some(viewport);
-    *page.5.lock().unwrap() = Some(Edges { left: 0.1, right: 0.2, top: 0.1, bottom: 0.2 });
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let page = Arc::new(Screenshots(false, Default::default(), false, None, Default::default()));
+    *page.1.lock().unwrap() = Some(viewport);
+    *page.4.lock().unwrap() = Some(Edges { left: 0.1, right: 0.2, top: 0.1, bottom: 0.2 });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(page, jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     let switch = Control { pictured: Some(true), drawn: Some(true), ..button("canvas") };
@@ -4387,102 +3976,14 @@ async fn test_the_gate_sees_a_pictured_control_it_is_asked_about() {
     assert!(questions.values().all(|q| matches!(q, Question::Noul(q) if q.instructions.contains("`looks_like`"))));
 }
 
-#[tokio::test]
-async fn test_a_covered_control_jev_sees_is_clicked_at_the_centre_of_its_box() {
-    let (clicked, page, jev) = click_where_seen(true, 0.9, false).await;
-    assert_eq!(clicked.map(|result| result.outcome), Some(StepOutcome::Executed));
-    let (x, y, within) = page.0.lock().unwrap()[0].clone();
-    assert!((x - 0.3).abs() < 1e-9 && (y - 0.6).abs() < 1e-9, "{x}, {y}");
-    // The point is on the cover by definition, so it is not held to the control.
-    assert_eq!(within, None);
-    let asked = jev.asked.lock().unwrap();
-    let (state, questions, images) = &asked[0];
-    let reference = state["viewport_screenshot"].as_str().unwrap();
-    assert_eq!(images.get(reference), Some(&png(1280, 900)));
-    assert_eq!(state["control"]["label"], "Pick a date");
-    assert!(matches!(questions["shown"], Question::Noul(_)) && matches!(questions["where"], Question::Box(_)));
-}
-
-#[tokio::test]
-async fn test_a_covered_control_jev_doubts_or_cannot_see_is_not_clicked() {
-    let (clicked, page, _) = click_where_seen(true, 0.2, false).await;
-    assert!(clicked.is_none() && page.0.lock().unwrap().is_empty());
-    let (clicked, page, jev) = click_where_seen(false, 0.9, false).await;
-    assert!(clicked.is_none() && page.0.lock().unwrap().is_empty() && jev.asked.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn test_a_covered_control_is_not_clicked_once_the_page_moved_on_from_its_screenshot() {
-    let (clicked, page, jev) = click_where_seen(true, 0.9, true).await;
-    assert_eq!(clicked.map(|result| result.outcome), Some(StepOutcome::Stale));
-    assert!(page.0.lock().unwrap().is_empty() && !jev.asked.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn test_a_covered_control_is_not_clicked_when_pixels_change_while_jev_answers() {
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        std::sync::Mutex::new(Some(png(1280, 900))),
-        false,
-        None,
-        Default::default(),
-        false,
-        false,
-    ));
-    let jev = Arc::new(Seeing {
-        images: true,
-        shown: 0.9,
-        asked: Default::default(),
-        on_evaluate: Some(page.clone()),
-        zoomed: None,
-    });
-    let agent = Agent::new(page.clone(), jev, Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let target = button("Pick a date");
-    let seen = observation(std::slice::from_ref(&target));
-    let result = agent.click_where_seen(&mut state, &seen, &target).await.expect("asked");
-    assert_eq!(result.map(|result| result.outcome), Some(StepOutcome::Stale));
-    assert!(page.0.lock().unwrap().is_empty());
-}
-
-/// A canvas switch Jev pressed as one element was turned on, read as "nothing visible changed" by the element diff,
-/// withheld as idle, and the run went to the account page instead. The frames before and after the click judge it.
-#[tokio::test]
-async fn test_a_drawn_control_pressed_whole_is_judged_by_its_pixels() {
-    let page = Arc::new(Screenshots::default());
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
-    let agent = Agent::new(page.clone(), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let switch = Control { drawn: Some(true), ..button("canvas") };
-    let seen = observation(std::slice::from_ref(&switch));
-    agent.step(&mut state, &seen, &code_decision(Operation::Click, Some(switch))).await.expect("stepped");
-    let asked = jev.asked.lock().unwrap();
-    let (compared, questions, images) = asked.last().expect("the frames compared");
-    assert!(questions.contains_key("changed"), "{questions:?}");
-    assert_eq!(images.len(), 2);
-    assert_ne!(compared["before"], compared["after"]);
-    assert_eq!(state.steps.last().and_then(|step| step.page_changed), Some(true));
-}
-
 /// What a click did to a drawn surface shows only as pixels, so the done check on a page offering one is shown the
 /// viewport: a popup an OpenLayers map opened read as one bare line of text, and the step was judged never carried out.
 /// A pictured control is named only by its place, so an editor's Bold and Save are shown as pixels too.
 #[tokio::test]
 async fn test_the_done_check_sees_the_viewport_of_a_page_with_a_drawn_surface() {
     for (drawn, pictured, images) in [(Some(true), None, 1), (None, Some(true), 1), (None, None, 0)] {
-        let page = Arc::new(Screenshots(
-            Default::default(),
-            false,
-            Default::default(),
-            false,
-            None,
-            Default::default(),
-            false,
-            false,
-        ));
-        let jev =
-            Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+        let page = Arc::new(Screenshots(false, Default::default(), false, None, Default::default()));
+        let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
         let agent = Agent::new(page, jev.clone(), Arc::new(ScriptedLLM));
         let map = Control { drawn, pictured, ..button("canvas") };
         // Seeing answers no done question, so only what it was asked is checked.
@@ -5450,8 +4951,7 @@ async fn building_a_speculative_authorized_commit_does_not_hand_over_the_tab() {
 #[tokio::test]
 async fn test_the_llm_image_reader_does_not_require_decision_model_images() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
     agent.read_drawn_page(&mut run_state(), &page).await.expect("LLM image reading");
@@ -5461,8 +4961,7 @@ async fn test_the_llm_image_reader_does_not_require_decision_model_images() {
 #[tokio::test]
 async fn test_the_llm_image_reader_withholds_a_screenshot_while_a_secret_shows() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     agent.seen().secret_on_screen = true;
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -5472,8 +4971,7 @@ async fn test_the_llm_image_reader_withholds_a_screenshot_while_a_secret_shows()
 
 #[tokio::test]
 async fn test_no_step_frame_is_taken_after_a_secret_is_typed_whatever_a_reading_shows() {
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(EmptyImageLLM::default()));
     assert!(agent.frame().await.expect("frame").is_some());
     agent.seen().secret_typed = true;
@@ -5483,8 +4981,7 @@ async fn test_no_step_frame_is_taken_after_a_secret_is_typed_whatever_a_reading_
 #[tokio::test]
 async fn test_the_llm_image_reader_checks_for_a_secret_with_a_fresh_glance() {
     let llm = Arc::new(EmptyImageLLM::default());
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, llm.clone());
     agent.redactor().register("credential", "private-token", None);
     assert!(!agent.seen().secret_on_screen);
@@ -5495,8 +4992,7 @@ async fn test_the_llm_image_reader_checks_for_a_secret_with_a_fresh_glance() {
 
 #[tokio::test]
 async fn test_image_read_text_is_masked_before_becoming_evidence() {
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ImageLLM));
     agent.redactor().register("credential", "3.459", None);
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -5509,8 +5005,7 @@ async fn test_image_read_text_is_masked_before_becoming_evidence() {
 #[tokio::test]
 async fn an_image_read_trace_event_rebuilds_the_notes_it_made() {
     // A drawn page answers only through a screenshot read, which made no trace event, so a trace lost the answer.
-    let jev =
-        Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: false, shown: 0.9, asked: Default::default() });
     let trace = Trace::collecting();
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ImageLLM)).with_trace(trace.clone());
     let page = Observation { visual_content: true, ..observation(&[]) };
@@ -5543,32 +5038,6 @@ async fn test_an_unsent_form_stops_before_an_unneeded_image_read() {
     );
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(state.output_intent, super::state::OutputIntent::Unknown);
-}
-
-#[test]
-fn a_late_task_secret_clears_a_previous_recipe_outcome() {
-    let agent = agent();
-    let mut state = run_state();
-    state.given_task = "Log in as ada@example.test".into();
-    let sink = Default::default();
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_some());
-    agent.redactor().register("username", "ada@example.test", None);
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_none());
-}
-
-#[test]
-fn a_late_start_url_secret_clears_a_previous_recipe_outcome() {
-    let agent = agent();
-    let mut state = run_state();
-    state.started_url = Some("https://example.test/?token=private-token".into());
-    let sink = Default::default();
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_some());
-    agent.redactor().register("token", "private-token", None);
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_none());
 }
 
 fn composition_repair_state() -> RunState {
@@ -6053,6 +5522,39 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     );
 }
 
+/// A driver that declined a task over HTTP did not find the page unreadable, so no browser run is opened to resume the
+/// same refusal, and it is not reported as a bot check (BU Bench bu2-008: a refusal over a site's scraping notice ended
+/// `blocked` with `wall_kind: bot_check` after a browser run repeated it). A give-up that names a bot check on a page
+/// fetched without scripts still goes to a browser first.
+#[tokio::test]
+async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_check() {
+    use super::driver::{Act, GiveUp};
+    let page = at("https://shop.test/", &[]);
+    let agent =
+        Agent::new(Arc::new(Unfetchable::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    let give_up = |status| Act::GiveUp { status, reason: "the footer prohibits scraping".into() };
+    // needs_login included: a browser run would resume the same give-up from the conversation it inherits.
+    for status in [GiveUp::Refused, GiveUp::NeedsInput, GiveUp::NeedsLogin] {
+        let mut state = run_state();
+        match agent.dispatch(&mut state, &page, give_up(status), None, None).await {
+            Err(Flow::Stop(stop)) => assert_eq!((stop.status, stop.wall), (status_of(status), None), "{status:?}"),
+            ended => panic!("{status:?}: {ended:?}"),
+        }
+    }
+    let mut state = run_state();
+    let ended = agent.dispatch(&mut state, &page, give_up(GiveUp::BotCheck), None, None).await;
+    assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{ended:?}");
+}
+
+fn status_of(status: super::driver::GiveUp) -> Status {
+    use super::driver::GiveUp;
+    match status {
+        GiveUp::NeedsLogin => Status::NeedsLogin,
+        GiveUp::NeedsInput => Status::NeedsInput,
+        GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
+    }
+}
+
 #[test]
 fn review_http_403_with_a_password_form_does_not_claim_a_bot_check() {
     use fastbrowse_core::models::WallKind;
@@ -6074,248 +5576,20 @@ fn review_http_403_with_a_password_form_does_not_claim_a_bot_check() {
     );
 }
 
-// -- A whole-list task and the pages its list names ----------------------------------------------------------------
-
-/// A list page whose pager names `next` as the list's next page.
-fn paged(url: &str, next: &str) -> Observation {
-    let pager = Control {
-        href: Some(next.into()),
-        next_page: Some(true),
-        ..Control::new("next", "link", "Next →", [Operation::Click])
-    };
-    let record =
-        Control { href: Some("/author/a/".into()), ..Control::new("about", "link", "(about)", [Operation::Click]) };
-    at(url, &[record, pager])
-}
-
-/// A run that read `page` as part of a list whose answer is still to be worked out, with the task's output already
-/// judged as text: its note is context, not a pick that alone answers the task, so it does not stand for the list's
-/// other pages.
-fn read_one(state: &mut RunState, page: &Observation, extent: Extent) {
-    read_note(state, page, extent, false);
-}
+// -- Notes read as a task's answer ---------------------------------------------------------------------------------
 
 /// A run that read `page` and holds Jev's pick of one passage from it that alone answers the task.
-fn read_answer(state: &mut RunState, page: &Observation, extent: Extent) {
-    read_note(state, page, extent, true);
+fn read_answer(state: &mut RunState, page: &Observation) {
+    read_note(state, page, true);
 }
 
-/// A run that read `page` and whose driver wrote its answer from the note, as a walk over a list's pages does: one
-/// passage Jev picked answers alone, so no unread page of the list is missed.
-fn read_written(state: &mut RunState, page: &Observation, extent: Extent) {
-    read_note(state, page, extent, false);
-    let note = crate::memory::fact_id(state.notes.facts()[0]);
-    let claim = serde_json::from_value(json!({"text": "A quote by the author.", "quotes": ["A quote by the author."]}))
-        .expect("a claim");
-    state.chat.answer = Some(crate::retrieval::WrittenAnswer::new(vec![(claim, vec![note])], false).unwrap());
-}
-
-fn read_note(state: &mut RunState, page: &Observation, extent: Extent, answers: bool) {
+fn read_note(state: &mut RunState, page: &Observation, answers: bool) {
     state.raw_task = "How many quotes on the whole site are by the author?".into();
     state.output_intent = super::state::OutputIntent::Text;
-    state.extent = extent;
     let captured = Capture { url: page.url.clone(), ..capture(&[(BlockKind::Paragraph, "A quote by the author.")]) };
     let note = Fact::read("A quote by the author.", block_evidence(&captured, "s0"), FactReader::Code);
     state.notes.add(if answers { note.answering() } else { note });
     state.mark_read(page);
-}
-
-fn pager_agent(page: Arc<HungPage>) -> Agent {
-    let jev = Arc::new(Gatekeeper {
-        irreversible: 0.0,
-        requested: 0.0,
-        lasting: 0.0,
-        edits: "allowed",
-        calls: Default::default(),
-        edits_asked: Default::default(),
-    });
-    Agent::new(page, jev, Arc::new(ScriptedLLM))
-}
-
-#[tokio::test]
-async fn test_done_on_page_one_of_a_whole_list_task_opens_the_next_page_instead() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser.clone());
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a whole-list task finished with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    assert_eq!(step.decided_by, Decider::Code);
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-/// A filtered list that states its own total answers a count from one passage; Jev's read picked it and Jev chose
-/// done, and code still opened the list's next pages (#1331).
-#[tokio::test]
-async fn test_done_on_a_list_whose_read_gave_the_answer_in_one_passage_finishes_there() {
-    let first = paged("https://list.test/", "/page/2/");
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(FinishPage(first.clone())), jev, Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.raw_task = "How many open issues carry the bug label?".into();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.extent = Extent::EveryPage;
-    let captured = Capture { url: first.url.clone(), ..capture(&[(BlockKind::Paragraph, "59 results")]) };
-    state.notes.add(Fact::read("59 results", block_evidence(&captured, "s0"), FactReader::Code).answering());
-    state.mark_read(&first);
-    state.note_pager_pages(&first);
-
-    assert_eq!(state.unread_pager_page(), None);
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run ends");
-    assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate), "{:?}", state.steps);
-    let result = finished.expect("the run ends on page 1");
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-}
-
-/// A screenshot reading answers only what one viewport shows: it judged nothing about the list's other pages, so a
-/// whole-list task read from page 1's pixels still opens page 2.
-#[tokio::test]
-async fn test_done_on_a_list_page_read_from_its_screenshot_opens_the_next_page() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.notes.add(Fact::read_from_image("Cheapest: GBP 4.60", &first.url, first.captured_at, b"page-one-png"));
-    state.compose = true;
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a whole-list task finished from page 1's screenshot with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_done_on_a_record_page_after_leaving_the_list_returns_to_its_unread_next_page() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser.clone());
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    let record = at("https://list.test/author/a/", &[]);
-    state.mark_read(&record);
-
-    let finished = agent.finish(&mut state, &record, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a whole-list task finished on one record's page");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    // The same next page is opened once at most: a run that cannot read it does not loop on it.
-    assert_eq!(state.unread_pager_page(), None);
-}
-
-#[tokio::test]
-async fn test_done_on_a_task_about_what_one_page_shows_concludes_with_a_next_page_unread() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser.clone());
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Shown);
-    state.note_pager_pages(&first);
-    assert_eq!(state.unread_pager_page(), None, "a task about one page has no next page to read");
-    // The run ends on an answer, which a task that wants to be told something needs.
-    read_answer(&mut state, &first, Extent::Shown);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("finished");
-    assert!(finished.is_some(), "a task about one page went on to the next");
-    assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate));
-}
-
-#[tokio::test]
-async fn test_a_whole_list_answer_with_a_next_page_still_unread_is_not_complete() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_written(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    // The run opened page 2 already and could not read it, so it concludes.
-    state.pager_followed.insert("https://list.test/page/2/".into());
-
-    let refused = conclude(&agent, &mut state, &first).await.expect_err("done is refused");
-    assert!(refused.contains("https://list.test/page/2/"), "{refused}");
-}
-
-#[tokio::test]
-async fn test_a_next_page_that_redirects_is_read_once_its_landing_page_is() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_written(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    assert!(agent.finish(&mut state, &first, None).await.expect("the run goes on").is_none());
-
-    // The site sends `/page/2/` on to `/page/2`; reading where it landed reads the page the list named.
-    let landed = at("https://list.test/page/2", &[]);
-    agent.note_effect(&mut state, &landed);
-    state.mark_read(&landed);
-    conclude(&agent, &mut state, &landed).await.expect("the page it landed on is the next page, read");
-}
-
-#[test]
-fn test_a_next_link_to_another_site_is_not_this_lists_next_page() {
-    // The browser marks only same-origin pagers; a reader that hands over an absolute address to another site is
-    // refused here too.
-    let mut state = run_state();
-    let absolute = paged("https://list.test/", "https://other.test/page/2/");
-    state.note_pager_pages(&absolute);
-    assert_eq!(state.unread_pager_page(), None, "{:?}", state.pager_pages);
-}
-
-#[test]
-fn test_a_list_opened_from_another_lists_page_replaces_its_next_pages() {
-    // A shop's front page lists every book with its own next page; a category opened from it is another list, and the
-    // front page's next page is no more of it (#816 smoke, books-mystery-cheapest).
-    let mut state = run_state();
-    let home = paged("https://shop.test/", "catalogue/page-2.html");
-    state.note_pager_pages(&home);
-    let category = paged("https://shop.test/catalogue/category/mystery/index.html", "page-2.html");
-    state.note_pager_pages(&category);
-    assert_eq!(state.pager_pages, ["https://shop.test/catalogue/category/mystery/page-2.html"]);
-    // The category's own next pages carry on its list, and a record page with no pager leaves it as it was.
-    let second = paged("https://shop.test/catalogue/category/mystery/page-2.html", "page-3.html");
-    state.note_pager_pages(&second);
-    state.note_pager_pages(&at("https://shop.test/catalogue/a-book/index.html", &[]));
-    assert_eq!(state.pager_pages.len(), 2, "{:?}", state.pager_pages);
-}
-
-#[test]
-fn test_a_list_that_gave_the_task_no_note_is_not_the_one_it_reads() {
-    // A one-page category opened from a shop's front page has no pager, so the front page's list stays noted; its
-    // pages hold no note, and the run read the category, not every book (#816 dev run, books-travel-priciest).
-    let mut state = run_state();
-    let home = paged("https://shop.test/", "catalogue/page-2.html");
-    state.note_pager_pages(&home);
-    state.mark_read(&home);
-    let category = at("https://shop.test/catalogue/category/travel/index.html", &[]);
-    read_one(&mut state, &category, Extent::EveryPage);
-    state.note_pager_pages(&category);
-    assert_eq!(state.unread_pager_page(), None, "{:?}", state.pager_pages);
-    // Once the front page gave a note, its list is the one the task reads.
-    read_one(&mut state, &home, Extent::EveryPage);
-    assert_eq!(state.unread_pager_page().map(String::as_str), Some("https://shop.test/catalogue/page-2.html"));
-}
-
-#[test]
-fn test_returning_to_a_lists_first_page_keeps_its_later_pages() {
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    let second = paged("https://list.test/page/2/", "/page/3/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    read_one(&mut state, &second, Extent::EveryPage);
-    state.note_pager_pages(&second);
-    // Back on page 1 from a record page, the list is the same one, and page 3 is still unread.
-    state.note_pager_pages(&first);
-    assert_eq!(state.unread_pager_page().map(String::as_str), Some("https://list.test/page/3/"));
 }
 
 #[tokio::test]
@@ -6340,204 +5614,6 @@ async fn review_a_screenshot_value_from_another_record_is_not_a_repeated_fact() 
         state.notes.facts().iter().any(|fact| fact.reader == FactReader::LlmImage && fact.text == "Basic plan $10.00"),
         "the screenshot's price for Basic is not the text block's price for Basic and must reach verification"
     );
-}
-
-#[tokio::test]
-async fn review_a_redirected_next_page_preserves_the_list_without_matching_records() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    assert!(agent.finish(&mut state, &first, None).await.expect("follow next page").is_none());
-
-    // The server removes a trailing slash. This page has no quotes by the requested author, but page 3 may.
-    let second = paged("https://list.test/page/2", "/page/3/");
-    agent.note_effect(&mut state, &second);
-    state.note_pager_pages(&second);
-    state.mark_read(&second);
-
-    assert_eq!(
-        state.unread_pager_page().map(String::as_str),
-        Some("https://list.test/page/3/"),
-        "a redirect must not disconnect later pages from the list's existing evidence"
-    );
-}
-
-#[test]
-fn test_a_note_read_where_a_next_page_landed_keeps_the_list_open() {
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    state.note_pager_pages(&first);
-    // Page 1 holds nothing the task asks for, so its read adds no note.
-    state.mark_read(&first);
-    // `/page/2/` lands at `/page/2`, as note_effect records after following page 1's link.
-    let second = paged("https://list.test/page/2", "/page/3/");
-    state.arrived_by = Some((super::state::read_key(&second), "https://list.test/page/2/".into()));
-    state.note_pager_pages(&second);
-    read_one(&mut state, &second, Extent::EveryPage);
-    assert_eq!(state.unread_pager_page().map(String::as_str), Some("https://list.test/page/3/"));
-}
-
-#[tokio::test]
-async fn test_done_after_the_last_page_a_task_names_finishes() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    let second = paged("https://list.test/page/2/", "/page/3/");
-    read_one(&mut state, &first, Extent::Pages(Some((1, 2))));
-    state.note_pager_pages(&first);
-    read_one(&mut state, &second, Extent::Pages(Some((1, 2))));
-    state.note_pager_pages(&second);
-    assert_eq!(state.unread_pager_page(), None, "page 3 is past the pages the task names");
-    // The run ends on an answer, which a task that wants to be told something needs.
-    read_answer(&mut state, &second, Extent::Pages(Some((1, 2))));
-
-    let finished = agent.finish(&mut state, &second, None).await.expect("finished");
-    assert!(finished.is_some(), "a task over the first two pages went on to page 3");
-    assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate));
-}
-
-#[tokio::test]
-async fn test_done_inside_a_named_page_range_opens_the_next_page() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Pages(Some((1, 3))));
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a task over the first three pages finished with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.decided_by), (Operation::Navigate, Decider::Code));
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_a_named_page_range_past_page_one_walks_the_pages_before_it() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Pages(Some((3, 5))));
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a task over pages 3 to 5 finished on page 1");
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_a_done_on_a_named_page_range_with_an_unread_page_is_refused() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_written(&mut state, &first, Extent::Pages(Some((1, 3))));
-    state.note_pager_pages(&first);
-    // The run opened page 2 already and could not read it.
-    state.pager_followed.insert("https://list.test/page/2/".into());
-
-    let refused = conclude(&agent, &mut state, &first).await.expect_err("done is refused");
-    assert!(refused.contains("https://list.test/page/2/") && refused.contains("pages 1 to 3"), "{refused}");
-}
-
-/// A note read on `url`, with its own text so each page's note is its own fact.
-fn note_on(state: &mut RunState, url: &str, text: &str) {
-    let captured = Capture { url: url.into(), ..capture(&[(BlockKind::Paragraph, text)]) };
-    state.notes.add(Fact::read(text, block_evidence(&captured, "s0"), FactReader::Code));
-}
-
-#[test]
-fn test_notes_from_pages_past_the_named_range_are_not_composed() {
-    let mut state = run_state();
-    state.extent = Extent::Pages(Some((1, 2)));
-    for (url, next) in [
-        ("https://list.test/", "/page/2/"),
-        ("https://list.test/page/2/", "/page/3/"),
-        ("https://list.test/page/3/", "/page/4/"),
-    ] {
-        state.note_pager_pages(&paged(url, next));
-    }
-    note_on(&mut state, "https://list.test/", "Story one.");
-    note_on(&mut state, "https://list.test/page/2/", "Story two.");
-    note_on(&mut state, "https://list.test/page/3/", "Story three.");
-    note_on(&mut state, "https://list.test/author/a/", "An author's page.");
-
-    let composed = state.notes_to_compose();
-    let texts: Vec<&str> = composed.facts().iter().map(|fact| fact.text.as_str()).collect();
-    assert_eq!(texts, ["Story one.", "Story two.", "An author's page."]);
-}
-
-#[test]
-fn test_a_redirected_next_page_keeps_its_ordinal() {
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    state.note_pager_pages(&first);
-    // `/page/2/` lands at `/page/2`, which names `/page/3/`.
-    let second = paged("https://list.test/page/2", "/page/3/");
-    state.arrived_by = Some((super::state::read_key(&second), "https://list.test/page/2/".into()));
-    state.note_pager_pages(&second);
-
-    let ordinal = |url: &str| state.pager_ordinals.get(&crate::memory::address(url)).copied();
-    assert_eq!(ordinal("https://list.test/page/2"), Some(2));
-    assert_eq!(ordinal("https://list.test/page/3/"), Some(3), "{:?}", state.pager_ordinals);
-}
-
-#[tokio::test]
-async fn test_a_named_page_range_without_numbers_never_walks() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Pages(None));
-    state.note_pager_pages(&first);
-    assert_eq!(state.unread_pager_page(), None);
-    // The run ends on an answer, which a task that wants to be told something needs.
-    read_answer(&mut state, &first, Extent::Pages(None));
-
-    let result = conclude(&agent, &mut state, &first).await.expect("done is accepted");
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-}
-
-/// Reads the task's page range as its pages one to `last`, or fails as a provider does.
-struct PageRangeLLM(Option<u32>);
-
-impl LLMClient for PageRangeLLM {
-    fn generate_value<'a>(
-        &'a self,
-        purpose: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        Box::pin(async move {
-            assert_eq!(purpose, LLMPurpose::Pages);
-            let Some(last) = self.0 else {
-                return Err(LLMError::failed(fastbrowse_core::llm::FaultClass::Client, "no reply"));
-            };
-            let data =
-                schema.validate_json(&json!({"first": null, "last": last}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-#[tokio::test]
-async fn test_a_task_over_named_pages_reads_its_range_from_the_task() {
-    let extent = |llm: PageRangeLLM| async move {
-        let jev = Arc::new(IntentJev { evidence: "pages", ..IntentJev::new("text") });
-        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(llm));
-        let mut state = run_state();
-        state.raw_task = "List every story on the first 5 pages.".into();
-        agent.output_intent(&mut state).await.expect("asked");
-        state.extent
-    };
-    assert_eq!(extent(PageRangeLLM(Some(5))).await, Extent::Pages(Some((1, 5))));
-    assert_eq!(extent(PageRangeLLM(None)).await, Extent::Pages(None));
 }
 
 #[test]
@@ -6927,33 +6003,9 @@ async fn test_a_read_only_task_can_press_a_navigation_key_but_not_change_a_value
 }
 
 #[tokio::test]
-async fn test_search_entry_groups_more_choices_than_the_provider_accepts() {
-    let jev = Arc::new(FirstChoice { wants: Some("query 599"), ..Default::default() });
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let state = run_state();
-    let options = (0..600).map(|i| (i.to_string(), serde_json::json!(format!("query {i}")))).collect();
-    assert_eq!(agent.choose_entry("Find a source", &state.ledger, options).await.unwrap(), "599");
-    assert_eq!(jev.asked.lock().unwrap().len(), 2);
-}
-
-#[test]
-fn test_a_search_does_not_count_as_a_site_mutation() {
-    assert!(!executed(Some(Operation::Search), None, true).changed_site());
-}
-
-#[tokio::test]
 async fn test_image_storage_keeps_exact_reader_bytes_once() {
     let storage = Arc::new(ImageStorage::default());
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ImageLLM));
     let mut state = run_state();
     let drawn = Observation { visual_content: true, ..observation(&[]) };
@@ -6979,16 +6031,7 @@ async fn test_image_storage_keeps_exact_reader_bytes_once() {
 #[tokio::test]
 async fn test_image_storage_failure_preserves_image_reading() {
     let storage = Arc::new(ImageStorage { fail: true, ..Default::default() });
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ImageLLM));
     let mut state = run_state();
     let drawn = Observation { visual_content: true, ..observation(&[]) };
@@ -7001,16 +6044,7 @@ async fn test_image_storage_failure_preserves_image_reading() {
 #[tokio::test]
 async fn test_image_storage_withholds_newly_visible_secrets() {
     let storage = Arc::new(ImageStorage::default());
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let llm = Arc::new(EmptyImageLLM::default());
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
     agent.redactor().register("credential", "private-token", None);
@@ -7024,16 +6058,7 @@ async fn test_image_storage_withholds_newly_visible_secrets() {
 #[tokio::test]
 async fn test_image_storage_cancelled_write_publishes_no_artifact() {
     let storage = Arc::new(ImageStorage { hang: true, ..Default::default() });
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        false,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
     let llm = Arc::new(EmptyImageLLM::default());
     let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
     let mut state = run_state();
@@ -7048,27 +6073,18 @@ async fn test_image_storage_cancelled_write_publishes_no_artifact() {
 }
 
 #[test]
-fn model_task_preserves_caller_scope_without_changing_recipe_identity() {
+fn model_task_preserves_caller_scope_without_changing_the_raw_task() {
     let agent = agent();
     let mut state = run_state();
     state.raw_task = "Compare this site's plan with https://other.test/pricing.".into();
-    state.given_task = state.raw_task.clone();
     state.caller_start = Some("https://start.test/catalog?view=all#plans".into());
     state.started_url = state.caller_start.clone();
-    let original = state.given_task.clone();
+    let original = state.raw_task.clone();
     assert_eq!(
         agent.model_task(&state),
         "The browser opened https://start.test/catalog?view=all#plans for this task. Compare this site's plan with https://other.test/pricing."
     );
     assert_eq!(state.raw_task, original);
-    assert_eq!(state.given_task, original);
-    let sink = Default::default();
-    agent.store_recipe(&state, &sink);
-    let saved = sink.lock().unwrap();
-    let recipe = &saved.as_ref().unwrap().recipe;
-    assert_eq!(recipe.task, original);
-    assert_eq!(recipe.start, state.caller_start);
-    drop(saved);
     state.caller_start = None;
     assert_eq!(agent.model_task(&state), original);
 }
@@ -7626,8 +6642,19 @@ impl Page for Redirecting {
         Box::pin(async move { Ok(page) })
     }
 
-    fn act<'a>(&'a self, _: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
-        unreachable!("the page offers nothing to act on")
+    fn act<'a>(&'a self, action: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
+        assert_eq!(action.operation, Operation::Navigate, "the page offers nothing else to act on");
+        self.navigated.lock().unwrap().push(action.url.clone().unwrap_or_default());
+        Box::pin(async {
+            Ok(ActResult {
+                outcome: StepOutcome::Executed,
+                failure: None,
+                page_changed: true,
+                detail: None,
+                moved: true,
+                landed: None,
+            })
+        })
     }
 
     fn redrawn<'a>(&'a self, _: &'a Observation, _: f64, _: Option<&'a str>) -> BoxFuture<'a, PageResult<bool>> {
@@ -8080,16 +7107,7 @@ async fn test_a_jev_spend_stop_ends_budget_exceeded_naming_the_limit_as_set() {
 #[tokio::test]
 async fn test_image_storage_obeys_public_run_deadline() {
     let storage = Arc::new(ImageStorage { hang: true, ..Default::default() });
-    let page = Arc::new(Screenshots(
-        Default::default(),
-        false,
-        Default::default(),
-        true,
-        Some(storage.clone()),
-        Default::default(),
-        false,
-        false,
-    ));
+    let page = Arc::new(Screenshots(false, Default::default(), true, Some(storage.clone()), Default::default()));
     let llm = Arc::new(EmptyImageLLM::default());
     let agent = Agent::new(page, Arc::new(IntentJev::new("text")), llm.clone());
     for attempt in 1..=2 {
@@ -8137,85 +7155,6 @@ fn test_a_tallied_claim_keeps_every_record_on_the_page_it_quotes() {
         let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
         assert_eq!(texts.len(), kept, "{texts:?}");
     }
-}
-
-/// One quote a count ranges over, from the second page of a list, was taken as the whole answer: the first page the
-/// driver was shown dropped out of the tally and the unread third page was never opened. It is composed with every list
-/// page the driver was shown, and the list's unread pages stay to be read.
-#[test]
-fn test_one_tallied_quote_on_a_list_page_keeps_the_list_and_its_unread_pages() {
-    let agent = agent();
-    let mut state = run_state();
-    state.extent = Extent::EveryPage;
-    let (first, second) = ("https://example.test/list/", "https://example.test/list/2/");
-    state.note_pager_pages(&paged(first, "/list/2/"));
-    state.note_pager_pages(&paged(second, "/list/3/"));
-    state.read_urls.extend([first.to_string(), second.to_string()]);
-    let page = |url: &str, rows: &[&str]| Capture {
-        url: url.into(),
-        ..capture(&rows.iter().map(|row| (BlockKind::Paragraph, *row)).collect::<Vec<_>>())
-    };
-    let earlier = [page(first, &["Invoice A due 100", "Invoice B due 51"])];
-    let quotes = vec!["Invoice C due 60".to_string()];
-    let current = page(second, &["Invoice C due 60", "Invoice D due 40"]);
-    agent
-        .read_quoted(
-            &mut state,
-            current,
-            &earlier,
-            &at(second, &[]),
-            super::reading::Cited { quotes: &quotes, ranging: &quotes, pages: &[], pictured: None },
-        )
-        .unwrap();
-    let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
-    assert_eq!(texts.len(), 4, "{texts:?}");
-    assert!(state.compose);
-    assert_eq!(state.unread_list_pages().collect::<Vec<_>>(), ["https://example.test/list/3/"]);
-}
-
-/// The priciest book in a one-page category, opened from a shop's paginated front page, was answered citing the
-/// category page alone. The front page was kept whole beside it as a page of "the list", its books joined the
-/// category's, and the run was sent through the front list's next pages. A claim citing no page of a list leaves it out.
-#[test]
-fn test_a_claim_citing_no_page_of_a_list_leaves_that_list_out() {
-    let agent = agent();
-    let mut state = run_state();
-    state.extent = Extent::EveryPage;
-    let (front, category) = ("https://shop.test/", "https://shop.test/category/travel/");
-    state.note_pager_pages(&paged(front, "/page-2.html"));
-    state.read_urls.extend([front.to_string(), category.to_string()]);
-    let page = |url: &str, rows: &[&str]| Capture {
-        url: url.into(),
-        ..capture(&rows.iter().map(|row| (BlockKind::Paragraph, *row)).collect::<Vec<_>>())
-    };
-    let earlier = [page(front, &["Front book £57.82", "Front book B £10.00"])];
-    let current = page(category, &["Travel book A £56.88", "Travel book B £20.00"]);
-    let pages = vec![category.to_string()];
-    agent
-        .read_quoted(
-            &mut state,
-            current.clone(),
-            &earlier,
-            &at(category, &[]),
-            super::reading::Cited { quotes: &[], ranging: &[], pages: &pages, pictured: None },
-        )
-        .unwrap();
-    let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
-    assert_eq!(texts, ["Travel book A £56.88", "Travel book B £20.00"].map(String::from).into(), "{texts:?}");
-    assert_eq!(state.unread_list_pages().count(), 0);
-    // A second claim quoting the front list without ranging over it reads that quote alone, not the list's other records.
-    let quotes = vec!["Front book £57.82".to_string()];
-    agent
-        .read_quoted(
-            &mut state,
-            current,
-            &earlier,
-            &at(category, &[]),
-            super::reading::Cited { quotes: &quotes, ranging: &[], pages: &pages, pictured: None },
-        )
-        .unwrap();
-    let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
-    assert!(texts.contains("Front book £57.82") && !texts.contains("Front book B £10.00"), "{texts:?}");
 }
 
 /// Quoting every record a count ranges over had the provider's content filter stop the driver's answer. A ranging claim
@@ -8435,7 +7374,7 @@ impl Sent {
     }
 }
 
-/// An LLM that, asked where to open, gives the first address the task shows it, as written there; anything else it
+/// A driver that, on its first turn, opens the first address the task shows it, as written there; anything else it
 /// answers as `ScriptedLLM` does.
 #[derive(Default)]
 struct OpensTheTasksAddress(SentToLLM);
@@ -8448,28 +7387,28 @@ impl LLMClient for OpensTheTasksAddress {
         schema: &'a dyn ResponseSchema,
         ledger: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        if purpose != LLMPurpose::Start {
-            return self.0.generate_value(purpose, messages, schema, ledger);
-        }
-        self.0.0.lock().unwrap().push(format!("{purpose:?} {messages:?}"));
+        let first_turn = !messages.iter().any(|message| message.role == fastbrowse_core::llm::Role::Assistant);
         let shown = messages.iter().map(|message| message.content.as_str()).collect::<Vec<_>>().join("\n");
         let url = shown.split_whitespace().find(|word| word.starts_with("https://")).map(str::to_string);
+        let (true, Some(url), LLMPurpose::Action) = (first_turn, url, purpose) else {
+            return self.0.generate_value(purpose, messages, schema, ledger);
+        };
+        self.0.0.lock().unwrap().push(format!("{purpose:?} {messages:?}"));
         Box::pin(async move {
-            if let Some(ledger) = ledger {
-                ledger.reserve(CostComponent::Llm, 0.0, 1)?;
-            }
+            let reply = json!({"next": "", "actions": [{"tool": "goto", "url": url}]});
+            let data = schema.validate_json(&reply.to_string()).map_err(LLMError::schema)?;
             let cost = CostLine {
                 purpose: Some(purpose),
                 ..CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0))
             };
-            Ok(Generation { data: json!({"url": url}), cost })
+            Ok(Generation { data, cost })
         })
     }
 }
 
 /// A task naming its address only in its own text, with no start, had the LLM that picks where to open shown the
-/// credentials, and only an address without userinfo could be opened (#1381). The LLM is shown the task masked and
-/// told what the bullets are; giving that address back opens the one the task wrote, credentials and all.
+/// credentials, and only an address without userinfo could be opened (#1381). The driver is shown the task masked;
+/// giving that address back to goto opens the one the task wrote, credentials and all.
 #[tokio::test]
 async fn test_an_address_only_the_task_writes_opens_with_its_credentials_and_reaches_no_model_unmasked() {
     const ADDRESS: &str = "https://shopper:t4sk-pw@shop.test/orders";
@@ -8477,12 +7416,11 @@ async fn test_an_address_only_the_task_writes_opens_with_its_credentials_and_rea
     let llm = Arc::new(OpensTheTasksAddress::default());
     let page = Arc::new(Redirecting { landed: ADDRESS, ..Default::default() });
     let agent = Agent::new(page.clone(), sent.jev.clone(), llm.clone()).with_trace(sent.trace.clone());
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
+    let options = super::RunOptions::default();
     let result = agent.run(&format!("Tell me what {ADDRESS} says"), options).await.expect("a result");
     assert_eq!(page.navigated.lock().unwrap().first().map(String::as_str), Some(ADDRESS));
     assert_eq!(page.withheld.lock().unwrap().first(), Some(&(0, true)), "frames shown before the open");
     let asked = llm.0.0.lock().unwrap().clone();
-    assert!(asked.iter().any(|sent| sent.starts_with("Start") && sent.contains("withheld from you")), "{asked:?}");
     let mut written = sent.written(&result);
     written.extend(asked);
     for sent in &written {
@@ -8588,7 +7526,7 @@ async fn test_a_path_on_a_credentialed_start_opens_with_its_credentials() {
 async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential() {
     let page = Arc::new(Screenshots::default());
     let config = fastbrowse_core::config::Config { step_frames: true, ..Default::default() };
-    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default(), on_evaluate: None, zoomed: None });
+    let jev = Arc::new(Seeing { images: true, shown: 0.9, asked: Default::default() });
     let agent = Agent::new(page.clone(), jev, Arc::new(ScriptedLLM)).with_config(config.clone());
     assert!(agent.viewport().await.unwrap().is_some() && agent.frame().await.unwrap().is_some(), "no image to hold");
     agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
@@ -8596,7 +7534,7 @@ async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential
     assert!(agent.viewport().await.unwrap().is_none(), "a model screenshot was taken");
     assert!(agent.frame().await.unwrap().is_none(), "a frame was taken");
     let mut state = run_state();
-    let look = || Some(crate::policy::Look { before: png(10, 10), after: None });
+    let look = || Some(crate::policy::Look { before: png(10, 10) });
     state.look = look();
     let mut entry = HistoryEntry::new(Some(Operation::Click), Some("e1"), StepOutcome::Executed, true);
     entry.look = look();
@@ -8835,54 +7773,6 @@ async fn the_site_failure_check_is_told_the_task_and_the_steps_taken() {
     assert!(sent["recent_actions"].as_array().is_some_and(|steps| steps.len() == 1), "{sent}");
 }
 
-/// Asks every question as `ScriptedJev` would, keeping each question's instructions.
-struct Questioned(ScriptedJev, std::sync::Mutex<Vec<String>>);
-
-impl fastbrowse_core::decision::DecisionClient for Questioned {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, fastbrowse_core::decision::Question>,
-    ) -> BoxFuture<'a, Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>> {
-        for question in questions.values() {
-            if let fastbrowse_core::decision::Question::Noul(question) = question {
-                self.1.lock().unwrap().push(question.instructions.clone());
-            }
-        }
-        self.0.evaluate(state, questions)
-    }
-
-    fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
-        self.0.profile()
-    }
-}
-
-/// Every thing drawn on a canvas shares its one control, so authorization asked the same questions for a harmless pin
-/// and a destructive one, then clicked the one the driver named. Each click names what it lands on.
-#[tokio::test]
-async fn test_a_click_inside_a_drawn_surface_is_authorized_for_the_thing_it_lands_on() {
-    let canvas = Control { drawn: Some(true), ..button("canvas") };
-    let page = observation(std::slice::from_ref(&canvas));
-    let mut asked = Vec::new();
-    for on in ["the pin labelled Depot", "the Delete route button"] {
-        let jev = Arc::new(Questioned(ScriptedJev::new(Vec::new()), Default::default()));
-        let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-        let mut state = run_state();
-        state.raw_task = "Show the depot's opening hours.".into();
-        state.authorization.irreversible_actions = true;
-        let decision = Decision {
-            given: Some(crate::policy::Given::Text(on.into())),
-            ..code_decision(Operation::Click, Some(canvas.clone()))
-        };
-        let _ = agent.action(&mut state, &page, &decision).await;
-        let questions = jev.1.lock().unwrap().clone();
-        assert!(!questions.is_empty());
-        assert!(questions.iter().all(|q| q.contains(&format!("The click lands on '{on}'"))), "{questions:?}");
-        asked.push(questions);
-    }
-    assert_ne!(asked[0], asked[1]);
-}
-
 /// The page of a run that reads over HTTP and then moves to a browser: the same document, which only the browser can
 /// act on.
 struct Switching {
@@ -9057,73 +7947,6 @@ async fn test_the_prohibition_question_is_answered_at_startup_and_never_asked_at
     let keys: Vec<Vec<&str>> = requests.iter().map(|(_, q)| q.keys().map(String::as_str).collect()).collect();
     assert!(keys[0].contains(&"prohibits") && keys[0].contains(&"dates"), "asked with the other task judgments");
     assert_eq!(keys.iter().filter(|keys| keys.contains(&"prohibits")).count(), 1, "asked once for the run: {keys:?}");
-}
-
-/// A next page code chose from the list's own pager is opened to be read, and no model wrote its address: it makes no
-/// authorization request. The driver's goto of the same address still asks.
-#[tokio::test]
-async fn test_a_page_opened_by_code_makes_no_authorization_request() {
-    let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("irreversible", 0.1)]),
-        chosen: IndexMap::new(),
-        asked: Default::default(),
-    });
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let page = observation(&[]);
-    let next = "https://list.test/page/2/".to_string();
-    let by_code = Decision { url: Some(next.clone()), by_code: true, ..code_decision(Operation::Navigate, None) };
-    state.pager_followed.insert(next.clone());
-    agent.action(&mut state, &page, &by_code).await.expect("opened");
-    assert!(jev.asked.lock().unwrap().is_empty());
-    let asked = Decision { by_code: false, ..by_code };
-    agent.action(&mut state, &page, &asked).await.expect("opened");
-    assert_eq!(jev.asked.lock().unwrap().len(), 1, "the driver's own goto is classified");
-}
-
-/// The task's own prohibition still stops a page code chose from the pager, and the pager's own link is what says it
-/// downloads: Jev is asked only what the task forbids, never whether the click is irreversible.
-#[tokio::test]
-async fn test_a_page_opened_by_code_is_still_refused_when_the_task_forbids_it() {
-    let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("prohibits", 0.99), ("forbidden", 0.99), ("irreversible", 0.0)]),
-        chosen: IndexMap::new(),
-        asked: Default::default(),
-    });
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let page = observation(&[]);
-    let next = "https://list.test/page/2/".to_string();
-    state.prohibits = None;
-    state.pager_followed.insert(next.clone());
-    let by_code = Decision { url: Some(next.clone()), by_code: true, ..code_decision(Operation::Navigate, None) };
-    assert!(agent.action(&mut state, &page, &by_code).await.is_err(), "what the task forbids is refused");
-    let asked: Vec<String> =
-        jev.asked.lock().unwrap().iter().flat_map(|(_, q)| q.keys().cloned().collect::<Vec<_>>()).collect();
-    assert!(asked.contains(&"forbidden".to_string()) && !asked.contains(&"irreversible".to_string()), "{asked:?}");
-}
-
-#[tokio::test]
-async fn test_a_page_opened_by_code_is_gated_on_its_pager_links_download_metadata() {
-    let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("downloads", 0.99), ("prohibits", 0.0)]),
-        chosen: IndexMap::new(),
-        asked: Default::default(),
-    });
-    let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.pager_followed.insert("https://list.test/page/2/".into());
-    let mut next = Control::new("n", "link", "Next", [Operation::Click]);
-    next.href = Some("/page/2/".into());
-    next.next_page = Some(true);
-    next.download = Some(true);
-    let page = at("https://list.test/page/1/", &[next]);
-    let by_code = Decision {
-        url: Some("https://list.test/page/2/".into()),
-        by_code: true,
-        ..code_decision(Operation::Navigate, None)
-    };
-    assert!(agent.action(&mut state, &page, &by_code).await.is_err(), "a pager link that downloads is refused");
 }
 
 /// Two addresses that serve the same text are two pages: a result names each by its address.

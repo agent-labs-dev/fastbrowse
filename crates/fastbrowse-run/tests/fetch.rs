@@ -15,100 +15,6 @@ use fastbrowse_run::fetch::html::{ELEMENT_HANDLERS, WINDOW_HANDLERS, blocks, scr
 use fastbrowse_run::fetch::{FetchedPage, NotFetched, eligible, fetch_document};
 use serde_json::Value;
 
-#[tokio::test]
-async fn search_results_keep_citable_fields_and_follow_real_links_through_the_existing_page() {
-    use fastbrowse_clients::environment::Secret;
-    use fastbrowse_clients::search::Exa;
-    use fastbrowse_core::models::{CostBasis, StepOutcome};
-    use fastbrowse_run::fetch::search::SearchPage;
-    let http = serving(|request| {
-        if request.url == "https://api.exa.ai/search" {
-            Response::json(
-                200,
-                &serde_json::json!({"results":[{"url":"https://shop.example.com/policy","title":"Returns policy","metadata":{"quote":"A  & B"}}],"costDollars":{"total":0.007}}),
-            )
-        } else {
-            assert_eq!(request.url, "https://shop.example.com/policy");
-            assert!(request.header("x-api-key").is_none());
-            Response::new(200, "<title>Returns</title><p>Thirty days.</p>").with_header("content-type", "text/html")
-        }
-    });
-    let inner = Arc::new(FetchedPage::new(http.clone(), None, None));
-    let page = SearchPage::new(
-        inner.clone(),
-        FetchedPage::new(http.clone(), None, None),
-        Exa::new(http, Secret::new("test-key")),
-    );
-    let result = page.search("returns policy", 30.0).await;
-    assert!(result.error.is_none());
-    assert!(result.page_changed);
-    assert!(!page.search("returns policy", 30.0).await.page_changed);
-    assert_eq!(result.cost.basis, CostBasis::Estimated);
-    let capture = page.capture().await.unwrap();
-    assert!(capture.text.contains("A  & B"));
-    assert_eq!(capture.sha256, sha256_hex(capture.text.as_bytes()));
-    let observed = page.observe().await.unwrap();
-    let link = observed.controls.iter().find(|control| control.label == "Returns policy").unwrap();
-    let action = Action { target_id: Some(link.id.clone()), ..Action::new(Operation::Click) };
-    assert_eq!(page.act(&action, &observed).await.unwrap().outcome, StepOutcome::Executed);
-    assert_eq!(page.address().await.unwrap(), "https://shop.example.com/policy");
-    assert_eq!(inner.address().await.unwrap(), "https://shop.example.com/policy");
-    assert!(page.capture().await.unwrap().text.contains("Thirty days."));
-}
-
-#[tokio::test]
-async fn search_result_navigation_respects_the_existing_origin_grant() {
-    use fastbrowse_clients::environment::Secret;
-    use fastbrowse_clients::search::Exa;
-    use fastbrowse_run::fetch::search::SearchPage;
-    let http = serving(|request| {
-        assert_eq!(request.url, "https://api.exa.ai/search");
-        Response::json(
-            200,
-            &serde_json::json!({"results":[{"url":"https://outside.example/result","title":"Result"}],"costDollars":{"total":0.007}}),
-        )
-    });
-    let origins = Some(vec!["https://allowed.example".into()]);
-    let inner = Arc::new(FetchedPage::new(http.clone(), origins.clone(), None));
-    let page = SearchPage::new(
-        inner.clone(),
-        FetchedPage::new(http.clone(), origins, None),
-        Exa::new(http, Secret::new("key")),
-    );
-    assert!(page.search("question", 30.0).await.error.is_none());
-    let observed = page.observe().await.unwrap();
-    let action = Action { target_id: Some(observed.controls[0].id.clone()), ..Action::new(Operation::Click) };
-    assert!(page.act(&action, &observed).await.is_err());
-    assert!(inner.needed_browser());
-}
-
-#[tokio::test]
-async fn search_keeps_the_selected_browser_destination_when_http_cannot_read_it() {
-    use fastbrowse_clients::environment::Secret;
-    use fastbrowse_clients::search::Exa;
-    use fastbrowse_run::fetch::search::SearchPage;
-    let http = serving(|request| {
-        if request.url == "https://api.exa.ai/search" {
-            Response::json(
-                200,
-                &serde_json::json!({"results":[{"url":"https://shop.example/app","title":"Shop"}],"costDollars":{"total":0.007}}),
-            )
-        } else {
-            Response::new(200, "<div id=app></div><script src=app.js></script>")
-                .with_header("content-type", "text/html")
-        }
-    });
-    let inner = Arc::new(FetchedPage::new(http.clone(), None, None));
-    let page =
-        SearchPage::new(inner.clone(), FetchedPage::new(http.clone(), None, None), Exa::new(http, Secret::new("key")));
-    assert!(page.search("shop", 30.0).await.error.is_none());
-    let observed = page.observe().await.unwrap();
-    let action = Action { target_id: Some(observed.controls[0].id.clone()), ..Action::new(Operation::Click) };
-    assert!(page.act(&action, &observed).await.is_err());
-    assert!(inner.needed_browser());
-    assert_eq!(page.browser_address().as_deref(), Some("https://shop.example/app"));
-}
-
 const PAGE: &str = r#"<!doctype html>
 <html><head><title>Orders report</title>
 <script>window.x = {"nested": "\"noise\""}</script>
@@ -479,6 +385,27 @@ async fn test_a_click_on_a_link_opens_it_and_anything_else_needs_a_browser() {
     let back = Action { url: Some("https://shop.example.com/".into()), ..Action::new(Operation::Navigate) };
     assert!(page.act(&back, &observation).await.expect("navigated").page_changed);
     assert_eq!(page.address().await.expect("address"), "https://shop.example.com/");
+}
+
+/// A goto opens any address the driver writes, so what bounds where a run goes is `allowed_origins`: an address off the
+/// list is refused before a request leaves, with the reason the driver is told.
+#[tokio::test]
+async fn test_a_goto_outside_the_allowed_origins_is_refused_and_says_why() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = asked.clone();
+    let http = serving(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Response::new(200, "<h1>Shop</h1>").with_header("content-type", "text/html")
+    });
+    let page = FetchedPage::new(http, Some(vec!["https://shop.example.com".to_string()]), None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let observation = page.observe().await.expect("observe");
+    let seen = asked.load(std::sync::atomic::Ordering::SeqCst);
+    let off =
+        Action { url: Some("https://attacker.example.net/?q=page+text".into()), ..Action::new(Operation::Navigate) };
+    let refused = page.act(&off, &observation).await.unwrap_err().to_string();
+    assert!(refused.contains("https://attacker.example.net is outside the origins this run may read"), "{refused}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), seen, "no request left for the refused address");
 }
 
 #[tokio::test]

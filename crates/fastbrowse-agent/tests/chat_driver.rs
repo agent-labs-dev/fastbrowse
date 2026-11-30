@@ -49,6 +49,8 @@ struct DatePage {
     /// Each measure finds every control a little lower than the one before, as a layout that shifts under the picture.
     shifting: bool,
     measured: std::sync::atomic::AtomicUsize,
+    /// No web page is open: the browser shows a blank tab.
+    blank: bool,
     /// The text the Date field holds, shown as its value as a browser reads it.
     dated: Mutex<Option<String>>,
     acted: Mutex<Vec<Action>>,
@@ -115,10 +117,11 @@ impl Page for DatePage {
         let offscreen = self.offscreen.clone();
         let viewport = if self.unplaced { "" } else { "Pick a date" };
         let modal = self.modal.clone();
+        let url = if self.blank { "about:blank" } else { "https://example.test/" };
         Box::pin(async move {
             Ok(serde_json::from_value(json!({
                 "modal": modal,
-                "url": "https://example.test/", "title": "Pick a date",
+                "url": url, "title": "Pick a date",
                 "page_key": if open { "open" } else { "closed" }, "document_key": "doc",
                 "captured_at": "2026-11-18T00:00:00Z", "viewport_text": viewport, "offscreen_text": offscreen, "tabs": [],
                 "controls": controls
@@ -421,6 +424,26 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
         "{}",
         sent[0][1].content.as_str()
     );
+}
+
+/// A task that gave no start page left the browser on a blank tab, and the run once chose a page for the driver. The
+/// driver is told no page is open and opens one itself.
+#[tokio::test]
+async fn test_a_task_with_no_start_tells_the_driver_no_page_is_open_and_it_opens_one_with_goto() {
+    let driver = Driver::new([give_up()]);
+    let page = Arc::new(DatePage { blank: true, ..Default::default() });
+    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver.clone());
+    agent.run("Read the date on example.test", RunOptions::default()).await.expect("a result");
+    let first = driver.sent.lock().unwrap()[0][1].content.to_string();
+    assert!(
+        first.contains(
+            "The browser has no web page open (about:blank) and the task gave no start page. Open one with goto(url).\n"
+        ),
+        "{first}"
+    );
+    let opened = Driver::new([give_up()]);
+    run(Arc::new(DatePage::default()), opened.clone()).await;
+    assert!(!opened.sent.lock().unwrap()[0][1].content.contains("no web page open"));
 }
 
 /// A comment task named its text "the TEXT input" and ended needs_input on the box the input was for (#1112): the
@@ -818,7 +841,7 @@ async fn test_a_dropped_plan_names_the_action_as_the_driver_wrote_it() {
     ]);
     run(page, driver.clone()).await;
     let told = driver.told(1);
-    assert!(told.contains(r#"because {"tool":"click","id":"2","on":null} changed nothing"#), "{told}");
+    assert!(told.contains(r#"because {"tool":"click","id":"2"} changed nothing"#), "{told}");
 }
 
 #[tokio::test]
@@ -848,15 +871,44 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
 }
 
 #[tokio::test]
-async fn test_a_fetched_page_the_driver_waits_on_or_gives_up_on_goes_to_a_browser() {
-    for act in
-        [json!({"tool": "wait", "seconds": 5}), json!({"tool": "give_up", "status": "refused", "reason": "Loading..."})]
-    {
+async fn test_a_fetched_page_the_driver_waits_on_or_names_a_bot_check_on_goes_to_a_browser() {
+    for act in [
+        json!({"tool": "wait", "seconds": 5}),
+        json!({"tool": "give_up", "status": "bot_check", "reason": "Checking your browser..."}),
+    ] {
         let page = Arc::new(DatePage { http: true, ..Default::default() });
         let driver = Driver::new([json!({"next": "", "actions": [act]})]);
         let result = run(page, driver).await;
         assert_eq!(result.failure_kind.as_deref(), Some("NeedsBrowser"), "{:?}", result);
     }
+}
+
+/// A refusal is the driver's own judgement of the task, not a page that needs its scripts, so no browser run is opened
+/// to resume it (BU Bench bu2-008).
+#[tokio::test]
+async fn test_a_refusal_over_a_fetched_page_ends_the_run_without_a_browser() {
+    let page = Arc::new(DatePage { http: true, ..Default::default() });
+    let result = run(page, Driver::new([give_up()])).await;
+    assert_eq!((result.status, result.failure_kind.as_deref()), (Status::Blocked, Some("Chat/give-up")), "{result:?}");
+    assert!(result.wall.is_none(), "{result:?}");
+}
+
+/// A sign-in wall is no different: a browser run would resume the same give-up from the conversation it inherits, so
+/// the run ends `needs_login` and no browser opens.
+#[tokio::test]
+async fn test_a_needs_login_give_up_over_a_fetched_page_ends_the_run_without_a_browser() {
+    let page = Arc::new(DatePage { http: true, ..Default::default() });
+    let login =
+        json!({"next": "", "actions": [{"tool": "give_up", "status": "needs_login", "reason": "sign in first"}]});
+    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), Driver::new([login]));
+    let options = RunOptions { start: Some("https://example.test/".into()), ..Default::default() };
+    let result = agent.run("Open the date field.", options).await.unwrap();
+    // A handoff to a browser ends as `NeedsBrowser`; the give-up itself is the result.
+    assert_eq!(
+        (result.status, result.failure_kind.as_deref()),
+        (Status::NeedsLogin, Some("Chat/give-up")),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
@@ -1178,82 +1230,6 @@ async fn test_the_driver_is_told_to_name_the_pages_a_count_ranges_over() {
         ),
         "{system}"
     );
-}
-
-/// A run of the date task with `recipe` to replay, returning its result and the recipe it saved.
-async fn run_recipe(
-    page: Arc<DatePage>,
-    driver: Arc<Driver>,
-    recipe: Option<fastbrowse_core::recipe::Recipe>,
-) -> (RunResult, fastbrowse_agent::agent::RecipeOutcome) {
-    let sink: fastbrowse_agent::agent::RecipeSink = Arc::new(Mutex::new(None));
-    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver);
-    let result = agent
-        .run(
-            "Open the date field and go to the next month.",
-            RunOptions {
-                start: Some("https://example.test/".into()),
-                limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
-                recipe,
-                recipe_sink: Some(sink.clone()),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("a result");
-    let outcome = sink.lock().unwrap().clone().expect("a saved recipe");
-    (result, outcome)
-}
-
-/// Records a run that opens the date field, then types the task's own words into the note.
-async fn recorded() -> fastbrowse_core::recipe::Recipe {
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
-        json!({"next": "", "actions": [{"tool": "type", "id": "3", "text": "next month"}]}),
-        give_up(),
-    ]);
-    let (_, outcome) = run_recipe(Arc::new(DatePage::default()), driver, None).await;
-    assert_eq!(outcome.recipe.steps.len(), 2, "both actions are saved");
-    outcome.recipe
-}
-
-#[tokio::test]
-async fn test_saved_steps_run_before_the_first_turn_and_the_driver_is_told_they_were_taken() {
-    let recipe = recorded().await;
-    let page = Arc::new(DatePage::default());
-    let driver = Driver::new([give_up()]);
-    let (_, outcome) = run_recipe(page.clone(), driver.clone(), Some(recipe)).await;
-    let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|a| (a.target_id.clone(), a.text.clone())).collect();
-    assert_eq!(acted, [(Some("main:date".into()), None), (Some("main:note".into()), Some("next month".into()))]);
-    assert_eq!((outcome.replayed, outcome.fell_back), (2, 0));
-    assert_eq!(driver.sent.lock().unwrap().len(), 1, "no turn was spent on a saved step");
-    let told = driver.told(0);
-    assert!(told.contains("the 2 steps saved from an earlier run of this task were all taken"), "{told}");
-}
-
-#[tokio::test]
-async fn test_saved_steps_stop_at_the_first_one_not_on_the_page_and_the_driver_is_told_where() {
-    let mut recipe = recorded().await;
-    recipe.steps[1].target.as_mut().unwrap().label = "Comment".into();
-    let page = Arc::new(DatePage::default());
-    let driver = Driver::new([give_up()]);
-    let (_, outcome) = run_recipe(page.clone(), driver.clone(), Some(recipe)).await;
-    let acted: Vec<_> = page.acted.lock().unwrap().iter().map(|a| a.target_id.clone()).collect();
-    assert_eq!(acted, [Some("main:date".into())]);
-    assert_eq!((outcome.replayed, outcome.fell_back), (1, 1));
-    let told = driver.told(0);
-    assert!(told.contains("1 of 2 steps saved from an earlier run of this task were taken; step 2"), "{told}");
-    assert!(told.contains("its control is not on this page exactly once"), "{told}");
-}
-
-#[tokio::test]
-async fn test_text_the_driver_wrote_that_the_task_does_not_state_is_left_to_the_driver_on_replay() {
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "type", "id": "3", "text": "copied from the page"}]}),
-        give_up(),
-    ]);
-    let (_, outcome) = run_recipe(Arc::new(DatePage::default()), driver, None).await;
-    assert!(!outcome.recipe.steps[0].replayable(), "{:?}", outcome.recipe.steps[0]);
 }
 
 #[tokio::test]
@@ -1618,12 +1594,8 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
-/// A count over `pages`, written as the 3 code works out: this capture reads each page as one note, which `Counting`
-/// judges one whole quote, and a done whose count disagrees with code's is refused.
-fn count_all(pages: &[&str]) -> Value {
-    count_as(pages, "3")
-}
-
+/// A done counting the quotes over `pages`, written as `written`: this capture reads each page as one note, which
+/// `Counting` judges one whole quote, and a done whose count disagrees with code's is refused.
 fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
         "by": null, "group": null, "written": written});
@@ -1637,13 +1609,14 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
     let page = QuotesPage::new(0);
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
         count_as(&pages, "6"),
         count_as(&pages, "3"),
         give_up(),
     ]);
     let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
-    let told = driver.told(2);
+    let told = driver.told(3);
     assert!(
         told.contains(
             "done was refused: A claim's count, total or extreme is not the one code works out from every \
@@ -1661,7 +1634,8 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
 async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
     let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
         count_as(&pages, "6"),
         count_as(&pages, "5"),
         count_as(&pages, "3"),
@@ -1670,56 +1644,6 @@ async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_complet
     let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
-}
-
-#[tokio::test]
-async fn test_a_list_across_pages_is_counted_in_two_turns_with_read_pages() {
-    let page = QuotesPage::new(0);
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
-        count_all(&["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"]),
-        give_up(),
-    ]);
-    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
-    let told = driver.told(1);
-    let turns = driver.sent.lock().unwrap().len();
-    let third = if turns > 2 { driver.told(2) } else { String::new() };
-    assert_eq!(turns, 2, "{:?} {third}", result.error);
-    assert!(told.contains("read_pages read the page you were on and 2 more page(s) of the list"), "{told}");
-    assert!(told.contains("you have not seen the text of the other pages listed"), "{told}");
-    assert!(told.contains("is a tally: set tally and name these pages in `pages`"), "{told}");
-    assert!(told.contains("code checks the value or record you write against every record on them"), "{told}");
-    assert!(told.contains("the list ended there"), "{told}");
-    assert!(told.contains("https://quotes.test/page/1/"), "page 1, the page the read began on, is named: {told}");
-    assert!(told.contains("https://quotes.test/page/2/") && told.contains("https://quotes.test/page/3/"), "{told}");
-    assert!(told.contains("Page: \"Quotes\" https://quotes.test/page/3/"), "{told}");
-    // The three pages were never named by a refused done: every one was shown to the run.
-    assert!(!told.contains("done was refused"), "{told}");
-    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
-}
-
-#[tokio::test]
-async fn test_read_pages_stops_where_the_model_asked_and_says_the_list_goes_on() {
-    let driver =
-        Driver::new([json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": 1}]}), give_up()]);
-    run_quotes(QuotesPage::new(0), driver.clone(), "Read the quotes.").await;
-    let told = driver.told(1);
-    assert!(
-        told.contains("read_pages read the page you were on and 1 more page(s)")
-            && told.contains("links to a further page"),
-        "{told}"
-    );
-    assert!(told.contains("quotes.test/page/2/") && !told.contains("quotes.test/page/3/"), "{told}");
-}
-
-#[tokio::test]
-async fn test_read_pages_refuses_a_link_the_page_does_not_mark_as_a_next_page() {
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "1", "max_pages": null}]}),
-        give_up(),
-    ]);
-    run_quotes(QuotesPage::new(0), driver.clone(), "Read the quotes.").await;
-    assert!(driver.told(1).contains("read_pages was refused: [1] is not a link its page marks"), "{}", driver.told(1));
 }
 
 #[tokio::test]
@@ -1829,8 +1753,6 @@ async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     run(Arc::new(DatePage::default()), driver.clone()).await;
     let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     for told in [
-        "read_pages(id, max_pages) follows the next-page link `id`",
-        "Their text is held for done: cite them in `pages`",
         "read_text(page, from, lines, find) shows lines of a page's text",
         "read_controls(from, count) lists controls further than a screen from the viewport",
         "A long page is shown as its viewport and the screen above and below it",

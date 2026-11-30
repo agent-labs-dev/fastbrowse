@@ -1,8 +1,7 @@
 //! What a step is: the decision the driver's action becomes, the history and form state it is told of, and the
 //! controls and operations a page offers it.
 
-use fastbrowse_core::decision::{Answer, ChoiceQuestion, Evaluation, Question};
-use fastbrowse_core::models::{Operation, StepOutcome, UNTRUSTED};
+use fastbrowse_core::models::{Operation, StepOutcome};
 use fastbrowse_core::page::{Control, Observation, pager_link};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::{lax, sha256_hex, text};
@@ -10,9 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// The keys of the questions a step request asks Jev, which it answers under the same keys.
-pub(crate) mod keys {
-    pub const STEP: &str = "step";
-}
+pub(crate) mod keys {}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,10 +48,6 @@ pub struct HistoryEntry {
     /// are shown; a save's authorization questions state it beside the value typed.
     #[serde(skip)]
     pub before: Option<String>,
-    /// The task step a click placed inside a drawn surface was made for. Kept apart from `target`, which actions are
-    /// withheld and counted by.
-    #[serde(skip)]
-    pub for_step: Option<String>,
     /// The card of the pictured control the step acted on, as its option showed it. Such a control is named only by
     /// its place, so without it an editor's Bold and Save read as "button (2 of 5)" and "button (5 of 5)": the run was
     /// judged not to have made the text bold, and pressed Bold again.
@@ -225,14 +218,10 @@ impl Submitted {
     }
 }
 
-/// What the place a step acted on looked like: the card the decision saw and, for a click placed in pixels, the same
-/// place after it. A click inside a drawn surface changes nothing but its picture, and the card from before shows the
-/// map's Library pin unselected: shown that card alone, the step after the right click put done at 0.2 and clicked the
-/// map again; shown the pin turned from red to blue, it put done at 0.9.
+/// What the place a step acted on looked like: the card the decision saw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub before: Vec<u8>,
-    pub after: Option<Vec<u8>>,
 }
 
 impl HistoryEntry {
@@ -250,7 +239,6 @@ impl HistoryEntry {
             added: false,
             set: Vec::new(),
             before: None,
-            for_step: None,
             look: None,
             submitted: None,
             commit: None,
@@ -264,15 +252,9 @@ impl HistoryEntry {
         }
     }
 
-    /// The entry as models are shown it. A drawn surface names no part of itself, so a click placed inside one names
-    /// the task step it was for: told only that "button (2 of 2)" was clicked, the step after the click that opened
-    /// a Leaflet triangle's popup clicked the circle beside it, and the run never answered.
+    /// The entry as models are shown it.
     pub fn shown(&self) -> Value {
-        let mut shown = self.dump_exclude_none();
-        if let (Some(step), Some(target)) = (&self.for_step, &self.target) {
-            shown["target"] = format!("{target}, for the task step {step:?}").into();
-        }
-        shown
+        self.dump_exclude_none()
     }
 
     /// The entry as shown to a question about submitting `target`'s form: a submission says which form it sent and
@@ -290,13 +272,8 @@ impl HistoryEntry {
     /// The entry as shown with its control's card, for a question that sends the card among its images.
     pub fn seen(&self) -> Value {
         let mut shown = self.shown();
-        match &self.look {
-            Some(Look { before, after: None }) => shown["looks_like"] = screenshot_reference(before).into(),
-            Some(Look { before, after: Some(after) }) => {
-                shown["looked_like_before"] = screenshot_reference(before).into();
-                shown["looks_like_after"] = screenshot_reference(after).into();
-            }
-            None => {}
+        if let Some(Look { before }) = &self.look {
+            shown["looks_like"] = screenshot_reference(before).into();
         }
         shown
     }
@@ -306,8 +283,7 @@ impl HistoryEntry {
     /// was judged three times not to have clicked it.
     pub const LOOKS: &str = "A recent action's `looks_like` is an image of the element it acted on, as the page drew \
                              it before the action and outlined in magenta: it shows which element the action's target \
-                             names. `looked_like_before` and `looks_like_after` are the place a click inside a drawn \
-                             surface acted on, before and after the click.";
+                             names.";
 
     /// `instructions` with `LOOKS` added when an entry of `history` has a card.
     pub fn told(instructions: &str, history: &[HistoryEntry]) -> String {
@@ -323,10 +299,7 @@ impl HistoryEntry {
 
     /// The images `seen` refers to.
     pub fn looks(history: &[HistoryEntry]) -> impl Iterator<Item = &Vec<u8>> {
-        history
-            .iter()
-            .filter_map(|entry| entry.look.as_ref())
-            .flat_map(|look| std::iter::once(&look.before).chain(&look.after))
+        history.iter().filter_map(|entry| entry.look.as_ref()).map(|look| &look.before)
     }
 
     /// The step was carried out and acts on the page: a read, scroll, hover or wait only shows what is there, and DONE
@@ -356,13 +329,7 @@ impl HistoryEntry {
         self.acted()
             && !matches!(
                 self.operation,
-                Some(
-                    Operation::Escape
-                        | Operation::Back
-                        | Operation::SwitchTab
-                        | Operation::Navigate
-                        | Operation::Search
-                )
+                Some(Operation::Escape | Operation::Back | Operation::SwitchTab | Operation::Navigate)
             )
     }
 }
@@ -379,12 +346,6 @@ pub struct Decision {
     /// Drop target of a drag: the control the element the driver chose to drag is released onto.
     #[serde(default)]
     pub destination: Option<Control>,
-    /// A recipe step carried out again: no model chose it in this run, so no model's confidence vouches for it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub replayed: bool,
-    /// A step the run's own code chose rather than the driver, such as opening an unread next page of a whole-list task.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub by_code: bool,
     /// The value the chat driver gave for a fill, select, key press or wait, which the action uses instead of asking for
     /// one.
     #[serde(skip)]
@@ -401,18 +362,6 @@ pub enum Given {
 }
 
 impl Decision {
-    /// Who chose this step: a replayed recipe, the run's own code, or the driver.
-    pub fn decider(&self) -> fastbrowse_core::models::Decider {
-        use fastbrowse_core::models::Decider;
-        if self.replayed {
-            Decider::Recipe
-        } else if self.by_code {
-            Decider::Code
-        } else {
-            Decider::Llm
-        }
-    }
-
     pub fn confidence(&self) -> f64 {
         self.operation_confidence
     }
@@ -491,22 +440,6 @@ fn control_description(control: &Control, shared: bool) -> Map<String, Value> {
         }
     }
     element
-}
-
-/// The question choosing which of `steps` an action is for; none when the task is one step.
-pub fn step_question(steps: &[String], instructions: &str) -> Option<Question> {
-    (steps.len() > 1).then(|| {
-        let criteria = steps.iter().enumerate().map(|(index, step)| (index.to_string(), step.clone().into())).collect();
-        ChoiceQuestion::new(format!("{UNTRUSTED}\n{instructions}"), criteria).into()
-    })
-}
-
-/// The step `evaluation` chose among `steps`, or the only one.
-pub fn chosen_step(evaluation: &Evaluation, steps: &[String]) -> Option<String> {
-    match evaluation.answers.get(keys::STEP) {
-        Some(Answer::Choice(picked)) => picked.choice.parse::<usize>().ok().and_then(|index| steps.get(index).cloned()),
-        _ => steps.first().cloned(),
-    }
 }
 
 #[cfg(test)]

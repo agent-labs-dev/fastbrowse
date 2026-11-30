@@ -134,17 +134,14 @@ def test_structured_result_reaches_the_judge_instead_of_its_prose(data: JsonValu
     assert json.loads(result["answer"]) == data
 
 
-def test_configured_search_key_reaches_the_product_but_not_an_isolated_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_provider_keys_reach_the_product_but_not_an_isolated_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        backend,
-        "environment",
-        lambda: {"OPENROUTER_API_KEY": "text", "EXA_API_KEY": "search", "BROWSER_USE_API_KEY": "browser"},
+        backend, "environment", lambda: {"OPENROUTER_API_KEY": "text", "BROWSER_USE_API_KEY": "browser"}
     )
     configured = backend.run_settings()
-    assert configured["EXA_API_KEY"] == "search"
+    assert configured["OPENROUTER_API_KEY"] == "text"
     assert "BROWSER_USE_API_KEY" not in configured
     isolated = backend.run_settings({"FASTBROWSE_LLM_PROVIDER": "custom"})
-    assert "EXA_API_KEY" not in isolated
     assert "OPENROUTER_API_KEY" not in isolated
 
 

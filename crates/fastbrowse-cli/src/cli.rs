@@ -142,8 +142,6 @@ pub fn parser(build: &Build) -> Parser {
             Opt::value("--downloads"),
             Opt::flag("--json"),
             Opt::value("--record"),
-            Opt::value("--recipe"),
-            Opt::value("--save-recipe"),
             Opt::flag("--fetch"),
             Opt::flag("--browser"),
             Opt::flag("--extension"),
@@ -178,7 +176,7 @@ pub struct Args {
     pub authorize: bool,
     pub secret: Vec<(String, String, Option<String>)>,
     pub bitwarden: Option<String>,
-    /// Named values a fill may type, which a saved recipe types again by name: `--input NAME=VALUE`.
+    /// Named values the task shows beside their names: `--input NAME=VALUE`.
     pub input: Vec<(String, String)>,
     /// Local files the run may attach to a page's file input: `--file PATH`.
     pub file: Vec<PathBuf>,
@@ -187,8 +185,6 @@ pub struct Args {
     pub downloads: Option<PathBuf>,
     pub json: bool,
     pub record: Option<PathBuf>,
-    pub recipe: Option<PathBuf>,
-    pub save_recipe: Option<PathBuf>,
     pub fetch: bool,
     pub browser: bool,
     /// Drive the user's own browser through the fastbrowse extension.
@@ -258,8 +254,6 @@ pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
         downloads: path("--downloads"),
         json: parsed.flag("--json"),
         record: path("--record"),
-        recipe: path("--recipe"),
-        save_recipe: path("--save-recipe"),
         fetch: parsed.flag("--fetch"),
         browser: parsed.flag("--browser"),
         extension: parsed.flag("--extension"),
@@ -520,8 +514,6 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         authorization: Some(Authorization { irreversible_actions: args.authorize }),
         downloads: args.downloads.clone(),
         record: args.record.clone(),
-        recipe: args.recipe.clone(),
-        save_recipe: args.save_recipe.clone(),
         inputs: (!args.input.is_empty()).then(|| args.input.iter().cloned().collect()),
         attachments: attachments(&args.file)?,
         cursor: args.cursor,
@@ -547,8 +539,6 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     read_attachments(&mut task.attachments, &args.file)?;
     // Check secrets before browser setup so a missing credential names what the operator needs to supply.
     let secrets = secrets(&args.secret, args.bitwarden.as_deref(), args.start.as_deref(), &context.environ)?;
-    let recipe_sink =
-        (args.recipe.is_some() || args.save_recipe.is_some()).then(fastbrowse_agent::agent::RecipeSink::default);
     let browser_api_key = options::environment(&task, &settings)?;
     if args.open_chrome {
         let binary = settings.local_chrome().binary;
@@ -569,7 +559,6 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     }
     let mut pending = crate::stats::Pending::start(&context.environ);
     let host = Host {
-        recipe_sink: recipe_sink.clone(),
         browser_api_key,
         settings: Some(settings),
         secrets: secrets.map(|secrets| Arc::new(secrets) as _),
@@ -603,21 +592,6 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     };
     // The opt-in local log, appended before anything is printed so a crash in reporting still leaves the run counted.
     pending.record(&result);
-    // Replay accounting only for a run that replayed: a run that only saved one printed "0 actions reused" (#1342).
-    if args.recipe.is_some()
-        && let Some(sink) = recipe_sink
-        && let Some(outcome) = sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
-    {
-        context.streams.eprint(&format!(
-            "  recipe: {} actions reused, {} unmatched observations",
-            outcome.replayed, outcome.fell_back
-        ));
-    }
-    if let Some(path) = &args.save_recipe
-        && result.status != Status::Complete
-    {
-        context.streams.eprint(&format!("  recipe not saved to {}: only a complete run is saved", path.display()));
-    }
     if result.status == Status::NeedsLogin {
         result.error = Some(format!(
             "{}. Pass --secret NAME=ENV_VAR@https://host with the password in that environment variable; credentials \
@@ -784,8 +758,6 @@ fn flag_name(field: Field, args: &Args) -> String {
         Field::ProxyCountry => vec!["--proxy-country"],
         Field::Viewport => vec!["--viewport"],
         Field::Record => vec!["--record"],
-        Field::Recipe => vec!["--recipe"],
-        Field::SaveRecipe => vec!["--save-recipe"],
         Field::Cursor => vec!["--cursor"],
         Field::Downloads => vec!["--downloads"],
         // Without `--cloud` or `--fetch` the CLI drives the extension whatever was passed, and `--local` means it too.

@@ -15,26 +15,6 @@ use crate::memory::{Fact, Notes, address};
 use crate::policy::{Form, HistoryEntry, Look};
 use crate::retrieval::whole_page_facts;
 
-/// How much of a list the task covers, by Jev's reading of the task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Extent {
-    /// The records one page shows, or a single item.
-    #[default]
-    Shown,
-    /// Everything the list holds across all of its pages.
-    EveryPage,
-    /// The pages of the list the task names, first and last, numbered from the list's first page. `None` when the
-    /// task names pages but no numbers could be read from it, so no page is walked or left out.
-    Pages(Option<(usize, usize)>),
-}
-
-impl Extent {
-    /// Whether the run reads the list's next pages itself before it finishes.
-    pub fn walks(&self) -> bool {
-        matches!(self, Self::EveryPage | Self::Pages(Some(_)))
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputIntent {
     Unknown,
@@ -233,18 +213,9 @@ pub(crate) struct RunState {
     /// writes. A model or an output is shown it through `Agent::model_task` or `Agent::caller_task`, masked: written
     /// out raw, an address in it carried its credentials to every model shown the task (#1381).
     pub raw_task: String,
-    /// The recipe this run replays, while it has steps left to offer.
-    pub replay: Option<super::replay::Replay>,
-    /// The steps this run carried out, kept as a recipe a later run can replay.
-    pub recipe_log: Vec<fastbrowse_core::recipe::RecipeStep>,
-    /// Where the text of the fill being built came from, when a caller input or a stored secret gave it.
-    pub text_source: Option<fastbrowse_core::recipe::RecipeText>,
-    /// The task as the caller wrote it, before `with_inputs`, which is what a recipe keeps.
-    pub given_task: String,
     /// The caller's background: shown beside the task, never read as what it asks for. A model is shown it through
     /// `Agent::model_context`, masked, as the task is.
     pub raw_context: Option<String>,
-    pub inputs: IndexMap<String, String>,
     pub attachments: Vec<Attachment>,
     pub authorization: Authorization,
     pub ledger: Arc<Ledger>,
@@ -275,12 +246,6 @@ pub(crate) struct RunState {
     pub(super) covered: Vec<super::covered::Covered>,
     /// The page the last action was taken on, until the next observation says what it did.
     pub acted_from: Option<Observation>,
-    /// Jev's word, comparing the viewport before and after a click placed by sight, that the click changed what the
-    /// page shows as the step meant. Pixels a drawn surface redraws change no element, so the DOM cannot say.
-    pub drawn_changed: Option<bool>,
-    /// The task step a click Jev placed inside a drawn surface, or an action on a pictured control, was for, until the
-    /// next observation says what it did.
-    pub sighted: Option<String>,
     /// The card of the pictured control the decision chose, for its history entry.
     pub look: Option<Look>,
     /// The gate let the step go as a change the site keeps, such as a save, so the text the page adds in reply is what
@@ -325,18 +290,6 @@ pub(crate) struct RunState {
     pub dates: Vec<crate::dates::DateReference>,
     /// Jev's judgement, asked with `output_intent`, that the task asks how the page looks, which only its pixels show.
     pub appearance: bool,
-    /// Jev's reading of how much of a list the task covers: a whole list across its pages, such as a count over a
-    /// site, or only the pages the task names.
-    pub extent: Extent,
-    /// Each next page a list named, by absolute address, in the order the run saw them.
-    pub pager_pages: Vec<String>,
-    /// The page that began the list `pager_pages` continues.
-    pub pager_start: Option<String>,
-    /// Each page of the list's number, by `crate::memory::address`, counted along its next links from `pager_start`
-    /// as page 1. A list the run entered part way through is numbered from where it entered.
-    pub pager_ordinals: HashMap<String, usize>,
-    /// Next pages the run opened itself because a whole-list task tried to finish before reading them.
-    pub pager_followed: HashSet<String>,
     /// Addresses read before the run moved from fetching to a browser, and not read in the browser yet.
     pub fetched: HashSet<String>,
     /// The action being taken commits, by Jev's judgement, so a failure it lands on must not be retried.
@@ -428,40 +381,7 @@ impl RunState {
         for fact in self.read_whole.iter().flat_map(whole_page_facts) {
             notes.add(fact);
         }
-        if let Extent::Pages(Some(_)) = self.extent {
-            notes.retain(|_, fact| {
-                fact.evidence.as_ref().is_none_or(|evidence| {
-                    !self.pager_ordinals.contains_key(&crate::memory::address(&evidence.url))
-                        || self.in_range(&evidence.url)
-                })
-            });
-        }
         notes
-    }
-
-    /// Whether this page of the list is one the task covers: every page for a whole list, and for a task over some
-    /// pages, a page whose number is among them.
-    pub fn in_range(&self, url: &str) -> bool {
-        match self.extent {
-            Extent::EveryPage => true,
-            Extent::Pages(Some((first, last))) => self
-                .pager_ordinals
-                .get(&crate::memory::address(url))
-                .is_some_and(|ordinal| (first..=last).contains(ordinal)),
-            _ => false,
-        }
-    }
-
-    /// Whether the run reads this page of the list to cover the task: every page for a whole list, and for a task over
-    /// some pages, a page up to the last of them, since the pages before the first are the way to it.
-    fn on_the_way(&self, url: &str) -> bool {
-        match self.extent {
-            Extent::EveryPage => true,
-            Extent::Pages(Some((_, last))) => {
-                self.pager_ordinals.get(&crate::memory::address(url)).is_some_and(|ordinal| *ordinal <= last)
-            }
-            _ => false,
-        }
     }
 
     /// An action changed the page it was taken on. Leaving that page leaves what was read of it as it was: going back
@@ -494,86 +414,6 @@ impl RunState {
         self.read_urls.insert(observation.url.clone());
     }
 
-    /// Remember each next page the observed list names, by its absolute address. Only this site's pages count: a link
-    /// to another origin is no more of this list, and its href is not a path joined against this page.
-    ///
-    /// A page with a pager that is not itself one of the noted next pages starts another list, and the next pages of
-    /// the one before are dropped: a shop's category opened from its front page is read to its end, not the front
-    /// page's list of every book. A page with no pager, such as one record's, leaves the list it came from as it was.
-    pub fn note_pager_pages(&mut self, observation: &Observation) {
-        let Ok(here) = url::Url::parse(&observation.url) else { return };
-        let named: Vec<String> = observation
-            .controls
-            .iter()
-            .filter(|control| fastbrowse_core::page::pager_link(control))
-            .filter_map(|control| control.href.as_deref().and_then(|href| here.join(href).ok()))
-            .filter(|page| page.origin() == here.origin())
-            .map(String::from)
-            .collect();
-        // A noted next page that redirected, as `/page/2/` to `/page/2`, continues the list by the address asked for.
-        let requested = self
-            .arrived_by
-            .as_ref()
-            .filter(|(landed, _)| *landed == read_key(observation))
-            .map(|(_, href)| href.as_str());
-        let continues = [Some(here.as_str()), requested]
-            .into_iter()
-            .flatten()
-            .any(|page| self.pager_start.as_deref() == Some(page) || self.pager_pages.iter().any(|next| next == page));
-        if !named.is_empty() && !continues {
-            self.pager_pages.clear();
-            self.pager_start = Some(here.to_string());
-            self.pager_ordinals.clear();
-            self.pager_ordinals.insert(crate::memory::address(here.as_str()), 1);
-        } else if continues
-            && let Some(requested) = requested
-            && !self.pager_pages.contains(&here.to_string())
-        {
-            // Where a next page landed is a page of the list too, so a note read there counts as the list's, and it is
-            // the page of the list that was asked for.
-            self.pager_pages.push(here.to_string());
-            if let Some(&ordinal) = self.pager_ordinals.get(&crate::memory::address(requested)) {
-                self.pager_ordinals.entry(crate::memory::address(here.as_str())).or_insert(ordinal);
-            }
-        }
-        let ordinal = self.pager_ordinals.get(&crate::memory::address(here.as_str())).copied();
-        for page in named {
-            if let Some(ordinal) = ordinal {
-                self.pager_ordinals.entry(crate::memory::address(&page)).or_insert(ordinal + 1);
-            }
-            if !self.pager_pages.contains(&page) {
-                self.pager_pages.push(page);
-            }
-        }
-    }
-
-    /// The next pages of the list this run reads that it has not read. A list none of whose pages gave the task a note
-    /// is not the one it reads: a shop's front page lists every book, and a one-page category opened from it has no
-    /// pager of its own, so the front page's 49 next pages were opened one by one for a question about the category.
-    ///
-    /// Nor does a list whose read gave the answer in one passage leave pages to read: Jev's read chooses between a
-    /// passage that alone answers the task and an answer composed across pages, and a count of a filtered GitHub issue
-    /// list it answered from "59 results" opened pages 2 and 3 after Jev chose done, citing each page's chrome (#1331).
-    /// Only that pick counts: an answer to compose, a screenshot reading among them, judged nothing about the rest of
-    /// the list, and taking it as the whole ended a cheapest-across-both-pages task on page 1.
-    pub fn unread_list_pages(&self) -> impl Iterator<Item = &String> {
-        let list: Vec<String> =
-            self.pager_start.iter().chain(&self.pager_pages).map(|page| crate::memory::address(page)).collect();
-        let picked = self.notes.answered() && !self.compose;
-        let noted = !picked
-            && self.notes.facts().iter().any(|fact| {
-                fact.evidence.as_ref().is_some_and(|evidence| list.contains(&crate::memory::address(&evidence.url)))
-            });
-        self.pager_pages
-            .iter()
-            .filter(move |page| noted && !self.read_urls.contains(page.as_str()) && self.on_the_way(page))
-    }
-
-    /// The first unread next page of the list this run reads that it has not opened for that reason before.
-    pub fn unread_pager_page(&self) -> Option<&String> {
-        self.unread_list_pages().find(|page| !self.pager_followed.contains(page.as_str()))
-    }
-
     /// Mark each link that leads to a page already read, and each that leads to another site than the one the browser
     /// opened for the task. A mark on the link itself tells apart links that share a label, as every quote's "(about)"
     /// does, where a list of labels could not. Shown only hrefs, a run checking a page followed its store button off
@@ -604,8 +444,6 @@ impl RunState {
             fetched: self.read_urls.clone(),
             covered: Vec::new(),
             acted_from: None,
-            drawn_changed: None,
-            sighted: None,
             followed: None,
             changed_page: None,
             committing: false,
@@ -627,12 +465,7 @@ impl RunState {
     ) -> RunState {
         RunState {
             raw_task: with_inputs(&task, &inputs),
-            given_task: task,
-            replay: None,
-            recipe_log: Vec::new(),
-            text_source: None,
             raw_context: None,
-            inputs,
             attachments,
             authorization,
             ledger,
@@ -649,8 +482,6 @@ impl RunState {
             reached: HashSet::new(),
             covered: Vec::new(),
             acted_from: None,
-            drawn_changed: None,
-            sighted: None,
             keeping: false,
             look: None,
             sent_text: Vec::new(),
@@ -670,11 +501,6 @@ impl RunState {
             output_answers: None,
             dates: Vec::new(),
             appearance: false,
-            extent: Extent::Shown,
-            pager_pages: Vec::new(),
-            pager_start: None,
-            pager_ordinals: HashMap::new(),
-            pager_followed: HashSet::new(),
             fetched: HashSet::new(),
             committing: false,
             dialog_form: None,

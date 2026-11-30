@@ -24,6 +24,15 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
 - `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
 - The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+- **Breaking: the driver decides what code used to pick for it.** Removed: the code-picked next page of a list
+  (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
+  among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
+  the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
+  (`JevPurpose.Locate`). A run with no start page is told no page is open and opens one with `goto`; a task that
+  writes an address, credentialed ones included, opens as written. `--start` is unchanged. An address the driver writes goes only where `allowed_origins` allows. A driver give-up
+  over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
+  run, since a browser run resumed the same give-up.
+
 - **Breaking: five statuses are gone, and no rule ends a run for making no progress.** A run now ends `complete`,
   `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` or `error`. `unverified` and `stuck` are
   removed: a refused done goes back to the driver with the reason, which decides what to do next, and the stall rule

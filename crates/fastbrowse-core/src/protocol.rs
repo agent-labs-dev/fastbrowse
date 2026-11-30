@@ -298,10 +298,6 @@ pub struct RunTask {
     pub downloads: Option<PathBuf>,
     #[serde(default)]
     pub record: Option<PathBuf>,
-    #[serde(default)]
-    pub recipe: Option<PathBuf>,
-    #[serde(default)]
-    pub save_recipe: Option<PathBuf>,
     /// Draw the agent's cursor inside the page, so whoever watches the browser, its live view or a recording sees where
     /// each action lands. Unset draws it wherever the page can be seen, true in every run, false never. The model
     /// never sees it.
@@ -682,8 +678,6 @@ pub fn run_task_fields() -> Vec<Field> {
         Field::default("output_schema", Ty::optional(Ty::map(Ty::Any)), none()),
         Field::default("downloads", path(), none()),
         Field::default("record", path(), none()),
-        Field::default("recipe", path(), none()),
-        Field::default("save_recipe", path(), none()),
         Field::default("cursor", Ty::optional(Ty::Bool), none()),
         Field::default("local", Ty::Bool, false),
         Field::default("launch", Ty::Bool, false),

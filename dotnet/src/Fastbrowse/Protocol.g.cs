@@ -270,8 +270,6 @@ public enum CostComponent
     Browser,
     [JsonStringEnumMemberName("proxy")]
     Proxy,
-    [JsonStringEnumMemberName("search")]
-    Search,
 }
 
 public sealed record CostLine
@@ -335,7 +333,7 @@ public sealed record CostLine
 }
 
 /// <summary>
-/// Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.
+/// Who chose a step: the model (llm) or a rule in code. A run never writes jev.
 /// </summary>
 [JsonConverter(typeof(JsonStringEnumConverter<Decider>))]
 public enum Decider
@@ -346,8 +344,6 @@ public enum Decider
     Jev,
     [JsonStringEnumMemberName("code")]
     Code,
-    [JsonStringEnumMemberName("recipe")]
-    Recipe,
 }
 
 public sealed record Evidence
@@ -451,31 +447,19 @@ public enum JevPurpose
     Authorization,
     [JsonStringEnumMemberName("verify")]
     Verify,
-    [JsonStringEnumMemberName("locate")]
-    Locate,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<LLMPurpose>))]
 public enum LLMPurpose
 {
-    [JsonStringEnumMemberName("start")]
-    Start,
     [JsonStringEnumMemberName("compose")]
     Compose,
     [JsonStringEnumMemberName("image_read")]
     ImageRead,
     [JsonStringEnumMemberName("fill")]
     Fill,
-    [JsonStringEnumMemberName("pages")]
-    Pages,
     [JsonStringEnumMemberName("dates")]
     Dates,
-    [JsonStringEnumMemberName("known_pages")]
-    KnownPages,
-    [JsonStringEnumMemberName("recovery_pages")]
-    RecoveryPages,
-    [JsonStringEnumMemberName("search")]
-    Search,
     [JsonStringEnumMemberName("unobtainable")]
     Unobtainable,
     [JsonStringEnumMemberName("groups")]
@@ -594,8 +578,6 @@ public enum Operation
     Done,
     [JsonStringEnumMemberName("navigate")]
     Navigate,
-    [JsonStringEnumMemberName("search")]
-    Search,
 }
 
 /// <summary>
@@ -698,12 +680,6 @@ public sealed record RunParams
 
     [JsonPropertyName("record")]
     public string? Record { get; init; }
-
-    [JsonPropertyName("recipe")]
-    public string? Recipe { get; init; }
-
-    [JsonPropertyName("save_recipe")]
-    public string? SaveRecipe { get; init; }
 
     [JsonPropertyName("cursor")]
     public bool? Cursor { get; init; }

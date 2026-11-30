@@ -74,10 +74,6 @@ Jev can also run through the gateway as a last resort, or another decision host 
 OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
 [Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
 
-Set `EXA_API_KEY` to let a run with no start page begin with a web search, without opening a browser. The LLM proposes queries,
-and Exa returns result links and metadata that the run can cite or open. Each request has a `search` cost receipt;
-the run checks its dollar budget before sending it. A browser already in use stays open behind the results.
-
 Keys can live in a `.env` file in the working directory ([`.env.example`](.env.example) lists every setting), but
 values named by `--secret` must be in the process environment. `uv tool install fastbrowse` keeps the command on
 your PATH, `uv add fastbrowse` adds it to a project, and `npm install fastbrowse` gives Node.js the same agent with
@@ -188,7 +184,7 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
   <img src="assets/architecture.svg" alt="The run opens its start page; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, Jev judges whether the task was carried out, and the answer cites every claim.">
 </picture>
 
-One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible, whether the task's steps were carried out, and which records a count, total or extreme takes in. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
+One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible, whether the task's steps were carried out, and which records a count, total or extreme takes in. The LLM also opens the first page itself when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
 `--authorize`, secrets reach models by name only, and supported cookie banners are refused through autoconsent.
 More in [docs/design.md](docs/design.md).
 
@@ -237,14 +233,7 @@ asyncio.run(main())
 the rest, though cookies the task sets can persist. `attach=True`, `target_match=` and `foreground=True` work as
 the matching flags do. Passing a cloud key and a CDP address together is an error.
 
-**Recipes and recordings.** `save_recipe=Path("recipe.json")` stores the actions of a completed run. A write failure is logged without changing the task status; check the file before replay.
-Pass `recipe=Path("recipe.json")` with the same task to reuse its steps while each is certain: the same page and exactly one live control it names.
-A changed page or control hands the run to the agent from that step. Reading and completion are always checked live.
-Naming the same file for both arguments saves the healed sequence after another completed run.
-Recipes can contain personal information from ordinary fields; stored secrets are kept only by name.
-`fastbrowse.recipes.validate_recipe()` checks recipe JSON with the same Rust parser as the file loader;
-`recipe_schema()` exports its JSON Schema for client validation.
-`record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which the page draws.
+**Recordings.** `record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which the page draws.
 
 **A cloud browser that outlives a run.** `open_cloud_browser(browser_api_key=...)` starts a Browser Use Cloud
 browser no run owns and returns a `CloudBrowser` with its `id`, `cdp_url` and `live_url`. It takes `run_task`'s
