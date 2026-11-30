@@ -419,7 +419,7 @@ only when the task asks to be told nothing; a task that asks to have a page read
 says, quoted. When done has a data field, data is the record the caller's schema describes, written from the pages \
 shown to you, and done is refused with the schema's error when data does not fit it. A field the schema allows to be \
 missing is null when the pages do not show it. A required field the pages do not show has no value to write: never \
-invent one, read on, and when no page shows it, give_up (refused) naming the field. cites gives, for each top-level field \
+invent one, read on, and when no page shows it because what the task names does not exist, give_up (refused) naming the field. cites gives, for each top-level field \
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
@@ -1309,7 +1309,7 @@ impl Agent {
                         Some(data) => record.validate_filled(data).map_err(|error| {
                             Notice::new().quoted(self, &error.to_string()).rule(
                                 ". Rewrite data to fit the schema; a required field no page shows has no value to \
-                                 invent, so read on for it or give_up (refused) naming it",
+                                 invent, so read on for it or, when what the task names does not exist, give_up (refused) naming it",
                             )
                         }),
                         None => Err(Notice::new().rule("it has no data, which the caller's schema asks for")),

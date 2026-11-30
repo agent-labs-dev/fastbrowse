@@ -59,7 +59,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   it was shown: data the schema refuses is refused back to the driver with the schema's error, so any schema the
   server accepts, nested objects and arrays included, can be filled. A property the schema leaves optional is
   nullable in what the driver is shown, and a null there is the property left out; a required property no page shows
-  is not invented, the driver reads on or gives up `refused` naming it. Each top-level field of `data` that holds a
+  is not invented, the driver reads on, or, when what the task names does not exist, gives up `refused` naming it, which ends the run `blocked`. Each top-level field of `data` that holds a
   value cites the passages it came from, which the result's evidence shows; a cite is traceability, and code does not
   check that the value is in the passage. A record that states no value cites nothing and completes. A `done` that
   quotes nothing on a task that asks to be told something is refused and the driver is told to quote the text that

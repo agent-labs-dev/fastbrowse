@@ -1424,7 +1424,7 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
             result.cost.lines.extend(lines);
             return Ok(result);
         }
-        limits = match remaining(task.limits.as_ref(), &read.spent, began.elapsed().as_secs_f64()) {
+        limits = match remaining(&task.limits.clone().unwrap_or_default(), &read.spent, began.elapsed().as_secs_f64()) {
             Ok(limits) => limits,
             // The attempt spent what a browser run would have needed, so the run ends on that limit, not the page.
             Err(stop) => {
@@ -1727,10 +1727,12 @@ fn recipe_start(
 
 /// `limits` less what a fetched attempt spent, for the browser run that follows it, or the limit the attempt used up.
 ///
+/// Callers pass the limits the run is held to, the default when the task gave none: left as `None`, the browser run
+/// would start a fresh default budget and a run could spend it twice.
+///
 /// The counts are the attempt ledger's own, which count a call when it is reserved: a retry adds a cost line but not a
 /// call, and a call cancelled when the attempt ended adds a call but no line.
-fn remaining(limits: Option<&Limits>, spent: &LedgerState, seconds: f64) -> Result<Option<Limits>, BudgetStop> {
-    let Some(limits) = limits else { return Ok(None) };
+fn remaining(limits: &Limits, spent: &LedgerState, seconds: f64) -> Result<Option<Limits>, BudgetStop> {
     let count = |bound: Option<i64>, used: i64, resource: BudgetResource| match bound {
         Some(bound) if bound <= used => Err(BudgetStop { resource, limit: bound as f64 }),
         bound => Ok(bound.map(|bound| bound - used)),
@@ -2374,7 +2376,8 @@ mod tests {
         };
         let stop = |resource, limit| Err(BudgetStop { resource, limit });
         for (given, spent, seconds, left) in [
-            (None, &priced, 3.0, Ok(None)),
+            // No limits given: the default step budget, less what the fetched attempt spent.
+            (None, &priced, 3.0, Ok(Some(limits(|l| l.max_steps = Some(98))))),
             (Some(limits(|l| l.max_steps = Some(5))), &priced, 3.0, Ok(Some(limits(|l| l.max_steps = Some(3))))),
             (Some(limits(|l| l.max_steps = Some(2))), &priced, 3.0, stop(BudgetResource::Steps, 2.0)),
             (
@@ -2396,9 +2399,9 @@ mod tests {
             (Some(limits(|l| l.max_dollars = Some(5.0))), &unpriced, 0.0, stop(BudgetResource::Dollars, 5.0)),
             (Some(limits(|l| l.max_steps = Some(5))), &unpriced, 0.0, Ok(Some(limits(|l| l.max_steps = Some(3))))),
         ] {
-            assert_eq!(remaining(given.as_ref(), spent, seconds), left, "{given:?}");
+            assert_eq!(remaining(&given.clone().unwrap_or_default(), spent, seconds), left, "{given:?}");
         }
-        let left = remaining(Some(&limits(|l| l.max_dollars = Some(0.05))), &priced, 0.0).unwrap().unwrap();
+        let left = remaining(&limits(|l| l.max_dollars = Some(0.05)), &priced, 0.0).unwrap().unwrap();
         assert!((left.max_dollars.unwrap() - 0.038).abs() < 1e-9);
     }
 
