@@ -557,7 +557,7 @@ async fn test_an_image_line_names_the_image_and_not_what_it_cannot_show() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_image_line_quotes_the_item_it_sits_in() {
     // A gallery's captions were read as text and its sources as image lines with nothing joining them, so a caption
-    // paired with a source by position failed its support check and the row was left out of the answer (#929).
+    // paired with a source by position had no quote joining the two, and the row's claim cited neither (#929).
     let Some(h) = harness().await else { return };
     eval_active(
         &h.session,

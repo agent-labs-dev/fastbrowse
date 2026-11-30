@@ -488,21 +488,6 @@ async fn test_an_irreversible_escape_the_run_is_not_authorized_for_stops_it_unac
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
 }
 
-#[tokio::test]
-async fn test_a_done_jev_finds_unsupported_is_refused_and_told_back() {
-    let page = Arc::new(DatePage::default());
-    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]}), give_up()]);
-    let result =
-        run_with(page, driver.clone(), Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("coverage", 0.0)]))).await;
-    assert_eq!(result.status, Status::Stuck);
-    let told = driver.told(1);
-    assert!(
-        told.contains("done was refused: The composed answer was rejected")
-            && !told.contains("from this page or any page shown to you before"),
-        "{told}"
-    );
-}
-
 /// The driver ended a flights search complete on the site's "Oops, something went wrong. Reload" panel: a done on a
 /// page Jev reads as the site's failure is sent back to retry it, and a second ends the run as that failure.
 #[tokio::test]
@@ -879,16 +864,10 @@ async fn test_done_may_quote_a_page_the_driver_was_shown_before_an_action_replac
         json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
         json!({"next": "", "actions": [done("The total is $43.18.", &["Total: $43.18"])]}),
         give_up(),
-        give_up(),
     ]);
-    run(page, driver.clone()).await;
-    let sent = driver.sent.lock().unwrap();
-    // The turn after the done is where a refused quote is told: without it the loop below checks nothing.
-    assert!(sent.len() >= 3, "the done was judged and the driver told how it went");
-    for turn in sent.iter().skip(2) {
-        let told = &turn.last().unwrap().content;
-        assert!(!told.contains("word for word"), "the earlier page's total was refused: {told}");
-    }
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Complete, "the earlier page's total was refused: {:?}", result.error);
+    assert!(result.answer.unwrap_or_default().contains("$43.18"));
 }
 
 #[tokio::test]
@@ -1428,8 +1407,7 @@ impl Page for QuotesPage {
     }
 }
 
-/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote, and the task
-/// asks to be told how many there are.
+/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote.
 struct Counting(Arc<dyn DecisionClient>);
 
 impl DecisionClient for Counting {
@@ -1446,11 +1424,9 @@ impl DecisionClient for Counting {
             let mut evaluation = self.0.evaluate(state, questions).await?;
             for (key, question) in questions {
                 if let (Question::Noul(noul), Some(Answer::Noul(answer))) = (question, evaluation.answers.get_mut(key))
+                    && noul.instructions.contains("exactly one whole")
                 {
-                    let counts = ["exactly one whole", "Does any part of the task ask", "Is every factual statement"];
-                    if counts.iter().any(|asked| noul.instructions.contains(asked)) {
-                        answer.probability = 1.0;
-                    }
+                    answer.probability = 1.0;
                 }
             }
             Ok(evaluation)
@@ -1473,12 +1449,58 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
+/// A count over `pages`, written as the 3 code works out: this capture reads each page as one note, which `Counting`
+/// judges one whole quote, and a done whose count disagrees with code's is refused.
 fn count_all(pages: &[&str]) -> Value {
+    count_as(pages, "3")
+}
+
+fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
-        "by": null, "group": null, "written": "6"});
-    let claim = json!({"text": "There are 6 quotes on the site.", "quotes": [], "pages": pages,
+        "by": null, "group": null, "written": written});
+    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages,
         "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
+}
+
+#[tokio::test]
+async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let page = QuotesPage::new(0);
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
+    let told = driver.told(2);
+    assert!(
+        told.contains(
+            "done was refused: A claim's count, total or extreme is not the one code works out from every \
+             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3'"
+        ),
+        "{told}"
+    );
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+}
+
+/// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
+/// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
+#[tokio::test]
+async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "5"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
 
 #[tokio::test]

@@ -145,9 +145,10 @@ keys:
     owner: cjber
     locations:
       - github: PARALLAX_UPSTREAM_OPENAI_KEY
-    expires: unknown
-    limit: unknown
-    note: "Not provisioned: the repository has no such secret (checked 2026-11-19). official-benchmarks.yml prefers it for the pinned upstream judge and falls back to OPENROUTER_JUDGE_API_KEY; record expiry and limit when one is created"
+    expires: none
+    limit: "none: not provisioned, so the workflow's judge key is openrouter-fastbrowse-judge, which is capped at $50/day"
+    expiresNote: "The repository has no PARALLAX_UPSTREAM_OPENAI_KEY secret (listed 2026-11-29), so there is no key to expire"
+    note: "official-benchmarks.yml prefers it for the pinned upstream judge and falls back to OPENROUTER_JUDGE_API_KEY. When a key is created, record its real expiry and limit here"
   - id: parallax-report-webhook-secret
     service: webhook
     group: benchmarks

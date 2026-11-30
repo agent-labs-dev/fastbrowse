@@ -17,6 +17,19 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - A page holding a frame 0 high, such as a hidden ad or tracking frame, reads as before. Its scroll areas divided their place by the frame's height of 0, and the read failed with `invalid type: null, expected i32`.
 - A trace records how each settle after an action ended: the seconds, whether the page went quiet, hit its deadline or opened a dialog, the page's own last answer, and the condition that last held it, such as a navigation, an open request or a frame still loading ([#1390](https://github.com/agent-labs-dev/fastbrowse/issues/1390)).
 - The driver is told that `key(id, key)` moves keyboard focus to the control it names before pressing, and that an item lifted for a keyboard drag is held only while it keeps focus ([#1466](https://github.com/agent-labs-dev/fastbrowse/issues/1466)). A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of, which moved focus there, and the list dropped the lifted item where it was.
+- **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
+  claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
+  asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
+  up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
+  as written, each quote still found word for word in a page the run read and each count, total or extreme still
+  worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
+  leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
+  writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
+  back to the driver with what code found, and the refused done counts toward the stall rule. A composed claim code
+  cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
+  the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
+  ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+- A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
 
 ## [0.12.1] - 2026-11-28
 

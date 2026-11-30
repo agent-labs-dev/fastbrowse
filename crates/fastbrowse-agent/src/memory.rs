@@ -857,8 +857,8 @@ impl Notes {
 
     /// Cited facts and their transitive basis, once each in read order.
     ///
-    /// An id no fact has is kept, after the known ones: dropping it would pass a claim whose citation the claim check
-    /// must see fail.
+    /// An id no fact has is kept, after the known ones: dropping it would leave a claim whose citation names no note
+    /// looking cited by the ones it does name.
     pub fn expand_evidence_ids<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         let cited: IndexSet<&str> = keys.into_iter().map(|key| self.resolve(key)).collect();
         let mut pending: Vec<&str> = cited.iter().copied().collect();
