@@ -14,9 +14,10 @@ class Ending(StrEnum):
     BLOCKED = "blocked"
     STALLED = "stalled"
     """The arm stopped itself in a decision loop: it kept choosing and no choice became an action."""
+    # An environment interruption the arm did not cause, which no arm is scored on. fastbrowse reports it as an `error`
+    # with `retryable` true; Parallax and the other arms name it `unavailable`. A comment, not a docstring: the class
+    # source is part of every task's version, and a docstring is a token of it.
     UNAVAILABLE = "unavailable"
-    """An environment interruption the arm did not cause, which no arm is scored on. fastbrowse reports it as an
-    `error` with `retryable` true; Parallax and the other arms name it `unavailable`."""
 
 
 def normalize(status: str | None, *, hosted: bool = False, answered: bool = False) -> Ending:

@@ -350,6 +350,7 @@ public sealed class FastbrowseClient : IAsyncDisposable
         Citations = [],
         Error = failure,
         FailureKind = kind,
+        Retryable = false,
         Recordings = spent?.Recordings ?? [],
         Browser = spent?.Browser,
     };
