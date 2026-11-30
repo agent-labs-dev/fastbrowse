@@ -34,7 +34,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   answering 408, 419, 429 or 5xx. A page that does not exist (404, 410) ends `error`. Exit codes 3, 8, 9, 10 and 11
   are no longer used. `Limits.max_steps` now defaults to 100, and every action counts as a step, a read or a refused
   done included. An action that changed nothing is stated to the driver, naming the action and that the page did
-  not change; an irreversible repeat stays behind the authorization gate.
+  not change; an irreversible repeat stays behind the authorization gate. The protocol version is now 7, so an older client and this binary refuse each other at
+  `initialize`.
 
 - **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
   claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
@@ -58,7 +59,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   it was shown: data the schema refuses is refused back to the driver with the schema's error, so any schema the
   server accepts, nested objects and arrays included, can be filled. A property the schema leaves optional is
   nullable in what the driver is shown, and a null there is the property left out; a required property no page shows
-  is not invented, the driver reads on or gives up `stuck` naming it. Each top-level field of `data` that holds a
+  is not invented, the driver reads on or gives up `refused` naming it. Each top-level field of `data` that holds a
   value cites the passages it came from, which the result's evidence shows; a cite is traceability, and code does not
   check that the value is in the passage. A record that states no value cites nothing and completes. A `done` that
   quotes nothing on a task that asks to be told something is refused and the driver is told to quote the text that

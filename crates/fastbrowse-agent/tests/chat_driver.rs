@@ -678,7 +678,7 @@ async fn test_a_refused_done_keeps_its_rules_readable_under_a_one_character_secr
     let told = driver.told(2);
     assert!(told.contains("done was refused: "), "{told}");
     assert!(told.contains(". Rewrite data to fit the schema; a required field no page shows"), "{told}");
-    assert!(told.contains("or give_up (stuck) naming it."), "{told}");
+    assert!(told.contains("or give_up (refused) naming it."), "{told}");
 }
 
 /// A property the caller left optional is the driver's to leave out: its null, the strict schema's way to say so, is

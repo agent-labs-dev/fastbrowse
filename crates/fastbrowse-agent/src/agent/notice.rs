@@ -54,6 +54,12 @@ impl Notice {
         self
     }
 
+    /// What the notice says, for a test to read.
+    #[cfg(test)]
+    pub(super) fn text(&self) -> &str {
+        self.text.as_str()
+    }
+
     /// The line the model reads, `Note: ...`, after what `content` holds.
     pub(super) fn write_into(&self, content: &mut Text) {
         content.push_rule("Note: ");

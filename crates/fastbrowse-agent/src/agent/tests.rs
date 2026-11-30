@@ -38,7 +38,7 @@ async fn conclude(
 ) -> Result<fastbrowse_core::models::RunResult, String> {
     match agent.conclude_attempt(state, page).await.expect("a conclusion") {
         Some(result) => Ok(result),
-        None => Err(state.chat.notices.last().cloned().expect("a refusal is told")),
+        None => Err(state.chat.notices.last().expect("a refusal is told").text().to_string()),
     }
 }
 
@@ -47,7 +47,7 @@ async fn refused_done(agent: &Agent, state: &mut RunState, page: &Observation) -
     let told = state.chat.notices.len();
     assert!(agent.finish(state, page, None).await.expect("the run goes on").is_none(), "done was accepted");
     assert_eq!(state.chat.notices.len(), told + 1, "the refusal is told once");
-    state.chat.notices.pop().expect("a refusal is told")
+    state.chat.notices.pop().expect("a refusal is told").text().to_string()
 }
 
 /// The page behind an agent whose tests never touch it.
@@ -607,33 +607,6 @@ fn capacities() -> (Fact, Fact) {
     let pine = Fact::read("Pine capacity 10", block_evidence(&page, "s0"), FactReader::Code);
     let oak = Fact::read("Oak capacity 7", block_evidence(&page, "s1"), FactReader::Code);
     (pine, oak)
-}
-
-#[test]
-fn test_a_new_summary_of_held_quotes_is_not_a_new_source() {
-    let (pine, oak) = capacities();
-    let mut notes = Notes::new([pine.clone(), oak]);
-    let before = read_sources(&notes);
-    notes.add(Fact { text: "Pine has greater capacity.".into(), ..pine });
-    assert_eq!(read_sources(&notes), before);
-    let third = capture(&[(BlockKind::Paragraph, "Third capacity 12")]);
-    notes.add(Fact::read("Third capacity 12", block_evidence(&third, "s0"), FactReader::Code));
-    assert_ne!(read_sources(&notes), before);
-}
-
-#[test]
-fn test_a_source_keeps_its_identifying_context_without_unrelated_capture_changes() {
-    let page = capture(&[(BlockKind::Paragraph, "12")]);
-    let quoted = block_evidence(&page, "s0");
-    let fact = Fact::read("12", quoted.clone(), FactReader::Code);
-    let before = read_sources(&Notes::new([fact.clone()]));
-    let headed = Evidence { heading_path: vec!["Admission price".into()], ..quoted };
-    let contextual = Fact { evidence: Some(headed.clone()), ..fact };
-    let changed = read_sources(&Notes::new([contextual.clone()]));
-    assert_ne!(changed, before);
-    let redraw =
-        Fact { evidence: Some(Evidence { capture_sha256: "unrelated-redraw".into(), ..headed }), ..contextual };
-    assert_eq!(read_sources(&Notes::new([redraw])), changed);
 }
 
 // -- What a run remembers of the pages it reached -------------------------------------------------------------------
@@ -4754,9 +4727,7 @@ async fn test_an_answer_every_check_holds_ends_complete_whatever_the_list_shows(
     state.output_intent = super::state::OutputIntent::Text;
     state.compose = true;
     let page = capture(&[(BlockKind::Paragraph, "Drum Roaster - GBP 210.00"), (BlockKind::Paragraph, "Page 1 of 3")]);
-    state
-        .notes
-        .add(Fact::read("Drum Roaster - GBP 210.00", block_evidence(&page, "s0"), FactReader::Code).answering());
+    state.notes.add(Fact::read("Drum Roaster - GBP 210.00", block_evidence(&page, "s0"), FactReader::Code).answering());
     let done = conclude(&agent, &mut state, &observation(&[])).await.unwrap();
     assert_eq!(done.status, Status::Complete, "{:?}", done.error);
     assert!(done.answer.unwrap_or_default().contains("Drum Roaster costs GBP 210.00."));

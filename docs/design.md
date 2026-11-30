@@ -325,7 +325,7 @@ refused. Code refuses a done over a whole list, or the pages a task names, while
 that page to the driver. A run with a caller-supplied output schema has
 the driver write the record itself, as `done`'s `data`, from the pages it was shown: data the schema refuses is
 refused back to the driver with the schema's error. A required field the pages do not show has no value to write: the
-driver is told to read on or give up `stuck` naming it, never to invent one. Each top-level field of `data` that holds
+driver is told to read on or give up `refused` naming it, never to invent one. Each top-level field of `data` that holds
 a value cites, in `done`'s `cites`, the passages it came from, found word for word as a claim's are and kept in the
 result's evidence; a top-level field that cites none is refused back to the driver. A cite is traceability: the result
 shows the passages each value came from, and code does not check that the value is in them. A record that states no

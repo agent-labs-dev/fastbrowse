@@ -22,7 +22,7 @@ fastbrowse extension install
 
 `fastbrowse extension install` registers fastbrowse with every Chromium browser it finds for your user, then prints the store link. It writes a small launcher and a native-messaging manifest into your user folders, and needs no admin rights. Run it again if you move or reinstall fastbrowse. Each fastbrowse that runs it stays registered, and the extension starts the newest one still present, by the version each reports when Chrome starts it; `fastbrowse extension status` lists them, and `fastbrowse extension status --json` adds the browsers whose extension is connected, by the label `--extension-browser` takes.
 
-Next, add the extension from the [Chrome Web Store](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop), then restart Chrome or turn the extension off and on at `chrome://extensions` so it connects. The first task below is the check: with no browser connected, the run ends `unavailable`. Open fastbrowse from Chrome's Extensions menu to see active runs and their **Stop** buttons.
+Next, add the extension from the [Chrome Web Store](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop), then restart Chrome or turn the extension off and on at `chrome://extensions` so it connects. The first task below is the check: with no browser connected, the run ends `error`. Open fastbrowse from Chrome's Extensions menu to see active runs and their **Stop** buttons.
 
 The extension has to match the fastbrowse you install: the Store's **0.1.0** works with fastbrowse **0.10.x**, and fastbrowse **0.11.0 or later** requires extension **0.1.1 or later** with its supported-command list. A run that finds an older extension stops before it spends anything and names the version it needs. If the Store does not list the version you need yet, run `fastbrowse extension path`, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the printed folder.
 
@@ -64,7 +64,7 @@ The extension itself talks only to fastbrowse on your computer. fastbrowse sends
 Two more things to know:
 
 - **Authorization is a check, not a guarantee.** An action classified as irreversible, such as a purchase or a sent message, waits for `--authorize`, and the run stops at `needs_input` without it. The classifier can miss a change, so the first tasks should be read-only, and `--authorize` should wait until you trust the task.
-- **Other extensions see the run's pages.** The run's tabs are ordinary tabs. An extension with site access reads them like any other tab, and an extension that adds a frame to every page, such as a screen recorder or a password manager, makes Chrome end the run `unavailable`. Set that extension's **Site access** to **On click** at `chrome://extensions`. For sensitive work, use a separate Chrome profile with only fastbrowse installed.
+- **Other extensions see the run's pages.** The run's tabs are ordinary tabs. An extension with site access reads them like any other tab, and an extension that adds a frame to every page, such as a screen recorder or a password manager, makes Chrome end the run `error`. Set that extension's **Site access** to **On click** at `chrome://extensions`. For sensitive work, use a separate Chrome profile with only fastbrowse installed.
 
 ## More than one browser
 
