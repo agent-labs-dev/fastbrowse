@@ -491,6 +491,17 @@ pub(super) fn numbered(viewport: &[u8], marks: &[(String, Edges)]) -> Option<Vec
                     && !tags.iter().any(|placed| overlaps(tag, placed))
             });
         let top = above.map_or(own[1].min(height.saturating_sub(tag_height)), |tag| tag[1]);
+        // Inside the top edge a tag can meet one already placed (adjacent small controls): slide it right past that
+        // tag so every number stays whole, up to the viewport's edge.
+        let mut left = left;
+        while let Some(placed) =
+            tags.iter().find(|placed| overlaps(&[left, top, left + tag_width, top + tag_height], placed))
+        {
+            if placed[2] + tag_width > width {
+                break;
+            }
+            left = placed[2];
+        }
         tags.push([left, top, left + tag_width, top + tag_height]);
         for y in top..(top + tag_height).min(height) {
             for x in left..(left + tag_width).min(width) {
@@ -538,6 +549,23 @@ mod tests {
         // The 7's top row is lit across.
         assert_eq!(*marked.get_pixel(left + 5 * 3, top + 3), image::Rgba([255, 255, 255, 255]));
         assert_eq!(marked.get_pixel(50, 50)[3], 0, "the control itself is not covered");
+    }
+
+    /// Adjacent small buttons at the viewport's top each get a tag inside their top edge; the second slides right so the
+    /// first number stays whole.
+    #[test]
+    fn test_adjacent_top_edge_controls_keep_every_number_whole() {
+        let marks = [
+            ("100".to_string(), Edges { left: 0.05, top: 0.08, right: 0.17, bottom: 0.32 }),
+            ("101".to_string(), Edges { left: 0.17, top: 0.08, right: 0.29, bottom: 0.32 }),
+        ];
+        let draw = |marks: &[(String, Edges)]| rgba(&numbered(&blank(200, 100), marks).unwrap()).unwrap();
+        let painted = |image: &image::RgbaImage| image.pixels().filter(|p| p[3] != 0).count();
+        // Tags that do not overlap paint exactly the sum of what each paints alone, and the first stays where it was.
+        let first = draw(&marks[..1]);
+        let together = draw(&marks);
+        assert_eq!(painted(&together), painted(&first) + painted(&draw(&marks[1..])));
+        assert!(first.enumerate_pixels().filter(|(_, _, p)| p[3] != 0).all(|(x, y, p)| together.get_pixel(x, y) == p));
     }
 
     /// A textbox just under a toolbar button has no free room above it: its tag goes inside its own top edge rather than
