@@ -258,8 +258,9 @@ impl Agent {
                     && normal(written) != address
             })
             .collect();
-        matches.sort();
-        matches.dedup();
+        // One address written twice, in any spelling the browser reads alike, is one address; the first written is kept.
+        matches.sort_by_key(|written| normal(written));
+        matches.dedup_by_key(|written| normal(written));
         // Two addresses that show the same (one host and user, equal password lengths) cannot be told apart: neither
         // is chosen, and the address stays masked.
         match matches.as_slice() {

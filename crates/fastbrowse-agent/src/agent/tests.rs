@@ -9711,6 +9711,10 @@ fn test_masked_addresses_that_look_alike_map_back_to_neither() {
     state.raw_context = Some("Again: https://ops:Aaaa1111@crm.test/".into());
     state.raw_task = "Open https://ops:Aaaa1111@crm.test/.".into();
     assert_eq!(agent.written_address(&state, &copied).as_deref(), Some("https://ops:Aaaa1111@crm.test/"));
+    // So is the same address in another spelling of its scheme, host or trailing slash.
+    state.raw_context = Some("Again: HTTPS://ops:Aaaa1111@CRM.TEST".into());
+    agent.learn_credentials([state.raw_context.as_deref().unwrap()]);
+    assert_eq!(agent.written_address(&state, &copied).as_deref(), Some("https://ops:Aaaa1111@crm.test/"));
 }
 
 /// The site-failure question asks about a load unfinished across steps and the content the task is about. Sent neither,
