@@ -400,10 +400,11 @@ bar, is quoted as one passage you read off it that names what the value belongs 
 a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. Give an empty answer \
 when the task asks to be told nothing, or to have the current page read for you. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
-  across says whether the claim states a count or total of several records, or a record's place among them, such \
-as the cheapest, the latest, the first or the second highest, even when a page's order or its own summary of the list, \
-such as a starting price, shows it. A claim that states only one record's own values, or repeats a count or total one \
-page states as its own, such as a page's own count of its results, sets across false. A claim with across true always \
+  across says whether the claim states a count or total of several records, or a record's place among them by a value \
+it compares, such as the cheapest, the latest or the second highest, even when a page's order by that value or its own \
+summary of the list, such as a starting price, shows it. A claim that states only one record's own values, an item's \
+place in the order the page lists it, such as the first result, or a count or total one page states as its own, such \
+as a page's own count of its results, sets across false. A claim with across true always \
 has a tally: code checks its value against every record read and against an extreme a page states across them.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
@@ -1883,7 +1884,8 @@ mod tests {
     #[test]
     fn the_driver_is_told_a_claim_across_records_always_has_a_tally() {
         assert!(SYSTEM.contains("each {text, quotes, across, pages, tally, within}"));
-        assert!(SYSTEM.contains("even when a page's order or its own summary of the list"));
+        assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
+        assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("A claim with across true always has a tally"));
         assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
         assert!(SYSTEM.contains("a claim with across true has no tally"));

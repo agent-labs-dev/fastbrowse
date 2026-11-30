@@ -793,7 +793,7 @@ impl ComposeItem {
 
 // Told only "self-contained", the composer split a price off its record as "It costs £56.88.", which its support
 // check, judging that claim alone, rightly failed (6 of 10 first drafts; 0 of 15 once told how claims are checked).
-const COMPOSER: &str = "# Composer\nWrite the answer to the task as self-contained plain-text claims in reading order, each citing the evidence_ids of the notes it rests on. A page that reports what other pages say, such as a search engine's results and the summaries it writes of them, is not the source of a value when the notes hold the page it reports on: cite that page instead. Each claim can be read alone, with only the notes it cites and without the other claims, so it names the record its values belong to instead of referring back to a record another claim named. A claim is never a bare quote: prose beside each quoted value says what that value is, which record it belongs to and which field of it the task asks about, such as \"A remaining item is titled \" before a title, because a quoted text is read only through the claim around it, and a lone quote can read as more than the requested value. A list of values is one such claim per item, each saying what the item is without its place in the list. Answer only what the task asks to be told: a step the task asks to be carried out stays out of the answer unless the task asks to be told about it. Write every value the task asks for in the claim text itself, and every number in digits. Set across to whether the claim states a count or total of several records, or a record's place among them, such as the cheapest, the latest, the first or the second highest, even when a page's order or its own summary of the list, such as a starting price, shows it; a claim that states only one record's own values, or repeats a count or total one note states as its own, such as a page's own count of its results, sets across false. A claim with across true always has a tally: code checks its value against every record read and against an extreme a page states across them. For a count, total, minimum or maximum across records, whether found by comparing values or by the order a list is sorted in, set tally to its op (count, sum, min or max), of (the kind of one record it ranges over, in the singular, such as \"quote\", \"book\" or \"package\", even when the task names them in the plural), scope (which of those records the task lets count, such as \"by Albert Einstein\", \"in the Mystery category\", or \"httpx or requests\" when the task names the records it compares; null when every record of that kind counts; a record is never left out of scope for its value, so a selection by value, such as the cheapest or each store's newest listing, belongs to the tally or within, never to scope), field (the value added or compared, such as \"price\"; null for a count), rank (for a place after the extreme, such as 2 for the second cheapest, with op min; null otherwise) and written (the initial value and format of its computed part, such as \"$14.99\" for a price, in which form code writes the computed part, so prose beside it never repeats a unit written there; the value as the notes write it even when the claim names only the record that holds it). A task that asks for several places, such as the two cheapest, gets one claim per place, each with its own tally. A claim stating how many records one group has, or a group's place by how many it has, such as the author with the most quotes, is a count per group: set op count, of the kind of record (\"quote\"), scope without the group, by the field that groups them (\"author\"), group (the one this claim counts, as the notes write it) and rank (its place by count, 1 for the most, or null when the claim states none), one claim per group; code reads every record's group from its note. Otherwise set by and group null. When the records a min or max compares are each group's lowest or highest by another value, such as each supplier's latest offer, set within: by (the field that groups them, such as \"supplier\"), op (min or max) and field (the value compared inside each group, such as \"date\"); code selects each group's tied extremes before the outer tally, which is a min or max with a field and no by or group. Otherwise set within null. Code works the value out from every note read, fills the computed part and cites the records. Source parts never supply that computed part: every tally also includes its own computed part, even when the source writes the same value. A claim with across false has tally null. Do not claim what the notes do not evidence: state what remains unsupported instead of supplying a related value. Write what the notes show as what was found, and never mention the notes. When the task asks for a table, set columns to its column names and make each claim one row: set cells to its values in column order, which code writes as the claim's text. Otherwise set columns and cells to null. When the task asks for a numbered list, set numbered and write no number in any claim: a claim's place among the others is not in the notes it cites, so code numbers the claims in the order written. Otherwise set numbered to false. A note with list_position and list_size says where its item stands among its list's items, counted from 1, so a claim may state that place, such as that an item is the first or the third of its list, only from those fields; a note without them gives no place, and a place the notes do not give is left out.\n\n";
+const COMPOSER: &str = "# Composer\nWrite the answer to the task as self-contained plain-text claims in reading order, each citing the evidence_ids of the notes it rests on. A page that reports what other pages say, such as a search engine's results and the summaries it writes of them, is not the source of a value when the notes hold the page it reports on: cite that page instead. Each claim can be read alone, with only the notes it cites and without the other claims, so it names the record its values belong to instead of referring back to a record another claim named. A claim is never a bare quote: prose beside each quoted value says what that value is, which record it belongs to and which field of it the task asks about, such as \"A remaining item is titled \" before a title, because a quoted text is read only through the claim around it, and a lone quote can read as more than the requested value. A list of values is one such claim per item, each saying what the item is without its place in the list. Answer only what the task asks to be told: a step the task asks to be carried out stays out of the answer unless the task asks to be told about it. Write every value the task asks for in the claim text itself, and every number in digits. Set across to whether the claim states a count or total of several records, or a record's place among them by a value it compares, such as the cheapest, the latest or the second highest, even when a page's order by that value or its own summary of the list, such as a starting price, shows it; a claim that states only one record's own values, an item's place in the order its list gives it, or a count or total one note states as its own, such as a page's own count of its results, sets across false. A claim with across true always has a tally: code checks its value against every record read and against an extreme a page states across them. For a count, total, minimum or maximum across records, whether found by comparing values or by the order a list is sorted in, set tally to its op (count, sum, min or max), of (the kind of one record it ranges over, in the singular, such as \"quote\", \"book\" or \"package\", even when the task names them in the plural), scope (which of those records the task lets count, such as \"by Albert Einstein\", \"in the Mystery category\", or \"httpx or requests\" when the task names the records it compares; null when every record of that kind counts; a record is never left out of scope for its value, so a selection by value, such as the cheapest or each store's newest listing, belongs to the tally or within, never to scope), field (the value added or compared, such as \"price\"; null for a count), rank (for a place after the extreme, such as 2 for the second cheapest, with op min; null otherwise) and written (the initial value and format of its computed part, such as \"$14.99\" for a price, in which form code writes the computed part, so prose beside it never repeats a unit written there; the value as the notes write it even when the claim names only the record that holds it). A task that asks for several places, such as the two cheapest, gets one claim per place, each with its own tally. A claim stating how many records one group has, or a group's place by how many it has, such as the author with the most quotes, is a count per group: set op count, of the kind of record (\"quote\"), scope without the group, by the field that groups them (\"author\"), group (the one this claim counts, as the notes write it) and rank (its place by count, 1 for the most, or null when the claim states none), one claim per group; code reads every record's group from its note. Otherwise set by and group null. When the records a min or max compares are each group's lowest or highest by another value, such as each supplier's latest offer, set within: by (the field that groups them, such as \"supplier\"), op (min or max) and field (the value compared inside each group, such as \"date\"); code selects each group's tied extremes before the outer tally, which is a min or max with a field and no by or group. Otherwise set within null. Code works the value out from every note read, fills the computed part and cites the records. Source parts never supply that computed part: every tally also includes its own computed part, even when the source writes the same value. A claim with across false has tally null. Do not claim what the notes do not evidence: state what remains unsupported instead of supplying a related value. Write what the notes show as what was found, and never mention the notes. When the task asks for a table, set columns to its column names and make each claim one row: set cells to its values in column order, which code writes as the claim's text. Otherwise set columns and cells to null. When the task asks for a numbered list, set numbered and write no number in any claim: a claim's place among the others is not in the notes it cites, so code numbers the claims in the order written. Otherwise set numbered to false. A note with list_position and list_size says where its item stands among its list's items, counted from 1, so a claim may state that place, such as that an item is the first or the third of its list, only from those fields; a note without them gives no place, and a place the notes do not give is left out.\n\n";
 
 const DESCRIPTIVE_VALUES: &str = "Interpret the requested field by its meaning, not by literal labels in the source. A value stated in descriptive prose counts even when no heading names that field. A statement that a value is not shown contradicts such a value. Use only a value stated by the description, including equivalent wording; do not infer a value from a merely related detail.";
 
@@ -801,7 +801,7 @@ const COMPOSITION: &str = "Write text as an array of parts, and each table cell 
 
 /// Why a claim stating a count, total or place across records is refused without a tally: its quotes are one record's,
 /// and nothing else checks such a value against the other records or an extreme a page states (#1584).
-const UNTALLIED_ACROSS: &str = "it sets across, stating a count or total of several records or a record's place among them, but has no tally: give the tally code works it out by from every record read, or set across false when the claim states only one record's own values or a count or total one page states as its own";
+const UNTALLIED_ACROSS: &str = "it sets across, stating a count or total of several records or a record's place among them by a value, but has no tally: give the tally code works it out by from every record read, or set across false when the claim states only one record's own values or a count or total one page states as its own";
 
 /// What a quote holding the run's own typing supports (#1398).
 pub(super) const TYPED: &str = " A quote with typed_by_step N holds text that step N of this run typed, read back from the page: it supports that the run typed it there, never that the source stated it on its own.";
@@ -1194,7 +1194,7 @@ pub(crate) async fn compose_answer(
 pub(crate) struct WrittenClaim {
     text: String,
     quotes: Vec<String>,
-    /// Whether the claim states a count or total of several records, or a record's place among them, which needs a
+    /// Whether the claim states a count or total of several records, or a record's place among them by a value, which needs a
     /// tally. Left to the tally alone, the driver answered "the cheapest nonstop is British Airways at $1,087" with no
     /// tally, quoting that one flight, while the page listed one at $872 and stated "Cheapest from $864": with no tally
     /// the stated-extreme check never ran (#1584). Asked as its own question, the claim's reach is stated before its
@@ -1889,6 +1889,115 @@ mod tests {
         assert!(one_record.draft(vec!["f1".into()]).is_ok());
     }
 
+    /// A judge that reads a list's summary as the lowest price it states across the records, and every other note as
+    /// one record at its first number.
+    struct StatedLowest;
+
+    impl DecisionClient for StatedLowest {
+        fn evaluate<'a>(
+            &'a self,
+            _: &'a Value,
+            questions: &'a IndexMap<String, Question>,
+        ) -> BoxFuture<
+            'a,
+            std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
+        > {
+            use fastbrowse_core::decision::{ChoiceAnswer, ChoiceTag, NoulAnswer, NoulTag};
+            let answers = questions
+                .iter()
+                .map(|(key, question)| {
+                    let answer = match question {
+                        Question::Noul(_) => Answer::Noul(NoulAnswer { kind: NoulTag, probability: 1.0 }),
+                        Question::Choice(choice) => {
+                            let summary = choice.instructions.contains("Lowest from");
+                            let picked = choice
+                                .criteria
+                                .iter()
+                                .find(|(key, criterion)| {
+                                    let words = criterion.as_str().unwrap_or_default();
+                                    if summary { words.contains("across several") } else { key.starts_with('n') }
+                                })
+                                .map_or(NO_RECORD_CHOICE, |(key, _)| key.as_str());
+                            Answer::Choice(ChoiceAnswer {
+                                kind: ChoiceTag,
+                                choice: picked.into(),
+                                probabilities: IndexMap::from([(picked.into(), 1.0)]),
+                                confidence: 1.0,
+                            })
+                        }
+                        other => panic!("unexpected question {other:?}"),
+                    };
+                    (key.clone(), answer)
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(fastbrowse_core::decision::Evaluation {
+                    model: "stated-lowest".into(),
+                    answers,
+                    input_tokens: 1,
+                    cost: CostLine::new(CostComponent::Jev, CostBasis::Estimated, Some(0.0)),
+                    requests: 1,
+                })
+            })
+        }
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            fastbrowse_core::decision::DecisionProfile::jev()
+        }
+    }
+
+    const NO_RECORD_CHOICE: &str = "no_record";
+
+    /// The claim the driver wrote in #1584 now carries a tally, so the stated-extreme check of #1575 runs on it: a
+    /// minimum worked from the one record read is sent back while the page states a lower one across its records.
+    #[tokio::test]
+    async fn test_a_driver_written_minimum_is_checked_against_the_lowest_the_page_states() {
+        let record = "Flight A costs $1,087";
+        let summary = "Lowest from $864";
+        let text = format!("{record}\n\n{summary}");
+        let capture: fastbrowse_core::page::Capture = serde_json::from_value(json!({
+            "url": "https://flights.test/", "title": "Flights", "captured_at": "2026-11-22T00:00:00Z",
+            "sha256": "capture", "text": text, "blocks": [
+                {"source_id": "record", "kind": "record", "frame_id": null, "start": 0, "end": record.len(),
+                 "whole_record": true},
+                {"source_id": "summary", "kind": "paragraph", "frame_id": null, "start": record.len() + 2,
+                 "end": text.len()}
+            ]
+        }))
+        .unwrap();
+        let mut notes = Notes::new(
+            crate::retrieval::page_quotes(&capture)
+                .into_iter()
+                .map(|evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::JevChoice)),
+        );
+        notes.remember_capture(&capture, 0);
+        let tally = Tally {
+            op: Op::Min,
+            of: "flight".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$1,087".into(),
+        };
+        let claim = WrittenClaim {
+            text: "The cheapest flight costs $1,087.".into(),
+            quotes: Vec::new(),
+            across: true,
+            pages: vec!["https://flights.test/".into()],
+            tally: Some(tally),
+            within: None,
+        };
+        let written = WrittenAnswer::new(vec![(claim, Vec::new())], false).unwrap();
+        let answer =
+            written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
+                .await
+                .unwrap();
+        let problem = answer.problem.expect("a minimum above the stated lowest is sent back");
+        assert!(problem.contains("'$864'"), "{problem}");
+        assert!(problem.contains("leave out the one at that"), "{problem}");
+    }
+
     #[test]
     fn test_a_composed_claim_across_records_without_a_tally_asks_for_a_repair() {
         let draft: DraftClaim = serde_json::from_value(json!({
@@ -1898,6 +2007,7 @@ mod tests {
         assert_eq!(draft.bind(&[]).err().as_deref(), Some(UNTALLIED_ACROSS));
         assert!(COMPOSER.contains("A claim with across true always has a tally"));
         assert!(COMPOSER.contains("A claim with across false has tally null."));
+        assert!(COMPOSER.contains("an item's place in the order its list gives it"));
     }
 
     #[tokio::test]
