@@ -1625,8 +1625,13 @@ async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
 /// that address stays masked, whatever origin the field is on, so a page cannot get the password typed into it.
 #[tokio::test]
 async fn test_a_masked_credentialed_address_typed_into_a_field_stays_masked() {
+    // The bullets are what the old mapping restored; the marker is what the driver reads in its task.
     let masked = "https://[secret:address_credentials]@crm.test/";
-    for typed in [masked, "https://[secret:address_credentials]@crm.test.evil.example/"] {
+    for typed in [
+        "https://\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}@crm.test/",
+        masked,
+        "https://[secret:address_credentials]@crm.test.evil.example/",
+    ] {
         let page = Arc::new(DatePage::default());
         let driver =
             Driver::new([json!({"next": "", "actions": [{"tool": "type", "id": "1", "text": typed}]}), give_up()]);

@@ -9682,6 +9682,35 @@ fn test_only_a_whole_address_the_driver_copied_masked_maps_back_to_the_caller_wr
     }
     // A masked address the caller never wrote is left as the driver wrote it.
     assert_eq!(agent.written_address(&state, &agent.mask("https://ops:Other9@elsewhere.test/")), None);
+    // A slash the driver added or dropped is the same address; another path is not.
+    assert_eq!(
+        agent.written_address(&state, agent.mask("https://ops:K3y9pw@crm.test").as_str()).as_deref(),
+        Some("https://ops:K3y9pw@crm.test/")
+    );
+    assert_eq!(agent.written_address(&state, &agent.mask("https://ops:K3y9pw@crm.test/admin")), None);
+}
+
+/// Two addresses the caller wrote can show the same once masked (one host and user, passwords of one length). Neither
+/// is chosen: a credential is never guessed.
+#[test]
+fn test_masked_addresses_that_look_alike_map_back_to_neither() {
+    let agent = agent();
+    let ledger = Arc::new(Ledger::new(Limits::default()));
+    let mut state = RunState::new(
+        "Open https://ops:Aaaa1111@crm.test/ or https://ops:Bbbb2222@crm.test/.".into(),
+        IndexMap::new(),
+        Vec::new(),
+        Authorization::default(),
+        ledger,
+    );
+    agent.learn_credentials([state.raw_task.as_str()]);
+    let copied = agent.mask("https://ops:Aaaa1111@crm.test/");
+    assert_eq!(copied, agent.mask("https://ops:Bbbb2222@crm.test/"));
+    assert_eq!(agent.written_address(&state, &copied), None);
+    // The same address written twice is still one address.
+    state.raw_context = Some("Again: https://ops:Aaaa1111@crm.test/".into());
+    state.raw_task = "Open https://ops:Aaaa1111@crm.test/.".into();
+    assert_eq!(agent.written_address(&state, &copied).as_deref(), Some("https://ops:Aaaa1111@crm.test/"));
 }
 
 /// The site-failure question asks about a load unfinished across steps and the content the task is about. Sent neither,
