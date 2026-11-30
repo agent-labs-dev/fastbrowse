@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastbrowse.evals.benchmarks import Candidate, check_catalog
+from fastbrowse.evals.benchmarks import SCHEMA, Candidate, check_catalog
 from fastbrowse.evals.catalog import CATALOG, eligible
 from fastbrowse.evals.catalog import PATH as CATALOG_PATH
 from parallax.models import (
@@ -29,6 +29,7 @@ from fastbrowse_evals.publication import (
     VERIFICATION_MARKER,
     _measured_identity,
     _required_task_ids,
+    _sources,
     candidate_from_run,
     candidate_from_runs,
     main,
@@ -132,6 +133,26 @@ def test_measured_identity_is_the_newest_fastbrowse_run_and_keeps_earlier_builds
         Path("competitor"): ("c" * 40, "d" * 40, {}),
     }
     assert _measured_identity(metadata, selected) == (AGENT_SHA, RUNNER_SHA)
+
+
+def test_same_day_sources_are_ordered_by_when_the_runs_began_not_by_run_id() -> None:
+    """A group names its first source's build, so two runs of one day must order by their full timestamps: an opaque run
+    id that sorts the earlier run first would name the older harness."""
+    morning = SimpleNamespace(
+        path=Path("morning"),
+        manifest=SimpleNamespace(run_id="z-morning", created_at=datetime(2026, 11, 14, 8, tzinfo=UTC)),
+    )
+    evening = SimpleNamespace(
+        path=Path("evening"),
+        manifest=SimpleNamespace(run_id="a-evening", created_at=datetime(2026, 11, 14, 20, tzinfo=UTC)),
+    )
+    selected = {
+        ("internal-fastbrowse", "fastbrowse", "pypi-version", 0): (morning, result("pypi-version", 0)),
+        ("internal-fastbrowse", "fastbrowse", "pypi-open", 0): (evening, result("pypi-open", 0)),
+    }
+    metadata = {Path("morning"): ("e" * 40, "1" * 40, {}), Path("evening"): ("f" * 40, "2" * 40, {})}
+    sources = _sources("internal-fastbrowse", selected, metadata)
+    assert [(s.run_id, s.runner_sha) for s in sources] == [("a-evening", "2" * 40), ("z-morning", "1" * 40)]
 
 
 def test_measured_identity_ignores_older_unselected_fastbrowse_run() -> None:
@@ -370,7 +391,7 @@ def test_synthetic_parallax_run_projects_to_a_candidate(tmp_path: Path) -> None:
         == 0
     )
     written = json.loads(out.read_text())
-    assert (written["schema_version"], written["catalog_sha"]) == (9, CATALOG_SHA)
+    assert (written["schema_version"], written["catalog_sha"]) == (SCHEMA, CATALOG_SHA)
 
 
 def test_official_run_uses_upstream_score_and_execution_completion(tmp_path: Path) -> None:
@@ -541,8 +562,11 @@ def test_a_competitor_measured_later_by_another_runner_joins_the_candidate(tmp_p
     assert (group.agent_sha, group.runner_sha) == ("c" * 40, "d" * 40)
     assert {source.arm for source in group.sources} == {"fastbrowse", "browser-use-oss"}
     assert {row.status for row in group.rows if row.arm == "browser-use-oss"} == {"complete"}
-    assert {(e.arm, e.task): e.reason for e in group.excluded} == {
-        ("browser-use-oss", task_id): catalog[task_id].excluded["browser-use-oss"]
+    assert {(e.arm, e.task): (e.kind, e.reason) for e in group.excluded} == {
+        ("browser-use-oss", task_id): (
+            catalog[task_id].excluded["browser-use-oss"].kind,
+            catalog[task_id].excluded["browser-use-oss"].reason,
+        )
         for task_id in task_ids
         if not eligible("browser-use-oss", catalog[task_id])
     }
