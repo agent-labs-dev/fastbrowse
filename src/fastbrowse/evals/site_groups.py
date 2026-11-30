@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fastbrowse.evals.benchmarks import Candidate, Group, GroupId, group_arms
 
@@ -65,23 +65,33 @@ class GroupFacts(BaseModel):
 
 
 class RunFacts(BaseModel):
-    """What the campaign run records about itself and the candidate cannot: when it ran, on what, judged by whom."""
+    """What the campaign run records about itself and the candidate cannot: when it ran and who judged it. The
+    harness is the group's own, which the candidate records."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     run_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-    harness: str = Field(min_length=1)
     judge: str = Field(min_length=1)
     groups: dict[SiteGroup, GroupFacts] = {}
 
+    @model_validator(mode="before")
+    @classmethod
+    def without_legacy_harness(cls, data: object) -> object:
+        """Run-facts written before the harness moved to the group's own runner_sha carry a campaign-wide
+        `harness`, and republishing an earlier campaign reads them. It is the only key dropped; any other unknown
+        key is refused."""
+        if isinstance(data, dict):
+            return {key: value for key, value in data.items() if key != "harness"}
+        return data
+
     def shown(self, group: SiteGroup, source: Group) -> dict[str, str]:
         own = self.groups.get(group)
-        # A group shows the day its own runs measured it: the campaign's newest date can belong to another group, and
-        # a card then names a day its results were not measured on. A group from before sources recorded dates has
-        # only the campaign's.
+        # A group shows the day and the harness its own runs were measured by: the campaign's newest date and newest
+        # harness can belong to another group, and a card then names a build its results were not measured on. A group
+        # from before sources recorded dates has only the campaign's date.
         measured = max((s.measured_on for s in source.sources), default=self.run_on)
         return {
             "run_on": own.run_on if own else measured,
-            "harness": self.harness,
+            "harness": f"fastbrowse-evals at {source.runner_sha[:7]}",
             "judge": own.judge if own else self.judge,
         }
 
