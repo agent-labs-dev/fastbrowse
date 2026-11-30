@@ -6,7 +6,7 @@ package fastbrowse
 import "encoding/json"
 
 // ProtocolVersion is the version of the wire format this client speaks.
-const ProtocolVersion = 4
+const ProtocolVersion = 5
 
 // What a client can ask of the server.
 const (
@@ -246,6 +246,7 @@ type FactReader string
 
 const (
 	FactReaderJevChoice FactReader = "jev_choice"
+	FactReaderCode      FactReader = "code"
 	FactReaderLLMImage  FactReader = "llm_image"
 	FactReaderLLMQuote  FactReader = "llm_quote"
 )

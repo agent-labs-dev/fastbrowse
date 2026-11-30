@@ -11,6 +11,7 @@ mod driving;
 mod finishing;
 pub mod helpers;
 mod masking;
+mod notice;
 mod paging;
 mod reading;
 mod recovery;

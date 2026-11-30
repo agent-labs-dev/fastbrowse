@@ -415,6 +415,8 @@ public enum FactReader
 {
     [JsonStringEnumMemberName("jev_choice")]
     JevChoice,
+    [JsonStringEnumMemberName("code")]
+    Code,
     [JsonStringEnumMemberName("llm_image")]
     LlmImage,
     [JsonStringEnumMemberName("llm_quote")]
@@ -1117,7 +1119,7 @@ public enum WallKind
 public static class ProtocolConstants
 {
     /// <summary>The version of the wire format this client speaks.</summary>
-    public const int Version = 4;
+    public const int Version = 5;
 
     public const string MethodInitialize = "initialize";
     public const string MethodRun = "run";

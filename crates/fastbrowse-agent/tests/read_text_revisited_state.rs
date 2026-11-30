@@ -122,7 +122,7 @@ impl LLMClient for Reader {
                         "from": 1, "lines": 1, "find": null})
             }
             _ => {
-                *self.result.lock().unwrap() = messages.last().unwrap().content.clone();
+                *self.result.lock().unwrap() = messages.last().unwrap().content.to_string();
                 json!({"tool": "give_up", "status": "stuck", "reason": "test over"})
             }
         };

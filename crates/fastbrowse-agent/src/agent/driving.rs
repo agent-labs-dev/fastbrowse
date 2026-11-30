@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::finishing::UNREPORTED;
 use super::helpers::{decision_label, describe, drew_something, netloc_of, path_of, scheme_of};
+use super::notice::Notice;
 use super::recovery::{Idle, uncover, withheld};
 use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop, Unsure, Written, read_key, tab_key};
 
@@ -798,9 +799,11 @@ impl Agent {
             let unchanged = state.unchanged;
             let reason = format!("no_progress ({unchanged})");
             Box::pin(self.recover(state, observation, &reason, gives_up_as)).await?;
-            state.chat.notices.push(format!(
-                "{unchanged} actions in a row changed nothing. Try a different control or way to the goal."
-            ));
+            state.chat.notices.push(
+                Notice::new()
+                    .count(unchanged as usize)
+                    .rule(" actions in a row changed nothing. Try a different control or way to the goal."),
+            );
         }
         Ok(())
     }

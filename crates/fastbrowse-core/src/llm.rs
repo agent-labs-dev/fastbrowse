@@ -24,11 +24,141 @@ literal_enum! {
     }
 }
 
+/// A message's text, with the parts code wrote itself kept apart from everything else.
+///
+/// The run's boundary masks a resolved secret out of every message (`Redactor::mask_text`), and a one-character
+/// secret blanked every such character out of the rules the model is told, `done was refused` among them (#1623).
+/// Code-written text is the same whatever the secret is, so it shows nothing of it, and the boundary leaves it be.
+/// Only `rule` and `number` write such text, and `rule` takes a literal, so no page, task, model or caller text can
+/// be marked as code's. The code-written ranges are private and every method keeps them true to the text, so a
+/// rewrite, a cut or a re-redaction carries them along instead of leaving offsets stale. What a message holds
+/// without a claim, a deserialised one included, is plain and masked whole.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Text {
+    content: String,
+    /// Byte ranges of `content` code wrote: ascending, apart, each on character boundaries.
+    written: Vec<(usize, usize)>,
+}
+
+impl Text {
+    pub fn plain(content: impl Into<String>) -> Text {
+        Text { content: content.into(), written: Vec::new() }
+    }
+    /// Words code wrote. A literal, so nothing read at run time can reach here.
+    pub fn rule(mut self, text: &'static str) -> Text {
+        self.push_rule(text);
+        self
+    }
+    /// A count code computed.
+    pub fn number(mut self, count: usize) -> Text {
+        self.push_written(&count.to_string());
+        self
+    }
+    pub fn push_rule(&mut self, text: &'static str) {
+        self.push_written(text);
+    }
+    fn push_written(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let start = self.content.len();
+        match self.written.last_mut() {
+            Some(last) if last.1 == start => last.1 += text.len(),
+            _ => self.written.push((start, start + text.len())),
+        }
+        self.content.push_str(text);
+    }
+    /// Text from a page, the task, a model or a caller.
+    pub fn push_plain(&mut self, text: &str) {
+        self.content.push_str(text);
+    }
+    /// `other` after this text, each part keeping what it was.
+    pub fn push(&mut self, other: &Text) {
+        let shift = self.content.len();
+        for (start, end) in &other.written {
+            match self.written.last_mut() {
+                Some(last) if last.1 == start + shift => last.1 = end + shift,
+                _ => self.written.push((start + shift, end + shift)),
+            }
+        }
+        self.content.push_str(&other.content);
+    }
+    pub fn as_str(&self) -> &str {
+        &self.content
+    }
+    /// This text with `rewrite` applied to each plain stretch, so redacting it changes no code-written word.
+    pub fn map_plain(&self, mut rewrite: impl FnMut(&str) -> String) -> Text {
+        let mut out = Text::default();
+        let mut at = 0;
+        for &(start, end) in &self.written {
+            out.content.push_str(&rewrite(&self.content[at..start]));
+            out.push_written(&self.content[start..end]);
+            at = end;
+        }
+        out.content.push_str(&rewrite(&self.content[at..]));
+        out
+    }
+    /// The text before byte `at` and the text from it, each keeping its code-written words. An `at` past the end or
+    /// inside a character is not a place this text can be cut: the whole of it comes back as plain text, which is
+    /// masked whole, not as ranges that no longer hold.
+    pub fn split_at(&self, at: usize) -> (Text, Text) {
+        if !self.content.is_char_boundary(at) {
+            return (Text::default(), Text::plain(self.content.clone()));
+        }
+        let within = |from: usize, to: usize| -> Vec<(usize, usize)> {
+            self.written
+                .iter()
+                .filter(|(start, end)| *start < to && from < *end)
+                .map(|(start, end)| ((*start).max(from) - from, (*end).min(to) - from))
+                .collect()
+        };
+        (
+            Text { content: self.content[..at].to_string(), written: within(0, at) },
+            Text { content: self.content[at..].to_string(), written: within(at, self.content.len()) },
+        )
+    }
+    pub(crate) fn written(&self) -> &[(usize, usize)] {
+        &self.written
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.content
+    }
+}
+
+impl From<String> for Text {
+    fn from(content: String) -> Text {
+        Text::plain(content)
+    }
+}
+
+impl From<&str> for Text {
+    fn from(content: &str) -> Text {
+        Text::plain(content)
+    }
+}
+
+// On the wire a text is its string, and one read back is plain: the request never carried a claim.
+impl Serialize for Text {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.content)
+    }
+}
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Text, D::Error> {
+        String::deserialize(deserializer).map(Text::plain)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub role: Role,
-    pub content: String,
+    pub content: Text,
     /// JPEG or PNG bytes; clients that cannot see images must fail with `LLMError`, never drop them silently.
     #[serde(default)]
     pub images: Vec<Bytes>,
@@ -39,17 +169,17 @@ pub struct Message {
 }
 
 impl Message {
-    pub fn new(role: Role, content: impl Into<String>) -> Message {
+    pub fn new(role: Role, content: impl Into<Text>) -> Message {
         Message { role, content: content.into(), images: Vec::new(), cache_through: false }
     }
     /// This message, marked as the end of a prefix to cache.
     pub fn cached(self) -> Message {
         Message { cache_through: true, ..self }
     }
-    pub fn system(content: impl Into<String>) -> Message {
+    pub fn system(content: impl Into<Text>) -> Message {
         Message::new(Role::System, content)
     }
-    pub fn user(content: impl Into<String>) -> Message {
+    pub fn user(content: impl Into<Text>) -> Message {
         Message::new(Role::User, content)
     }
 }
@@ -315,5 +445,42 @@ mod tests {
     #[test]
     fn a_message_dumps_as_pydantic_does() {
         assert_eq!(Message::user("hi").dump_json(), r#"{"role":"user","content":"hi","images":[]}"#);
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    /// Cutting, rewriting and joining keep each word with the side that wrote it, so a stale offset cannot exempt
+    /// plain text from masking.
+    #[test]
+    fn test_a_text_keeps_what_code_wrote_through_a_cut_a_rewrite_and_a_join() {
+        let mut text = Text::plain("é page ").rule("rule ");
+        text.push_plain("más");
+        text.push(&Text::default().rule("end").number(2));
+        assert_eq!(text.as_str(), "é page rule másend2");
+        assert_eq!(text.written(), &[(8, 13), (17, 21)]);
+
+        // A rewrite that changes lengths moves the ranges with it and never touches code's words.
+        let long = text.map_plain(|plain| plain.replace(['a', 'á'], "[secret:x]"));
+        assert_eq!(long.as_str(), "é p[secret:x]ge rule m[secret:x]send2");
+        assert!(long.written().iter().all(|(start, end)| matches!(&long[*start..*end], "rule " | "end2")));
+
+        // A cut inside a multibyte character is refused as a cut: the whole text comes back plain.
+        let (head, tail) = text.split_at(1);
+        assert_eq!((head.as_str(), tail.as_str()), ("", "é page rule másend2"));
+        assert!(tail.written().is_empty());
+        let (head, tail) = text.split_at(10);
+        assert_eq!((head.as_str(), tail.as_str()), ("é page ru", "le másend2"));
+        assert_eq!(head.written(), &[(8, 10)]);
+        assert_eq!(tail.written(), &[(0, 3), (7, 11)]);
+    }
+
+    #[test]
+    fn test_a_deserialised_message_is_plain_text() {
+        let message: Message = serde_json::from_str(r#"{"role":"user","content":"hello"}"#).unwrap();
+        assert!(message.content.written().is_empty());
+        assert_eq!(serde_json::to_value(&message).unwrap()["content"], "hello");
     }
 }

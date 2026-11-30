@@ -505,7 +505,7 @@ impl RunState {
         self.notes.remember_capture(capture, steps_taken);
         for quote in quotes {
             let text = quote.quote.clone();
-            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::JevChoice));
+            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code));
         }
         true
     }

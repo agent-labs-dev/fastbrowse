@@ -184,6 +184,7 @@ class Citation(Frozen):
 
 class FactReader(StrEnum):
     JEV_CHOICE = "jev_choice"
+    CODE = "code"
     LLM_IMAGE = "llm_image"
     LLM_QUOTE = "llm_quote"
 
