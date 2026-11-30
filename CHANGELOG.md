@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A download of a `blob:` or `data:` address is kept in `--downloads` like any other, and the click that made it counts as having downloaded a file. Chrome saves such a download without a response for the run to intercept, so it never reached the downloads directory, the run could not see it, and the driver clicked Download again. The run reads the file back from the page that made it; a page that will not hand it over, or a revoked blob, is reported as a download not kept. Applies to every browser the run drives, the Chrome extension included. A download path Chrome chose on its own is still not reported to the run ([#1507](https://github.com/agent-labs-dev/fastbrowse/issues/1507)).
+
 ## [0.12.1] - 2026-11-28
 
 - A failed send at the start address stays with the start address alone, and a later successful send clears it. The start address took a failure the site sent elsewhere as its own, so a run whose later send succeeded could still end `unavailable` on the earlier one, and a page that answered 404 lost its own failure when another send went through.

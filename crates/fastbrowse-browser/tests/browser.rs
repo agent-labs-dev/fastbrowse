@@ -508,6 +508,30 @@ async fn test_a_click_that_downloads_is_a_page_change_not_a_dead_click() {
     h.close().await;
 }
 
+/// A download of a `blob:` address has no response for `Fetch` to pause: Chrome saves it on its own, so the run reads
+/// it back from the page, and the click that made it is a page change, not a dead click.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_click_that_downloads_a_blob_keeps_the_file() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h,
+        "document.body.innerHTML = \"<a id='save' download='notes.txt'>Save notes</a>\"; \
+         document.getElementById('save').href = URL.createObjectURL(new Blob(['blob download bytes']));",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Save notes").await;
+    let result = act(&h.page, click(find(&obs, "Save notes")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed);
+    assert!(result.page_changed, "a click that downloaded a file moved the run, not the page");
+    let artifacts = h.session.artifacts();
+    assert_eq!(artifacts.len(), 1, "{artifacts:?}");
+    assert_eq!(artifacts[0].name, "notes.txt");
+    assert_eq!(artifacts[0].sha256, sha256_hex(b"blob download bytes"));
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_saving_the_same_download_again_is_not_new_progress() {
     let _turn = turn().await;

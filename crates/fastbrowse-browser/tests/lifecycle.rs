@@ -589,6 +589,51 @@ async fn an_older_extension_refusing_fetch_disable_still_closes() {
     source.close().await.unwrap();
 }
 
+/// Chrome saves a `blob:` or `data:` download without a response for `Fetch` to pause, so only
+/// `Page.downloadWillBegin` announces it; the run reads the file back from the page and counts it as a download.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_download_is_kept_as_an_artifact() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    let bytes = "YmxvYmZpbGU="; // "blobfile"
+    fake.fail(
+        "Runtime.evaluate",
+        Reply::Result(json!({"result": {"value": {"size": 8, "type": "text/plain", "data": bytes}}})),
+    );
+    let begin = |url: &str| json!({"guid": "g", "url": url, "suggestedFilename": "blob.txt", "frameId": "main"});
+    // A network address is the response `Fetch` captured: reading it here too would keep the file twice.
+    testing::dispatch(&session, "Page.downloadWillBegin", begin("https://example.test/file"), Some("session"));
+    testing::dispatch(&session, "Page.downloadWillBegin", begin("blob:https://example.test/1234"), Some("session"));
+    assert!(session.download_settled(before, 3.0).await);
+    testing::settle_background(&session).await;
+    let artifacts = session.artifacts();
+    assert_eq!(artifacts.len(), 1, "{artifacts:?}");
+    assert_eq!(artifacts[0].name, "blob.txt");
+    assert_eq!(artifacts[0].size_bytes, 8);
+    assert_eq!(session.downloads_settled(), before + 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_the_page_would_not_hand_over_is_a_refusal_not_a_download() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    fake.fail("Runtime.evaluate", Reply::Result(json!({"exceptionDetails": {"text": "Uncaught"}})));
+    testing::dispatch(
+        &session,
+        "Page.downloadWillBegin",
+        json!({"guid": "g", "url": "data:text/plain,hi", "suggestedFilename": "hi.txt"}),
+        Some("session"),
+    );
+    assert!(session.download_settled(before, 3.0).await);
+    testing::settle_background(&session).await;
+    assert!(session.artifacts().is_empty());
+    assert_eq!(session.pending_download_refusals().len(), 1);
+    session.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_background_finalizers_finish_before_socket_stops() {
     for handed_over in [false, true] {

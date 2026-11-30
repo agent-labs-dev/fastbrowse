@@ -389,7 +389,8 @@ pub(crate) struct State {
     pub(crate) error_pages: HashMap<String, (String, String)>,
     /// Document requests the grant refused, so a navigation that was cut short is told from one that failed.
     pub(crate) denials: u32,
-    /// Requests paused and not yet released, so closing can release what a stopped task left paused.
+    /// Requests paused and not yet released, and local downloads still being read, so closing can release what a
+    /// stopped task left paused and `download_settled` knows a capture is coming.
     pub(crate) paused: HashSet<(String, String)>,
     pub(crate) background: Vec<JoinHandle<()>>,
     pub(crate) closing: bool,
@@ -1932,6 +1933,7 @@ impl Shared {
             }
             "Page.screencastFrame" => self.on_screencast_frame(event),
             "Fetch.requestPaused" => self.on_request_paused(params, session),
+            "Page.downloadWillBegin" => self.on_download_begin(params, session),
             _ => {}
         }
     }
@@ -2111,6 +2113,38 @@ impl Shared {
         self.spawn(state, async move {
             let params = json!({"sessionId": frame.ack_id});
             screencast_command(&shared, "Page.screencastFrameAck", params, frame.session_id.as_deref()).await;
+        });
+    }
+
+    /// A download of a `blob:` or `data:` address has no network response for `Fetch` to pause, so `handle_paused`
+    /// never sees it and Chrome saves its own copy unread (measured on Chrome for Testing 1255, through plain DevTools
+    /// and through the extension's `chrome.debugger`: only this event announces it). Every other address is a request
+    /// `Fetch` already captured, so reading it here too would keep each file twice.
+    fn on_download_begin(self: &Arc<Self>, params: &Value, session: Option<&str>) {
+        let Some(session) = session else { return };
+        let url = str_of(&params["url"]);
+        if !url.starts_with("blob:") && !url.starts_with("data:") {
+            return;
+        }
+        let key = (str_of(&params["guid"]), session.to_owned());
+        let suggested = str_of(&params["suggestedFilename"]);
+        let name = if suggested.is_empty() { "download".to_owned() } else { safe_filename(&suggested) };
+        let shared = self.clone();
+        let mut state = self.state.lock().unwrap();
+        state.paused.insert(key.clone());
+        self.spawn(&mut state, async move {
+            if capture_local_download(&shared, &key.1, &url, &name).await.is_err() {
+                browser_warning(
+                    &shared,
+                    BrowserWarningOperation::DownloadCapture,
+                    BrowserWarningFailure::CaptureFailed,
+                    || warn("Download capture failed"),
+                );
+                refuse_download(&shared, name, &url, Refusal::Failed);
+            }
+            shared.state.lock().unwrap().paused.remove(&key);
+            // Wakes `download_settled`.
+            shared.lifecycle.send_modify(|generation| *generation += 1);
         });
     }
 
@@ -2549,14 +2583,55 @@ async fn capture_download(
         refuse_download(shared, name, url, too_large(shared, raw.len() as u64));
         return Ok(());
     }
+    keep_download(shared, name, url, mime, &raw, complete).await
+}
+
+/// Reads a `blob:` or `data:` download back from the page that made it, as the page itself can: the address is
+/// the page's own and a revoked blob is gone. A page whose policy forbids the read, or a revoked blob, is refused and
+/// recorded by the caller, never counted as kept.
+async fn capture_local_download(shared: &Arc<Shared>, session_id: &str, url: &str, name: &str) -> Result<(), BoxError> {
+    let limit = shared.max_download_bytes;
+    let expression = format!(
+        "(async () => {{ const blob = await (await fetch({address})).blob(); \
+         if (blob.size > {limit}) return {{size: blob.size, type: blob.type}}; \
+         const data = await new Promise((done, fail) => {{ const reader = new FileReader(); \
+         reader.onload = () => done(reader.result.slice(reader.result.indexOf(',') + 1)); \
+         reader.onerror = () => fail(reader.error); reader.readAsDataURL(blob); }}); \
+         return {{size: blob.size, type: blob.type, data}}; }})()",
+        address = Value::String(url.to_owned()),
+    );
+    let params = json!({"expression": expression, "awaitPromise": true, "returnByValue": true});
+    let out = shared.session().send("Runtime.evaluate", params, Some(session_id)).await?;
+    let value = &out["result"]["value"];
+    if out.get("exceptionDetails").is_some() || !value.is_object() {
+        return Err("the page would not hand the file over".into());
+    }
+    let size = value["size"].as_u64().unwrap_or_default();
+    if size > limit as u64 {
+        refuse_download(shared, name.to_owned(), url, too_large(shared, size));
+        return Ok(());
+    }
+    let raw = BASE64.decode(value["data"].as_str().unwrap_or_default().as_bytes())?;
+    keep_download(shared, name.to_owned(), url, value["type"].as_str().unwrap_or_default(), &raw, true).await
+}
+
+/// Stores a downloaded body as an artifact and records it for the run to read.
+async fn keep_download(
+    shared: &Arc<Shared>,
+    name: String,
+    url: &str,
+    mime: &str,
+    raw: &[u8],
+    complete: bool,
+) -> Result<(), BoxError> {
     let kind = response_mime(mime);
     let stored_mime = if kind.is_empty() { "application/octet-stream".to_owned() } else { kind.clone() };
-    let readable = readable_texts(mime, &name, &raw, shared.max_download_bytes).await;
-    let artifact = shared.artifact_sink.put(ArtifactKind::Download, &name, &stored_mime, &raw).await?;
+    let readable = readable_texts(mime, &name, raw, shared.max_download_bytes).await;
+    let artifact = shared.artifact_sink.put(ArtifactKind::Download, &name, &stored_mime, raw).await?;
     let mut state = shared.state.lock().unwrap();
     state.artifacts.push(artifact);
     state.downloads_captured += 1;
-    state.download_keys.push(Some((url.to_owned(), crate::page::sha256_bytes(&raw))));
+    state.download_keys.push(Some((url.to_owned(), crate::page::sha256_bytes(raw))));
     match readable {
         Ok(texts) => state.download_texts.extend(texts.into_iter().map(|(name, text)| DownloadText {
             mime: kind.clone(),
