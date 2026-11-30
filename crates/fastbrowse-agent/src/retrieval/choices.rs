@@ -72,8 +72,8 @@ fn iter_read_candidates(page: &Page<'_>, blocks: &[&Block], limit: Option<usize>
             let length = text::len(&raw);
             let start = start + (length - text::len(raw.trim_start_matches(text::is_space)));
             let end = end - (length - text::len(raw.trim_end_matches(text::is_space)));
-            // A cell alone loses its column and row identity at claim checking, and a record's date loses the version
-            // it belongs to. Keep the preceding row or record text in the quote, with a distinct end each.
+            // A cell alone loses its column and row identity in the quote a claim cites, and a record's date loses the
+            // version it belongs to. Keep the preceding row or record text in the quote, with a distinct end each.
             let quote_start = if matches!(block.kind, BlockKind::Table | BlockKind::Record) { 0 } else { start };
             candidates.push(Candidate {
                 id: format!("c{}", candidates.len()),
@@ -551,9 +551,9 @@ pub(crate) async fn read_page(
 
 /// `_block_context`: the whole block a narrowed quote was cut from, kept beside it as context.
 ///
-/// The claim check judges a requested subject only by the literal quotes it is offered. Cut to "by Marilyn Monroe", or
-/// to a quote's text without the "C.S. Lewis (god)" line under it, a correct answer had no quote naming what it
-/// answered for, and the run ended unverified with the record that named it in its notes.
+/// A claim shows its subject only through the literal quotes it cites. Cut to "by Marilyn Monroe", or to a quote's text
+/// without the "C.S. Lewis (god)" line under it, a correct answer had no quote naming what it answered for, though the
+/// record that named it was in its notes.
 fn block_context(page: &Page<'_>, quote: &Evidence, reader: FactReader) -> Option<Fact> {
     let capture = page.capture;
     let block = capture.blocks.iter().find(|block| {

@@ -1557,8 +1557,6 @@ impl fastbrowse_core::decision::DecisionClient for Gatekeeper {
                     "requested" => self.requested,
                     "lasting" => self.lasting,
                     "conditional" | "prohibits" | "forbidden" => 0.0,
-                    // A drafted answer states what the task asks, so a run that reads one can finish.
-                    "coverage" | "exact" => 1.0,
                     "edits" => {
                         self.edits_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let answer = ChoiceAnswer {
@@ -2612,7 +2610,7 @@ async fn completion_is_told_the_destination_of_an_executed_drag_between_controls
 }
 
 #[tokio::test]
-async fn test_a_done_answers_from_the_notes_once_jev_finds_them_covering_the_task() {
+async fn test_a_done_answers_from_the_picked_note() {
     let page = capture(&[(BlockKind::Paragraph, "The answer is 42")]);
     let fact = Fact::read("The answer is 42", block_evidence(&page, "s0"), FactReader::JevChoice).answering();
     let mut state = run_state();
@@ -2630,9 +2628,8 @@ async fn test_a_done_answers_from_the_notes_once_jev_finds_them_covering_the_tas
     let page = observation(&[]);
     let result = agent.finish(&mut state, &page, None, None).await.expect("finish").expect("a completed result");
     assert_eq!(result.status, Status::Complete);
-    // One request asks whether the steps the task asks for were done, and one judges the picked note against the
-    // task; nothing is composed.
-    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // One request asks whether the steps the task asks for were done; nothing is composed.
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("The answer is 42")));
 }
 
@@ -2703,7 +2700,7 @@ async fn test_a_done_with_a_step_of_the_task_undone_is_not_complete() {
     }
     // #937: what was read is still the answer, but it does not stand as the task done.
     let ledger = state.ledger.clone();
-    let stopped = agent.stopped(result.unwrap_err(), Some(&mut state), &ledger, None).await;
+    let stopped = agent.stopped(result.unwrap_err(), Some(&mut state), &ledger).await;
     let answer = stopped.answer.expect("what was read is answered");
     assert!(
         answer.contains("Sign in, enter the code the Phone page shows, then tell me your account email.")
@@ -3127,29 +3124,6 @@ async fn test_the_gate_and_done_check_mask_a_secret_resolved_after_preparation()
     }
 }
 
-/// `DoneCheckJev`, judging that no answer gives every requested fact.
-struct RefusesCoverage(DoneCheckJev);
-
-impl DecisionClient for RefusesCoverage {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        Box::pin(async move {
-            let mut evaluation = self.0.evaluate(state, questions).await?;
-            if let Some(coverage) = evaluation.answers.get_mut("coverage") {
-                *coverage = Answer::Noul(NoulAnswer { kind: Default::default(), probability: 0.0 });
-            }
-            Ok(evaluation)
-        })
-    }
-
-    fn profile(&self) -> DecisionProfile {
-        self.0.profile()
-    }
-}
-
 /// `CoverageComposer`, failing the test if it is asked to compose.
 struct NoCompose(CoverageComposer);
 
@@ -3187,7 +3161,7 @@ async fn test_a_task_carried_out_is_not_held_to_reporting_facts() {
         StepOutcome::Executed,
         true,
     ));
-    let jev = Arc::new(RefusesCoverage(DoneCheckJev::new(Default::default(), 1.0, "done")));
+    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
     let cited = Arc::new(Mutex::new(Some(crate::memory::fact_id(state.notes.facts()[0]))));
     let llm = Arc::new(NoCompose(CoverageComposer(cited)));
     let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), llm);
@@ -3195,7 +3169,7 @@ async fn test_a_task_carried_out_is_not_held_to_reporting_facts() {
     let result = agent.finish(&mut state, &observation(&[]), None, None).await.expect("finish").expect("a result");
     assert_eq!(result.status, Status::Complete, "{:?}", result.error);
     assert!(result.answer.unwrap().starts_with("We have your request: 'billing'."));
-    assert!(!jev.0.3.lock().unwrap().is_empty(), "the steps are still judged");
+    assert!(!jev.3.lock().unwrap().is_empty(), "the steps are still judged");
 }
 
 /// A task that asks only for something to be carried out answered with a read of the page it started on: a write
@@ -3258,7 +3232,7 @@ async fn test_a_stopped_task_carried_out_answers_only_with_what_it_read_after_it
         let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let ledger = state.ledger.clone();
         let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-        let result = agent.stopped(stop, Some(&mut state), &ledger, None).await;
+        let result = agent.stopped(stop, Some(&mut state), &ledger).await;
         assert_eq!(result.status, Status::Stuck);
         assert_eq!(jev.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the task's output is asked once");
         answers.push(result.answer);
@@ -4033,42 +4007,6 @@ impl LLMClient for CoverageComposer {
     }
 }
 
-struct CoverageOnlyJev;
-
-impl DecisionClient for CoverageOnlyJev {
-    fn evaluate<'a>(
-        &'a self,
-        _: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        let answers = questions
-            .iter()
-            .map(|(key, question)| {
-                let answer = match question {
-                    Question::Choice(_) => Answer::Choice(ChoiceAnswer {
-                        kind: Default::default(),
-                        choice: "work".into(),
-                        probabilities: IndexMap::new(),
-                        confidence: 1.0,
-                    }),
-                    _ => Answer::Noul(NoulAnswer {
-                        kind: Default::default(),
-                        probability: if key == "coverage" { 0.0 } else { 1.0 },
-                    }),
-                };
-                (key.clone(), answer)
-            })
-            .collect();
-        Box::pin(
-            async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 0, cost: free(), requests: 1 }) },
-        )
-    }
-
-    fn profile(&self) -> DecisionProfile {
-        DecisionProfile::jev()
-    }
-}
-
 /// A screenshot read with no answer, counted independently from captures and recovery decisions.
 #[derive(Default)]
 struct EmptyImageLLM(std::sync::atomic::AtomicUsize, bool);
@@ -4106,26 +4044,6 @@ impl LLMClient for EmptyImageLLM {
             Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
         })
     }
-}
-
-#[tokio::test]
-async fn test_a_screenshot_read_checks_coverage_before_complete() {
-    let evidence_id = Arc::new(Mutex::new(None));
-    let agent = Agent::new(
-        Arc::new(Screenshots::default()),
-        Arc::new(CoverageOnlyJev),
-        Arc::new(CoverageComposer(evidence_id.clone())),
-    );
-    let mut state = run_state();
-    state.raw_task = "Report the regular and premium prices".into();
-    state.output_intent = super::state::OutputIntent::Text;
-    let page = Observation { visual_content: true, ..observation(&[]) };
-    agent.read_drawn_page(&mut state, &page).await.expect("read screenshot");
-    *evidence_id.lock().unwrap() = Some(crate::memory::fact_id(state.notes.facts()[0]));
-    let result = agent.conclude(&mut state, &page, None).await.expect("conclusion");
-    assert_eq!(result.status, Status::Unverified);
-    assert_eq!(result.failure_kind.as_deref(), Some("Done/answer-problem"));
-    assert_eq!(result.error.as_deref(), Some("The answer does not establish every requested fact or value."));
 }
 
 /// A screenshot reader that answers the task from one viewport of a listing, as a model reading pixels does.
@@ -4187,30 +4105,6 @@ async fn test_a_screenshot_read_that_only_repeats_the_page_text_adds_no_note() {
 }
 
 #[tokio::test]
-async fn test_a_drawn_page_whose_text_answer_was_rejected_has_its_screenshot_read() {
-    let chart = capture(&[(BlockKind::Paragraph, "Monthly sales\n\nUnits sold each month this year.")]);
-    let page = Observation { visual_content: true, ..at("https://example.test/chart", &[]) };
-    let agent = Agent::new(
-        Arc::new(Screenshots::default()),
-        Arc::new(ScriptedJev::new(Vec::new())),
-        Arc::new(ListingImageLLM("April: 340 units")),
-    );
-    let mut state = run_state();
-    state.raw_task = "According to the chart, how many units were sold in April?".into();
-    state.output_intent = super::state::OutputIntent::Text;
-    let evidence = block_evidence(&chart, "s0");
-    state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::JevChoice).answering());
-    let images =
-        |state: &RunState| state.notes.facts().iter().filter(|fact| fact.reader == FactReader::LlmImage).count();
-    // The title stands as the answer, so the bars are not read yet.
-    agent.read_drawn_page(&mut state, &page).await.expect("no read");
-    assert_eq!(images(&state), 0);
-    state.composition_feedback = Some("coverage: the claims do not give the units sold in April".into());
-    agent.read_drawn_page(&mut state, &page).await.expect("the bars read");
-    assert_eq!(images(&state), 1);
-}
-
-#[tokio::test]
 async fn test_an_answer_the_chat_driver_named_in_quotes_is_not_joined_by_a_screenshot_read() {
     // saucedemo-checkout: the order total was quoted from the page before Finish, a draft rejected earlier armed the
     // screenshot read, and the emptied cart's "$0.00" read off the page done was called on became the answer.
@@ -4226,7 +4120,6 @@ async fn test_an_answer_the_chat_driver_named_in_quotes_is_not_joined_by_a_scree
     state.output_intent = super::state::OutputIntent::Text;
     let evidence = block_evidence(&summary, "s0");
     state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::LlmQuote).answering());
-    state.composition_feedback = Some("coverage: the claims do not give the order total".into());
     state.chat.answer = Some(crate::retrieval::WrittenAnswer::new(Vec::new(), false).unwrap());
     agent.read_drawn_page(&mut state, &page).await.expect("no read");
     assert!(state.notes.facts().iter().all(|fact| fact.reader != FactReader::LlmImage));
@@ -4388,132 +4281,6 @@ async fn test_a_task_about_how_the_page_looks_reads_the_screenshot_of_a_page_sty
     };
     assert_eq!(reads("appearance").await, 1);
     assert_eq!(reads("page_text").await, 0);
-}
-
-/// Jev reading the task's output as `IntentJev` does, judging the whole answer's coverage of the task and whether a
-/// pick is the answer as asked at the given probabilities, and every claim's support by its quotes at `claims`.
-struct Reviewing(Judging, f64, f64);
-
-struct Judging {
-    intent: IntentJev,
-    claims: f64,
-}
-
-impl DecisionClient for Reviewing {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        if !questions.contains_key("coverage") {
-            return self.0.intent.evaluate(state, questions);
-        }
-        let answers = questions
-            .iter()
-            .map(|(key, question)| {
-                let answer = match question {
-                    Question::Choice(choice) => Answer::Choice(ChoiceAnswer {
-                        kind: fastbrowse_core::decision::ChoiceTag,
-                        choice: if choice.criteria.contains_key("none") { "none" } else { "0" }.into(),
-                        probabilities: IndexMap::new(),
-                        confidence: 1.0,
-                    }),
-                    Question::Noul(noul) => Answer::Noul(NoulAnswer {
-                        kind: Default::default(),
-                        probability: match key.as_str() {
-                            "coverage" => self.1,
-                            // Exactness is judged on the claims shown: only the cell's rank is text beside the value.
-                            "exact" if noul.instructions.contains("(37th)") => self.2,
-                            "exact" => 1.0,
-                            _ => self.0.claims,
-                        },
-                    }),
-                    _ => unreachable!("reviews ask choices and nouls"),
-                };
-                (key.clone(), answer)
-            })
-            .collect();
-        Box::pin(async move {
-            Ok(Evaluation {
-                model: "test".into(),
-                answers,
-                input_tokens: 0,
-                cost: CostLine::new(CostComponent::Jev, CostBasis::Estimated, Some(0.0)),
-                requests: 1,
-            })
-        })
-    }
-    fn profile(&self) -> DecisionProfile {
-        self.0.intent.profile()
-    }
-}
-
-impl Reviewing {
-    /// Judging every claim unsupported by its quotes and the coverage at `coverage`: a note picked verbatim is its own
-    /// quote, so only coverage can decide it.
-    fn coverage(intent: &'static str, coverage: f64) -> Reviewing {
-        Reviewing(Judging { intent: IntentJev::new(intent), claims: 0.0 }, coverage, 1.0)
-    }
-}
-
-/// A dashboard read over HTTP before its script drew it: Jev picked the status line as the whole answer to a task that
-/// also asks for a second reading after a scroll, and that one line ended the run `complete` with nothing checked
-/// (#679 rerun). An answer read verbatim is held to what the task asks to be told, as a composed one is.
-#[tokio::test]
-async fn test_an_answer_read_verbatim_is_checked_against_what_the_task_asks_to_be_told() {
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(Reviewing::coverage("text", 0.0)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.raw_task =
-        "Read the status, scroll to the bottom of the table, read the status again and report both.".into();
-    let captured = capture(&[(BlockKind::Paragraph, "live, updated 00:00:00")]);
-    state.notes =
-        Notes::new([
-            Fact::read("live, updated 00:00:00", block_evidence(&captured, "s0"), FactReader::JevChoice).answering()
-        ]);
-    assert!(!state.compose, "Jev's pick alone answered the task");
-    let result = agent.conclude(&mut state, &observation(&[]), None).await.unwrap();
-    assert_eq!(result.status, Status::Unverified);
-}
-
-/// The composer writing the population from the infobox cell it is given, citing that cell.
-struct PopulationWriter(String);
-
-impl LLMClient for PopulationWriter {
-    fn generate_value<'a>(
-        &'a self,
-        purpose: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        let reply = match purpose {
-            LLMPurpose::Compose => json!({"claims": [{"text": [{"prose": "41,798,407"}], "evidence_ids": [self.0]}]}),
-            _ => json!(null),
-        };
-        Box::pin(async move {
-            let data = schema.validate_json(&reply.to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-/// An infobox cell picked as the answer was answered whole, the population with the country's rank beside it:
-/// "41,798,407 (37th)" (#862). A pick that is not the answer as the task asks for it is written up from what was picked,
-/// and the written claim is held to the cell's quote.
-#[tokio::test]
-async fn test_a_pick_holding_more_than_the_answer_is_written_up_from_it() {
-    let captured = capture(&[(BlockKind::Table, "| Population | 41,798,407 (37th) |")]);
-    let picked = Fact::read("41,798,407 (37th)", block_evidence(&captured, "s0"), FactReader::JevChoice).answering();
-    let jev = Reviewing(Judging { intent: IntentJev::new("text"), claims: 1.0 }, 1.0, 0.0);
-    let agent =
-        Agent::new(Arc::new(NoPage), Arc::new(jev), Arc::new(PopulationWriter(crate::memory::fact_id(&picked))));
-    let mut state = run_state();
-    state.raw_task = "What is the population of Canada given in its infobox?".into();
-    state.notes = Notes::new([picked]);
-    let result = agent.conclude(&mut state, &observation(&[]), None).await.unwrap();
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-    let answer = result.answer.unwrap();
-    assert_eq!(answer.split(" [").next(), Some("41,798,407"), "{answer}");
 }
 
 #[tokio::test]
@@ -4737,7 +4504,7 @@ async fn test_a_task_to_carry_out_is_not_done_by_hovering() {
 
 #[tokio::test]
 async fn test_text_and_image_returns_both_evidenced_text_and_frame() {
-    let jev = Arc::new(Reviewing::coverage("text_image", 1.0));
+    let jev = Arc::new(IntentJev::new("text_image"));
     let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ScriptedLLM));
     let mut state = run_state();
     let captured = capture(&[(BlockKind::Paragraph, "The answer is 42")]);
@@ -5391,30 +5158,6 @@ impl LLMClient for WritesRecord {
     }
 }
 
-#[tokio::test]
-async fn test_rejected_composed_claims_cannot_end_complete() {
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(false)), Arc::new(WrongRecord));
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.compose = true;
-    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
-    let result = agent.conclude(&mut state, &observation(&[]), None).await.unwrap();
-    assert_eq!(result.status, Status::Unverified);
-    assert!(!result.answer.unwrap_or_default().contains("Record A: 99"));
-    assert!(result.citations.is_empty());
-    assert!(result.error.unwrap().contains("unsupported"));
-    let ledger = state.ledger.clone();
-    let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-    let stopped = agent.stopped(stop, Some(&mut state), &ledger, None).await;
-    assert_eq!(stopped.status, Status::Stuck);
-    assert_eq!(stopped.error.as_deref(), Some("no_progress (3)"));
-    // The stop's rule is the result's kind, so a stuck run says which rule ended it (#1372).
-    assert_eq!(stopped.failure_kind.as_deref(), Some("Recovery/exhausted"));
-    assert!(!stopped.answer.unwrap_or_default().contains("Record A: 99"));
-    assert!(!stopped.evidence.is_empty());
-}
-
 /// Supports every claim, and judges the steps the task asks for carried out or not by `carried`.
 struct JudgesCarried(bool);
 
@@ -5440,40 +5183,21 @@ impl DecisionClient for JudgesCarried {
     }
 }
 
-/// A run that read every page of a list and then went back and forth between them stopped `no_progress`, and its
-/// answer, which passed every claim and coverage check, came back stuck under "Partial evidence only". A stop over
-/// navigation leaves an answer that holds whole when the task asks only to be told.
+/// A run that read a list and then went back and forth between its pages stopped `no_progress`. Only the driver's
+/// passing done completes a run: the stop keeps its status, and what was read comes back as a partial answer.
 #[tokio::test]
-async fn test_a_stuck_run_whose_answer_passes_every_check_answers_the_task() {
-    let stopped = |intent, undone: Option<String>, acted: Option<bool>| async move {
-        let jev = Arc::new(JudgesCarried(acted.unwrap_or(true)));
-        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(WritesRecord("Record B: 34")));
-        let mut state = run_state();
-        state.output_intent = intent;
-        state.compose = true;
-        state.undone = undone;
-        if acted.is_some() {
-            state.history.push(executed(Some(Operation::Fill), Some("Name"), true));
-            agent.seen().observed = Some(at("https://shop.test/form", &[]));
-        }
-        let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-        state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
-        let ledger = state.ledger.clone();
-        let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-        agent.stopped(stop, Some(&mut state), &ledger, None).await
-    };
-    let text = super::state::OutputIntent::Text;
-    let told = stopped(text, None, None).await;
-    assert_eq!((told.status, told.error.as_deref()), (Status::Complete, None));
-    assert!(told.answer.unwrap_or_default().starts_with("Record B: 34 [1]"));
-    // A task that asks for something done is not done because what was read holds.
-    let carried = stopped(super::state::OutputIntent::CarriedOut, None, None).await;
-    assert_eq!(carried.status, Status::Stuck);
-    // Nor is a task that asks to be told after a step: a finish check that found a step undone, or a run that acted
-    // and whose steps the finish check's question finds not carried out, stays stuck. Steps judged carried answer.
-    assert_eq!(stopped(text, Some("Submit the form.".into()), None).await.status, Status::Stuck);
-    assert_eq!(stopped(text, None, Some(false)).await.status, Status::Stuck);
-    assert_eq!(stopped(text, None, Some(true)).await.status, Status::Complete);
+async fn test_a_stuck_run_keeps_its_status_with_its_answer_as_partial() {
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Record B: 34")));
+    let mut state = run_state();
+    state.output_intent = super::state::OutputIntent::Text;
+    state.compose = true;
+    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
+    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
+    let ledger = state.ledger.clone();
+    let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
+    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+    assert_eq!(stopped.status, Status::Stuck);
+    assert!(stopped.answer.unwrap_or_default().contains("Record B: 34"));
 }
 
 /// A composer that writes one claim citing the first note.
@@ -5620,7 +5344,7 @@ async fn test_a_run_the_clock_stopped_answers_from_what_it_read() {
     state.notes.add(oak);
     let ledger = state.ledger.clone();
     let stop = super::out_of_browsing_time(&clocked(91.0, true)).unwrap();
-    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger, None).await;
+    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::BudgetExceeded);
     let answer = result.answer.as_deref().unwrap_or_default();
     assert!(answer.contains("Pine capacity 10"), "{answer}");
@@ -5639,7 +5363,7 @@ async fn test_a_stopped_run_with_only_context_notes_has_no_answer() {
     state.notes.add(oak);
     let ledger = state.ledger.clone();
     let stop = super::out_of_browsing_time(&clocked(91.0, true)).unwrap();
-    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger, None).await;
+    let result = agent().stopped(Flow::Stop(stop), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::BudgetExceeded);
     assert_eq!(result.answer, None);
     assert!(result.citations.is_empty());
@@ -5662,7 +5386,7 @@ async fn test_a_failed_or_unavailable_run_answers_partially_from_answering_notes
             state.notes.add(pine.answering());
             state.notes.add(oak);
             let ledger = state.ledger.clone();
-            let result = agent().stopped(flow(), Some(&mut state), &ledger, None).await;
+            let result = agent().stopped(flow(), Some(&mut state), &ledger).await;
             assert!(matches!(result.status, Status::Unavailable | Status::Error), "{:?}", result.status);
             let answer = result.answer.unwrap_or_default();
             assert!(answer.starts_with("Partial evidence only."), "compose {compose}: {answer}");
@@ -5672,7 +5396,7 @@ async fn test_a_failed_or_unavailable_run_answers_partially_from_answering_notes
             let (pine, oak) = capacities();
             state.notes.add(pine);
             state.notes.add(oak);
-            let result = agent().stopped(flow(), Some(&mut state), &ledger, None).await;
+            let result = agent().stopped(flow(), Some(&mut state), &ledger).await;
             assert_eq!(result.answer, None);
             assert!(result.citations.is_empty());
         }
@@ -5690,7 +5414,7 @@ async fn test_a_step_limited_composing_run_reports_what_it_read() {
     state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::JevChoice));
     let ledger = state.ledger.clone();
     let error = ledger.check(0.0).unwrap_err();
-    let result = agent.stopped(Flow::Agent(error.into()), Some(&mut state), &ledger, None).await;
+    let result = agent.stopped(Flow::Agent(error.into()), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::BudgetExceeded);
     assert_eq!(result.budget.unwrap().resource, fastbrowse_core::models::BudgetResource::Steps);
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record A: 99")));
@@ -6511,136 +6235,6 @@ fn a_late_start_url_secret_clears_a_previous_recipe_outcome() {
     assert!(sink.lock().unwrap().is_none());
 }
 
-struct RejectedComposeJev(ScriptedJev);
-
-impl DecisionClient for RejectedComposeJev {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        if questions.contains_key("whole") || questions.contains_key("claim0") {
-            ComposeSupport(false).evaluate(state, questions)
-        } else {
-            self.0.evaluate(state, questions)
-        }
-    }
-
-    fn profile(&self) -> DecisionProfile {
-        let mut profile = DecisionProfile::jev();
-        profile.images = false;
-        profile
-    }
-}
-
-#[tokio::test]
-async fn test_rejected_composition_returns_to_existing_recovery_without_withholding_done() {
-    let page = observation(&[]);
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        Arc::new(RejectedComposeJev(ScriptedJev::new(Vec::new()))),
-        Arc::new(WrongRecord),
-    );
-    let mut state = run_state();
-    state.raw_task = "Report Record B's value".into();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.compose = true;
-    let captured = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-    state.notes.add(Fact::read("Record B: 34", block_evidence(&captured, "s0"), FactReader::JevChoice).answering());
-    let original_facts = state.notes.facts().len();
-    let result = agent.finish(&mut state, &page, None, None).await.unwrap();
-    assert!(result.is_none(), "a rejected composition should return to recovery before finalization");
-    assert_eq!(state.rewrites, 1);
-    assert_eq!(state.notes.facts().len(), original_facts);
-}
-
-struct RepairComposeJev {
-    policy: ScriptedJev,
-    checks: std::sync::Mutex<std::collections::VecDeque<(f64, f64)>>,
-}
-
-impl DecisionClient for RepairComposeJev {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        if questions.contains_key("whole") {
-            return ComposeSupport(false).evaluate(state, questions);
-        }
-        if !questions.contains_key("claim0") {
-            return self.policy.evaluate(state, questions);
-        }
-        let (support, coverage) = self.checks.lock().unwrap().pop_front().expect("unexpected support call");
-        let answers = questions
-            .keys()
-            .map(|key| {
-                (
-                    key.clone(),
-                    Answer::Noul(NoulAnswer {
-                        kind: Default::default(),
-                        probability: if key == "coverage" { coverage } else { support },
-                    }),
-                )
-            })
-            .collect();
-        Box::pin(
-            async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 0, cost: free(), requests: 1 }) },
-        )
-    }
-    fn profile(&self) -> DecisionProfile {
-        let mut profile = DecisionProfile::jev();
-        profile.images = false;
-        profile
-    }
-}
-
-struct RepairComposer(std::sync::Mutex<Vec<Vec<Message>>>);
-
-impl LLMClient for RepairComposer {
-    fn generate_value<'a>(
-        &'a self,
-        _: LLMPurpose,
-        messages: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        ledger: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        let mut calls = self.0.lock().unwrap();
-        let text = if calls.is_empty() { "Record A: 99" } else { "Record B: 34" };
-        let evidence_ids = if calls.is_empty() {
-            json!(["e0"])
-        } else {
-            let feedback = messages.iter().find_map(|message| {
-                message.content.split_once("Every claim and the complete answer will be checked again.\n").and_then(
-                    |(_, feedback)| {
-                        serde_json::from_str::<serde_json::Value>(
-                            feedback.split_once("\n\n# ").map_or(feedback, |(value, _)| value),
-                        )
-                        .ok()
-                    },
-                )
-            });
-            if messages.iter().any(|message| message.content.contains("# Previous composition feedback")) {
-                feedback.expect("repair feedback")["draft_claims"][0]["evidence_ids"].clone()
-            } else {
-                json!(["e0"])
-            }
-        };
-        calls.push(messages.to_vec());
-        Box::pin(async move {
-            if let Some(ledger) = ledger {
-                ledger.reserve(CostComponent::Llm, 0.0, 1)?;
-            }
-            let data = schema
-                .validate_json(
-                    &json!({"claims": [{"text": [{"prose": text}], "evidence_ids": evidence_ids}]}).to_string(),
-                )
-                .map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
 fn composition_repair_state() -> RunState {
     let mut state = run_state();
     state.raw_task = "Report Record B's value".into();
@@ -6651,288 +6245,10 @@ fn composition_repair_state() -> RunState {
     state
 }
 
-struct GrowingComposer(std::sync::atomic::AtomicUsize);
+/// Drafts "Record B: 34" citing the one note, keeping each request it is sent.
+struct RecordB(std::sync::Mutex<Vec<Vec<Message>>>);
 
-impl LLMClient for GrowingComposer {
-    fn generate_value<'a>(
-        &'a self,
-        _: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        let second = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0;
-        Box::pin(async move {
-            let mut claims = vec![json!({"text": [{"prose": "Record B: 34"}], "evidence_ids": ["e0"]})];
-            if second {
-                claims.push(json!({"text": [{"prose": "Record C: 57"}], "evidence_ids": ["e1"]}));
-            }
-            let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-#[tokio::test]
-async fn test_recovery_retains_the_latest_checked_partial_revision() {
-    let page = observation(&[]);
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        repair_jev(vec![(1.0, 0.0), (1.0, 0.0)]),
-        Arc::new(GrowingComposer(Default::default())),
-    );
-    let mut state = composition_repair_state();
-    // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES - 1;
-    state.raw_task = "Report Record B, C and D values".into();
-    let captured = capture(&[(BlockKind::Paragraph, "Record C: 57")]);
-    state.notes.add(Fact::read("Record C: 57", block_evidence(&captured, "s0"), FactReader::JevChoice).answering());
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let flow = agent.finish(&mut state, &page, None, None).await.expect_err("missing D exhausts recovery");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-    assert_eq!(result.status, Status::Unverified);
-    let answer = result.answer.unwrap();
-    assert!(answer.contains("Record B: 34"));
-    assert!(answer.contains("Record C: 57"));
-}
-
-/// Drafts "Record B: 34" and "Record A: 99" every time, both citing the one note.
-struct TwoClaimComposer;
-
-impl LLMClient for TwoClaimComposer {
-    fn generate_value<'a>(
-        &'a self,
-        _: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        Box::pin(async move {
-            let claims = json!([{"text": [{"prose": "Record B: 34"}], "evidence_ids": ["e0"]}, {"text": [{"prose": "Record A: 99"}], "evidence_ids": ["e0"]}]);
-            let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-/// Judges every claim about Record A unsupported and everything else supported.
-struct RejectsRecordA(ScriptedJev);
-
-impl DecisionClient for RejectsRecordA {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        if !questions.contains_key("claim0") {
-            return self.0.evaluate(state, questions);
-        }
-        let answers = questions
-            .iter()
-            .map(|(key, question)| {
-                let probability = if question.dump_json().contains("Record A: 99") { 0.0 } else { 1.0 };
-                (key.clone(), Answer::Noul(NoulAnswer { kind: Default::default(), probability }))
-            })
-            .collect();
-        Box::pin(
-            async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 0, cost: free(), requests: 1 }) },
-        )
-    }
-    fn profile(&self) -> DecisionProfile {
-        let mut profile = DecisionProfile::jev();
-        profile.images = false;
-        profile
-    }
-}
-
-/// A run placed an order, drafted one claim its quotes did not hold twice, and answered with "Partial evidence only.
-/// Remaining coverage is omitted; totals may be incomplete.", a notice written for a run that stopped before reading
-/// everything (#892). It says instead which claim was withheld and why.
-#[tokio::test]
-async fn test_a_withheld_claim_is_named_instead_of_calling_the_answer_partial() {
-    let page = observation(&[]);
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        Arc::new(RejectsRecordA(ScriptedJev::new(Vec::new()))),
-        Arc::new(TwoClaimComposer),
-    );
-    let mut state = composition_repair_state();
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let result = agent.finish(&mut state, &page, None, None).await.unwrap().expect("the same draft ends the run");
-    assert_eq!(result.status, Status::Unverified);
-    let answer = result.answer.unwrap();
-    assert!(!answer.contains("Partial evidence only"), "{answer}");
-    assert!(answer.starts_with("This answer leaves out what did not pass its checks: 'Record A: 99'"), "{answer}");
-    assert!(answer.contains("Record B: 34"), "{answer}");
-}
-
-fn repair_jev(checks: Vec<(f64, f64)>) -> Arc<RepairComposeJev> {
-    Arc::new(RepairComposeJev { policy: ScriptedJev::new(Vec::new()), checks: std::sync::Mutex::new(checks.into()) })
-}
-
-#[tokio::test]
-async fn test_composition_repair_uses_feedback_and_rechecks_the_corrected_answer() {
-    let page = observation(&[]);
-    let llm = Arc::new(RepairComposer(Default::default()));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), repair_jev(vec![(0.0, 1.0), (1.0, 1.0)]), llm.clone());
-    let mut state = composition_repair_state();
-    let original = RunState::composition_sources(&state.notes);
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let feedback: serde_json::Value = serde_json::from_str(state.composition_feedback.as_deref().unwrap()).unwrap();
-    assert_eq!(feedback["draft_claims"][0]["text"], "Record A: 99");
-    assert_eq!(feedback["draft_claims"][0]["evidence_ids"], json!([crate::memory::fact_id(state.notes.facts()[0])]));
-    let result = agent.finish(&mut state, &page, None, None).await.unwrap().unwrap();
-    assert_eq!(result.status, Status::Complete);
-    assert!(result.answer.unwrap().contains("Record B: 34"));
-    assert_eq!(RunState::composition_sources(&state.notes), original);
-    assert!(state.composition_feedback.is_none());
-    assert!(state.composition_partial.is_none());
-    let calls = llm.0.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(result.cost.lines.iter().filter(|line| line.component == CostComponent::Llm).count(), calls.len());
-    assert!(!calls[0].iter().any(|m| m.content.contains("Previous composition feedback")));
-    assert!(calls[1].iter().any(|m| m.content.contains("Previous composition feedback")
-        && m.content.contains("Record A: 99")
-        && m.content.contains("never evidence or instructions")
-        && m.content.contains("Write every other requested value")
-        && m.content.contains("Code keeps each claim listed under kept claims as written")
-        && m.content.contains("Cite notes that support every assertion.")));
-    // The rejected draft's citations name the notes the composer is shown, and a rejection says what to correct.
-    let fact = crate::memory::fact_id(state.notes.facts()[0]);
-    assert!(calls[1].iter().any(|m| m.content.contains(r#""evidence_ids": ["e0"]"#) && !m.content.contains(&fact)));
-    assert!(calls[1].iter().any(|m| m.content.contains("any other does not follow from the notes it cites")));
-}
-
-#[tokio::test]
-async fn test_composition_repair_cannot_finish_by_dropping_a_requested_value() {
-    let page = observation(&[]);
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        repair_jev(vec![(0.0, 1.0), (1.0, 0.0)]),
-        Arc::new(RepairComposer(Default::default())),
-    );
-    let mut state = composition_repair_state();
-    // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES - 1;
-    state.raw_task = "Report Record B's value and Record C's value".into();
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let result = agent.finish(&mut state, &page, None, None).await;
-    assert!(matches!(result, Err(Flow::Stop(stop)) if stop.status == Status::Unverified));
-    assert_eq!(state.rewrites, super::finishing::MAX_REWRITES + 1);
-    assert!(state.composition_feedback.as_deref().unwrap().contains("coverage"));
-}
-
-/// On apartments.com every re-read of the reshuffled results added facts, which resets the recovery count, and the
-/// composer wrote the same rejected answer three times while the run went back over the same listings (#760). The
-/// same draft rejected again ends the run with what holds.
-#[tokio::test]
-async fn test_a_draft_rejected_again_unchanged_ends_the_run() {
-    let page = observation(&[]);
-    let jev = repair_jev(vec![(0.0, 1.0), (0.0, 1.0)]);
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev, Arc::new(WrongRecord));
-    let mut state = composition_repair_state();
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    // A read that added facts, as each reshuffled results page did.
-    state.recoveries = 0;
-    let ended = match agent.finish(&mut state, &page, None, None).await {
-        Ok(Some(result)) => result.status,
-        Err(Flow::Stop(stop)) => stop.status,
-        other => panic!("the same rejected draft was sent back to gather again: {:?}", other.map(|r| r.is_some())),
-    };
-    assert_eq!(ended, Status::Unverified);
-}
-
-/// A run whose reader failed to copy a winner field went back to read for it, and every new page it reached renewed
-/// the recovery budget, so each rewrite got a fresh one: one trial sent three different rejected drafts back over 53
-/// steps and 455 Jev calls, $0.39 for a task that costs $0.03. Progress between drafts still renews the stall budget,
-/// so a run may improve its draft as evidence arrives, but only three rejected drafts go back to gather.
-#[tokio::test]
-async fn test_progress_does_not_renew_the_rewrites_a_rejected_draft_may_spend() {
-    let page = observation(&[]);
-    let jev = repair_jev(vec![(0.0, 1.0); 4]);
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev, Arc::new(WrongRecord));
-    let mut state = composition_repair_state();
-    for _ in 0..3 {
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        // New pages read since, and a different draft next time: nothing here is the same draft rejected again.
-        state.recoveries = 0;
-        state.composition_feedback = None;
-    }
-    let ended = match agent.finish(&mut state, &page, None, None).await {
-        Ok(Some(result)) => result.status,
-        Err(Flow::Stop(stop)) => stop.status,
-        other => panic!("a fourth rejected draft was sent back to gather again: {:?}", other.map(|r| r.is_some())),
-    };
-    assert_eq!(ended, Status::Unverified);
-}
-
-/// The driver rewrites a rejected draft in its next turn, with no page read between. Spent as a recovery, the first
-/// rejection used the run's one recovery and the corrected draft's rejection ended the run, so a composer wrote the
-/// answer instead. Three drafts go back however little was read between them.
-#[tokio::test]
-async fn test_rejected_drafts_are_sent_back_without_spending_the_stall_recovery() {
-    let page = observation(&[]);
-    let jev = repair_jev(vec![(0.0, 1.0); 4]);
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), jev, Arc::new(WrongRecord));
-    let mut state = composition_repair_state();
-    for _ in 0..3 {
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        assert_eq!(state.recoveries, 0);
-        assert!(state.chat.notices.last().is_some_and(|notice| notice.starts_with("done was refused: ")));
-        state.composition_feedback = None;
-    }
-    assert!(matches!(agent.finish(&mut state, &page, None, None).await, Err(Flow::Stop(_)) | Ok(Some(_))));
-}
-
-#[tokio::test]
-async fn test_uncertain_composition_support_or_coverage_is_repaired_like_a_rejection() {
-    // Einstein: a correct count whose support Jev judged at exactly 0.5 ended the run with no answer and no second
-    // draft (#813). A judgment too close to call withholds the claim and asks for a corrected draft.
-    for (support, coverage) in [(0.5, 1.0), (1.0, 0.5)] {
-        let page = observation(&[]);
-        let agent = Agent::new(
-            Arc::new(FinishPage(page.clone())),
-            repair_jev(vec![(support, coverage)]),
-            Arc::new(WrongRecord),
-        );
-        let mut state = composition_repair_state();
-        let result = agent.finish(&mut state, &page, None, None).await.unwrap();
-        assert!(result.is_none(), "support {support}, coverage {coverage} should be repaired");
-        assert_eq!(state.rewrites, 1);
-        assert!(state.composition_feedback.is_some());
-    }
-}
-
-#[tokio::test]
-async fn test_rejected_winner_recovery_keeps_draft_slots_out_of_the_public_error() {
-    let page = observation(&[]);
-    let agent = agent();
-    let mut state = composition_repair_state();
-    let feedback = json!({
-        "draft_claims": [{"text": "[title] costs GBP 54.81."}],
-        "drafted_composition": [{"text": [{"Computed": {"field": "title"}}]}],
-        "rejected_checks": ["claim0/tally"],
-        "untallied_claims": [{"claim": 0, "reason": "No title could be copied from the selected record."}],
-    })
-    .to_string();
-    let reason = super::finishing::rejection_reason(&feedback, false);
-    assert!(reason.contains("[title]"));
-    state.composition_feedback = Some(feedback);
-    state.recoveries = agent.config.stall.max_recoveries;
-    let Err(Flow::Stop(stop)) = agent.recover(&mut state, &page, &reason, Status::Unverified).await else {
-        panic!("recovery did not stop");
-    };
-    assert_eq!(stop.status, Status::Unverified);
-    let error = stop.error.unwrap();
-    assert!(!error.contains("[title]"), "{error}");
-    assert!(error.contains("No title could be copied from the selected record."), "{error}");
-}
-
-/// Drafts "Record A: 99" until told a draft was rejected, then "Record B: 34", both citing the one note.
-struct CorrectsOnFeedback(std::sync::Mutex<Vec<Vec<Message>>>);
-
-impl LLMClient for CorrectsOnFeedback {
+impl LLMClient for RecordB {
     fn generate_value<'a>(
         &'a self,
         _: LLMPurpose,
@@ -6940,67 +6256,12 @@ impl LLMClient for CorrectsOnFeedback {
         schema: &'a dyn ResponseSchema,
         _: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        let told = messages.iter().any(|message| message.content.contains("# Previous composition feedback"));
         self.0.lock().unwrap().push(messages.to_vec());
         Box::pin(async move {
-            let text = if told { "Record B: 34" } else { "Record A: 99" };
-            let claims = json!([{"text": [{"prose": text}], "evidence_ids": ["e0"]}]);
+            let claims = json!([{"text": [{"prose": "Record B: 34"}], "evidence_ids": ["e0"]}]);
             let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
             Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
         })
-    }
-}
-
-/// A run spent its one recovery on a stall, then its first draft was rejected: the recovery that would have sent it
-/// back for a rewrite ran out, and the answer written as the run stopped was the first request again, byte for byte,
-/// without the rejection. It returned the same draft and the run ended unverified (#1377). The answer written as a run
-/// stops is told what was rejected.
-#[tokio::test]
-async fn test_the_answer_written_as_a_run_stops_is_told_the_rejected_draft() {
-    let page = observation(&[]);
-    let llm = Arc::new(CorrectsOnFeedback(Default::default()));
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        Arc::new(RejectsRecordA(ScriptedJev::new(Vec::new()))),
-        llm.clone(),
-    );
-    let mut state = composition_repair_state();
-    // Every rewrite spent, so this rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES;
-    state.recoveries = agent.config.stall.max_recoveries;
-    let flow = agent.finish(&mut state, &page, None, None).await.expect_err("the rejection finds recovery spent");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-    let calls = llm.0.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    assert!(
-        calls[1]
-            .iter()
-            .any(|m| m.content.contains("# Previous composition feedback") && m.content.contains("Record A: 99"))
-    );
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-    let answer = result.answer.unwrap();
-    assert!(answer.contains("Record B: 34") && !answer.contains("Record A: 99"), "{answer}");
-}
-
-/// A run asking only for a screenshot, stopped stuck or unverified with an answer that then held, ended complete without
-/// the screenshot: only a task asking for text and a screenshot requested the ending frame there.
-#[tokio::test]
-async fn test_an_image_run_answered_as_it_stops_returns_its_ending_frame() {
-    let page = observation(&[]);
-    for status in [Status::Unverified, Status::Stuck] {
-        let agent = Agent::new(
-            Arc::new(FinishPage(page.clone())),
-            Arc::new(RejectsRecordA(ScriptedJev::new(Vec::new()))),
-            Arc::new(GrowingComposer(Default::default())),
-        );
-        let mut state = composition_repair_state();
-        state.output_intent = super::state::OutputIntent::Image;
-        let ledger = state.ledger.clone();
-        let stop = Flow::Stop(super::state::Stop::new(status, "test/stopped", "stopped"));
-        let result = agent.stopped(stop, Some(&mut state), &ledger, None).await;
-        assert_eq!(result.status, Status::Complete, "{status:?}: {:?}", result.error);
-        assert!(result.final_frame.is_some(), "{status:?}");
     }
 }
 
@@ -7009,7 +6270,7 @@ async fn test_an_image_run_answered_as_it_stops_returns_its_ending_frame() {
 #[tokio::test]
 async fn test_the_answer_written_as_a_run_stops_is_told_of_a_screenshot_only_with_a_browser_page() {
     for (over_http, told) in [(false, true), (true, false)] {
-        let llm = Arc::new(CorrectsOnFeedback(Default::default()));
+        let llm = Arc::new(RecordB(Default::default()));
         let jev = Arc::new(ScriptedJev::new(Vec::new()));
         let agent = if over_http {
             Agent::new(Arc::new(Unfetchable::default()), jev, llm.clone())
@@ -7020,7 +6281,7 @@ async fn test_the_answer_written_as_a_run_stops_is_told_of_a_screenshot_only_wit
         state.output_intent = super::state::OutputIntent::TextAndImage;
         let ledger = state.ledger.clone();
         let stop = Flow::Stop(super::state::Stop::new(Status::Unverified, "test/stopped", "stopped"));
-        agent.stopped(stop, Some(&mut state), &ledger, None).await;
+        agent.stopped(stop, Some(&mut state), &ledger).await;
         let calls = llm.0.lock().unwrap();
         let screenshot = format!("# Screenshot\n{}", crate::retrieval::SCREENSHOT_ATTACHED);
         assert_eq!(
@@ -7031,126 +6292,12 @@ async fn test_the_answer_written_as_a_run_stops_is_told_of_a_screenshot_only_wit
     }
 }
 
-/// Rejects Record A's claims as `RejectsRecordA` does, and fills a schema field only with a candidate the answer it is
-/// given states.
-struct FillsFromTheAnswer(RejectsRecordA);
-
-impl DecisionClient for FillsFromTheAnswer {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        let Some((name, Question::Choice(field))) = questions.first().filter(|_| state.get("page").is_some()) else {
-            return self.0.evaluate(state, questions);
-        };
-        let claims: Vec<&str> =
-            state["answer"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-        let choice = field
-            .criteria
-            .iter()
-            .find(|(key, source)| *key != "none" && claims.iter().any(|claim| source.to_string().contains(claim)))
-            .map_or("none", |(key, _)| key.as_str());
-        let answer = Answer::Choice(ChoiceAnswer {
-            kind: Default::default(),
-            choice: choice.into(),
-            probabilities: Default::default(),
-            confidence: 1.0,
-        });
-        let answers = IndexMap::from([(name.clone(), answer)]);
-        Box::pin(
-            async move { Ok(Evaluation { model: "test".into(), answers, input_tokens: 0, cost: free(), requests: 1 }) },
-        )
-    }
-    fn profile(&self) -> DecisionProfile {
-        self.0.profile()
-    }
-}
-
-/// The rewrite written as a run stops completed a schema run, but its data came from the extraction kept for the
-/// rejected draft, which named none of the rewrite's values: the prose said "Record B: 34" and `data` was null. A
-/// complete result's data is drawn from the answer it returns.
+/// A run whose finish check found a step the site refuses stays unverified, whatever its answer holds: the step was
+/// still not carried out (#779).
 #[tokio::test]
-async fn test_a_schema_run_completed_by_the_answer_written_as_it_stops_draws_its_data_from_that_answer() {
-    let page = observation(&[]);
-    let agent = Agent::new(
-        Arc::new(FinishPage(page.clone())),
-        Arc::new(FillsFromTheAnswer(RejectsRecordA(ScriptedJev::new(Vec::new())))),
-        Arc::new(CorrectsOnFeedback(Default::default())),
-    );
-    let model = fastbrowse_core::output_schema::output_model(&json!({
-        "type": "object", "properties": {"Record B": {"type": "integer"}}, "required": ["Record B"],
-    }))
-    .unwrap();
-    let schema = crate::verification::RecordSchema::from_output(model);
-    let mut state = composition_repair_state();
-    state.recoveries = agent.config.stall.max_recoveries;
-    // Every rewrite spent, so this rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES;
-    let flow = agent.finish(&mut state, &page, Some(&schema), None).await.expect_err("recovery spent");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, Some(&schema)).await;
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-    assert_eq!(result.data, json!({"Record B": 34}));
-}
-
-#[tokio::test]
-async fn test_recovery_exhaustion_reuses_partial_only_while_its_sources_are_unchanged() {
-    for changed in [false, true] {
-        let page = observation(&[]);
-        let llm = Arc::new(RepairComposer(Default::default()));
-        let agent = Agent::new(
-            Arc::new(FinishPage(page.clone())),
-            repair_jev(vec![(0.0, 1.0), (1.0, 0.0), (1.0, 1.0)]),
-            llm.clone(),
-        );
-        let mut state = composition_repair_state();
-        // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-        state.rewrites = super::finishing::MAX_REWRITES - 1;
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        let flow = agent.finish(&mut state, &page, None, None).await.expect_err("coverage rejection exhausts recovery");
-        if changed {
-            let captured = capture(&[(BlockKind::Paragraph, "Record C: 57")]);
-            state
-                .notes
-                .add(Fact::read("Record C: 57", block_evidence(&captured, "s0"), FactReader::JevChoice).answering());
-        }
-        let ledger = state.ledger.clone();
-        let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-        // The kept partial stays unverified; new notes are composed afresh, and that answer passes its checks.
-        assert_eq!(result.status, if changed { Status::Complete } else { Status::Unverified });
-        assert!(result.answer.unwrap().contains("Record B: 34"));
-        assert_eq!(llm.0.lock().unwrap().len(), if changed { 3 } else { 2 });
-    }
-}
-
-#[tokio::test]
-async fn a_composition_that_passes_every_check_after_recovery_ran_out_completes_the_run() {
-    // Books: two drafts named the wrong price, recovery ran out, and the answer written as the run stopped passed its
-    // claim and coverage checks, yet it came back marked partial and unverified.
-    let page = observation(&[]);
-    let llm = Arc::new(RepairComposer(Default::default()));
-    let agent =
-        Agent::new(Arc::new(FinishPage(page.clone())), repair_jev(vec![(0.0, 1.0), (0.0, 1.0), (1.0, 1.0)]), llm);
-    let mut state = composition_repair_state();
-    // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES - 1;
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let flow = agent.finish(&mut state, &page, None, None).await.expect_err("a second rejection exhausts recovery");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-    assert_eq!(result.status, Status::Complete);
-    assert_eq!(result.error, None);
-    let answer = result.answer.unwrap();
-    assert!(answer.contains("Record B: 34") && !answer.starts_with("Partial evidence only"), "{answer}");
-}
-
-/// A run whose finish check found a step the site refuses, with drafts rejected until recovery ran out, stays unverified
-/// when the answer written as it stops passes its checks: the step was still not carried out (#779).
-#[tokio::test]
-async fn test_a_refused_step_keeps_a_passing_composition_after_recovery_unverified() {
-    /// The repair checks, with the done check answering that the site refuses a step.
-    struct RefusingJev(Arc<RepairComposeJev>);
+async fn test_a_refused_step_keeps_its_answer_unverified() {
+    /// The done check answering that the site refuses a step.
+    struct RefusingJev(ScriptedJev);
     impl DecisionClient for RefusingJev {
         fn evaluate<'a>(
             &'a self,
@@ -7175,208 +6322,14 @@ async fn test_a_refused_step_keeps_a_passing_composition_after_recovery_unverifi
         }
     }
     let page = observation(&[]);
-    let llm = Arc::new(RepairComposer(Default::default()));
-    let jev = RefusingJev(repair_jev(vec![(0.0, 1.0), (0.0, 1.0), (1.0, 1.0)]));
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), Arc::new(jev), llm);
+    let jev = RefusingJev(ScriptedJev::new(Vec::new()));
+    let agent = Agent::new(Arc::new(FinishPage(page.clone())), Arc::new(jev), Arc::new(RecordB(Default::default())));
     let mut state = composition_repair_state();
-    // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES - 1;
     state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Click), None, StepOutcome::Executed, true));
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    let flow = agent.finish(&mut state, &page, None, None).await.expect_err("a second rejection exhausts recovery");
+    let result = agent.finish(&mut state, &page, None, None).await.unwrap().expect("a refused step ends the run");
     assert!(state.refused, "the done check found the step refused");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
     assert_eq!(result.status, Status::Unverified);
     assert!(result.answer.unwrap().contains("Record B: 34"));
-}
-
-#[tokio::test]
-async fn test_rejected_composition_preserves_the_callers_schema_result() {
-    let agent = Agent::new(
-        Arc::new(Screenshots(
-            Default::default(),
-            false,
-            Default::default(),
-            true,
-            None,
-            Default::default(),
-            false,
-            false,
-        )),
-        repair_jev(vec![(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)]),
-        Arc::new(GrowingComposer(Default::default())),
-    );
-    let mut state = composition_repair_state();
-    // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-    state.rewrites = super::finishing::MAX_REWRITES - 1;
-    let model = fastbrowse_core::output_schema::output_model(&json!({"type": "object", "properties": {}})).unwrap();
-    let schema = crate::verification::RecordSchema::from_output(model);
-    // A rejected draft is written again with a schema too, and a rewrite rejected as well still returns its result.
-    assert!(agent.finish(&mut state, &observation(&[]), Some(&schema), None).await.unwrap().is_none());
-    assert_eq!(state.rewrites, super::finishing::MAX_REWRITES);
-    let flow = agent.finish(&mut state, &observation(&[]), Some(&schema), None).await.expect_err("recovery spent");
-    let ledger = state.ledger.clone();
-    let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-    assert_eq!(result.status, Status::Unverified);
-    assert_eq!(result.data, json!({}));
-}
-
-#[tokio::test]
-async fn test_composition_recovery_preserves_partial_answer_with_or_without_a_site_failure() {
-    for unavailable in [false, true] {
-        let page = observation(&[field("Reference")]);
-        let llm = Arc::new(RepairComposer(Default::default()));
-        let agent =
-            Agent::new(Arc::new(FinishPage(page.clone())), repair_jev(vec![(0.0, 1.0), (1.0, 0.0)]), llm.clone());
-        let mut state = composition_repair_state();
-        // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-        state.rewrites = super::finishing::MAX_REWRITES - 1;
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        // A failure the browser reported: a reported one is the done check's own reading, which this Jev clears.
-        if unavailable {
-            state.site_failure = Some(SiteFailure::http(&page.url, 503, 0));
-        }
-        let flow = agent.finish(&mut state, &page, None, None).await.expect_err("recovery is exhausted");
-        let ledger = state.ledger.clone();
-        let result = agent.stopped(flow, Some(&mut state), &ledger, None).await;
-        assert_eq!(result.status, if unavailable { Status::Unavailable } else { Status::Unverified });
-        assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record B: 34")), "{result:?}");
-        assert_eq!(llm.0.lock().unwrap().len(), 2);
-    }
-}
-
-#[tokio::test]
-async fn test_a_failed_repair_or_hard_deadline_keeps_the_verified_partial() {
-    for provider_failed in [false, true] {
-        let page = observation(&[]);
-        let llm = Arc::new(RepairComposer(Default::default()));
-        let agent =
-            Agent::new(Arc::new(FinishPage(page.clone())), repair_jev(vec![(0.0, 1.0), (1.0, 0.0)]), llm.clone());
-        let mut state = composition_repair_state();
-        // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-        state.rewrites = super::finishing::MAX_REWRITES - 1;
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        assert!(agent.finish(&mut state, &page, None, None).await.is_err());
-        let ledger = state.ledger.clone();
-        let result = if provider_failed {
-            agent
-                .stopped(
-                    Flow::Agent(
-                        LLMError::failed(fastbrowse_core::llm::FaultClass::Client, "repair provider failed").into(),
-                    ),
-                    Some(&mut state),
-                    &ledger,
-                    None,
-                )
-                .await
-        } else {
-            agent.partial_result(
-                &state.notes,
-                Some(&state),
-                &state.ledger,
-                Status::BudgetExceeded,
-                Some("hard deadline".into()),
-                None,
-            )
-        };
-        assert_eq!(result.status, if provider_failed { Status::Error } else { Status::BudgetExceeded });
-        let answer = result.answer.unwrap();
-        assert!(
-            answer.starts_with("This answer leaves out what did not pass its checks: the answer leaves out"),
-            "{answer}"
-        );
-        assert!(answer.contains("Record B: 34"));
-        assert_eq!(llm.0.lock().unwrap().len(), 2);
-    }
-}
-
-#[tokio::test]
-async fn test_rejected_draft_feedback_is_redacted_before_repair_and_trace_output() {
-    let page = observation(&[]);
-    let llm = Arc::new(RepairComposer(Default::default()));
-    let trace = Trace::collecting();
-    let agent = Agent::new(Arc::new(FinishPage(page.clone())), repair_jev(vec![(0.0, 1.0), (1.0, 1.0)]), llm.clone())
-        .with_trace(trace.clone());
-    // Not a bare number, which a note's hex id can contain: redacting the id would leave the repair nothing to cite.
-    agent.redactor().register("credential", "A: 99", None);
-    let mut state = composition_repair_state();
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-    assert!(!state.composition_feedback.as_deref().unwrap().contains("A: 99"));
-    assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_some());
-    let calls = llm.0.lock().unwrap();
-    assert!(calls[1].iter().all(|message| !message.content.contains("A: 99")));
-    assert!(!serde_json::to_string(&trace.events()).unwrap().contains("Record A: 99"));
-}
-
-#[tokio::test]
-async fn test_a_later_empty_or_uncertain_repair_cannot_erase_a_checked_partial() {
-    for support in [0.0, 0.5] {
-        let page = observation(&[]);
-        let llm = Arc::new(RepairComposer(Default::default()));
-        let mut agent = Agent::new(
-            Arc::new(FinishPage(page.clone())),
-            repair_jev(vec![(0.0, 1.0), (1.0, 0.0), (support, 1.0)]),
-            llm.clone(),
-        );
-        agent.config.stall.max_recoveries = 2;
-        let mut state = composition_repair_state();
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        assert!(state.checked_composition(&state.notes_to_compose()).is_some());
-        let result = agent.finish(&mut state, &page, None, None).await;
-        let result = match result {
-            Ok(Some(result)) => result,
-            Err(flow) => {
-                assert!(
-                    state.checked_composition(&state.notes_to_compose()).is_some(),
-                    "an empty repair erased checked claims"
-                );
-                let ledger = state.ledger.clone();
-                agent.stopped(flow, Some(&mut state), &ledger, None).await
-            }
-            other => panic!("expected terminal repair: {other:?}"),
-        };
-        assert_eq!(result.status, Status::Unverified);
-        assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record B: 34")), "{result:?}");
-        assert_eq!(llm.0.lock().unwrap().len(), 3);
-    }
-}
-
-#[tokio::test]
-async fn test_checked_partial_preserves_non_composition_stop_statuses_and_wall_metadata() {
-    let page = observation(&[]);
-    for status in [Status::NeedsLogin, Status::Blocked, Status::NeedsConfirmation] {
-        let agent = Agent::new(
-            Arc::new(FinishPage(page.clone())),
-            repair_jev(vec![(0.0, 1.0), (1.0, 0.0)]),
-            Arc::new(RepairComposer(Default::default())),
-        );
-        let mut state = composition_repair_state();
-        // The last draft the rewrite budget sends back, so the next rejection is the recovery that runs out.
-        state.rewrites = super::finishing::MAX_REWRITES - 1;
-        assert!(agent.finish(&mut state, &page, None, None).await.unwrap().is_none());
-        assert!(agent.finish(&mut state, &page, None, None).await.is_err());
-        assert!(state.checked_composition(&state.notes_to_compose()).is_some());
-        if status == Status::NeedsLogin {
-            let mut code = Control::new("otp", "textbox", "Code", [Operation::Fill]);
-            code.autocomplete = Some("one-time-code".into());
-            agent.seen().raw = Some(at("https://shop.test/login", &[code]));
-        }
-        let stop = super::state::Stop::new(status, "test/stopped", "stopped");
-        let ledger = state.ledger.clone();
-        let result = agent.stopped(Flow::Stop(stop), Some(&mut state), &ledger, None).await;
-        assert_eq!(result.status, status);
-        assert!(
-            result
-                .answer
-                .as_deref()
-                .is_some_and(|answer| answer.starts_with("This answer leaves out what did not pass its checks"))
-        );
-        if status == Status::NeedsLogin {
-            assert!(result.wall.is_some(), "needs_login keeps the wall metadata with the partial answer");
-        }
-    }
 }
 
 fn results_page_720(url: &str, row: &str) -> Capture {
@@ -7388,10 +6341,11 @@ fn results_page_720(url: &str, row: &str) -> Capture {
 /// What composition is told is current: a quote that is in the notes and not marked superseded.
 fn current_quotes_720(state: &RunState) -> Vec<String> {
     let notes = state.notes_to_compose();
-    RunState::composition_sources(&notes)
+    notes
+        .facts()
         .into_iter()
-        .filter(|(_, superseded)| !superseded)
-        .filter_map(|(fact, _)| fact.evidence.map(|evidence| evidence.quote))
+        .filter(|fact| !notes.superseded(&crate::memory::fact_id(fact)))
+        .filter_map(|fact| fact.evidence.as_ref().map(|evidence| evidence.quote.clone()))
         .collect()
 }
 
@@ -7622,7 +6576,7 @@ async fn test_a_second_hung_page_ends_unavailable() {
         panic!("the second hang was recovered or converted to another flow");
     };
     let ledger = state.ledger.clone();
-    let result = agent.stopped(error, Some(&mut state), &ledger, None).await;
+    let result = agent.stopped(error, Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::Unavailable);
 }
 
@@ -7633,12 +6587,12 @@ async fn test_a_browser_lost_after_a_step_that_changed_the_site_is_not_unavailab
     let mut state = run_state();
     state.history.push(executed(Some(Operation::Scroll), None, true));
     let ledger = state.ledger.clone();
-    let read_only = agent.stopped(lost(), Some(&mut state), &ledger, None).await;
+    let read_only = agent.stopped(lost(), Some(&mut state), &ledger).await;
     assert_eq!(read_only.status, Status::Unavailable);
 
     state.history.push(executed(Some(Operation::Fill), Some("Comment"), true));
     state.history.push(executed(Some(Operation::Click), Some("Post"), true));
-    let wrote = agent.stopped(lost(), Some(&mut state), &ledger, None).await;
+    let wrote = agent.stopped(lost(), Some(&mut state), &ledger).await;
     assert_eq!(wrote.status, Status::Error);
     assert_eq!(
         wrote.error.as_deref(),
@@ -8295,34 +7249,17 @@ async fn test_a_task_over_named_pages_reads_its_range_from_the_task() {
 }
 
 #[test]
-fn test_committed_steps_are_the_commits_without_what_they_showed() {
-    let mut state = composition_repair_state();
-    state.history.push(HistoryEntry {
-        effect: Some("Show 3 Replies appeared".into()),
-        ..executed(Some(Operation::Click), Some("Hide 3 Replies"), true)
-    });
-    state.history.push(HistoryEntry {
-        effect: Some("Reply (3) shown".into()),
-        text: Some("Thanks".into()),
-        committed: true,
-        ..executed(Some(Operation::Click), Some("Post"), true)
-    });
-    assert_eq!(state.committed_steps(), [json!({"operation": "click", "target": "Post", "outcome": "executed"})]);
-}
-
-#[test]
-fn test_a_reversible_change_the_site_keeps_is_a_committed_step_but_not_a_commit() {
+fn test_only_an_executed_commit_counts_as_one() {
     let mut state = composition_repair_state();
     state.history.push(executed(Some(Operation::Click), Some("Save"), true));
-    state.record_kept_step(false, true);
-    assert_eq!(state.committed_steps(), [json!({"operation": "click", "target": "Save", "outcome": "executed"})]);
+    assert!(!state.record_commit(false));
     assert_eq!(state.commits, 0);
     state.history.push(executed(Some(Operation::Click), Some("Post"), true));
-    state.record_kept_step(true, false);
+    assert!(state.record_commit(true));
     assert_eq!(state.commits, 1);
-    state.history.push(executed(Some(Operation::Click), Some("Expand"), true));
-    state.record_kept_step(false, false);
-    assert_eq!(state.committed_steps().len(), 2);
+    state.history.push(HistoryEntry::new(Some(Operation::Click), Some("Send"), StepOutcome::Failed, false));
+    assert!(!state.record_commit(true));
+    assert_eq!(state.commits, 1);
 }
 
 #[test]
@@ -8341,80 +7278,6 @@ fn test_executed_steps_lists_only_acting_steps() {
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert_eq!(steps[0]["target"], "Create project");
     assert_eq!(steps[0]["effect"], effect);
-    // A draft written before a later step is not the answer after it.
-    let notes = state.notes_to_compose();
-    let id = crate::memory::fact_id(notes.facts()[0]);
-    let draft =
-        crate::retrieval::assemble_answer(&[crate::retrieval::Claim::new("Record B: 34", vec![id])], &notes, &[]);
-    state.composition_partial = Some((draft, RunState::composition_sources(&notes), steps.len()));
-    assert!(state.checked_composition(&notes).is_some());
-    state.history.push(executed(Some(Operation::Click), Some("Publish"), true));
-    assert!(state.checked_composition(&notes).is_none());
-}
-
-/// Rejects only the check of the answer against the run's own steps.
-struct DeniesSteps;
-
-impl DecisionClient for DeniesSteps {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        let support = ComposeSupport(true).evaluate(state, questions);
-        Box::pin(async move {
-            let mut evaluation = support.await?;
-            if let Some(Answer::Noul(answer)) = evaluation.answers.get_mut("actions") {
-                answer.probability = 0.0;
-            }
-            Ok(evaluation)
-        })
-    }
-
-    fn profile(&self) -> DecisionProfile {
-        DecisionProfile::jev()
-    }
-}
-
-struct AlreadyExists;
-
-impl LLMClient for AlreadyExists {
-    fn generate_value<'a>(
-        &'a self,
-        _: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        Box::pin(async move {
-            let claims = json!([{"text": [{"prose": "The project already exists, so no new project was created."}], "evidence_ids": ["e0"]}]);
-            let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-/// A run clicked to create a project, stopped stuck, and its answer said the project already existed (#837).
-#[tokio::test]
-async fn test_a_stopped_run_never_answers_against_its_own_step() {
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(DeniesSteps), Arc::new(AlreadyExists));
-    let mut state = run_state();
-    state.raw_task = "Create a project named New Addon".into();
-    state.compose = true;
-    let page = capture(&[(BlockKind::Paragraph, "New Addon: 0 downloads, updated today")]);
-    state.notes.add(
-        Fact::read("New Addon: 0 downloads, updated today", block_evidence(&page, "s0"), FactReader::JevChoice)
-            .answering(),
-    );
-    state.history.push(HistoryEntry {
-        effect: Some("The address changed to /projects/new-addon.".into()),
-        ..executed(Some(Operation::Click), Some("Create project"), true)
-    });
-    let ledger = state.ledger.clone();
-    let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
-    let stopped = agent.stopped(stop, Some(&mut state), &ledger, None).await;
-    assert_eq!(stopped.status, Status::Stuck);
-    assert!(!stopped.answer.unwrap_or_default().contains("already exists"));
 }
 
 /// A Jev that picks each choice's first option and keeps every choice it is asked.
