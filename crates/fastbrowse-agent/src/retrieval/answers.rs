@@ -1968,7 +1968,7 @@ mod tests {
         let mut notes = Notes::new(
             crate::retrieval::page_quotes(&capture)
                 .into_iter()
-                .map(|evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::JevChoice)),
+                .map(|evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::Code)),
         );
         notes.remember_capture(&capture, 0);
         let tally = Tally {

@@ -8652,7 +8652,7 @@ async fn test_a_run_that_stops_for_a_person_leaves_them_its_tab() {
 /// result leaves the run, whatever path built it.
 #[tokio::test]
 async fn test_a_run_unverified_at_done_names_the_fields_it_changed() {
-    let script = r#"click Notify followers; done=[{"text": "The page says Choose a ticket.", "quotes": ["Choose a ticket"], "pages": [], "tally": null, "within": null}]"#;
+    let script = r#"click Notify followers; done=[{"text": "The page says Choose a ticket.", "across": false, "quotes": ["Choose a ticket"], "pages": [], "tally": null, "within": null}]"#;
     let jev = Noul(ScriptedJev::new(steps(script)), REFUSED);
     let agent = Agent::new(Arc::new(Picker::new()), Arc::new(jev), driven(steps(script)));
     let options = super::RunOptions { start: Some("https://shop.test/ticket".into()), ..Default::default() };
