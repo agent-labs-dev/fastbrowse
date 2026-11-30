@@ -589,6 +589,154 @@ async fn an_older_extension_refusing_fetch_disable_still_closes() {
     source.close().await.unwrap();
 }
 
+/// Chrome saves a `blob:` or `data:` download without a response for `Fetch` to pause, so only
+/// `Page.downloadWillBegin` announces it; the run reads the file back from the page and counts it as a download.
+fn begin(url: &str, frame: &str) -> Value {
+    json!({"guid": "g", "url": url, "suggestedFilename": "blob.txt", "frameId": frame})
+}
+
+/// Answers a blob read as the page does: the object, its size and type, then its bytes in the order asked.
+fn blob_read(fake: &FakeChrome, size: u64, chunks: &[Value]) {
+    fake.fail("Page.createIsolatedWorld", Reply::Result(json!({"executionContextId": 9})));
+    fake.fail("Runtime.evaluate", Reply::Result(json!({"result": {"objectId": "blob"}})));
+    let mut replies = vec![json!({"result": {"value": {"size": size, "type": "text/plain"}}})];
+    replies.extend(chunks.iter().map(|chunk| json!({"result": {"value": chunk}})));
+    fake.queue("Runtime.callFunctionOn", replies);
+}
+
+async fn settled_refusals(session: &BrowserSession, before: u32) -> usize {
+    assert!(session.download_settled(before, 3.0).await);
+    testing::settle_background(session).await;
+    session.pending_download_refusals().len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_download_is_kept_as_an_artifact() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    blob_read(&fake, 8, &[json!("YmxvYmZpbGU=")]); // "blobfile"
+    // A network address is the response `Fetch` captured: reading it here too would keep the file twice.
+    testing::dispatch(&session, "Page.downloadWillBegin", begin("https://example.test/file", "main"), Some("session"));
+    testing::dispatch(
+        &session,
+        "Page.downloadWillBegin",
+        begin("blob:https://example.test/1234", "main"),
+        Some("session"),
+    );
+    assert!(session.download_settled(before, 3.0).await);
+    testing::settle_background(&session).await;
+    let artifacts = session.artifacts();
+    assert_eq!(artifacts.len(), 1, "{artifacts:?}");
+    assert_eq!(artifacts[0].name, "blob.txt");
+    assert_eq!(artifacts[0].size_bytes, 8);
+    assert_eq!(session.downloads_settled(), before + 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_is_read_in_an_isolated_world_of_the_frame_that_made_it() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    blob_read(&fake, 2, &[json!("aGk=")]);
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = seen.clone();
+    fake.on_call(
+        "Page.createIsolatedWorld",
+        Arc::new(move |params: &Value| log.lock().unwrap().push(params["frameId"].clone())),
+    );
+    let evaluated = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = evaluated.clone();
+    fake.on_call(
+        "Runtime.evaluate",
+        Arc::new(move |params: &Value| log.lock().unwrap().push(params["contextId"].clone())),
+    );
+    testing::dispatch(
+        &session,
+        "Page.downloadWillBegin",
+        begin("blob:https://example.test/1", "child"),
+        Some("session"),
+    );
+    assert_eq!(settled_refusals(&session, before).await, 0);
+    assert_eq!(session.artifacts().len(), 1);
+    assert_eq!(*seen.lock().unwrap(), [json!("child")]);
+    assert_eq!(*evaluated.lock().unwrap(), [json!(9)]);
+    session.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_whose_bytes_do_not_match_its_size_is_a_refusal() {
+    // A short chunk, a missing one and a frame with no live context are each a refusal, never a smaller file.
+    for (frame, chunks) in
+        [("main", vec![json!("aGk=")]), ("main", vec![Value::Null]), ("gone", vec![json!("aGVsbG8=")])]
+    {
+        let fake = FakeChrome::start().await;
+        let session = fake.session(fake.connection()).await;
+        let before = session.downloads_settled();
+        blob_read(&fake, 5, &chunks);
+        if frame == "gone" {
+            fake.fail("Page.createIsolatedWorld", Reply::Error(-32000));
+        }
+        testing::dispatch(
+            &session,
+            "Page.downloadWillBegin",
+            begin("blob:https://example.test/1", frame),
+            Some("session"),
+        );
+        assert_eq!(settled_refusals(&session, before).await, 1, "{frame} {chunks:?}");
+        assert!(session.artifacts().is_empty());
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_over_the_ceiling_is_refused_unread() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    blob_read(&fake, u64::MAX / 2, &[]);
+    testing::dispatch(
+        &session,
+        "Page.downloadWillBegin",
+        begin("blob:https://example.test/1", "main"),
+        Some("session"),
+    );
+    let refusals = settled_refusals(&session, before).await;
+    assert_eq!(refusals, 1);
+    assert!(session.artifacts().is_empty());
+    session.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_download_after_close_leaves_no_capture_to_wait_for() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    session.close().await.unwrap();
+    testing::dispatch(
+        &session,
+        "Page.downloadWillBegin",
+        begin("blob:https://example.test/1", "main"),
+        Some("session"),
+    );
+    let started = Instant::now();
+    assert!(!session.download_settled(before, 30.0).await);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_blob_the_page_would_not_hand_over_is_a_refusal_not_a_download() {
+    let fake = FakeChrome::start().await;
+    let session = fake.session(fake.connection()).await;
+    let before = session.downloads_settled();
+    fake.fail("Runtime.evaluate", Reply::Result(json!({"exceptionDetails": {"text": "Uncaught"}})));
+    testing::dispatch(&session, "Page.downloadWillBegin", begin("data:text/plain,hi", "main"), Some("session"));
+    assert_eq!(settled_refusals(&session, before).await, 1);
+    assert!(session.artifacts().is_empty());
+    session.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_background_finalizers_finish_before_socket_stops() {
     for handed_over in [false, true] {
