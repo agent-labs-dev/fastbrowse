@@ -929,6 +929,8 @@ fn test_the_reply_to_a_sent_commit_is_a_note_a_claim_can_cite() {
         state.record_sent_notice(&page, &shown);
         let quotes: Vec<String> = state.notes.evidence().values().map(|evidence| evidence.quote.clone()).collect();
         assert_eq!(quotes, quoted, "sent: {sent}");
+        // Code cut these lines from the capture; Jev chose none of them (#1624).
+        assert!(state.notes.facts().iter().all(|fact| fact.reader == fastbrowse_core::models::FactReader::Code));
         assert!(
             state
                 .notes
@@ -1297,7 +1299,7 @@ impl LLMClient for StartProposer {
         }
         let retold = messages[0].content.starts_with("# Another start page");
         if retold {
-            self.told.lock().unwrap().push(messages[1].content.clone());
+            self.told.lock().unwrap().push(messages[1].content.to_string());
         }
         let url = if retold { self.again } else { Some("https://search.test/search?q=ruff") };
         Box::pin(async move {
@@ -4691,7 +4693,7 @@ impl LLMClient for DateWriter {
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
         Box::pin(async move {
             assert_eq!(purpose, LLMPurpose::Fill);
-            self.0.lock().unwrap().extend(messages.last().map(|message| message.content.clone()));
+            self.0.lock().unwrap().extend(messages.last().map(|message| message.content.to_string()));
             if let Some(ledger) = ledger {
                 ledger.reserve(CostComponent::Llm, 0.0, 1)?;
             }
@@ -8766,7 +8768,7 @@ impl LLMClient for Heard {
         if purpose == LLMPurpose::Action
             && let Some(last) = messages.last()
         {
-            self.1.lock().unwrap().push(last.content.clone());
+            self.1.lock().unwrap().push(last.content.to_string());
         }
         self.0.generate_value(purpose, messages, schema, ledger)
     }
@@ -9760,11 +9762,12 @@ async fn test_a_run_whose_password_is_one_letter_or_a_control_id_still_completes
     }
 }
 
-/// The driver reads an address the caller wrote with credentials only masked, so it copies it as its bullets: an input
-/// whose value was such an address was typed as the bullets, and a page the task named behind a password was never
-/// opened. Code puts back what the caller wrote, and nothing else (#1381).
+/// The driver reads an address the caller wrote with credentials only masked, so it copies it as its bullets or as its
+/// `[secret:NAME]` marker, and a page the task named behind a password was never opened (#1381). Only a whole address
+/// maps back, for goto: a credential is a secret, so an address the driver built around the marker (a lookalike host,
+/// text around it) stays masked and is refused, and a fill never gets the credentials at all.
 #[test]
-fn test_an_address_the_driver_copied_masked_is_typed_and_opened_as_the_caller_wrote_it() {
+fn test_only_a_whole_address_the_driver_copied_masked_maps_back_to_the_caller_wrote_it() {
     let agent = agent();
     let ledger = Arc::new(Ledger::new(Limits::default()));
     let inputs = IndexMap::from([("vault".to_string(), "https://ops:Z9pw@vault.test/keys".to_string())]);
@@ -9779,13 +9782,52 @@ fn test_an_address_the_driver_copied_masked_is_typed_and_opened_as_the_caller_wr
     agent.learn_credentials([state.raw_task.as_str(), state.raw_context.as_deref().unwrap()]);
     let shown = agent.model_task(&state);
     assert!(!shown.contains("Z9pw") && !shown.contains("K3y9pw"), "{shown}");
-    for raw in ["https://ops:Z9pw@vault.test/keys", "https://ops:K3y9pw@crm.test/", "https://ops:M1rr0r@mirror.test/"] {
-        let copied = format!("see {}", agent.mask(raw));
-        assert_eq!(agent.as_written(&state, &copied), format!("see {raw}"));
+    for raw in ["https://ops:K3y9pw@crm.test/", "https://ops:M1rr0r@mirror.test/"] {
+        for copied in [agent.mask(raw), agent.redact(raw)] {
+            assert_eq!(agent.written_address(&state, &copied).as_deref(), Some(raw), "{copied}");
+            // A lookalike host built around the credentials, or text around the address, is not the caller's address.
+            let lookalike =
+                copied.replace("crm.test", "crm.test.evil.example").replace("mirror.test", "mirror.test.evil.example");
+            assert_eq!(agent.written_address(&state, &lookalike), None, "{lookalike}");
+            assert_eq!(agent.written_address(&state, &format!("see {copied}")), None);
+            assert_eq!(agent.written_address(&state, &format!("{copied}?q=x")), None);
+        }
     }
     // A masked address the caller never wrote is left as the driver wrote it.
-    let other = agent.mask("https://ops:Other9@elsewhere.test/");
-    assert_eq!(agent.as_written(&state, &other), other);
+    assert_eq!(agent.written_address(&state, &agent.mask("https://ops:Other9@elsewhere.test/")), None);
+    // A slash the driver added or dropped is the same address; another path is not.
+    assert_eq!(
+        agent.written_address(&state, agent.mask("https://ops:K3y9pw@crm.test").as_str()).as_deref(),
+        Some("https://ops:K3y9pw@crm.test/")
+    );
+    assert_eq!(agent.written_address(&state, &agent.mask("https://ops:K3y9pw@crm.test/admin")), None);
+}
+
+/// Two addresses the caller wrote can show the same once masked (one host and user, passwords of one length). Neither
+/// is chosen: a credential is never guessed.
+#[test]
+fn test_masked_addresses_that_look_alike_map_back_to_neither() {
+    let agent = agent();
+    let ledger = Arc::new(Ledger::new(Limits::default()));
+    let mut state = RunState::new(
+        "Open https://ops:Aaaa1111@crm.test/ or https://ops:Bbbb2222@crm.test/.".into(),
+        IndexMap::new(),
+        Vec::new(),
+        Authorization::default(),
+        ledger,
+    );
+    agent.learn_credentials([state.raw_task.as_str()]);
+    let copied = agent.mask("https://ops:Aaaa1111@crm.test/");
+    assert_eq!(copied, agent.mask("https://ops:Bbbb2222@crm.test/"));
+    assert_eq!(agent.written_address(&state, &copied), None);
+    // The same address written twice is still one address.
+    state.raw_context = Some("Again: https://ops:Aaaa1111@crm.test/".into());
+    state.raw_task = "Open https://ops:Aaaa1111@crm.test/.".into();
+    assert_eq!(agent.written_address(&state, &copied).as_deref(), Some("https://ops:Aaaa1111@crm.test/"));
+    // So is the same address in another spelling of its scheme, host or trailing slash.
+    state.raw_context = Some("Again: HTTPS://ops:Aaaa1111@CRM.TEST".into());
+    agent.learn_credentials([state.raw_context.as_deref().unwrap()]);
+    assert_eq!(agent.written_address(&state, &copied).as_deref(), Some("https://ops:Aaaa1111@crm.test/"));
 }
 
 /// The site-failure question asks about a load unfinished across steps and the content the task is about. Sent neither,
@@ -9985,7 +10027,7 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
         "the fetch run's own reply: {:?}",
         resumed[kept - 1]
     );
-    let switch = &resumed[kept].content;
+    let switch = resumed[kept].content.to_string();
     assert!(switch.contains("none of your last actions ran"), "{switch}");
     // Nothing the fetch run planned is asked for again: one task, one system message, a turn for each reply.
     let last = turns.last().unwrap();
@@ -10141,3 +10183,33 @@ mod sent_notice_multiline_source;
 
 #[path = "tests/sent_notice_multiline_repeated_word.rs"]
 mod sent_notice_multiline_repeated_word;
+
+/// A secret one character long was blanked out of every character of the same kind in the driver's notices, so a
+/// refusal read `don[secret:pin] wa[secret:pin] r[secret:pin]fus[secret:pin]d` (#1623). Code's own words reach the model
+/// as written; what the page wrote into the notice, a label echoing the secret, is still masked.
+#[tokio::test]
+async fn test_a_one_character_secret_leaves_a_notices_rules_readable_and_masks_what_the_page_wrote() {
+    let sent = Sent::new(SentToLLM::default());
+    let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
+    let agent = sent.agent(page);
+    agent.redactor().register("pin", "e", None);
+    let mut state = run_state();
+    let observation = agent.observe().await.expect("the page");
+    state.chat.notices.push(
+        super::notice::Notice::new()
+            .quoted(&agent, "click(\"Save e\")")
+            .rule(" was refused: [")
+            .quoted(&agent, "e")
+            .rule("] is disabled, so the page lets nothing act on it until the page enables it."),
+    );
+    agent.turn(&mut state, &observation).await.expect("a turn");
+    let asked = sent.llm.0.lock().unwrap().clone();
+    let asked = asked.iter().find(|sent| sent.starts_with("Action")).expect("the driver was asked");
+    assert!(
+        asked.contains(
+            "was refused: [[secret:pin]] is disabled, so the page lets nothing act on it until the page enables it."
+        ),
+        "{asked}"
+    );
+    assert!(asked.contains("Note: click(\\\"Sav[secret:pin] [secret:pin]\\\") was refused"), "{asked}");
+}

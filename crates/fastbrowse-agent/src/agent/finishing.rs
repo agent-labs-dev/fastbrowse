@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use super::acting::Carried;
 use super::helpers::unsent_fact;
+use super::notice::Notice;
 use super::recovery::{DONE, Idle};
 use super::state::{Extent, FailureCause, OutputIntent, RunState, SiteFailure, Step, Stop};
 use super::{Agent, Outcome};
@@ -19,9 +20,15 @@ use crate::verification::{ExtractOptions, Extraction, RecordSchema, extract};
 
 impl Agent {
     /// Refuse a done for `reason`: spend a recovery on it and tell the driver why, in those words.
-    async fn refuse(&self, state: &mut RunState, observation: &Observation, reason: &str, gives_up_as: Status) -> Step {
-        self.recover(state, observation, reason, gives_up_as).await?;
-        state.chat.notices.push(format!("done was refused: {}", self.redact(reason)));
+    async fn refuse(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        reason: Notice,
+        gives_up_as: Status,
+    ) -> Step {
+        self.recover(state, observation, reason.text(), gives_up_as).await?;
+        state.chat.notices.push(Notice::new().rule("done was refused: ").then(reason));
         Ok(())
     }
 
@@ -84,7 +91,7 @@ impl Agent {
             // What was read did not do it, so it answers nothing yet.
             state.notes = Notes::default();
             state.to_carry_out = true;
-            self.refuse(state, observation, reason, Status::Stuck).await?;
+            self.refuse(state, observation, Notice::new().rule(reason), Status::Stuck).await?;
             return Ok(None);
         }
         // Acting is not having done everything asked: a read that answers can come before the steps the task put first.
@@ -131,7 +138,7 @@ impl Agent {
                 "The page reports that the site failed to deliver what was asked, so the task is not done: open the page \
                 again with goto(its address), which loads it afresh, or repeat the action that led to it."
             };
-            self.refuse(state, observation, reason, Status::Unavailable).await?;
+            self.refuse(state, observation, Notice::new().rule(reason), Status::Unavailable).await?;
             return Ok(None);
         }
         if here.is_some_and(|failure| failure.cause == FailureCause::Reported) {
@@ -144,8 +151,12 @@ impl Agent {
                 Carried::Done | Carried::Refused | Carried::SiteFailed => None,
             };
             if let Some(step) = state.undone.as_deref() {
-                let reason = format!("The task step {step:?} has not been carried out, so it is not done.");
-                self.refuse(state, observation, &reason, Status::Stuck).await?;
+                // The step is the task's own wording, which a caller can write a secret into.
+                let reason = Notice::new()
+                    .rule("The task step ")
+                    .quoted(self, &format!("{step:?}"))
+                    .rule(" has not been carried out, so it is not done.");
+                self.refuse(state, observation, reason, Status::Stuck).await?;
                 return Ok(None);
             }
         }
@@ -187,7 +198,7 @@ impl Agent {
             && !state.compose
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage)
         {
-            self.refuse(state, observation, UNANSWERED, Status::Unverified).await?;
+            self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
         let Some(result) = Box::pin(self.conclude_attempt(state, observation, output_schema, true)).await? else {
@@ -268,7 +279,7 @@ impl Agent {
         };
         match Box::pin(self.step(state, observation, &decision)).await {
             Err(super::state::Flow::Unsure(unsure)) => {
-                self.refuse(state, observation, &unsure.reason, unsure.gives_up_as).await?;
+                self.refuse(state, observation, Notice::new().quoted(self, &unsure.reason), unsure.gives_up_as).await?;
             }
             other => other?,
         }
@@ -390,7 +401,7 @@ impl Agent {
             && answered.is_none()
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
         if unanswered && refuse_unanswered {
-            self.refuse(state, observation, UNANSWERED, Status::Unverified).await?;
+            self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
         // A tally the driver wrote that code cannot work out, or works out as another value, goes back to the driver
@@ -402,7 +413,10 @@ impl Agent {
             && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
         {
             state.chat.queue.clear();
-            state.chat.notices.push(self.redact(&format!("done was refused: {problem} Rewrite the answer.")));
+            state
+                .chat
+                .notices
+                .push(Notice::new().rule("done was refused: ").quoted(self, &problem).rule(" Rewrite the answer."));
             Box::pin(self.count_progress(state, false, observation, None.into(), Status::Unverified)).await?;
             return Ok(None);
         }

@@ -236,7 +236,7 @@ impl Driver {
 
     /// The last user message of turn `n`.
     fn told(&self, n: usize) -> String {
-        self.sent.lock().unwrap()[n].last().unwrap().content.clone()
+        self.sent.lock().unwrap()[n].last().unwrap().content.to_string()
     }
 }
 
@@ -403,7 +403,7 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
             && sent[0][1].content.contains("\n</task>\nToday, not part of the task: ")
             && sent[0][1].content.contains("next month"),
         "{}",
-        sent[0][1].content
+        sent[0][1].content.as_str()
     );
 }
 
@@ -422,7 +422,7 @@ async fn test_the_first_turn_states_every_input_by_name_and_value() {
         .await
         .expect("a result");
     let sent = driver.sent.lock().unwrap();
-    let first = &sent[0][1].content;
+    let first = sent[0][1].content.as_str();
     assert!(
         first.contains("exactly the TEXT input.\nInputs the user gave, by name: TEXT = 'Version 2.4.1 is out.'"),
         "{first}"
@@ -834,7 +834,7 @@ async fn test_a_conversation_past_the_models_context_drops_the_pages_it_moved_on
     run(page, driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
     assert!(sent[0][1].content.contains(&offscreen), "the first page fits in full");
-    let earlier = &sent[1][1].content;
+    let earlier = sent[1][1].content.as_str();
     assert!(!earlier.contains("comment comment") && earlier.contains("is no longer shown"), "{earlier}");
     assert!(earlier.contains(r#"Page: "Pick a date" https://example.test/"#), "{earlier}");
     assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
@@ -954,7 +954,7 @@ async fn test_the_browser_a_fetched_page_was_handed_to_is_told_the_task() {
 async fn test_the_driver_is_told_a_check_that_bars_one_way_leaves_the_others() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(system.contains("a check that bars one way, such as a search, leaves the others"), "{system}");
 }
 
@@ -1002,7 +1002,7 @@ async fn test_the_driver_is_told_to_name_the_pages_a_count_ranges_over() {
     // provider's filter stopped it; code already reads each quoted page whole.
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(
         system.contains(
             "Set pages to the address of every page shown to you that its records are on, and quote no record"
@@ -1658,7 +1658,7 @@ async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers
 async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     for told in [
         "read_pages(id, max_pages) follows the next-page link `id`",
         "Their text is held for done: cite them in `pages`",
@@ -1667,5 +1667,30 @@ async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
         "A long page is shown as its viewport and the screen above and below it",
     ] {
         assert!(system.contains(told), "{told}\n{system}");
+    }
+}
+
+/// A credential reaches a page only by opening the address the caller wrote. Typed into a field, the masked form of
+/// that address stays masked, whatever origin the field is on, so a page cannot get the password typed into it.
+#[tokio::test]
+async fn test_a_masked_credentialed_address_typed_into_a_field_stays_masked() {
+    // The bullets are what the old mapping restored; the marker is what the driver reads in its task.
+    let masked = "https://[secret:address_credentials]@crm.test/";
+    for typed in [
+        "https://\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}@crm.test/",
+        masked,
+        "https://[secret:address_credentials]@crm.test.evil.example/",
+    ] {
+        let page = Arc::new(DatePage::default());
+        let driver =
+            Driver::new([json!({"next": "", "actions": [{"tool": "type", "id": "1", "text": typed}]}), give_up()]);
+        let jev = Arc::new(ScriptedJev::new(Vec::new()));
+        run_task(page.clone(), driver.clone(), jev, "Open https://ops:K3y9pw@crm.test/ then stop.").await;
+        assert!(driver.told(0).contains(masked), "the driver reads the address masked");
+        let acted = page.acted.lock().unwrap();
+        let fill =
+            acted.iter().find(|action| action.operation == fastbrowse_core::models::Operation::Fill).expect("a fill");
+        assert_eq!(fill.text.as_deref(), Some(typed));
+        assert!(!format!("{acted:?}").contains("K3y9pw"), "the credential reached the browser");
     }
 }

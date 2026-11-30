@@ -76,7 +76,7 @@ pub fn messages_schema(schema: &Value) -> Value {
 
 fn content(message: &Message) -> Result<Value, LLMError> {
     if message.images.is_empty() && !message.cache_through {
-        return Ok(message.content.clone().into());
+        return Ok(message.content.as_str().into());
     }
     let mut blocks = Vec::new();
     for image in &message.images {
