@@ -1068,15 +1068,13 @@ impl Agent {
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
-        let generation = self
-            .llm
-            .generate_value(
-                LLMPurpose::Action,
-                &state.chat.messages,
-                &Actions { record: state.chat.record.clone() },
-                Some(&state.ledger),
-            )
-            .await?;
+        let actions = Actions { record: state.chat.record.clone() };
+        // `cites.field` repeats the record's property names, so checking the caller's schema covers it.
+        if let Some(record) = &state.chat.record {
+            self.refuse_secret_schema(&record.json_schema())?;
+        }
+        let generation =
+            self.llm.generate_value(LLMPurpose::Action, &state.chat.messages, &actions, Some(&state.ledger)).await?;
         state.ledger.record([generation.cost])?;
         state.chat.messages.push(Message::new(Role::Assistant, generation.data.to_string()));
         let turn: Turn =

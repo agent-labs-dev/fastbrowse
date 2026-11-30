@@ -498,6 +498,20 @@ impl Agent {
         }
     }
 
+    /// Refuse a caller's output schema that holds a secret or an address's credential, by what the run knows now.
+    ///
+    /// The schema reaches the provider as the caller wrote it: masking a description, an enum value or a property name
+    /// would change what the schema means, and `cites.field` repeats each name. A resolver can reveal a value after
+    /// admission (`type_secret`), so the request that carries the schema asks again.
+    pub(super) fn refuse_secret_schema(&self, schema: &Value) -> Result<(), AgentError> {
+        if self.redactor().holds_typed(&fastbrowse_core::schema::Ty::JsonValue, schema) {
+            return Err(AgentError::Invalid(
+                "output_schema holds a secret or an address's credential; a schema is sent to the model as written, so only task, start, context, inputs and cdp_url may carry one".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Learn what the caller handed the run, and refuse a run whose output schema holds a credential.
     ///
     /// Registered before anything is asked or traced, from everything the caller handed the run: the runner does the
@@ -526,15 +540,8 @@ impl Agent {
             "secrets": secrets,
             "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
         }));
-        // The schema reaches the provider as the caller wrote it: masking a description, an enum value or a property
-        // name would change what the schema means, and `cites.field` repeats each name, so such a run is refused.
-        if schema
-            .as_ref()
-            .is_some_and(|schema| self.redactor().holds_typed(&fastbrowse_core::schema::Ty::JsonValue, schema))
-        {
-            return Err(AgentError::Invalid(
-                "output_schema holds a secret or an address's credential; a schema is sent to the model as written, so only task, start, context, inputs and cdp_url may carry one".into(),
-            ));
+        if let Some(schema) = &schema {
+            self.refuse_secret_schema(schema)?;
         }
         Ok(())
     }
