@@ -687,8 +687,14 @@ impl Tree {
                     (elements[child].tag.as_str(), classes)
                 })
                 .collect();
+            let mut held: HashMap<(&str, &[&str]), usize> = HashMap::new();
+            for (tag, classes) in &sets {
+                *held.entry((tag, classes.as_slice())).or_default() += 1;
+            }
+            let established: Vec<(&str, &[&str])> =
+                held.into_iter().filter(|&(_, n)| n >= 2).map(|(set, _)| set).collect();
             for (&child, (tag, classes)) in element.children.iter().zip(&sets) {
-                let base = base_classes(tag, classes, &sets);
+                let base = base_classes(tag, classes, &established);
                 let group = *keyed.entry((tag, base)).or_insert_with(|| {
                     groups.push(Vec::new());
                     groups.len() - 1
@@ -769,12 +775,13 @@ impl Tree {
     }
 }
 
-/// The class set a card's run is keyed by: the smallest set of a sibling of its tag that lies inside its own, which
-/// makes it that sibling's card with state classes added, when no other set of that size does; otherwise its own. A
-/// classless sibling counts only for an `li` or `article`, the tags `repeated` accepts without classes.
-/// `capture.js` states the same rule.
-fn base_classes<'a>(tag: &str, classes: &[&'a str], siblings: &[(&str, Vec<&'a str>)]) -> Vec<&'a str> {
-    let mut bases: Vec<&Vec<&'a str>> = siblings
+/// The class set a card's run is keyed by: the smallest set that lies inside its own, which makes it that set's card
+/// with state classes added, when no other set of that size does; otherwise its own. `established` holds the distinct
+/// sets of one parent's children that two or more of them carry: a set one child carries is not a run to add state to,
+/// and a card type that contains it is not a state of it. A classless set counts only for an `li` or `article`, the
+/// tags `repeated` accepts without classes. `capture.js` states the same rule.
+fn base_classes<'a>(tag: &str, classes: &[&'a str], established: &[(&str, &[&'a str])]) -> Vec<&'a str> {
+    let inside: Vec<&[&'a str]> = established
         .iter()
         .filter(|(other_tag, other)| {
             *other_tag == tag
@@ -782,14 +789,12 @@ fn base_classes<'a>(tag: &str, classes: &[&'a str], siblings: &[(&str, Vec<&'a s
                 && other.len() < classes.len()
                 && other.iter().all(|c| classes.contains(c))
         })
-        .map(|(_, other)| other)
+        .map(|(_, other)| *other)
         .collect();
-    let fewest = bases.iter().map(|base| base.len()).min();
-    bases.retain(|base| Some(base.len()) == fewest);
-    bases.sort_unstable();
-    bases.dedup();
-    match bases.as_slice() {
-        [only] => (*only).clone(),
+    let fewest = inside.iter().map(|base| base.len()).min();
+    let mut smallest = inside.into_iter().filter(|base| Some(base.len()) == fewest);
+    match (smallest.next(), smallest.next()) {
+        (Some(only), None) => only.to_vec(),
         _ => classes.to_vec(),
     }
 }
@@ -2332,6 +2337,22 @@ mod tests {
         let records: Vec<&str> = found.iter().filter(|b| b.whole_record).map(|b| b.text.as_str()).collect();
         assert_eq!(records.len(), 4, "{records:?}");
         assert!(records.iter().any(|text| text.starts_with("Four")), "{records:?}");
+    }
+
+    #[test]
+    fn a_card_type_held_once_is_not_the_base_of_a_state_class() {
+        let card = |class: &str, n: usize| format!("<div class=\"{class}\"><h3>Item {n}</h3><p>Detail {n}</p></div>");
+        let html = format!(
+            "<h1>Items</h1><div>{}{}{}{}</div>",
+            card("card", 1),
+            card("card product", 2),
+            card("card product", 3),
+            card("card product selected", 4)
+        );
+        let (_, found) = blocks(&html, "https://a.example/");
+        let records: Vec<&str> = found.iter().filter(|b| b.whole_record).map(|b| b.text.as_str()).collect();
+        assert_eq!(records.len(), 3, "{records:?}");
+        assert!(records.iter().all(|text| !text.starts_with("Item 1")), "{records:?}");
     }
 
     #[test]

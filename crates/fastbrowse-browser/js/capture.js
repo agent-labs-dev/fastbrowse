@@ -631,17 +631,24 @@
 
   // The runs of a parent's children, keyed once per parent: a card's run is its tag and the one class set it adds
   // state classes to (the current release among the rest). That is the smallest class set of a sibling of its tag that
-  // lies inside its own, when no other set of that size does; otherwise its own set. A classless sibling counts only
-  // for an LI or ARTICLE, the tags `repeated` accepts without classes.
+  // lies inside its own, when no other set of that size does; otherwise its own set. Only a set two or more siblings
+  // carry counts: a set one card carries is not a run to add state to, and a card type that contains it is not a state
+  // of it. A classless set counts only for an LI or ARTICLE, the tags `repeated` accepts without classes.
   const runsOfParent = new WeakMap();
   function runsOf(parent) {
     let runs = runsOfParent.get(parent);
     if (runs) return runs;
     const sets = [...parent.children].map(card => ({ card, tag: card.tagName, classes: [...card.classList].sort() }));
-    const distinct = new Map(sets.map(set => [`${set.tag} ${set.classes.join(' ')}`, set]));
+    const held = new Map();
+    for (const set of sets) {
+      const entry = held.get(`${set.tag} ${set.classes.join(' ')}`);
+      if (entry) entry.count++;
+      else held.set(`${set.tag} ${set.classes.join(' ')}`, { ...set, count: 1 });
+    }
+    const established = [...held.values()].filter(set => set.count >= 2);
     runs = { keyOf: new Map(), cardsOf: new Map() };
     for (const { card, tag, classes } of sets) {
-      const inside = [...distinct.values()].filter(
+      const inside = established.filter(
         other => other.tag === tag && (other.classes.length || tag === 'LI' || tag === 'ARTICLE') && other.classes.length < classes.length && other.classes.every(token => classes.includes(token)),
       );
       const fewest = Math.min(...inside.map(other => other.classes.length));
