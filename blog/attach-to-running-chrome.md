@@ -4,7 +4,7 @@ description: "Drive signed-in Chrome through the fastbrowse extension, or connec
 topic: Browsers and logins
 published: 2026-11-01
 updated: 2026-11-30
-verifiedAgainst: v0.12.0
+verifiedAgainst: v0.12.1
 verifiedOn: 2026-11-30
 ---
 
