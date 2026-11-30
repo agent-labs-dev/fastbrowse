@@ -590,22 +590,38 @@ fn page_reach(unread: Option<Unread>) -> Notice {
     }
 }
 
-/// A control as a planned action names it: its id, role and record context, and its label when it is an item of a
-/// list. A suggestion list refilled for new input kept its element ids, and a click planned on one city's entry would
-/// land on another's; a list reusing its rows for another customer kept ids and labels, and a note planned for one
-/// customer was typed into the next one's. A control outside a list is told by its place, and its label is what the
-/// page says of it now: a cart reading "Cart, empty" then "Cart, 1 items" was the same cart, and dropping the plan that
-/// opened it cost a model turn per click.
-type ControlIdentity = (String, String, Option<String>, Option<u32>, Option<String>);
+/// A control as a planned action means it: where it is (id, frame, layer), what it is (role, label, record context,
+/// destination, input type and options) and the state a click or fill acts on (checked, selected). A suggestion list
+/// refilled for new input kept its element ids, and a click planned on one city's entry would land on another's; a list
+/// reusing its rows for another customer kept ids and labels, and a note planned for one customer was typed into the
+/// next one's; an iframe navigated under an unchanged top document reused its ids, and a queued secret would have been
+/// typed into the next step's field. A label that changed in place cannot be told from another meaning of the element (a
+/// Next that became Submit order), so a control the plan names must be unchanged in all of it.
+#[derive(Debug, Clone, PartialEq)]
+struct ControlIdentity {
+    id: String,
+    frame: (Option<String>, Option<String>, Option<String>),
+    layer: Option<u32>,
+    role: String,
+    label: String,
+    context: Option<String>,
+    href: Option<String>,
+    input: (Option<String>, Vec<String>),
+    state: (Option<bool>, Option<bool>),
+}
 
 fn identity(control: &Control) -> ControlIdentity {
-    (
-        control.id.clone(),
-        control.role.clone(),
-        control.context.clone(),
-        control.item_position,
-        control.item_position.map(|_| control.label.clone()),
-    )
+    ControlIdentity {
+        id: control.id.clone(),
+        frame: (control.frame_id.clone(), control.frame_origin.clone(), control.frame_document_key.clone()),
+        layer: control.layer,
+        role: control.role.clone(),
+        label: control.label.clone(),
+        context: control.context.clone(),
+        href: control.href.clone(),
+        input: (control.input_type.clone(), control.options.clone()),
+        state: (control.checked, control.selected),
+    }
 }
 
 /// The page's controls by id, each with its identity.
@@ -815,8 +831,8 @@ impl Agent {
 impl Chat {
     /// The next planned action, while the page it was planned on keeps the controls the plan names. A plan is dropped
     /// once a popup opens, a named control goes or changes, or the document changes, and the model is told: after a
-    /// popup or redraw the ids it named may mean other controls. A field taking a value changes the page but no control, and dropping the plan there ran
-    /// one field of a form per turn.
+    /// popup or redraw the ids it named may mean other controls. A field taking a value changes the page but no
+    /// control, and dropping the plan there ran one field of a form per turn.
     fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
         let next = self.queue.front()?;
         let planned_on = self.planned_on.as_ref();
@@ -828,16 +844,22 @@ impl Chat {
         let changed = planned_on.map(|(url, document, _)| (url, document))
             != Some((&observation.url, &observation.document_key))
             || unseen
-            // A popup or modal opened over the page, which the model has not seen, covers what the plan names.
+            // A modal, or a control drawn over the page that was not in that layer before, covers what the plan names. A
+            // modal's name may be empty, so any control it shows that the plan did not see counts as another modal.
             || observation.modal != self.planned_modal
+            || (observation.modal.is_some()
+                && observation.controls.iter().any(|control| !self.planned_ids.contains_key(&control.id)))
             || observation
                 .controls
                 .iter()
-                .any(|control| control.layer.is_some() && !self.planned_ids.contains_key(&control.id));
-        // Each control a planned action names must still be the one it was planned for, or still be there. The others
-        // may relabel, appear or go (an Add to cart button swapped for a Remove button): the plan never reaches them.
+                .any(|control| control.layer.is_some() && self.planned_ids.get(&control.id).map(|was| was.layer) != Some(control.layer));
+        // The control the next action names must be exactly as it was planned; each later action is checked the same
+        // way when its turn comes. Other controls may relabel, appear or go (an Add to cart button swapped for a Remove
+        // button): the plan never reaches them. The trade: a control that appears in the page's own flow, such as an
+        // accordion step opening above a named Submit, no longer stops the plan. The named action still runs only on a
+        // control unchanged in everything above, and through the same authorization and secret gates as a fresh one.
         let changed = changed
-            || self.queue.iter().flat_map(|act| [target_of(act), destination_of(act)]).flatten().any(|shown| {
+            || [target_of(next), destination_of(next)].into_iter().flatten().any(|shown| {
                 let id = self.id_of(&observation.document_key, shown);
                 let now = observation.controls.iter().find(|control| control.id == id).map(identity);
                 match self.planned_ids.get(&id) {
@@ -1725,12 +1747,16 @@ mod tests {
             chat.notices.iter().map(Notice::text).collect::<Vec<_>>(),
             ["1 planned action(s) were not run: there is no control [*] on the page; use an id listed below."]
         );
-        let mut save = Control::new("main:2", "button", "Save", [Operation::Click]);
-        save.layer = Some(1);
-        let after = page(&[bio.clone(), save]);
+        let after = page(&[bio.clone(), Control::new("main:2", "button", "Save", [Operation::Click])]);
+        let mut chat = planned(&before, vec![Act::Click { id: "main:1".into(), on: None }]);
+        assert_eq!(
+            chat.queued(&Redactor::new(), &page(&[Control::new("main:1", "textbox", "Notes", [Operation::Fill])])),
+            None
+        );
+        assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
         let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
         assert_eq!(chat.queued(&Redactor::new(), &after), None);
-        assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
+        assert!(chat.notices[0].text().contains("no control [*]"), "{:?}", chat.notices);
         let mut chat = planned(&before, vec![Act::Type { id: "main:1".into(), text: "x".into() }]);
         assert!(chat.queued(&Redactor::new(), &before).is_some());
         assert!(chat.notices.is_empty());
@@ -1756,47 +1782,70 @@ mod tests {
         assert!(chat.queued(&Redactor::new(), &page(&[save])).is_some(), "{:?}", chat.notices);
     }
 
-    /// An Add to cart button turning to Remove, or a cart counting its items, leaves the controls the plan names as they
-    /// were; a new document, a popup, or a named list entry changing its label, is not.
+    /// Controls the plan does not name may relabel, be swapped, or appear inline; one it names must read as it did, in
+    /// the frame it was in, and a popup, a modal or a new document is another page.
     #[test]
-    fn a_plan_survives_a_relabel_outside_a_list_but_not_a_popup_or_a_list_entry_changing() {
+    fn a_plan_survives_changes_to_controls_it_does_not_name_and_stops_at_ones_it_does() {
         let add = Control::new("main:1", "button", "Add to cart", [Operation::Click]);
         let bike = Control::new("main:2", "button", "Add to cart", [Operation::Click]);
-        let cart = Control::new("main:3", "button", "Cart, empty", [Operation::Click]);
-        let before = page(&[add.clone(), bike.clone(), cart.clone()]);
-        let mut removed = add.clone();
-        removed.label = "Remove".into();
-        let mut counted = cart.clone();
-        counted.label = "Cart, 1 items".into();
-        let after = page(&[removed.clone(), bike.clone(), counted.clone()]);
+        let next = Control::new("main:3", "button", "Next", [Operation::Click]);
+        let before = page(&[add.clone(), bike.clone(), next.clone()]);
         let click = |id: &str| Act::Click { id: id.into(), on: None };
+        let relabelled = |control: &Control, label: &str| Control { label: label.into(), ..control.clone() };
         let mut chat = planned(&before, vec![click("main:2"), click("main:3")]);
-        assert!(chat.queued(&after).is_some(), "{:?}", chat.notices);
-        // A list item relabelling is another entry of the list.
-        let mut entry = cart.clone();
-        entry.item_position = Some(1);
-        let mut entry_after = entry.clone();
-        entry_after.label = "Cart, 1 items".into();
-        let mut chat = planned(&page(std::slice::from_ref(&entry)), vec![click("main:3")]);
-        assert_eq!(chat.queued(&page(&[entry_after])), None);
-        assert!(chat.notices[0].contains("because the page changed"), "{:?}", chat.notices);
-        // A control swapped for another in place leaves the plan's controls as they were; one drawn over the page, or a
-        // named one that went, does not.
+        let after = page(&[relabelled(&add, "Remove"), bike.clone(), next.clone()]);
+        assert!(chat.queued(&Redactor::new(), &after).is_some(), "{:?}", chat.notices);
+        // A swapped-in control and an unlayered Save that appears keep the plan: the named controls are as they were.
         let mut swapped = Control::new("main:9", "button", "Remove", [Operation::Click]);
         swapped.context = Some("Backpack".into());
-        let swap = page(&[bike.clone(), cart.clone(), swapped]);
         let mut chat = planned(&before, vec![click("main:2"), click("main:3")]);
-        assert!(chat.queued(&swap).is_some(), "{:?}", chat.notices);
-        let mut chat = planned(&before, vec![click("main:3"), click("main:1")]);
-        assert_eq!(chat.queued(&swap), None);
+        assert!(
+            chat.queued(&Redactor::new(), &page(&[bike.clone(), next.clone(), swapped])).is_some(),
+            "{:?}",
+            chat.notices
+        );
+        let save = Control::new("main:8", "button", "Save", [Operation::Click]);
+        let mut chat = planned(&before, vec![click("main:3")]);
+        assert!(chat.queued(&Redactor::new(), &page(&[add.clone(), bike.clone(), next.clone(), save])).is_some());
+        // A named control that reads another way, goes, or sits in another frame is not the one planned.
+        for changed in [
+            vec![add.clone(), bike.clone(), relabelled(&next, "Submit order")],
+            vec![add.clone(), bike.clone()],
+            vec![
+                add.clone(),
+                bike.clone(),
+                Control { frame_origin: Some("https://other.test".into()), ..next.clone() },
+            ],
+        ] {
+            let mut chat = planned(&before, vec![click("main:3"), click("main:3")]);
+            assert_eq!(chat.queued(&Redactor::new(), &page(&changed)), None);
+            assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
+        }
         let mut popup = Control::new("main:9", "button", "Close", [Operation::Click]);
         popup.layer = Some(1);
         let mut chat = planned(&before, vec![click("main:2")]);
-        assert_eq!(chat.queued(&page(&[add.clone(), bike.clone(), cart.clone(), popup])), None);
-        let mut elsewhere = after.clone();
+        assert_eq!(chat.queued(&Redactor::new(), &page(&[add.clone(), bike.clone(), next.clone(), popup])), None);
+        let mut modal = before.clone();
+        modal.modal = Some("Sign in".into());
+        let mut chat = planned(&before, vec![click("main:2")]);
+        assert_eq!(chat.queued(&Redactor::new(), &modal), None);
+        // A modal swapped for another with no name still shows controls the plan never saw.
+        let mut unnamed = before.clone();
+        unnamed.modal = Some(String::new());
+        let mut chat = planned(&unnamed, vec![click("main:2")]);
+        assert!(chat.queued(&Redactor::new(), &unnamed).is_some());
+        let mut other = page(&[
+            add.clone(),
+            bike.clone(),
+            next.clone(),
+            Control::new("main:9", "button", "OK", [Operation::Click]),
+        ]);
+        other.modal = Some(String::new());
+        assert_eq!(chat.queued(&Redactor::new(), &other), None);
+        let mut elsewhere = before.clone();
         elsewhere.document_key = "other".into();
         let mut chat = planned(&before, vec![click("main:2")]);
-        assert_eq!(chat.queued(&elsewhere), None);
+        assert_eq!(chat.queued(&Redactor::new(), &elsewhere), None);
     }
 
     #[test]
