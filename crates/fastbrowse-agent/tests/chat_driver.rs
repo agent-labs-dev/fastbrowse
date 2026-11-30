@@ -555,7 +555,8 @@ async fn test_done_with_nothing_quoted_is_refused_and_no_read_is_taken() {
 }
 
 /// The record the caller's schema asks for is the driver's own, written in done: one that does not fit is refused
-/// with the schema's error, and one that does is the result's data.
+/// with the schema's error, a field that cites nothing or text no page shows is refused, and one that fits and cites
+/// page text is the result's data.
 #[tokio::test]
 async fn test_done_data_is_checked_against_the_schema_and_returned() {
     let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
@@ -568,15 +569,18 @@ async fn test_done_data_is_checked_against_the_schema_and_returned() {
         json!({"next": "", "actions": [turn]})
     };
     // Data cited with no claim written is an answer of its own: its quotes are what the run read.
-    let cited = json!({"next": "", "actions": [{
-        "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
-        "cites": [{"field": "label", "quotes": ["a date"]}],
-    }]});
+    let citing = |quote: &str| {
+        json!({"next": "", "actions": [{
+            "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
+            "cites": [{"field": "label", "quotes": [quote]}],
+        }]})
+    };
     let driver = Driver::new([
         with(None),
         with(Some(json!({"label": 3}))),
         with(Some(json!({"label": "Date"}))),
-        cited,
+        citing("a time"),
+        citing("a date"),
         give_up(),
     ]);
     let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone());
@@ -594,6 +598,8 @@ async fn test_done_data_is_checked_against_the_schema_and_returned() {
         driver.told(2)
     );
     assert!(driver.told(3).contains("data's \"label\" cites no page text"), "{}", driver.told(3));
+    // A field citing text no page shows is refused as a claim's quote is: the cite is checked, not taken.
+    assert!(driver.told(4).contains("shows \"a time\" word for word"), "{}", driver.told(4));
     assert_eq!(result.status, Status::Complete, "{:?}", result.error);
     assert_eq!(result.data, json!({"label": "Date"}));
     assert!(result.evidence.iter().any(|evidence| evidence.quote.contains("a date")), "{:?}", result.evidence);
