@@ -108,7 +108,7 @@ def run_settings(probe: Probe) -> dict[str, str]:
     chosen = {
         name: value
         for name, value in env.items()
-        if name in ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "EXA_API_KEY") or name.startswith("FASTBROWSE_")
+        if name in ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY") or name.startswith("FASTBROWSE_")
     }
     chosen.pop("FASTBROWSE_JEV_SOURCE", None)
     return chosen | {"FASTBROWSE_DECISION_SOURCE": jev_source(env)} | probe.settings

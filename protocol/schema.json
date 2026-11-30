@@ -359,8 +359,7 @@
         "jev",
         "llm",
         "browser",
-        "proxy",
-        "search"
+        "proxy"
       ],
       "title": "CostComponent",
       "type": "string"
@@ -518,12 +517,11 @@
       "type": "object"
     },
     "Decider": {
-      "description": "Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.",
+      "description": "Who chose a step: the model (llm) or a rule in code. A run never writes jev.",
       "enum": [
         "llm",
         "jev",
-        "code",
-        "recipe"
+        "code"
       ],
       "title": "Decider",
       "type": "string"
@@ -764,8 +762,7 @@
       "enum": [
         "action",
         "authorization",
-        "verify",
-        "locate"
+        "verify"
       ],
       "title": "JevPurpose",
       "type": "string"
@@ -773,15 +770,10 @@
     "JsonValue": {},
     "LLMPurpose": {
       "enum": [
-        "start",
         "compose",
         "image_read",
         "fill",
-        "pages",
         "dates",
-        "known_pages",
-        "recovery_pages",
-        "search",
         "unobtainable",
         "groups",
         "action"
@@ -986,8 +978,7 @@
         "wait",
         "read",
         "done",
-        "navigate",
-        "search"
+        "navigate"
       ],
       "title": "Operation",
       "type": "string"
@@ -1310,32 +1301,6 @@
           ],
           "default": null,
           "title": "Record"
-        },
-        "recipe": {
-          "anyOf": [
-            {
-              "format": "path",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Recipe"
-        },
-        "save_recipe": {
-          "anyOf": [
-            {
-              "format": "path",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Save Recipe"
         },
         "cursor": {
           "anyOf": [

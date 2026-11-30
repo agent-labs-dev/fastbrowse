@@ -139,7 +139,9 @@ async fn test_an_exhausted_split_counts_every_request_it_sent() {
         let error = jev_purpose(JevPurpose::Authorization, client.evaluate(&json!("page"), &pair())).await.unwrap_err();
         let DecisionError::RetriesExhausted(exhausted) = &error else { panic!("expected exhausted split") };
         assert!(!exhausted.answered.is_empty());
-        assert!(exhausted.answered.iter().all(|answer| answer.cost.decision_purpose == Some(JevPurpose::Authorization)));
+        assert!(
+            exhausted.answered.iter().all(|answer| answer.cost.decision_purpose == Some(JevPurpose::Authorization))
+        );
         let message = error.to_string();
         let sent = sent.load(Ordering::SeqCst);
         assert!(sent > 3);
