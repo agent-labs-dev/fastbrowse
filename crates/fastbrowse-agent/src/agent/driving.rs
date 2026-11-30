@@ -1313,6 +1313,21 @@ impl Agent {
     }
 }
 
+/// Whether `sent` stands in `page` as a text of its own, not inside a longer word: "cat" is not shown by "category",
+/// nor "$5" by "$50". Both are whitespace-normalised. An edge of `sent` that is no letter or digit (a price's "$",
+/// a sentence's "!") bounds nothing, as the page's characters beside it are not a word's.
+pub(super) fn shows(page: &str, sent: &str) -> bool {
+    let (first, last) = (sent.chars().next(), sent.chars().next_back());
+    page.match_indices(sent).any(|(start, found)| {
+        let before = page[..start].chars().next_back();
+        let after = page[start + found.len()..].chars().next();
+        let bounded = |edge: Option<char>, beside: Option<char>| {
+            !edge.is_some_and(char::is_alphanumeric) || !beside.is_some_and(char::is_alphanumeric)
+        };
+        bounded(first, before) && bounded(last, after)
+    })
+}
+
 pub(super) fn require(target: Option<&Control>) -> Step<&Control> {
     target.ok_or_else(|| {
         Flow::from(fastbrowse_core::decision::DecisionError::failed("operation needs a target and Jev offered none"))

@@ -1,8 +1,8 @@
 //! `--open-chrome`: start the user's Chrome when no browser has the extension connected, then wait for it to connect.
 //!
-//! An extension run with no connected browser ends `unavailable`, and a Chrome that closed between two identical
+//! An extension run with no connected browser ends `error`, and a Chrome that closed between two identical
 //! commands sent the user away to open it for something the CLI can do (#1510). This runs before the run, so the run
-//! itself is unchanged: it finds the host the same way it always does, and ends `unavailable` when none connects.
+//! itself is unchanged: it finds the host the same way it always does, and ends `error` when none connects.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
