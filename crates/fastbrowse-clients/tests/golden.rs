@@ -258,7 +258,7 @@ async fn replay(case: &Value) -> Value {
                     .iter()
                     .map(|m| Message {
                         role: serde_json::from_value(m["role"].clone()).unwrap(),
-                        content: m["content"].as_str().unwrap().to_string(),
+                        content: m["content"].as_str().unwrap().into(),
                         images: m
                             .get("images")
                             .and_then(Value::as_array)

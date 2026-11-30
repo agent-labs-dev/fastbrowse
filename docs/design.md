@@ -70,7 +70,7 @@ another route. A run whose stall budget runs out on such a failure ends `unavail
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 
-Screenshot facts use the `llm_image` reader label; Jev-selected facts use `jev_choice`; quotes the chat driver cites when it calls `done`, found verbatim in the capture by code, use `llm_quote`.
+Screenshot facts use the `llm_image` reader label; Jev-selected facts use `jev_choice`; lines code quotes from the page's reply to a sent commit use `code`; quotes the chat driver cites when it calls `done`, found verbatim in the capture by code, use `llm_quote`.
 The LLM screenshot reader records `image_read` calls separately from answer composition. Jev image limits apply
 to Jev questions; the LLM reader uses its own client, which must refuse unsupported image input explicitly.
 Screenshot readings are notes like any other, cited by the claims that rest on them.
@@ -475,14 +475,14 @@ secret an MCP call names, a Rust `ScopedSecrets` plain value) is masked from the
 types it, in the start, the task, a refused `cdp_url`, events, the result, the trace and every model request; frames
 are held, and no `live_url` is sent, from before the browser opens when the start holds it, and frames from the first
 reading on whenever the page shows it. A declared value is matched as text with no minimum length, so a short one masks
-every occurrence of its letters from the first request, inside other words too. Declaring a value masks it and nothing else: where it may be typed is unchanged, and an address the caller wrote
+every occurrence of its letters from the first request, inside other words too, except in the words and counts code writes into a model message itself (see the boundary below). Declaring a value masks it and nothing else: where it may be typed is unchanged, and an address the caller wrote
 with it stays theirs to open. A value a resolver gives only when asked (a serve client's `secrets/resolve`, a Python
 resolver, a computed value) is masked from when the run types it. Not covered: a token in a query, path or header that
 is not declared, a serve `run_id`, the base64 of a password alone, and a provider error that echoes a transformed
 `FASTBROWSE_LLM_API_KEY`.
 
-Every request to Jev or an LLM passes one boundary that masks every registered secret and address credential in it,
-whatever built the request, and an observation and a capture are masked field by field before any request is built;
+Every request to Jev or an LLM passes one boundary that masks every registered secret and address credential in the runtime text of it,
+whatever built the request (the words and counts code wrote itself, `Text::rule` and `Text::number`, are kept as written), and an observation and a capture are masked field by field before any request is built;
 a field added to either does not compile until it is masked or named as one the browser layer makes (an id, a key, a
 kind). The userinfo of every address is masked in every text a model is shown or the run writes out, registered or
 not: an address with a scheme, a scheme-relative `//user:pass@host`, and an address percent-encoded inside another's

@@ -2699,7 +2699,7 @@ mod tests {
                 schema: &'a dyn ResponseSchema,
                 _: Option<&'a Ledger>,
             ) -> BoxFuture<'a, std::result::Result<Generation<Value>, LLMError>> {
-                self.calls.lock().unwrap().push(messages[1].content.clone());
+                self.calls.lock().unwrap().push(messages[1].content.to_string());
                 let lines = messages[1].content.split_once("# Notes\n").unwrap().1;
                 let labels: Vec<_> =
                     lines.lines().filter_map(|line| line.split_once(": ").map(|(label, _)| label)).collect();
@@ -3648,7 +3648,7 @@ mod tests {
             compose_answer(&Unasked, &llm, "Create the project", &notes, None, false, Screenshot::Absent, &steps)
                 .await
                 .unwrap();
-            let user = &llm.calls()[0][1].content;
+            let user = llm.calls()[0][1].content.as_str().to_string();
             assert_eq!(user.contains("# Steps this run took"), shown, "{user}");
             assert_eq!(user.contains("Create project"), shown, "{user}");
         }
@@ -3733,7 +3733,7 @@ mod tests {
             let after_steps = (note("e0: ").get("after_step").cloned(), note("e1: ").get("after_step").cloned());
             let expected = if shown { (Some(json!(0)), Some(json!(2))) } else { (None, None) };
             assert_eq!(after_steps, expected);
-            assert_eq!(calls[0][1].content.contains("\n1. {"), shown, "{}", calls[0][1].content);
+            assert_eq!(calls[0][1].content.contains("\n1. {"), shown, "{}", calls[0][1].content.as_str());
             assert!(calls[0][0].content.contains("never the current state"));
         }
     }
@@ -3779,7 +3779,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let user = &llm.calls()[0][1].content;
+            let user = llm.calls()[0][1].content.to_string();
             assert_eq!(
                 user.contains(&format!("# Screenshot\n{SCREENSHOT_ATTACHED}")),
                 screenshot == Screenshot::Attached,

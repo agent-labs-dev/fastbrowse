@@ -816,6 +816,8 @@ fn test_the_reply_to_a_sent_commit_is_a_note_a_claim_can_cite() {
         state.record_sent_notice(&page, &shown);
         let quotes: Vec<String> = state.notes.evidence().values().map(|evidence| evidence.quote.clone()).collect();
         assert_eq!(quotes, quoted, "sent: {sent}");
+        // Code cut these lines from the capture; Jev chose none of them (#1624).
+        assert!(state.notes.facts().iter().all(|fact| fact.reader == fastbrowse_core::models::FactReader::Code));
         assert!(
             state
                 .notes
@@ -1184,7 +1186,7 @@ impl LLMClient for StartProposer {
         }
         let retold = messages[0].content.starts_with("# Another start page");
         if retold {
-            self.told.lock().unwrap().push(messages[1].content.clone());
+            self.told.lock().unwrap().push(messages[1].content.to_string());
         }
         let url = if retold { self.again } else { Some("https://search.test/search?q=ruff") };
         Box::pin(async move {
@@ -4578,7 +4580,7 @@ impl LLMClient for DateWriter {
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
         Box::pin(async move {
             assert_eq!(purpose, LLMPurpose::Fill);
-            self.0.lock().unwrap().extend(messages.last().map(|message| message.content.clone()));
+            self.0.lock().unwrap().extend(messages.last().map(|message| message.content.to_string()));
             if let Some(ledger) = ledger {
                 ledger.reserve(CostComponent::Llm, 0.0, 1)?;
             }
@@ -8653,7 +8655,7 @@ impl LLMClient for Heard {
         if purpose == LLMPurpose::Action
             && let Some(last) = messages.last()
         {
-            self.1.lock().unwrap().push(last.content.clone());
+            self.1.lock().unwrap().push(last.content.to_string());
         }
         self.0.generate_value(purpose, messages, schema, ledger)
     }
@@ -9872,7 +9874,7 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
         "the fetch run's own reply: {:?}",
         resumed[kept - 1]
     );
-    let switch = &resumed[kept].content;
+    let switch = resumed[kept].content.to_string();
     assert!(switch.contains("none of your last actions ran"), "{switch}");
     // Nothing the fetch run planned is asked for again: one task, one system message, a turn for each reply.
     let last = turns.last().unwrap();
@@ -10028,3 +10030,33 @@ mod sent_notice_multiline_source;
 
 #[path = "tests/sent_notice_multiline_repeated_word.rs"]
 mod sent_notice_multiline_repeated_word;
+
+/// A secret one character long was blanked out of every character of the same kind in the driver's notices, so a
+/// refusal read `don[secret:pin] wa[secret:pin] r[secret:pin]fus[secret:pin]d` (#1623). Code's own words reach the model
+/// as written; what the page wrote into the notice, a label echoing the secret, is still masked.
+#[tokio::test]
+async fn test_a_one_character_secret_leaves_a_notices_rules_readable_and_masks_what_the_page_wrote() {
+    let sent = Sent::new(SentToLLM::default());
+    let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
+    let agent = sent.agent(page);
+    agent.redactor().register("pin", "e", None);
+    let mut state = run_state();
+    let observation = agent.observe().await.expect("the page");
+    state.chat.notices.push(
+        super::notice::Notice::new()
+            .quoted(&agent, "click(\"Save e\")")
+            .rule(" was refused: [")
+            .quoted(&agent, "e")
+            .rule("] is disabled, so the page lets nothing act on it until the page enables it."),
+    );
+    agent.turn(&mut state, &observation).await.expect("a turn");
+    let asked = sent.llm.0.lock().unwrap().clone();
+    let asked = asked.iter().find(|sent| sent.starts_with("Action")).expect("the driver was asked");
+    assert!(
+        asked.contains(
+            "was refused: [[secret:pin]] is disabled, so the page lets nothing act on it until the page enables it."
+        ),
+        "{asked}"
+    );
+    assert!(asked.contains("Note: click(\\\"Sav[secret:pin] [secret:pin]\\\") was refused"), "{asked}");
+}
