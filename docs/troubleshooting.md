@@ -14,7 +14,7 @@ what to do next. The full table is in [Results](cli.md#results).
 | [budget_exceeded](#budget_exceeded-exit-7) | 7 | a limit you set was reached |
 | [unavailable](#unavailable-exit-8) | 8 | a model or browser provider stayed down |
 | [stuck](#stuck-exit-9) | 9 | the run found no way forward |
-| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, nothing read answers a question the task asks, or the site refused a requested step |
+| [unverified](#unverified-exit-10) | 10 | the requested data could not be filled from the page, or nothing read answers a question the task asks |
 | [observation_limit](#observation_limit-exit-11) | 11 | the page does not fit the prompt budget |
 | [cancelled](#cancelled-exit-12) | 12 | you stopped an `--extension` run in your browser |
 
@@ -96,7 +96,8 @@ what you want, run again with authorization:
 - The site answered HTTP 401 and the driver found no way on. The error is
   `Could not complete the task after HTTP 401 at <url> in this browser session; the cause is unknown.`
 - A secret is declared, but for a different origin. A field is offered only the secrets declared for the
-  origin of the frame it sits in, so this reads the same as no secret.
+  origin of the frame it sits in, so this reads the same as no secret. A page that shows only a sign-in link, with no
+  field yet, is judged by its own origin, so a secret declared only for the origin the link leads to does not cover it.
 - A secret is declared for the origin but resolves to nothing, such as a password manager item that changed
   during the run. The failure kind is `Secret/sign-in` and the error is `sign-in required at <origin>: secret <name> is not available there`.
 
@@ -344,8 +345,8 @@ Both messages end with Chrome's complete diagnostic output, which names the caus
 - Try a `--start` URL closer to the goal, or a narrower task.
 - On a drawn page, fastbrowse reads the DOM first, so it has two limits: a control that exists only in the
   pixels has no element to act on, and text that exists only in the pixels is not in the page text it quotes.
-  The screenshot is the fallback for reading. When Jev's route accepts images, the check that the task's steps were carried out
-  sends Jev the viewport of a drawn page, and before the run answers or gives up, the LLM reads the screenshot for text that answers
+  The screenshot is the fallback for reading. When Jev's route accepts images, a click on a drawn control
+  sends Jev the viewport, and before the run answers or gives up, the LLM reads the screenshot for text that answers
   the task, cited as read from the image. A drawn control still cannot be clicked, so start from a page of the
   site that offers the same action as an HTML control.
 - Open an issue with the task, the start page, the status and the `--json` step trace, as
@@ -353,22 +354,18 @@ Both messages end with Chrome's complete diagnostic output, which names the caus
 
 ## unverified (exit 10)
 
-**What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, nothing read
-answers what the task asks, or a step the task asks for was not carried out because the site does not allow it. Treat the result as unconfirmed.
+**What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, or nothing read
+answers what the task asks. Treat the result as unconfirmed.
 
 **Common causes.**
 
 - The task asks to be told something and the driver quoted nothing that answers it. Its done is refused first, so the
   run goes back to quote the page text that answers; when it still quotes none it ends here, and the error says
   nothing quoted so far answers the task.
-- The site refused a requested step, for example an option it marks unavailable or a control it shows disabled. The
-  run ends with its answer, which says what was and was not done, and the error says a requested step was not carried
-  out because the site does not allow it.
 
 **Next step.**
 
 - Read the answer and `evidence` in `--json`, and check what is cited before relying on it.
-- Flatten an output schema to the field types above.
 - Try a `--start` URL closer to the page that holds the answer, or a narrower task.
 
 ## observation_limit (exit 11)

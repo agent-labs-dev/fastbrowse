@@ -4,7 +4,7 @@
 //! does: a quote cut one character apart from Python's is another citation id.
 
 use fastbrowse_core::page::Capture;
-use fastbrowse_core::py::text::{is_space, is_word};
+use fastbrowse_core::py::text::is_word;
 
 use crate::pyre::{Pat, byte_offsets, is_digit};
 
@@ -68,39 +68,8 @@ pub(crate) fn splitlines(chars: &[char]) -> Vec<(usize, usize)> {
 /// The shapes of value `_spans` finds, by the field's annotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpanKind {
-    Str,
     Date,
     Number,
-}
-
-/// `$` without MULTILINE at `at`.
-fn at_end(chars: &[char], at: usize) -> bool {
-    at == chars.len() || (at + 1 == chars.len() && chars[at] == '\n')
-}
-
-/// `r"\S[^\n]*?(?:[.!?](?=[ \t]|$)|(?=\n|$))"`: a sentence or the rest of a line. Written out because its lazy run
-/// can cover a whole line of a long block, which a recursive matcher would walk one frame per character.
-fn sentences(chars: &[char]) -> Vec<(usize, usize)> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some(start) = (at..chars.len()).find(|i| !is_space(chars[*i])) {
-        let mut end = start + 1;
-        loop {
-            if chars.get(end).is_some_and(|c| matches!(c, '.' | '!' | '?'))
-                && (matches!(chars.get(end + 1), Some(' ' | '\t')) || at_end(chars, end + 1))
-            {
-                end += 1;
-                break;
-            }
-            if chars.get(end) == Some(&'\n') || at_end(chars, end) {
-                break;
-            }
-            end += 1;
-        }
-        found.push((start, end));
-        at = end;
-    }
-    found
 }
 
 pub(crate) fn currency(c: char) -> bool {
@@ -115,7 +84,6 @@ fn sign(c: char) -> bool {
 fn span_pattern(kind: SpanKind) -> Pat {
     let digit = || Pat::class(is_digit);
     match kind {
-        SpanKind::Str => unreachable!("sentences are matched by `sentences`"),
         SpanKind::Date => Pat::Seq(vec![
             Pat::not_behind(is_digit),
             Pat::repeat(digit(), 4, 4),
@@ -156,22 +124,16 @@ fn span_pattern(kind: SpanKind) -> Pat {
 /// `_spans(text, annotation)`: every value of the annotation's shape, as code point spans with their text.
 pub(crate) fn spans(value: &str, kind: SpanKind) -> Vec<(usize, usize, String)> {
     let chars: Vec<char> = value.chars().collect();
-    let found = match kind {
-        SpanKind::Str => sentences(&chars),
-        other => span_pattern(other).find_iter(&chars),
-    };
-    found.into_iter().map(|(start, end)| (start, end, chars[start..end].iter().collect())).collect()
+    span_pattern(kind)
+        .find_iter(&chars)
+        .into_iter()
+        .map(|(start, end)| (start, end, chars[start..end].iter().collect()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sentences_end_at_a_stop_or_a_line() {
-        let found: Vec<String> = spans("One. Two!\nthree", SpanKind::Str).into_iter().map(|s| s.2).collect();
-        assert_eq!(found, ["One.", "Two!", "three"]);
-    }
 
     #[test]
     fn numbers_take_currency_and_thousands() {
