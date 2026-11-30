@@ -25,7 +25,7 @@ pub(crate) fn whole_page_facts(capture: &Capture) -> Vec<Fact> {
             .filter(|block| !text::strip(page.slice(block.start, block.end)).is_empty())
             .map(|block| {
                 let quote = evidence(&page, block, block.start, block.end);
-                Fact::read(text::strip(&quote.quote), quote.clone(), FactReader::JevChoice)
+                Fact::read(text::strip(&quote.quote), quote.clone(), FactReader::Code)
             })
             .collect()
     })

@@ -196,7 +196,7 @@ fn the_same_pick_on_two_pages_is_one_claim_citing_both() {
     let mut second = capture(&[(BlockKind::Paragraph, "43 (43)")]);
     second.url = "https://list.test/?page=2".into();
     for page in [&first, &second] {
-        notes.add(Fact::read("43 (43)", block_evidence(page, "s0"), FactReader::JevChoice).answering());
+        notes.add(Fact::read("43 (43)", block_evidence(page, "s0"), FactReader::Code).answering());
     }
     let answer = crate::retrieval::draft_answer(&notes).expect("a draft");
     assert_eq!(answer.answer, "43 (43)");
@@ -632,8 +632,8 @@ async fn test_the_start_address_keeps_only_its_own_failure() {
 
 fn capacities() -> (Fact, Fact) {
     let page = capture(&[(BlockKind::Paragraph, "Pine capacity 10"), (BlockKind::Paragraph, "Oak capacity 7")]);
-    let pine = Fact::read("Pine capacity 10", block_evidence(&page, "s0"), FactReader::JevChoice);
-    let oak = Fact::read("Oak capacity 7", block_evidence(&page, "s1"), FactReader::JevChoice);
+    let pine = Fact::read("Pine capacity 10", block_evidence(&page, "s0"), FactReader::Code);
+    let oak = Fact::read("Oak capacity 7", block_evidence(&page, "s1"), FactReader::Code);
     (pine, oak)
 }
 
@@ -645,7 +645,7 @@ fn test_a_new_summary_of_held_quotes_is_not_a_new_source() {
     notes.add(Fact { text: "Pine has greater capacity.".into(), ..pine });
     assert_eq!(read_sources(&notes), before);
     let third = capture(&[(BlockKind::Paragraph, "Third capacity 12")]);
-    notes.add(Fact::read("Third capacity 12", block_evidence(&third, "s0"), FactReader::JevChoice));
+    notes.add(Fact::read("Third capacity 12", block_evidence(&third, "s0"), FactReader::Code));
     assert_ne!(read_sources(&notes), before);
 }
 
@@ -653,7 +653,7 @@ fn test_a_new_summary_of_held_quotes_is_not_a_new_source() {
 fn test_a_source_keeps_its_identifying_context_without_unrelated_capture_changes() {
     let page = capture(&[(BlockKind::Paragraph, "12")]);
     let quoted = block_evidence(&page, "s0");
-    let fact = Fact::read("12", quoted.clone(), FactReader::JevChoice);
+    let fact = Fact::read("12", quoted.clone(), FactReader::Code);
     let before = read_sources(&Notes::new([fact.clone()]));
     let headed = Evidence { heading_path: vec!["Admission price".into()], ..quoted };
     let contextual = Fact { evidence: Some(headed.clone()), ..fact };
@@ -2614,7 +2614,7 @@ async fn completion_is_told_the_destination_of_an_executed_drag_between_controls
 #[tokio::test]
 async fn test_a_done_answers_from_the_picked_note() {
     let page = capture(&[(BlockKind::Paragraph, "The answer is 42")]);
-    let fact = Fact::read("The answer is 42", block_evidence(&page, "s0"), FactReader::JevChoice).answering();
+    let fact = Fact::read("The answer is 42", block_evidence(&page, "s0"), FactReader::Code).answering();
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.raw_task = "Report the answer.".into();
@@ -2640,7 +2640,7 @@ async fn test_a_done_answers_from_the_picked_note() {
 #[tokio::test]
 async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
     let page = capture(&[(BlockKind::Paragraph, "Your message has been sent.")]);
-    let fact = Fact::read("Your message has been sent.", block_evidence(&page, "s0"), FactReader::JevChoice);
+    let fact = Fact::read("Your message has been sent.", block_evidence(&page, "s0"), FactReader::Code);
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.notes = Notes::new([fact.answering()]);
@@ -2671,13 +2671,36 @@ async fn test_a_give_up_after_a_failed_send_reports_the_send_failure() {
     assert!(matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Unavailable), "{result:?}");
 }
 
+/// A refused done leaves no record behind: its data passed the schema, but a quote it cited is on no page, and the
+/// next step must not see accepted-looking data.
+#[tokio::test]
+async fn test_a_refused_done_leaves_no_data_in_the_chat() {
+    let mut state = run_state();
+    let page = observation(&[]);
+    let agent =
+        Agent::new(Arc::new(FinishPage(page.clone())), Arc::new(ScriptedJev::new(vec![])), Arc::new(ScriptedLLM));
+    let model = fastbrowse_core::output_schema::output_model(
+        &json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}),
+    )
+    .unwrap();
+    let done = super::driver::Act::Done {
+        answer: Vec::new(),
+        numbered: false,
+        data: Some(json!({"label": "Date"})),
+        cites: vec![super::driver::DataCite { field: "label".into(), quotes: vec!["text no page shows".into()] }],
+    };
+    let result = agent.dispatch(&mut state, &page, done, Some(&model), None).await;
+    assert!(matches!(result, Ok(None)), "{result:?}");
+    assert!(state.chat.data.is_none(), "{:?}", state.chat.data);
+}
+
 /// Asked to sign in and then report the account's email, a run filled the form, met the sign-in code, opened the page
 /// that shows the code, read the email there and ended `complete` without entering the code. A read that answers the
 /// question does not do the steps the task put before it.
 #[tokio::test]
 async fn test_a_done_with_a_step_of_the_task_undone_is_not_complete() {
     let page = capture(&[(BlockKind::Paragraph, "katherine@example.com: 423345")]);
-    let fact = Fact::read("katherine@example.com: 423345", block_evidence(&page, "s0"), FactReader::JevChoice);
+    let fact = Fact::read("katherine@example.com: 423345", block_evidence(&page, "s0"), FactReader::Code);
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.raw_task = "Sign in, enter the code the Phone page shows, then tell me your account email.".into();
@@ -2718,7 +2741,7 @@ async fn test_a_done_with_a_step_of_the_task_undone_is_not_complete() {
 #[tokio::test]
 async fn test_a_done_with_no_step_taken_on_a_task_that_asks_for_one_checks_the_task_steps() {
     let page = capture(&[(BlockKind::Paragraph, "passport\ncharger\ntoothbrush")]);
-    let fact = Fact::read("passport\ncharger\ntoothbrush", block_evidence(&page, "s0"), FactReader::JevChoice);
+    let fact = Fact::read("passport\ncharger\ntoothbrush", block_evidence(&page, "s0"), FactReader::Code);
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.asks_steps = true;
@@ -2755,7 +2778,7 @@ async fn test_a_done_with_no_step_taken_on_a_task_that_asks_for_one_checks_the_t
 #[tokio::test]
 async fn test_a_done_after_a_step_that_was_not_carried_out_checks_the_task_steps() {
     let page = capture(&[(BlockKind::Paragraph, "Practice site tagline")]);
-    let fact = Fact::read("Practice site tagline", block_evidence(&page, "s0"), FactReader::JevChoice);
+    let fact = Fact::read("Practice site tagline", block_evidence(&page, "s0"), FactReader::Code);
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.raw_task = "Start the example and tell me the text that appears when loading finishes.".into();
@@ -2782,7 +2805,7 @@ async fn test_a_done_after_a_step_that_was_not_carried_out_checks_the_task_steps
 /// holds it and its effect noted as a run notes it.
 async fn page_facts_after(operation: Operation, target: Option<&str>) -> String {
     let page = capture(&[(BlockKind::Paragraph, "Example Domains")]);
-    let fact = Fact::read("Example Domains", block_evidence(&page, "s0"), FactReader::JevChoice);
+    let fact = Fact::read("Example Domains", block_evidence(&page, "s0"), FactReader::Code);
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.raw_task = "Open the first link on the page and report its title.".into();
@@ -2882,7 +2905,7 @@ async fn test_the_done_check_is_told_each_commit_the_run_sent_and_what_the_page_
 #[tokio::test]
 async fn test_a_done_whose_remaining_step_the_site_refuses_ends_unverified_with_the_answer() {
     let page = capture(&[(BlockKind::Paragraph, "Size M: out of stock")]);
-    let fact = Fact::read("Size M: out of stock", block_evidence(&page, "s0"), FactReader::JevChoice).answering();
+    let fact = Fact::read("Size M: out of stock", block_evidence(&page, "s0"), FactReader::Code).answering();
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::Text;
     state.raw_task = "Add the size M shirt to the cart and tell me its price.".into();
@@ -3149,7 +3172,7 @@ impl LLMClient for NoCompose {
 #[tokio::test]
 async fn test_a_task_carried_out_is_not_held_to_reporting_facts() {
     let page = capture(&[(BlockKind::Paragraph, "We have your request: 'billing'.")]);
-    let fact = Fact::read("We have your request: 'billing'.", block_evidence(&page, "s0"), FactReader::JevChoice);
+    let fact = Fact::read("We have your request: 'billing'.", block_evidence(&page, "s0"), FactReader::Code);
     let mut state = run_state();
     state.output_intent = super::state::OutputIntent::CarriedOut;
     state.compose = true;
@@ -3181,9 +3204,9 @@ async fn test_a_task_carried_out_is_not_held_to_reporting_facts() {
 #[tokio::test]
 async fn test_a_task_carried_out_answers_only_with_what_it_read_after_its_last_step() {
     let start = capture(&[(BlockKind::Paragraph, "Save: disabled")]);
-    let before = Fact::read("Save: disabled", block_evidence(&start, "s0"), FactReader::JevChoice);
+    let before = Fact::read("Save: disabled", block_evidence(&start, "s0"), FactReader::Code);
     let saved = capture(&[(BlockKind::Paragraph, "Description saved.")]);
-    let after = Fact::read("Description saved.", block_evidence(&saved, "s0"), FactReader::JevChoice);
+    let after = Fact::read("Description saved.", block_evidence(&saved, "s0"), FactReader::Code);
     let mut answers = Vec::new();
     for read_after in [false, true] {
         let mut state = run_state();
@@ -3217,7 +3240,7 @@ async fn test_a_task_carried_out_answers_only_with_what_it_read_after_its_last_s
 #[tokio::test]
 async fn test_a_stopped_task_carried_out_answers_only_with_what_it_read_after_its_last_step() {
     let form = capture(&[(BlockKind::Paragraph, "United Kingdom")]);
-    let before = Fact::read("United Kingdom", block_evidence(&form, "s0"), FactReader::JevChoice);
+    let before = Fact::read("United Kingdom", block_evidence(&form, "s0"), FactReader::Code);
     let mut answers = Vec::new();
     for intent in ["carried_out", "text"] {
         let mut state = run_state();
@@ -3849,7 +3872,7 @@ async fn test_a_screenshot_read_that_only_repeats_the_page_text_adds_no_note() {
             state.output_intent = super::state::OutputIntent::Text;
             for id in ["s0", "s1"] {
                 let evidence = block_evidence(&listing, id);
-                state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::JevChoice));
+                state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::Code));
             }
             agent.read_drawn_page(&mut state, &page).await.expect("drawn read");
             state.notes.facts().iter().filter(|fact| fact.reader == FactReader::LlmImage).count()
@@ -4030,9 +4053,9 @@ async fn test_a_task_about_how_the_page_looks_reads_the_screenshot_of_a_page_sty
         agent.output_intent(&mut state).await.expect("asked at DONE");
         let captured = capture(&[(BlockKind::Paragraph, "Now playing: Bass")]);
         state.notes =
-            Notes::new([
-                Fact::read("Now playing: Bass", block_evidence(&captured, "s0"), FactReader::JevChoice).answering()
-            ]);
+            Notes::new(
+                [Fact::read("Now playing: Bass", block_evidence(&captured, "s0"), FactReader::Code).answering()],
+            );
         let styled = observation(&[]);
         assert!(!styled.visual_content);
         agent.read_drawn_page(&mut state, &styled).await.expect("read");
@@ -4234,7 +4257,7 @@ async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
     state.recoveries = agent.config.stall.max_recoveries;
     let seen = observation(&[]);
     let start = capture(&[(BlockKind::Paragraph, "Learn more")]);
-    state.notes.add(Fact::read("Learn more", block_evidence(&start, "s0"), FactReader::JevChoice));
+    state.notes.add(Fact::read("Learn more", block_evidence(&start, "s0"), FactReader::Code));
     assert!(!state.notes.facts().is_empty() && !state.notes.answered());
     let result = agent.finish(&mut state, &seen, None).await;
     assert!(
@@ -4272,9 +4295,7 @@ async fn test_text_and_image_returns_both_evidenced_text_and_frame() {
     let mut state = run_state();
     let captured = capture(&[(BlockKind::Paragraph, "The answer is 42")]);
     state.notes =
-        Notes::new(
-            [Fact::read("The answer is 42", block_evidence(&captured, "s0"), FactReader::JevChoice).answering()],
-        );
+        Notes::new([Fact::read("The answer is 42", block_evidence(&captured, "s0"), FactReader::Code).answering()]);
     let result = agent.finish(&mut state, &observation(&[]), None).await.unwrap().unwrap();
     assert_eq!(result.status, Status::Complete);
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("42")));
@@ -4955,7 +4976,7 @@ async fn test_a_stuck_run_keeps_its_status_with_its_answer_as_partial() {
     state.output_intent = super::state::OutputIntent::Text;
     state.compose = true;
     let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
+    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
     let ledger = state.ledger.clone();
     let stop = Flow::Stop(super::state::Stop::new(Status::Stuck, "Recovery/exhausted", "no_progress (3)"));
     let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
@@ -4994,9 +5015,7 @@ async fn test_an_answer_every_check_holds_ends_complete_whatever_the_list_shows(
     state.output_intent = super::state::OutputIntent::Text;
     state.compose = true;
     let page = capture(&[(BlockKind::Paragraph, "Drum Roaster - GBP 210.00"), (BlockKind::Paragraph, "Page 1 of 3")]);
-    state
-        .notes
-        .add(Fact::read("Drum Roaster - GBP 210.00", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
+    state.notes.add(Fact::read("Drum Roaster - GBP 210.00", block_evidence(&page, "s0"), FactReader::Code).answering());
     let done = agent.conclude(&mut state, &observation(&[])).await.unwrap();
     assert_eq!(done.status, Status::Complete, "{:?}", done.error);
     assert!(done.answer.unwrap_or_default().contains("Drum Roaster costs GBP 210.00."));
@@ -5175,7 +5194,7 @@ async fn test_a_step_limited_composing_run_reports_what_it_read() {
     state.ledger = Arc::new(Ledger::new(Limits { max_steps: Some(1), ..Limits::default() }));
     state.ledger.state().steps = 1;
     let page = capture(&[(BlockKind::Paragraph, "Record A: 99")]);
-    state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::JevChoice));
+    state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::Code));
     let ledger = state.ledger.clone();
     let error = ledger.check(0.0).unwrap_err();
     let result = agent.stopped(Flow::Agent(error.into()), Some(&mut state), &ledger).await;
@@ -5213,7 +5232,7 @@ async fn test_partial_composition_obeys_the_run_deadline() {
     let mut state = run_state();
     state.compose = true;
     let page = capture(&[(BlockKind::Paragraph, "Record A: 99")]);
-    state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
+    state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::Code).answering());
     let options = super::RunOptions {
         ledger: Some(ledger.clone()),
         resume: Some(super::Resume { state: Box::new(state), url: Some("https://example.test/".into()) }),
@@ -5952,7 +5971,7 @@ async fn test_an_unsent_form_stops_before_an_unneeded_image_read() {
     let page = Observation { visual_content: true, ..observation(&[holding("Reference", "REF-1")]) };
     let capture = capture(&[(BlockKind::Paragraph, "The form is ready")]);
     let mut state = run_state();
-    state.notes = Notes::new([Fact::read("The form is ready", block_evidence(&capture, "s0"), FactReader::JevChoice)]);
+    state.notes = Notes::new([Fact::read("The form is ready", block_evidence(&capture, "s0"), FactReader::Code)]);
     state.read_documents.insert(super::state::read_key(&page), false);
     state.history.push(typed_into("Reference"));
     let result = agent.finish(&mut state, &page, None).await;
@@ -5993,7 +6012,7 @@ fn composition_repair_state() -> RunState {
     state.output_intent = super::state::OutputIntent::Text;
     state.compose = true;
     let captured = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-    state.notes.add(Fact::read("Record B: 34", block_evidence(&captured, "s0"), FactReader::JevChoice).answering());
+    state.notes.add(Fact::read("Record B: 34", block_evidence(&captured, "s0"), FactReader::Code).answering());
     state
 }
 
@@ -6107,9 +6126,9 @@ fn test_720_fragment_change_keeps_the_earlier_read_retired_when_composing() {
     state.raw_task = "Report the cheapest nonstop flight".into();
     let before = results_page_720("https://flights.test/results#stops=any", "Flight A: $300");
     let after = results_page_720("https://flights.test/results#stops=0", "Flight B: $450");
-    let a = Fact::read("Flight A: $300", block_evidence(&before, "s1"), FactReader::JevChoice).answering();
+    let a = Fact::read("Flight A: $300", block_evidence(&before, "s1"), FactReader::Code).answering();
     state.record_read(&before, vec![a], false);
-    let b = Fact::read("Flight B: $450", block_evidence(&after, "s1"), FactReader::JevChoice).answering();
+    let b = Fact::read("Flight B: $450", block_evidence(&after, "s1"), FactReader::Code).answering();
     state.record_read(&after, vec![b], false);
     assert!(state.notes.facts().iter().any(|fact| fact.text == "Flight A: $300"), "history kept");
     let current = current_quotes_720(&state);
@@ -6122,7 +6141,7 @@ fn test_720_fragment_change_keeps_the_earlier_read_retired_when_composing() {
 fn a_read_remembers_how_many_site_changing_steps_came_before_it() {
     let mut state = run_state();
     let form = results_page_720("https://addons.test/settings", "Description: Old text.");
-    let before = Fact::read("Description: Old text.", block_evidence(&form, "s1"), FactReader::JevChoice);
+    let before = Fact::read("Description: Old text.", block_evidence(&form, "s1"), FactReader::Code);
     state.record_read(&form, vec![before.clone()], false);
     // A scroll and a move to another page show what is there; only the fill and the save could change the site.
     state.history.extend([
@@ -6132,7 +6151,7 @@ fn a_read_remembers_how_many_site_changing_steps_came_before_it() {
         executed(Some(Operation::Navigate), None, true),
     ]);
     let public = results_page_720("https://addons.test/addon", "New text.");
-    let after = Fact::read("New text.", block_evidence(&public, "s1"), FactReader::JevChoice);
+    let after = Fact::read("New text.", block_evidence(&public, "s1"), FactReader::Code);
     state.record_read(&public, vec![after.clone()], false);
     let taken = |fact: &Fact| state.notes.steps_taken(fact.evidence.as_ref().unwrap());
     assert_eq!((taken(&before), taken(&after)), (Some(0), Some(2)));
@@ -6549,7 +6568,7 @@ fn read_note(state: &mut RunState, page: &Observation, extent: Extent, answers: 
     state.output_intent = super::state::OutputIntent::Text;
     state.extent = extent;
     let captured = Capture { url: page.url.clone(), ..capture(&[(BlockKind::Paragraph, "A quote by the author.")]) };
-    let note = Fact::read("A quote by the author.", block_evidence(&captured, "s0"), FactReader::JevChoice);
+    let note = Fact::read("A quote by the author.", block_evidence(&captured, "s0"), FactReader::Code);
     state.notes.add(if answers { note.answering() } else { note });
     state.mark_read(page);
 }
@@ -6595,7 +6614,7 @@ async fn test_done_on_a_list_whose_read_gave_the_answer_in_one_passage_finishes_
     state.output_intent = super::state::OutputIntent::Text;
     state.extent = Extent::EveryPage;
     let captured = Capture { url: first.url.clone(), ..capture(&[(BlockKind::Paragraph, "59 results")]) };
-    state.notes.add(Fact::read("59 results", block_evidence(&captured, "s0"), FactReader::JevChoice).answering());
+    state.notes.add(Fact::read("59 results", block_evidence(&captured, "s0"), FactReader::Code).answering());
     state.mark_read(&first);
     state.note_pager_pages(&first);
 
@@ -6771,7 +6790,7 @@ async fn review_a_screenshot_value_from_another_record_is_not_a_repeated_fact() 
     state.raw_task = "What price does the Basic plan show in the image?".into();
     state.output_intent = super::state::OutputIntent::Text;
     let evidence = block_evidence(&listing, "s0");
-    state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::JevChoice));
+    state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::Code));
 
     agent.read_drawn_page(&mut state, &page).await.expect("read screenshot");
 
@@ -6889,7 +6908,7 @@ async fn test_a_named_page_range_with_an_unread_page_is_unverified() {
 /// A note read on `url`, with its own text so each page's note is its own fact.
 fn note_on(state: &mut RunState, url: &str, text: &str) {
     let captured = Capture { url: url.into(), ..capture(&[(BlockKind::Paragraph, text)]) };
-    state.notes.add(Fact::read(text, block_evidence(&captured, "s0"), FactReader::JevChoice));
+    state.notes.add(Fact::read(text, block_evidence(&captured, "s0"), FactReader::Code));
 }
 
 #[test]
@@ -7655,10 +7674,10 @@ fn a_carried_out_task_answers_with_a_fact_drawn_from_quotes_read_after_its_last_
     state.history.push(executed(Some(Operation::Fill), Some("textbox"), true));
     let mut page = capture(&[(BlockKind::Paragraph, "hello"), (BlockKind::Paragraph, "hello")]);
     page.url = "https://example.test/".into();
-    let read = |id: &str| Fact::read("hello", block_evidence(&page, id), FactReader::JevChoice);
+    let read = |id: &str| Fact::read("hello", block_evidence(&page, id), FactReader::Code);
     let (first, second) = (read("s0"), read("s1"));
     let basis = vec![crate::memory::fact_id(&first), crate::memory::fact_id(&second)];
-    let joined = Fact { answers: true, text: "hello".into(), evidence: None, basis, reader: FactReader::JevChoice };
+    let joined = Fact { answers: true, text: "hello".into(), evidence: None, basis, reader: FactReader::Code };
     state.record_read(&page, vec![first, second, joined], false);
     assert!(state.notes.answered());
     let outcome = super::finishing::outcome_notes(&state);

@@ -251,7 +251,7 @@ pub(super) enum Act {
         /// The record the caller's schema asks for, offered only when the caller gave one.
         #[serde(default)]
         data: Option<Value>,
-        /// The page text each of data's fields was filled from: a field is a claim, and a claim cites a quote.
+        /// The page text each of data's top-level fields came from: a field is a claim, and a claim cites a quote.
         #[serde(default)]
         cites: Vec<DataCite>,
     },
@@ -289,11 +289,11 @@ impl Act {
     }
 }
 
-/// The passages one of `data`'s fields was filled from, quoted as a claim's are, so the result's evidence holds them.
+/// The passages one of `data`'s top-level fields came from, quoted as a claim's are, so the result's evidence holds them.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub(super) struct DataCite {
-    field: String,
-    quotes: Vec<String>,
+    pub(super) field: String,
+    pub(super) quotes: Vec<String>,
 }
 
 /// The ways the model may end a run short of done.
@@ -408,10 +408,12 @@ or any page shown to you before, each copied exactly, one per passage. What only
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
 a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. Give an empty answer \
 only when the task asks to be told nothing; a task that asks to have a page read for it is answered with what the page \
-says, quoted. When done has a data field, data is the record the caller's schema describes, filled from the pages \
-shown to you, and done is refused with the schema's error when data does not fit it. cites gives, for each field of \
-data that holds a value, the field and the quotes it was filled from, copied exactly as a claim's are; done is \
-refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
+says, quoted. When done has a data field, data is the record the caller's schema describes, written from the pages \
+shown to you, and done is refused with the schema's error when data does not fit it. A field the schema allows to be \
+missing is null when the pages do not show it. A required field the pages do not show has no value to write: never \
+invent one, read on, and when no page shows it, give_up (stuck) naming the field. cites gives, for each top-level field \
+of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
+shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
@@ -1235,7 +1237,10 @@ impl Agent {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
                     let checked = match data {
                         Some(data) => record.validate_filled(data).map_err(|error| {
-                            Notice::new().quoted(self, &error.to_string()).rule(". Rewrite data to fit the schema")
+                            Notice::new().quoted(self, &error.to_string()).rule(
+                                ". Rewrite data to fit the schema; a required field no page shows has no value to \
+                                 invent, so read on for it or give_up (stuck) naming it",
+                            )
                         }),
                         None => Err(Notice::new().rule("it has no data, which the caller's schema asks for")),
                     };
@@ -1250,8 +1255,8 @@ impl Agent {
                             Ok(data)
                         } else {
                             Err(Notice::new().rule("data's ").quoted(self, &uncited.join(", ")).rule(
-                                " cites no page text, and each field that holds a value cites in cites the quotes it \
-                                 was filled from",
+                                " cites no page text, and each top-level field that holds a value cites in cites the \
+                                 passages it came from",
                             ))
                         }
                     });
@@ -1297,6 +1302,7 @@ impl Agent {
                         Ok(ids) => ids,
                         Err((missing, unshown)) => {
                             state.chat.queue.clear();
+                            state.chat.data = None;
                             let listed = |all: &[String]| {
                                 all.iter().map(|item| format!("{item:?}")).collect::<Vec<_>>().join(", ")
                             };
@@ -1348,6 +1354,7 @@ impl Agent {
                         Ok(written) => state.chat.answer = written,
                         Err(errors) => {
                             state.chat.queue.clear();
+                            state.chat.data = None;
                             state.chat.notices.push(
                                 Notice::new()
                                     .rule("done was refused: ")
@@ -1365,6 +1372,7 @@ impl Agent {
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
                     state.chat.answer = None;
+                    state.chat.data = None;
                 }
                 if finished.is_none() && state.pager_followed.len() > followed {
                     // Finishing opened a page of the list the run left unread; called a refusal, the model left it unread.

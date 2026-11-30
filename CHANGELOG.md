@@ -32,9 +32,15 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   only a flat object of string, number, integer and boolean fields, and a `done` that quoted nothing had Jev read the
   page for an answer. Now the driver's `done` carries `data`, the record the schema describes, written from the pages
   it was shown: data the schema refuses is refused back to the driver with the schema's error, so any schema the
-  server accepts, nested objects and arrays included, can be filled. A `done` that quotes nothing on a task that asks
-  to be told something is refused and the driver is told to quote the text that answers. Runs make no Jev read or
-  field calls.
+  server accepts, nested objects and arrays included, can be filled. A property the schema leaves optional is
+  nullable in what the driver is shown, and a null there is the property left out; a required property no page shows
+  is not invented, the driver reads on or gives up `stuck` naming it. Each top-level field of `data` that holds a
+  value cites the passages it came from, which the result's evidence shows; a cite is traceability, and code does not
+  check that the value is in the passage. A record that states no value cites nothing and completes. A `done` that
+  quotes nothing on a task that asks to be told something is refused and the driver is told to quote the text that
+  answers. Runs make no Jev read or field calls, so the reader `jev_choice` and the Jev purposes `read` and
+  `relevance` are gone: text code cuts from a capture is read by `code`. The protocol version is now 6, so an older
+  client and this binary refuse each other at `initialize`.
 
 ## [0.12.1] - 2026-11-28
 
