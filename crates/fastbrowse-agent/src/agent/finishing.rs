@@ -413,7 +413,10 @@ impl Agent {
             && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
         {
             state.chat.queue.clear();
-            state.chat.notices.push(Notice::new().rule("done was refused: ").quoted(self, &problem).rule(" Rewrite the answer."));
+            state
+                .chat
+                .notices
+                .push(Notice::new().rule("done was refused: ").quoted(self, &problem).rule(" Rewrite the answer."));
             Box::pin(self.count_progress(state, false, observation, None.into(), Status::Unverified)).await?;
             return Ok(None);
         }
