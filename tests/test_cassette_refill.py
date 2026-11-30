@@ -142,6 +142,10 @@ def test_a_clean_fill_within_budget_is_accepted() -> None:
     [
         ({"result": {"grade": {"passed": False, "failure": "wrong total"}}}, "grade failed: wrong total"),
         ({"misses": [{"purpose": "p"}]}, "1 replay misses remained"),
+        (
+            {"upstream_errors": [403], "upstream_messages": ["Key limit exceeded"]},
+            "upstream refused 1 requests [403]: Key limit exceeded",
+        ),
         ({"upstream_errors": [429]}, "upstream refused 1 requests [429]"),
         ({"budget_refusals": 3}, "the budget stopped 3 requests before they were sent"),
         ({"unpriced_exchanges": 2}, "2 exchanges have no price"),
@@ -496,6 +500,88 @@ def test_gh_distinguishes_a_gateway_timeout_from_an_http_rejection(
     with pytest.raises(expected) as raised:
         refill.gh("graphql", token="test")
     assert type(raised.value) is expected
+
+
+def test_gh_reports_rate_limit_headers_and_the_wait_they_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = (
+        "HTTP/2.0 403 Forbidden\nX-Ratelimit-Resource: graphql\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 1060\n\n{}"
+    )
+    result = subprocess.CompletedProcess(["gh"], 1, stdout=stdout, stderr="gh: API rate limit already exceeded\n")
+    monkeypatch.setattr(refill.subprocess, "run", lambda *args, **kwargs: result)
+    monkeypatch.setattr(refill.time, "time", lambda: 1000.0)
+    with pytest.raises(
+        refill.GitHubRateLimited, match=r"x-ratelimit-resource: graphql, x-ratelimit-remaining: 0"
+    ) as raised:
+        refill.gh("graphql", token="test")
+    assert raised.value.wait == 60
+
+
+def test_gh_waits_a_minute_for_a_secondary_limit_that_names_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = {
+        "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 3909\n\n": '{"message":"secondary rate limit"}',
+        "HTTP/2.0 429 Too Many Requests\n\n": "{}",
+        "HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 3909\n\n": '{"errors":[{"type":"RATE_LIMITED"}]}',
+    }
+    for head, body in bodies.items():
+        result = subprocess.CompletedProcess(["gh"], 1, stdout=head + body, stderr="gh: refused\n")
+        monkeypatch.setattr(refill.subprocess, "run", lambda *args, result=result, **kwargs: result)
+        with pytest.raises(refill.GitHubRateLimited) as raised:
+            refill.gh("graphql", token="test")
+        assert raised.value.wait == 60
+
+
+def test_gh_waits_out_a_graphql_rate_limit_sent_as_http_200(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}'
+    stdout = f"HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 1060\n\n{body}"
+    result = subprocess.CompletedProcess(["gh"], 1, stdout=stdout, stderr="")
+    monkeypatch.setattr(refill.subprocess, "run", lambda *args, **kwargs: result)
+    monkeypatch.setattr(refill.time, "time", lambda: 1000.0)
+    with pytest.raises(refill.GitHubRateLimited) as raised:
+        refill.gh("graphql", token="test")
+    assert raised.value.wait == 60
+
+
+def test_gh_keeps_a_successful_200_that_spent_the_last_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = 'HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 1060\n\n{"data":{"commit":1}}'
+    result = subprocess.CompletedProcess(["gh"], 0, stdout=stdout, stderr="")
+    monkeypatch.setattr(refill.subprocess, "run", lambda *args, **kwargs: result)
+    assert refill.gh("graphql", token="test") == {"data": {"commit": 1}}
+
+
+def test_gh_names_the_headers_of_a_200_error_that_is_not_a_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = 'HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 0\nX-Ratelimit-Reset: 1060\n\n{"errors":[{"type":"NOT_FOUND"}]}'
+    result = subprocess.CompletedProcess(["gh"], 1, stdout=stdout, stderr="gh: not found\n")
+    monkeypatch.setattr(refill.subprocess, "run", lambda *args, **kwargs: result)
+    with pytest.raises(RuntimeError) as raised:
+        refill.gh("graphql", token="test")
+    assert not isinstance(raised.value, refill.GitHubRateLimited)
+
+
+def test_gh_names_the_headers_of_a_403_that_is_not_a_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout = "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 3909\n\n{}"
+    result = subprocess.CompletedProcess(["gh"], 1, stdout=stdout, stderr="gh: refused\n")
+    monkeypatch.setattr(refill.subprocess, "run", lambda *args, **kwargs: result)
+    with pytest.raises(RuntimeError, match=r"x-ratelimit-remaining: 3909") as raised:
+        refill.gh("graphql", token="test")
+    assert not isinstance(raised.value, refill.GitHubRateLimited)
+
+
+def test_commit_batch_waits_out_a_rate_limit_and_sends_the_same_commit_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    sleeps: list[float] = []
+
+    def gh(*args: str, token: str, body: Any = None) -> Any:
+        sent.append(body)
+        if len(sent) == 1:
+            raise refill.GitHubRateLimited("gh api graphql failed: rate limited", 30)
+        return {"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40, "url": "u"}}}}
+
+    monkeypatch.setattr(refill, "gh", gh)
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    path = Path(__file__)
+    made = refill.commit_batch(REPO, "7", "b", "a" * 40, "feat: x\n\nbody", [path], "t", "c")
+    assert made == {"oid": "c" * 40, "url": "u"}
+    assert sleeps == [31] and sent[0] == sent[1]
 
 
 def test_gh_decodes_the_graphql_body_after_response_headers(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -95,7 +95,7 @@ impl LLMClient for Shown {
         if purpose == LLMPurpose::Action {
             let taken = {
                 let mut prompts = self.prompts.lock().unwrap();
-                prompts.push(messages.last().map(|message| message.content.clone()).unwrap_or_default());
+                prompts.push(messages.last().map(|message| message.content.to_string()).unwrap_or_default());
                 prompts.len() > self.turns
             };
             if taken {
@@ -1605,7 +1605,7 @@ impl LLMClient for Recorded<dyn LLMClient> {
         schema: &'a dyn ResponseSchema,
         ledger: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
-        self.1.lock().unwrap().extend(messages.iter().map(|message| message.content.clone()));
+        self.1.lock().unwrap().extend(messages.iter().map(|message| message.content.to_string()));
         // The response schema is sent with the request, and its keys are written by code, never from a caller's name.
         self.1.lock().unwrap().push(format!("{}{}", schema.name(), schema.json_schema()));
         self.2.fetch_add(messages.iter().map(|message| message.images.len()).sum(), Ordering::SeqCst);

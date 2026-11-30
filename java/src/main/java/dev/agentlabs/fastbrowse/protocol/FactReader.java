@@ -7,6 +7,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public enum FactReader {
     @JsonProperty("jev_choice")
     JEV_CHOICE,
+    @JsonProperty("code")
+    CODE,
     @JsonProperty("llm_image")
     LLM_IMAGE,
     @JsonProperty("llm_quote")

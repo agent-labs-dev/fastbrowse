@@ -1168,6 +1168,32 @@ impl Redactor {
         out
     }
 
+    /// `mask`, except the words code wrote into `text` (`Text`). A secret that runs from plain text into them is
+    /// blanked up to their edge.
+    pub fn mask_text(&self, text: &crate::llm::Text) -> String {
+        let written = text.written();
+        let text = text.as_str();
+        if written.is_empty() {
+            return self.mask(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for (start, end, _) in self.spans(text) {
+            out.push_str(&text[at..start]);
+            let mut from = start;
+            for (lo, hi) in written.iter().filter(|(lo, hi)| *lo < end && start < *hi) {
+                let (lo, hi) = ((*lo).max(start), (*hi).min(end));
+                out.extend(std::iter::repeat_n(MASK, text[from..lo.max(from)].chars().count()));
+                out.push_str(&text[lo.max(from)..hi.max(from)]);
+                from = hi.max(from);
+            }
+            out.extend(std::iter::repeat_n(MASK, text[from..end].chars().count()));
+            at = end;
+        }
+        out.push_str(&text[at..]);
+        out
+    }
+
     /// Where `mask` blanks secret values in `text`, as code point ranges, which stay valid in the masked text.
     pub fn masked_spans(&self, text: &str) -> Vec<(i64, i64)> {
         let at = |byte: usize| text[..byte].chars().count() as i64;
@@ -1947,6 +1973,26 @@ mod tests {
         let trimmed = basic.trim_end_matches('=');
         assert_ne!(trimmed, basic);
         assert!(!url_safe.redact(&format!("auth={trimmed}")).contains(trimmed));
+    }
+
+    /// The words code wrote into a text are left as written and the rest is masked at equal length, a secret running
+    /// from plain text into them blanked up to their edge (#1623).
+    #[test]
+    fn test_masking_a_text_leaves_what_code_wrote_readable() {
+        use crate::llm::Text;
+        let mut redactor = Redactor::new();
+        redactor.register("pin", "e", None);
+        let text = Text::plain("see ").rule("here: refused");
+        assert_eq!(redactor.mask_text(&text), "s•• here: refused");
+        assert_eq!(redactor.mask_text(&Text::plain("see here: refused")), "s•• h•r•: r•fus•d");
+        let mut long = Redactor::new();
+        long.register("word", "hello", None);
+        assert_eq!(long.mask_text(&Text::plain("say he").rule("llo")), "say ••llo");
+        // A multibyte secret is masked per character, and a range edge falls between characters.
+        let mut accent = Redactor::new();
+        accent.register("name", "é", None);
+        let mixed = Text::plain("café ").rule("é refused");
+        assert_eq!(accent.mask_text(&mixed), "caf• é refused");
     }
 
     /// `https://alice:@host/` writes an empty password, so `alice` is an identifier and stays in page text;

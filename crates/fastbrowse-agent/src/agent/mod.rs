@@ -11,6 +11,7 @@ mod driving;
 mod finishing;
 pub mod helpers;
 mod masking;
+mod notice;
 mod paging;
 mod reading;
 mod recovery;
@@ -45,7 +46,6 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use acting::Carried;
 use finishing::outcome_notes;
 use state::{Flow, RunState, Stop};
 
@@ -53,7 +53,7 @@ use crate::error::AgentError;
 use crate::memory::{Fact, Notes};
 use crate::policy::HistoryEntry;
 use crate::retrieval::{
-    ComposedAnswer, cited_quote, compose_reviewed, draft_answer, marked_partial, noticed, partial_answer,
+    ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, noticed, partial_answer,
 };
 use crate::verification::RecordSchema;
 
@@ -240,22 +240,33 @@ impl Agent {
         self.redactor().mask(value)
     }
 
-    /// `text` the driver wrote, with each address the caller wrote in the task, an input or the context put back as
-    /// written where the driver copied it as shown, credentials masked. The model reads those addresses only masked, so
-    /// an input whose value was such an address was typed as its bullets, and a page the task named behind a password
-    /// could not be opened; a mask is code's own rewriting, so mapping it back names exactly what the caller wrote.
-    fn as_written(&self, state: &RunState, text: &str) -> String {
-        let mut text = text.to_string();
-        for written in std::iter::once(state.raw_task.as_str())
+    /// The address the caller wrote in the task, an input or the context that `address`, as the driver copied it, is
+    /// exactly: credentials masked, or as a `[secret:NAME]` marker. The model reads those addresses only masked, so a
+    /// page the task named behind a password could not be opened (#1381). Only a whole address maps back, and only
+    /// goto uses it: a credential is a secret, and reaches a page only through navigation to the address the caller
+    /// wrote, never as text typed into a field on whatever origin, nor inside an address the driver built around it.
+    fn written_address(&self, state: &RunState, address: &str) -> Option<String> {
+        // Both sides are read as the browser reads an address, so a slash the driver added or dropped does not matter;
+        // the whole address still has to match, never a prefix, a suffix or another host.
+        let normal = |address: &str| url::Url::parse(address).map_or_else(|_| address.to_string(), String::from);
+        let address = normal(address);
+        let mut matches: Vec<String> = std::iter::once(state.raw_task.as_str())
             .chain(state.raw_context.as_deref())
             .flat_map(fastbrowse_core::navigation::written_addresses)
-        {
-            let shown = self.mask(&written);
-            if shown != written {
-                text = text.replace(&shown, &written);
-            }
+            .filter(|written| {
+                [self.redact(written), self.mask(written)].iter().any(|shown| normal(shown) == address)
+                    && normal(written) != address
+            })
+            .collect();
+        // One address written twice, in any spelling the browser reads alike, is one address; the first written is kept.
+        matches.sort_by_key(|written| normal(written));
+        matches.dedup_by_key(|written| normal(written));
+        // Two addresses that show the same (one host and user, equal password lengths) cannot be told apart: neither
+        // is chosen, and the address stays masked.
+        match matches.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
         }
-        text
     }
 
     // A task scoped to "the whole site" loses its referent after navigation unless its starting address stays
@@ -359,11 +370,7 @@ impl Agent {
                         // The browser's message can name the address it could not open, credentials and all.
                         (blocked_without_browser(self.redact(&message)), false, true)
                     }
-                    Err(flow) => (
-                        self.stopped(flow, slot.as_mut(), &ledger, options.output_schema.as_deref()).await,
-                        false,
-                        false,
-                    ),
+                    Err(flow) => (self.stopped(flow, slot.as_mut(), &ledger).await, false, false),
                 }
             });
             // Reporting can await providers too, so the same deadline must cover the stop path.
@@ -629,44 +636,21 @@ impl Agent {
     }
 
     /// The result of a run a step stopped: the error the loop raised, as the status it means.
-    async fn stopped(
-        &self,
-        flow: Flow,
-        mut state: Option<&mut RunState>,
-        ledger: &Ledger,
-        output_schema: Option<&RecordSchema>,
-    ) -> RunResult {
-        let schema = state.as_deref_mut().and_then(|state| state.schema_partial.take());
+    async fn stopped(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         // Browser and other agent errors name their kind where `failed` reports them; a stop names its rule.
         let kind = match &flow {
             Flow::Stop(stop) => Some(stop.rule.clone()),
             Flow::Agent(error) => Some(error.failure_kind()),
             Flow::Browser(_) | Flow::Unsure(_) => None,
         };
-        let mut result = self.stopped_result(flow, state.as_deref_mut(), ledger, output_schema).await;
-        // A stop whose evidence answers the task after all ends complete, and a complete run names no failure.
-        if result.status != Status::Complete && result.failure_kind.is_none() {
+        let mut result = self.stopped_result(flow, state, ledger).await;
+        if result.failure_kind.is_none() {
             result.failure_kind = kind;
-        }
-        // The schema was filled before the draft was sent back; a rewrite that fails too does not unfill it.
-        if let Some(extraction) = schema
-            && result.data.is_null()
-        {
-            result.data = extraction.data.unwrap_or(Value::Null);
-            result.evidence.extend(extraction.evidence);
-            let notes = state.as_deref().map(|state| state.notes.clone()).unwrap_or_default();
-            result.evidence = finishing::one_citation_per_quote(result.evidence, &notes);
         }
         result
     }
 
-    async fn stopped_result(
-        &self,
-        flow: Flow,
-        state: Option<&mut RunState>,
-        ledger: &Ledger,
-        output_schema: Option<&RecordSchema>,
-    ) -> RunResult {
+    async fn stopped_result(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         let (flow, exhausted) = match flow {
             Flow::Agent(AgentError::Budget(error)) => (
                 Flow::Stop(state::Stop::new(Status::BudgetExceeded, error.failure_kind(), error.to_string())),
@@ -687,16 +671,6 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if state.composition_partial.is_some() {
-                let notes = state.notes_to_compose();
-                if let Some(partial) = state.checked_composition(&notes) {
-                    let mut result = self.answered(partial, &notes, Some(state), ledger, stop.status, error, budget);
-                    result.wall = self.wall(stop);
-                    result.evidence.extend(stop.evidence.clone());
-                    result.evidence = finishing::one_citation_per_quote(result.evidence, &state.notes);
-                    return result;
-                }
-            }
             if matches!(stop.status, Status::Stuck | Status::Unverified | Status::BudgetExceeded)
                 && !state.notes.evidence().is_empty()
             {
@@ -705,83 +679,23 @@ impl Agent {
                 // Records listed one after another answer no count: a list read to its end came back as a dump of it.
                 let reporting = ledger.for_answer();
                 let steps = state.executed_steps();
-                let kept = state.committed_steps();
-                // A draft rejected as the run stopped is a rewrite's to correct: written without the rejection, after a
-                // stall had spent the recovery that would have sent it back, this was the first request byte for byte,
-                // and it returned the rejected draft again (#1377).
-                let (task, feedback) = (self.model_task(state), state.composition_feedback.clone());
+                let task = self.model_task(state);
                 if state.compose
-                    && let Ok(composed) = compose_reviewed(
+                    && let Ok(composed) = compose_answer(
                         &*self.jev,
                         &*self.llm,
                         &task,
                         &notes,
                         Some(&reporting),
-                        feedback.as_deref(),
                         true,
                         self.screenshot(state.output_intent),
                         &steps,
-                        &kept,
                     )
                     .await
-                    .map(|reviewed| reviewed.answer)
                     && !composed.claims.is_empty()
                 {
-                    // Only a rejected composition stops a run unverified, so one that passes every claim and coverage
-                    // check, and that answers what that stop was about, as it would
-                    // have at done. A run stuck going back and
-                    // forth over pages it had read held such an answer too, and came back stuck under "Partial
-                    // evidence only": when the task asks only to be told, the stop was over navigation, not the
-                    // answer. A task asking for something done is not done because what was read holds.
-                    // A step the site refused is still not carried out, however well the answer holds (#779).
-                    let told = matches!(
-                        state.output_intent,
-                        state::OutputIntent::Text | state::OutputIntent::Image | state::OutputIntent::TextAndImage
-                    );
-                    let mut answers = match stop.status {
-                        Status::Unverified => true,
-                        Status::Stuck => told,
-                        _ => false,
-                    } && composed.problem.is_none()
-                        && !state.refused
-                        && state.undone.is_none();
-                    // A task asking to be told can also ask for steps, such as setting a field and then reporting it,
-                    // and a run stuck before any finish check judged its steps may have left one undone: that check's
-                    // own question decides, asked of the last page. A task that only asks to be told is asked what done
-                    // asks it: whether the page reports the site failed. A refused done had noted an error panel's
-                    // quotes, and this draft completed the run on them.
-                    if answers && stop.status == Status::Stuck {
-                        let steps = state.history.iter().any(HistoryEntry::acts) || state.asks_steps;
-                        answers = match self.observed() {
-                            Some(page) if steps => {
-                                matches!(self.actions_done(state, &page).await, Ok(Carried::Done))
-                            }
-                            Some(page) => matches!(self.site_failed(state, &page).await, Ok(false)),
-                            None => !steps,
-                        };
-                    }
-                    // A schema run's data is drawn from this answer, as at done: the extraction kept from the draft it
-                    // replaces holds only that draft's passed claims, so a value the rewrite corrected was in the prose
-                    // and missing from the data of a complete result. Data that cannot be drawn keeps the stop's status.
-                    let extraction = match output_schema {
-                        _ if !answers => None,
-                        None => Some(None),
-                        Some(_) => match self.schema_fields(state, output_schema, Some(&composed)).await {
-                            Ok(Some(extraction)) if extraction.problem.is_none() => Some(Some(extraction)),
-                            _ => None,
-                        },
-                    };
-                    if let Some(extraction) = extraction {
-                        let mut result =
-                            self.answered(&composed, &notes, Some(state), ledger, Status::Complete, None, None);
-                        if let Some(extraction) = extraction {
-                            result.data = extraction.data.unwrap_or(Value::Null);
-                            result.evidence.extend(extraction.evidence);
-                            result.evidence = finishing::one_citation_per_quote(result.evidence, &state.notes);
-                        }
-                        return self.ending_frame(result, state.output_intent.attaches_screenshot()).await;
-                    }
-                    // A draft that does not answer keeps the stop's own status.
+                    // A stop keeps its own status: what was read is returned as a partial answer, and only the driver's
+                    // passing done completes a run.
                     let partial = marked_partial(composed);
                     let error = error.or_else(|| state.refused.then(|| self.redact(finishing::REFUSED)));
                     return self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
@@ -905,12 +819,6 @@ impl Agent {
         error: Option<String>,
         budget: Option<BudgetStop>,
     ) -> RunResult {
-        if let Some(state) = state.filter(|state| state.composition_partial.is_some()) {
-            let notes = state.notes_to_compose();
-            if let Some(partial) = state.checked_composition(&notes) {
-                return self.answered(partial, &notes, Some(state), ledger, status, error, budget);
-            }
-        }
         // A run stuck on a form after choosing Germany cited "United Kingdom", the combo box's value as its
         // first read saw it, before the choice: a task that only carries something out answers, stopped or not, with
         // what it read after its last step that changes the site (#989).

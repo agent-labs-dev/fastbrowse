@@ -162,7 +162,7 @@ impl LLMClient for Generations {
                 let redactor = self.redactor.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 messages
                     .iter()
-                    .map(|message| Message { content: redactor.mask(&message.content), ..message.clone() })
+                    .map(|message| Message { content: redactor.mask_text(&message.content).into(), ..message.clone() })
                     .collect()
             };
             self.client.generate_value(purpose, &messages, schema, ledger).await
@@ -176,6 +176,7 @@ impl LLMClient for Generations {
 
 #[cfg(test)]
 mod tests {
+    use fastbrowse_core::llm::Text;
     use serde_json::json;
 
     use super::*;
@@ -218,7 +219,7 @@ mod tests {
             _: &'a dyn ResponseSchema,
             _: Option<&'a Ledger>,
         ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
-            self.0.lock().unwrap().extend(messages.iter().map(|message| message.content.clone()));
+            self.0.lock().unwrap().extend(messages.iter().map(|message| message.content.to_string()));
             Box::pin(async { Err(LLMError::Superseded) })
         }
     }
@@ -259,6 +260,34 @@ mod tests {
         let sent = sent.0.lock().unwrap();
         assert_eq!(sent.len(), 2);
         assert!(sent.iter().all(|request| !request.contains(CANARY)), "{sent:?}");
+    }
+
+    /// A one-character secret blanks the page's text in a message and leaves the words code wrote in it: a notice's
+    /// quoted label is masked, its rules read whole. A message that makes no claim is masked whole, and a secret
+    /// running from plain text into code's words is blanked up to their edge (#1623).
+    #[tokio::test]
+    async fn test_a_request_leaves_what_code_wrote_readable_under_a_one_character_secret() {
+        let redactor = Arc::new(Mutex::new(Redactor::new()));
+        redactor.lock().unwrap().register("pin", "e", None);
+        redactor.lock().unwrap().register("word", "hello", None);
+        let sent = Arc::new(Sent::default());
+        let llm = generations(&(sent.clone() as Arc<dyn LLMClient>), &redactor);
+        let mut built = Text::default().rule("Note: ");
+        built.push_plain("click(\"Save\")");
+        built.push_rule(" was refused; the page said ");
+        built.push_plain("héllo hello, say he");
+        built.push_rule("llo");
+        let messages = [
+            Message::user(built),
+            Message::user("done was refused"),
+            // A message read back from the wire makes no claim either.
+            serde_json::from_str(r#"{"role":"user","content":"see here"}"#).unwrap(),
+        ];
+        let _ = llm.generate_value(LLMPurpose::Action, &messages, &Anything, None).await;
+        let sent = sent.0.lock().unwrap();
+        assert_eq!(sent[0], "Note: click(\"Sav•\") was refused; the page said héllo •••••, say ••llo");
+        assert_eq!(sent[1], "don• was r•fus•d");
+        assert_eq!(sent[2], "s•• h•r•");
     }
 
     /// A password that is one letter, or equal to a control id, bulleted the keys and ids an answer names, so the

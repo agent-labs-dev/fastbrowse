@@ -33,7 +33,7 @@ impl LLMClient for ChooseOpening {
         if purpose == LLMPurpose::Action
             && let Some(last) = messages.last()
         {
-            self.shown.lock().unwrap().push(last.content.clone());
+            self.shown.lock().unwrap().push(last.content.to_string());
         }
         if purpose != LLMPurpose::Start {
             return self.driver.generate_value(purpose, messages, schema, ledger);

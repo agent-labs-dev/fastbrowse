@@ -12,14 +12,16 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role};
+use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{LLMPurpose, Operation, RunResult, Status, StepChoice, StepOutcome, UntilCheck};
 use fastbrowse_core::page::{Control, Observation, Unread};
 use fastbrowse_core::py::text;
+use fastbrowse_core::safety::Redactor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Agent;
+use super::notice::Notice;
 use super::recovery::Idle;
 use super::render::{page_text, render};
 use super::state::{FailureCause, Flow, RunState, Step, Stop};
@@ -50,7 +52,7 @@ pub(super) struct Chat {
     /// Whether the model has been told no screenshot is taken for the rest of the run (`Agent::images_withheld`).
     images_told: bool,
     /// What code tells the model before the next page: a refusal, a stall, a dropped plan.
-    pub(super) notices: Vec<String>,
+    pub(super) notices: Vec<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
     /// whether it did anything, and a plan built on an action that did nothing is dropped.
     judging: Option<String>,
@@ -90,6 +92,29 @@ pub(super) struct Chat {
 }
 
 impl Chat {
+    /// Redacts the conversation so far, a secret having resolved that it may hold. Only the plain stretches are
+    /// redacted, so a one-character secret leaves every earlier turn's rules as readable as the newest.
+    fn redact_messages(&mut self, redactor: &Redactor) {
+        // A turn's page render starts at a byte offset, which a name replacing a value moves.
+        let mut starts: HashMap<usize, &mut usize> = self.pages.iter_mut().map(|(at, start)| (*at, start)).collect();
+        for (at, message) in self.messages.iter_mut().enumerate() {
+            let start = starts.get_mut(&at);
+            // A start that is not a place this text can be cut stays as it was: the whole message is redacted as
+            // plain text, and a start reset to 0 would later drop the page's title line with the page.
+            let cut = start.as_deref().map(|start| **start).filter(|start| message.content.is_char_boundary(*start));
+            let (head, page) = message.content.split_at(cut.unwrap_or(0));
+            let mut head = head.map_plain(|plain| redactor.redact(plain));
+            if let (Some(start), Some(_)) = (start, cut) {
+                **start = head.len();
+            }
+            head.push(&page.map_plain(|plain| redactor.redact(plain)));
+            if let Some(start) = starts.get(&at) {
+                debug_assert!(**start <= head.len(), "a page starts inside its message");
+            }
+            message.content = head;
+        }
+    }
+
     /// Keeps `capture` for `read_text` and a done's quotes as the latest page shown, once per address and text:
     /// another address with the same text is a page of its own, which a result names by its address. A page state
     /// shown again moves to the end, since `read_text` reads the latest: after A, B and A again it returned B.
@@ -369,7 +394,7 @@ checking the browser. The next turn tells you whether it changed.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
 answer is the answer to what the task asks to be told, as claims in reading order, each {text, quotes, pages, tally, \
 within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
-text is one self-contained sentence, checked alone against its own quotes, so it names the record its values belong \
+text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
@@ -516,26 +541,26 @@ impl ResponseSchema for Actions {
 /// read: `native` says the value is the field's own value (a contenteditable's is its trimmed rendered text, and a
 /// sensitive field's is a mask), and `raw`, the value unmasked, differs from `shown` when a written secret is masked.
 /// A passage counts once per place it starts, overlaps included, so "aa" in "aaa" is two passages.
-fn edited(shown: Option<&str>, raw: Option<&str>, native: bool, old: &str, new: &str) -> Result<String, String> {
+fn edited(shown: Option<&str>, raw: Option<&str>, native: bool, old: &str, new: &str) -> Result<String, Notice> {
     let shown = shown.unwrap_or_default();
     if !native || shown != raw.unwrap_or_default() {
-        return Err(
-            "the field's text is not shown to you exactly as it holds it, so it cannot be changed in part; use type"
-                .into(),
-        );
+        return Err(Notice::new().rule(
+            "the field's text is not shown to you exactly as it holds it, so it cannot be changed in part; use type",
+        ));
     }
     if old.is_empty() {
-        return Err("old is empty; give the passage of the field's text to change".into());
+        return Err(Notice::new().rule("old is empty; give the passage of the field's text to change"));
     }
     let starts: Vec<usize> =
         shown.char_indices().filter(|(at, _)| shown[*at..].starts_with(old)).map(|(at, _)| at).collect();
     match starts[..] {
         [at] => Ok(format!("{}{new}{}", &shown[..at], &shown[at + old.len()..])),
-        [] => Err("the field's text does not hold old word for word; copy the passage from its value exactly".into()),
-        _ => Err(format!(
-            "old occurs {} times in the field's text; give a longer passage that occurs once",
-            starts.len()
-        )),
+        [] => Err(Notice::new()
+            .rule("the field's text does not hold old word for word; copy the passage from its value exactly")),
+        _ => Err(Notice::new()
+            .rule("old occurs ")
+            .count(starts.len())
+            .rule(" times in the field's text; give a longer passage that occurs once")),
     }
 }
 
@@ -561,34 +586,38 @@ pub(super) fn decision(
 
 /// What a page with no links or controls leaves out, given `unread`, what a browser would show that a page read over
 /// HTTP did not take in, and whether a step on it opens a browser that shows the rest.
-fn page_reach(unread: Option<Unread>) -> String {
+fn page_reach(unread: Option<Unread>) -> Notice {
     let Some(unread) = unread else {
-        return "This page offers no links or controls: nothing on it leads anywhere else.".into();
+        return Notice::new().rule("This page offers no links or controls: nothing on it leads anywhere else.");
     };
-    let frames = match unread.frames {
-        0 => String::new(),
-        1 => "1 frame in it was not read".into(),
-        n => format!("{n} frames in it were not read"),
+    let frames = |count: i64| match count {
+        1 => Notice::new().rule("1 frame in it was not read"),
+        n => Notice::new().count(n.unsigned_abs() as usize).rule(" frames in it were not read"),
     };
-    let missing = match (unread.scripts, frames.is_empty()) {
-        (true, true) => "its scripts did not run".to_string(),
-        (true, false) => format!("its scripts did not run and {frames}"),
-        (false, _) => frames,
+    let notice = Notice::new().rule("This page was read over HTTP: its markup holds no links or controls, but ");
+    let notice = match (unread.scripts, unread.frames) {
+        (true, 0) => notice.rule("its scripts did not run"),
+        (true, n) => notice.rule("its scripts did not run and ").then(frames(n)),
+        (false, 0) => notice,
+        (false, n) => notice.then(frames(n)),
     };
     let (shown, unshown) = match (unread.scripts, unread.frames > 0) {
         (true, true) => ("runs its scripts and reads its frames", "runs its scripts or reads its frames"),
         (true, false) => ("runs them", "runs them"),
         _ => ("reads them", "reads them"),
     };
-    let step = if unread.browser {
-        format!(
-            "A read takes in only this markup; a wait, scroll or other step on this page opens it in a browser, which \
-             {shown}."
-        )
+    let notice = notice.rule(". ");
+    if unread.browser {
+        notice
+            .rule("A read takes in only this markup; a wait, scroll or other step on this page opens it in a browser, which ")
+            .rule(shown)
+            .rule(".")
     } else {
-        format!("This run cannot open a browser, so no step on this page {unshown}: a read takes in only this markup.")
-    };
-    format!("This page was read over HTTP: its markup holds no links or controls, but {missing}. {step}")
+        notice
+            .rule("This run cannot open a browser, so no step on this page ")
+            .rule(unshown)
+            .rule(": a read takes in only this markup.")
+    }
 }
 
 /// A control as a planned action names it, with the record it was shown under: a suggestion list refilled for new input
@@ -609,13 +638,30 @@ pub(super) fn read_key(observation: &Observation) -> (String, String, String) {
 /// turn, and an older one shows a page the model has moved on from.
 const KEPT_IMAGES: usize = 2;
 
+/// `message` with the page it holds from byte `start` cut to its title and address line, so what was said before it, a
+/// notice among it, keeps its words.
+fn without_page(message: &Text, start: usize) -> Text {
+    let (mut kept, page) = message.split_at(start);
+    kept.push_plain(page.lines().next().unwrap_or_default());
+    kept.push_rule("\n(this page is no longer shown, to keep the conversation within your context)");
+    kept
+}
+
+/// A turn's message: what code said and quoted, then the page and what was read.
+fn turn_text(content: &Text, page: &str, reads: &str) -> Text {
+    let mut text = content.clone();
+    text.push_plain(page);
+    text.push_plain(reads);
+    text
+}
+
 /// Attaches `png` to the latest message and drops the images of earlier ones past `KEPT_IMAGES`, saying so where each was.
 fn attach(messages: &mut [Message], png: Vec<u8>) {
     let Some(last) = messages.last_mut() else { return };
     last.images = vec![fastbrowse_core::models::Bytes(png)];
     for message in chat_images(messages).rev().skip(KEPT_IMAGES) {
         message.images.clear();
-        message.content += "\n(the screenshot sent with this turn was removed)";
+        message.content.push_rule("\n(the screenshot sent with this turn was removed)");
     }
 }
 
@@ -679,11 +725,10 @@ impl Agent {
         // that nothing it planned had run (pizza-order typed its form twice).
         if state.chat.planned_on.take().is_some() {
             state.chat.queue.clear();
-            state.chat.notices.push(
+            state.chat.notices.push(Notice::new().rule(
                 "the page was read without a browser, which cannot act on it, so none of your last actions ran. It is \
-                 now open in a browser, where its controls have new ids; plan again from the page below."
-                    .into(),
-            );
+                 now open in a browser, where its controls have new ids; plan again from the page below.",
+            ));
         }
         loop {
             state.ledger.check(0.0)?;
@@ -704,10 +749,13 @@ impl Agent {
             {
                 let dropped = state.chat.queue.len();
                 state.chat.queue.clear();
-                state.chat.notices.push(format!(
-                    "{dropped} planned action(s) were not run because {} changed nothing; plan again from the page below.",
-                    self.redact(&shown)
-                ));
+                state.chat.notices.push(
+                    Notice::new()
+                        .count(dropped)
+                        .rule(" planned action(s) were not run because ")
+                        .quoted(self, &shown)
+                        .rule(" changed nothing; plan again from the page below."),
+                );
             }
             // Saved steps from an earlier run go first, through the same gates as the driver's own actions.
             if let Some(decision) = state
@@ -727,9 +775,11 @@ impl Agent {
                 }
             }
             if let Some(notice) = state.replay.as_mut().and_then(|replay| replay.take_notice()) {
-                state.chat.notices.push(notice);
+                // The notice names the saved step's control label, which is the page's.
+                state.chat.notices.push(Notice::new().quoted(self, &notice));
             }
-            let act = match state.chat.queued(&observation) {
+            let queued = state.chat.queued(&self.redactor(), &observation);
+            let act = match queued {
                 Some(act) => act,
                 None => self.turn(state, &observation).await?,
             };
@@ -746,8 +796,6 @@ impl Agent {
         if state.first_url.is_none() {
             state.first_url = Some(observation.url.clone());
         }
-        // Read before the effect is recorded, which consumes the flag: the record is what coverage is told later.
-        let keeps = state.keeping;
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
         if shown.iter().any(|piece| piece.added) {
@@ -757,7 +805,7 @@ impl Agent {
             }
         }
         self.settle(state, observation).await?;
-        self.take_commit(state, observation, keeps);
+        self.take_commit(state, observation);
         self.record_page(state, observation);
         // The pages of a list this page links to, so finishing opens one the run left unread: without them a count
         // over every page ended on the pages the model chose to read, one short (quotes-rowling-count).
@@ -766,12 +814,12 @@ impl Agent {
     }
 
     /// Counts the commit the last step sent once the page after it shows: authorization checks a later commit against
-    /// the ones the run made, and the coverage check is told the steps it kept. Left set, the gate's flag also marked
+    /// the ones the run made. Left set, the gate's flag also marked
     /// every later step, such as a fill, as a commit sent. Only a commit that went counts: one that opened a dialog is
     /// not made yet, since accepting the dialog makes it through its own gate.
-    fn take_commit(&self, state: &mut RunState, observation: &Observation, keeps: bool) {
+    fn take_commit(&self, state: &mut RunState, observation: &Observation) {
         let committed = std::mem::take(&mut state.committing);
-        let taken = observation.dialog.is_none() && state.record_kept_step(committed, keeps);
+        let taken = observation.dialog.is_none() && state.record_commit(committed);
         if observation.dialog.is_none() {
             state.dialog_form = None;
         }
@@ -786,7 +834,7 @@ impl Chat {
     /// control appears or goes, or the document changes, and the model is told: after a popup or redraw the ids it named
     /// may mean other controls. A field taking a value changes the page but no control, and dropping the plan there ran
     /// one field of a form per turn.
-    fn queued(&mut self, observation: &Observation) -> Option<Act> {
+    fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
         let next = self.queue.front()?;
         let planned_on = self.planned_on.as_ref();
         // A field taking a value changes only the page key; a done or give_up planned behind actions that changed the
@@ -815,15 +863,14 @@ impl Chat {
         let dropped = self.queue.len();
         // On a page that kept every control, a missing id was never one: told the page changed, a driver that named
         // `*` for a Save the list left out looked for a change that had not happened (#1561).
+        let planned = Notice::new().count(dropped);
         let notice = match gone {
-            _ if changed => {
-                format!(
-                    "{dropped} planned action(s) were not run because the page changed; plan again from the page below."
-                )
-            }
-            Some(id) => format!(
-                "{dropped} planned action(s) were not run: there is no control [{id}] on the page; use an id listed below."
-            ),
+            _ if changed => planned
+                .rule(" planned action(s) were not run because the page changed; plan again from the page below."),
+            Some(id) => planned
+                .rule(" planned action(s) were not run: there is no control [")
+                .quoted_by(redactor, &id)
+                .rule("] on the page; use an id listed below."),
             None => return self.queue.pop_front(),
         };
         self.queue.clear();
@@ -858,7 +905,7 @@ impl Agent {
 
     /// One request to the model: what happened since its last turn, then the page. Its first action is returned and
     /// the rest queued.
-    async fn turn(&self, state: &mut RunState, observation: &Observation) -> Step<Act> {
+    pub(super) async fn turn(&self, state: &mut RunState, observation: &Observation) -> Step<Act> {
         // A turn that ends before its message is sent, as one handing a fetched page to a browser does, leaves the chat as
         // it found it: kept, the browser's first turn went without the task, the secret names and the notices.
         let untold = (
@@ -868,21 +915,31 @@ impl Agent {
             state.chat.notices.clone(),
             state.chat.images_told,
         );
-        let mut content = String::new();
+        // Each line's words are code's and what it quotes is redacted, so a one-character secret blanks none of the words.
+        let mut content = Text::default();
+        let quote = |content: &mut Text, text: &str| content.push_plain(&self.redact(text));
         if state.chat.messages.is_empty() {
-            state.chat.messages.push(Message::system(SYSTEM).cached());
+            state.chat.messages.push(Message::system(Text::default().rule(SYSTEM)).cached());
             // The task is fenced and the date labelled: written bare after a task ending in markdown to copy exactly,
             // the date read as the markdown's last line and was typed into the field with it.
-            content += &format!("The task, between <task> and </task>:\n<task>\n{}\n</task>\n", self.model_task(state));
+            content.push_rule("The task, between <task> and </task>:\n<task>\n");
+            quote(&mut content, &self.model_task(state));
+            content.push_rule("\n</task>\n");
             if let Some(context) = self.model_context(state) {
-                content += &format!("Background from the user, not part of the task: {context}\n");
+                content.push_rule("Background from the user, not part of the task: ");
+                quote(&mut content, &context);
+                content.push_rule("\n");
             }
             let today = crate::dates::dated(observation.captured_at, &state.dates);
-            content += &format!("Today, not part of the task: {today}\n");
+            content.push_rule("Today, not part of the task: ");
+            quote(&mut content, &today);
+            content.push_rule("\n");
             if !state.attachments.is_empty() {
                 let names: Vec<String> =
                     state.attachments.iter().map(|file| fastbrowse_core::py::text::repr(&file.name)).collect();
-                content += &format!("Files you may upload, by name: {}\n", names.join(", "));
+                content.push_rule("Files you may upload, by name: ");
+                quote(&mut content, &names.join(", "));
+                content.push_rule("\n");
             }
         }
         // Told only the first page's names, a run that started on a landing page and reached the sign-in on another
@@ -894,45 +951,48 @@ impl Agent {
             if state.chat.secrets_told.insert(origin.clone()) {
                 let secrets = self.secret_names(&origin);
                 if !secrets.is_empty() {
-                    content += &format!("Secrets you may type on {origin}, by name: {}\n", secrets.join(", "));
+                    content.push_rule("Secrets you may type on ");
+                    quote(&mut content, &origin);
+                    content.push_rule(", by name: ");
+                    quote(&mut content, &secrets.join(", "));
+                    content.push_rule("\n");
                 }
             }
         }
         let results = self.results(state);
         if !results.is_empty() {
-            content += "What your last actions did:\n";
-            content += &results;
+            content.push_rule("What your last actions did:\n");
+            quote(&mut content, &results);
         }
         // A drag on a drawn surface and a page drawn in pixels are read from a screenshot, which a run holding an address
         // credential never takes: a rule that overrides what the model is shown is stated to it.
         if !state.chat.images_told && self.images_withheld() {
             state.chat.images_told = true;
-            state.chat.notices.push(super::IMAGES_WITHHELD.into());
+            state.chat.notices.push(Notice::new().rule(super::IMAGES_WITHHELD));
         }
         for notice in state.chat.notices.drain(..) {
-            content += &format!("Note: {notice}\n");
+            notice.write_into(&mut content);
         }
         // The browser's own solver clears a CAPTCHA by itself, which the page does not say: shown PyPI's search
         // challenge with nothing more, the driver gave up the run as blocked.
         if let Some(solve) = self.page.captcha_solve().filter(|solve| solve.url == observation.url) {
-            content += &if solve.working {
-                format!(
-                    "Note: the browser's own CAPTCHA solver is working on this page's {} CAPTCHA; wait(seconds) lets it \
-                     finish.\n",
-                    solve.vendor
-                )
+            let notice = Notice::new().rule(if solve.working {
+                "the browser's own CAPTCHA solver is working on this page's "
             } else {
-                format!(
-                    "Note: the browser's own CAPTCHA solver could not solve this page's {} CAPTCHA.\n",
-                    solve.vendor
-                )
-            };
+                "the browser's own CAPTCHA solver could not solve this page's "
+            });
+            let notice = notice.quoted(self, &solve.vendor).rule(if solve.working {
+                " CAPTCHA; wait(seconds) lets it finish."
+            } else {
+                " CAPTCHA."
+            });
+            notice.write_into(&mut content);
         }
         // A link a script adds, or one an unread frame holds, is missing from markup read without a browser, so a page
         // whose markup has none is not known to lead nowhere: example.com's served page builds its one link with a
         // script, and a run told nothing of it ended complete without following it (#1380).
         if !observation.controls.iter().any(Control::actionable) {
-            content += &format!("Note: {}\n", page_reach(self.page.unread()));
+            page_reach(self.page.unread()).write_into(&mut content);
         }
         // Links to pages already read are marked, so the model sees which pages of a list it has covered.
         let mut shown = observation.clone();
@@ -942,7 +1002,6 @@ impl Agent {
         for control in &mut shown.controls {
             control.id = chat.number(&observation.document_key, &control.id);
         }
-        let content = self.redact(&content);
         let reads = std::mem::take(&mut state.chat.reads);
         let capture = self.capture().await?;
         let text = page_text(&capture);
@@ -1005,7 +1064,7 @@ impl Agent {
     async fn fit(
         &self,
         chat: &mut Chat,
-        content: &str,
+        content: &Text,
         mut page: String,
         held: Vec<Read>,
         shown: &Observation,
@@ -1022,18 +1081,14 @@ impl Agent {
             let limit = crate::retrieval::context_limit(limit)?;
             let fits = |messages: &[Message], page: &str, reads: &str| {
                 let mut messages = messages.to_vec();
-                messages.push(Message::user(format!("{content}{page}{reads}")));
+                messages.push(Message::user(turn_text(content, page, reads)));
                 crate::retrieval::request_bytes(&messages, &Actions) <= limit
             };
             while !fits(&chat.messages, &page, &reads) {
                 let Some((at, start)) = chat.pages.first().copied() else { break };
                 chat.pages.remove(0);
                 let message = &mut chat.messages[at].content;
-                let header = message[start..].lines().next().unwrap_or_default().to_string();
-                *message = format!(
-                    "{}{header}\n(this page is no longer shown, to keep the conversation within your context)",
-                    &message[..start]
-                );
+                *message = without_page(message, start);
             }
             // A fetched page has no viewport to cut it to: a Hacker News thread of 2923 comments was fetched whole and
             // stayed past the driver model's context. A browser lays it out, and what is past the viewport goes.
@@ -1083,7 +1138,7 @@ impl Agent {
             }
         }
         chat.pages.push((chat.messages.len(), content.len()));
-        chat.messages.push(Message::user(format!("{content}{page}{reads}")));
+        chat.messages.push(Message::user(turn_text(content, &page, &reads)));
         Ok(whole)
     }
 
@@ -1163,26 +1218,39 @@ impl Agent {
                         Err((missing, unshown)) => {
                             state.chat.queue.clear();
                             let listed = |all: &[String]| {
-                                all.iter().map(|item| self.redact(&format!("{item:?}"))).collect::<Vec<_>>().join(", ")
+                                all.iter().map(|item| format!("{item:?}")).collect::<Vec<_>>().join(", ")
                             };
                             let mut why = Vec::new();
                             if !missing.is_empty() {
-                                why.push(format!(
-                                    "no page shown to you in this run shows {} word for word. Quote a page's text \
-                                     exactly, or carry out what is left",
-                                    listed(&missing)
-                                ));
+                                why.push(
+                                    Notice::new()
+                                        .rule("no page shown to you in this run shows ")
+                                        .quoted(self, &listed(&missing))
+                                        .rule(" word for word. Quote a page's text exactly, or carry out what is left"),
+                                );
                             }
                             if !unshown.is_empty() {
-                                why.push(format!(
-                                    "no page shown to you in this run has the address {}. Name only pages you were shown: {}",
-                                    listed(&unshown),
-                                    listed(&crate::memory::unique(
-                                        state.chat.shown.iter().map(|page| page.url.clone()).chain([observation.url.clone()])
-                                    ))
-                                ));
+                                let shown = crate::memory::unique(
+                                    state
+                                        .chat
+                                        .shown
+                                        .iter()
+                                        .map(|page| page.url.clone())
+                                        .chain([observation.url.clone()]),
+                                );
+                                why.push(
+                                    Notice::new()
+                                        .rule("no page shown to you in this run has the address ")
+                                        .quoted(self, &listed(&unshown))
+                                        .rule(". Name only pages you were shown: ")
+                                        .quoted(self, &listed(&shown)),
+                                );
                             }
-                            state.chat.notices.push(format!("done was refused: {}.", why.join("; ")));
+                            let mut notice = Notice::new().rule("done was refused: ");
+                            for (at, why) in why.into_iter().enumerate() {
+                                notice = if at == 0 { notice } else { notice.rule("; ") }.then(why);
+                            }
+                            state.chat.notices.push(notice.rule("."));
                             self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }
@@ -1195,7 +1263,10 @@ impl Agent {
                         Err(errors) => {
                             state.chat.queue.clear();
                             state.chat.notices.push(
-                                self.redact(&format!("done was refused: {}. Rewrite the answer.", errors.join("; "))),
+                                Notice::new()
+                                    .rule("done was refused: ")
+                                    .quoted(self, &errors.join("; "))
+                                    .rule(". Rewrite the answer."),
                             );
                             self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
@@ -1207,10 +1278,9 @@ impl Agent {
                     Box::pin(self.step(state, observation, &decision(Operation::Read, None, None, None))).await?;
                     state.chat.read_on = Some(read_key(observation));
                 }
-                let (followed, rewrites, notices) =
-                    (state.pager_followed.len(), state.rewrites, state.chat.notices.len());
+                let followed = state.pager_followed.len();
                 let finished = self.finish(state, observation, output_schema, until).await?;
-                // A draft sent back is no longer the answer: kept as one, a chart page whose title the driver quoted
+                // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
                     state.chat.answer = None;
@@ -1218,23 +1288,10 @@ impl Agent {
                 if finished.is_none() && state.pager_followed.len() > followed {
                     // Finishing opened a page of the list the run left unread; called a refusal, the model left it unread.
                     state.chat.queue.clear();
-                    state.chat.notices.push(
+                    state.chat.notices.push(Notice::new().rule(
                         "done was not accepted yet: the task covers every page of the list and a page of it was unread, \
-                         so it was opened below. Read it and the list's remaining pages, then call done."
-                            .into(),
-                    );
-                } else if finished.is_none() && state.rewrites == rewrites && state.chat.notices.len() == notices {
-                    // A rejected draft was sent back with what failed; told as well that nothing read shows the task
-                    // done, a driver whose quotes held is sent to gather what it already has.
-                    state.chat.queue.clear();
-                    // Told to read the page that shows it, the driver went back to saucedemo's order overview, which the
-                    // finished order had emptied to $0.00, though the total it saw there before was its to quote.
-                    state.chat.notices.push(
-                        "done was refused: what was read, this page included, does not show the task done. Quote the \
-                         passages that show it, from this page or any page shown to you before, or carry out what is \
-                         left."
-                            .into(),
-                    );
+                         so it was opened below. Read it and the list's remaining pages, then call done.",
+                    ));
                 }
                 return Ok(finished);
             }
@@ -1265,24 +1322,28 @@ impl Agent {
             // Actions planned behind it were planned without the image, which is what the model asked to see first.
             Act::Screenshot => {
                 state.chat.queue.clear();
-                let pictured = match self.screenshots().await?.pop() {
-                    Some(png) => {
-                        let key = read_key(observation);
-                        let new = !state.chat.pictures.iter().any(|(pictured, _)| *pictured == key);
-                        state.chat.image = Some(png.clone());
-                        state.chat.pictures.push((key, png));
-                        state.chat.notices.push("The screenshot you took of the viewport is attached.".into());
-                        new
-                    }
-                    // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
-                    None if self.images_withheld() => false,
-                    None => {
-                        state.chat.notices.push(
-                            "No screenshot was taken: a secret shows on the page, and pixels cannot be masked.".into(),
-                        );
-                        false
-                    }
-                };
+                let pictured =
+                    match self.screenshots().await?.pop() {
+                        Some(png) => {
+                            let key = read_key(observation);
+                            let new = !state.chat.pictures.iter().any(|(pictured, _)| *pictured == key);
+                            state.chat.image = Some(png.clone());
+                            state.chat.pictures.push((key, png));
+                            state
+                                .chat
+                                .notices
+                                .push(Notice::new().rule("The screenshot you took of the viewport is attached."));
+                            new
+                        }
+                        // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
+                        None if self.images_withheld() => false,
+                        None => {
+                            state.chat.notices.push(Notice::new().rule(
+                                "No screenshot was taken: a secret shows on the page, and pixels cannot be masked.",
+                            ));
+                            false
+                        }
+                    };
                 self.count_progress(state, pictured, observation, None.into(), Status::Stuck).await?;
                 return Ok(None);
             }
@@ -1307,7 +1368,7 @@ impl Agent {
                 }
                 None => {
                     state.chat.queue.clear();
-                    state.chat.notices.push("close() was refused: no modal is open.".into());
+                    state.chat.notices.push(Notice::new().rule("close() was refused: no modal is open."));
                     self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                     return Ok(None);
                 }
@@ -1316,7 +1377,7 @@ impl Agent {
             Act::Dialog => Some(decision(Operation::Dialog, None, None, None)),
             // An address is read as a link on the page in front of the model is: the model copied `/cart` off one.
             Act::Goto { url } => {
-                let url = &self.as_written(state, url);
+                let url = &self.written_address(state, url).unwrap_or_else(|| url.clone());
                 let url = url::Url::parse(&observation.url)
                     .and_then(|base| base.join(url))
                     .map(String::from)
@@ -1384,8 +1445,14 @@ impl Agent {
             });
             state.chat.queue.clear();
             state.chat.notices.push(match &act {
-                Act::SwitchTab { tab } => format!("there is no open tab [{tab}]; use an id from the Tabs list."),
-                _ => format!("there is no control [{id}] on the page; use an id listed below."),
+                Act::SwitchTab { tab } => Notice::new()
+                    .rule("there is no open tab [")
+                    .quoted(self, tab)
+                    .rule("]; use an id from the Tabs list."),
+                _ => Notice::new()
+                    .rule("there is no control [")
+                    .quoted(self, id)
+                    .rule("] on the page; use an id listed below."),
             });
             self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
             return Ok(None);
@@ -1398,11 +1465,13 @@ impl Agent {
             .find(|(control, _)| control.as_ref().is_some_and(|control| control.disabled == Some(true)));
         if let Some((_, id)) = disabled {
             state.chat.queue.clear();
-            state.chat.notices.push(format!(
-                "{} was refused: [{}] is disabled, so the page lets nothing act on it until the page enables it.",
-                self.redact(&act.shown()),
-                id.unwrap_or_default()
-            ));
+            state.chat.notices.push(
+                Notice::new()
+                    .quoted(self, &act.shown())
+                    .rule(" was refused: [")
+                    .quoted(self, id.unwrap_or_default())
+                    .rule("] is disabled, so the page lets nothing act on it until the page enables it."),
+            );
             self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
             return Ok(None);
         }
@@ -1413,11 +1482,13 @@ impl Agent {
             && !crate::policy::takes(target, decision.operation)
         {
             state.chat.queue.clear();
-            state.chat.notices.push(format!(
-                "{} was refused: that control does not take {}; use an operation its line lists.",
-                self.redact(&act.shown()),
-                decision.operation
-            ));
+            state.chat.notices.push(
+                Notice::new()
+                    .quoted(self, &act.shown())
+                    .rule(" was refused: that control does not take ")
+                    .operation(decision.operation)
+                    .rule("; use an operation its line lists."),
+            );
             self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
             return Ok(None);
         }
@@ -1433,7 +1504,9 @@ impl Agent {
                 Ok(text) => decision.given = Some(Given::Text(text)),
                 Err(why) => {
                     state.chat.queue.clear();
-                    state.chat.notices.push(format!("edit [{id}] was refused: {why}."));
+                    state.chat.notices.push(
+                        Notice::new().rule("edit [").quoted(self, id).rule("] was refused: ").then(why).rule("."),
+                    );
                     self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
                     return Ok(None);
                 }
@@ -1445,9 +1518,8 @@ impl Agent {
         let action = super::recovery::tried(&decision);
         if decision.operation != Operation::Wait && state.idle.iter().any(|idle| idle.tried.as_ref() == Some(&action)) {
             state.chat.queue.clear();
-            state.chat.notices.push(format!(
-                "{} was not taken: it was already tried here and changed nothing; the page has not changed since.",
-                self.redact(&act.shown())
+            state.chat.notices.push(Notice::new().quoted(self, &act.shown()).rule(
+                " was not taken: it was already tried here and changed nothing; the page has not changed since.",
             ));
             self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
             return Ok(None);
@@ -1465,27 +1537,16 @@ impl Agent {
         // What the model was shown before this secret resolved may hold its value, as a page showing a demo password
         // does, and each later turn sends it again, as a done quoting that page would carry it into the notes.
         if matches!(decision.given, Some(Given::Secret(_))) {
-            let chat = &mut state.chat;
-            // A turn's page render starts at a byte offset, which a name replacing a value moves.
-            let mut starts: HashMap<usize, &mut usize> =
-                chat.pages.iter_mut().map(|(at, start)| (*at, start)).collect();
-            for (at, message) in chat.messages.iter_mut().enumerate() {
-                let start = starts.get_mut(&at);
-                let (head, page) = message.content.split_at(start.as_deref().map_or(0, |start| **start));
-                let head = self.redact(head);
-                let page = self.redact(page);
-                if let Some(start) = start {
-                    **start = head.len();
-                }
-                message.content = head + &page;
-            }
+            state.chat.redact_messages(&self.redactor());
             for shown in &mut state.chat.shown {
                 *shown = self.masked(shown);
             }
             // Pixels cannot be checked for a value learnt after they were taken, so no screenshot from before goes on.
             for message in chat_images(&mut state.chat.messages) {
                 message.images.clear();
-                message.content += "\n(the screenshot sent with this turn was removed: a secret was typed after it)";
+                message
+                    .content
+                    .push_rule("\n(the screenshot sent with this turn was removed: a secret was typed after it)");
             }
             state.chat.image = None;
             state.chat.pictures.clear();
@@ -1523,32 +1584,35 @@ impl Agent {
                     state
                         .chat
                         .notices
-                        .push(self.redact(&format!("{} was not run: the page redrew first.", act.shown())));
+                        .push(Notice::new().quoted(self, &act.shown()).rule(" was not run: the page redrew first."));
                 }
                 if (failed || idle || redrawn) && !state.chat.queue.is_empty() {
                     let dropped = state.chat.queue.len();
                     state.chat.queue.clear();
                     let what = if redrawn {
-                        "was not run: the page redrew first"
+                        " was not run: the page redrew first"
                     } else if failed {
-                        "failed"
+                        " failed"
                     } else {
-                        "changed nothing"
+                        " changed nothing"
                     };
-                    state.chat.notices.push(format!(
-                        "{dropped} planned action(s) were not run because {} {what}; plan again from the page below.",
-                        self.redact(&act.shown())
-                    ));
+                    state.chat.notices.push(
+                        Notice::new()
+                            .count(dropped)
+                            .rule(" planned action(s) were not run because ")
+                            .quoted(self, &act.shown())
+                            .rule(what)
+                            .rule("; plan again from the page below."),
+                    );
                 }
                 Ok(None)
             }
             Err(Flow::Unsure(unsure)) => {
                 state.chat.queue.clear();
-                state.chat.notices.push(format!(
-                    "{} was refused: {}",
-                    self.redact(&act.shown()),
-                    self.redact(&unsure.reason)
-                ));
+                state
+                    .chat
+                    .notices
+                    .push(Notice::new().quoted(self, &act.shown()).rule(" was refused: ").quoted(self, &unsure.reason));
                 self.count_progress(state, false, observation, Idle::tried(&decision), unsure.gives_up_as).await?;
                 Ok(None)
             }
@@ -1581,6 +1645,71 @@ mod tests {
         }
     }
 
+    /// A secret that resolves mid-run is redacted out of every earlier turn, and a one-character one leaves the words
+    /// code wrote in those turns as written: the page's echo goes, the rules stay, and the page render's recorded
+    /// start moves with the rewrite (#1623).
+    #[test]
+    fn a_secret_resolved_mid_run_leaves_earlier_turns_rules_readable() {
+        let mut redactor = Redactor::new();
+        redactor.register("pin", "e", None);
+        let notice = Notice::new()
+            .quoted_by(&redactor, "click(\"Save e\")")
+            .rule(" was refused: the page lets nothing act on it.");
+        let mut content = Text::default();
+        notice.write_into(&mut content);
+        let start = content.len();
+        content.push_plain("Page: héllo here");
+        let mut chat = Chat::default();
+        chat.messages.push(Message::system(Text::default().rule("rules here")));
+        chat.messages.push(Message::user(content));
+        chat.pages.push((1, start));
+        chat.redact_messages(&redactor);
+        assert_eq!(chat.messages[0].content.as_str(), "rules here");
+        let rewritten = &chat.messages[1].content;
+        assert_eq!(
+            rewritten.as_str(),
+            "Note: click(\"Sav[secret:pin] [secret:pin]\") was refused: the page lets nothing act on it.\nPag[secret:pin]: héllo h[secret:pin]r[secret:pin]"
+        );
+        assert_eq!(&rewritten[chat.pages[0].1..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
+        assert!(rewritten.contains("was refused: the page lets nothing act on it."));
+    }
+
+    /// A recorded page start that is not a place the text can be cut stays as recorded, not reset to 0, which would
+    /// later drop the page's title line with the page.
+    #[test]
+    fn a_page_start_that_cannot_be_cut_is_left_as_recorded() {
+        let mut redactor = Redactor::new();
+        redactor.register("pin", "e", None);
+        let mut chat = Chat::default();
+        chat.messages.push(Message::user("é hello"));
+        // Byte 1 is inside the 'é'.
+        chat.pages.push((0, 1));
+        chat.redact_messages(&redactor);
+        assert_eq!(chat.messages[0].content.as_str(), "é h[secret:pin]llo");
+        assert_eq!(chat.pages[0].1, 1);
+    }
+
+    /// Cutting a page out of an earlier turn keeps the notice before it, multibyte text included, and its words
+    /// stay code's.
+    #[test]
+    fn a_page_cut_out_of_a_turn_keeps_the_notice_before_it() {
+        let mut redactor = Redactor::new();
+        redactor.register("pin", "é", None);
+        let mut content = Text::default();
+        Notice::new().rule("done was refused: ").quoted_by(&redactor, "é").write_into(&mut content);
+        let start = content.len();
+        content.push_plain("Page: Café https://example.test/\nfirst line\nsecond line");
+        let cut = without_page(&content, start);
+        assert_eq!(
+            cut.as_str(),
+            "Note: done was refused: [secret:pin]\nPage: Café https://example.test/\n(this page is no longer shown, to keep the conversation within your context)"
+        );
+        // Masked at the boundary under a secret the rules contain, the rules still read, and the marker is not blanked.
+        let mut masked = Redactor::new();
+        masked.register("pin", "e", None);
+        assert!(masked.mask_text(&cut).starts_with("Note: done was refused: [secret:pin]\nPag"));
+    }
+
     /// The driver clicked `*` for a Save the list left out, and was told its plan was dropped because the page changed,
     /// though nothing had (#1561). An id no control has is told as missing; a real change is still told as one.
     #[test]
@@ -1588,22 +1717,22 @@ mod tests {
         let bio = Control::new("main:1", "textbox", "Bio", [Operation::Fill]);
         let before = page(std::slice::from_ref(&bio));
         let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
-        assert_eq!(chat.queued(&before), None);
+        assert_eq!(chat.queued(&Redactor::new(), &before), None);
         assert_eq!(
-            chat.notices,
+            chat.notices.iter().map(Notice::text).collect::<Vec<_>>(),
             ["1 planned action(s) were not run: there is no control [*] on the page; use an id listed below."]
         );
         let after = page(&[bio.clone(), Control::new("main:2", "button", "Save", [Operation::Click])]);
         let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
-        assert_eq!(chat.queued(&after), None);
-        assert!(chat.notices[0].contains("because the page changed"), "{:?}", chat.notices);
+        assert_eq!(chat.queued(&Redactor::new(), &after), None);
+        assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
         let mut chat = planned(&before, vec![Act::Type { id: "main:1".into(), text: "x".into() }]);
-        assert!(chat.queued(&before).is_some());
+        assert!(chat.queued(&Redactor::new(), &before).is_some());
         assert!(chat.notices.is_empty());
         // A drag names two controls, and a destination no control has is as missing as a target.
         let mut chat = planned(&before, vec![Act::Drag { id: "main:1".into(), to: Some("*".into()) }]);
-        assert_eq!(chat.queued(&before), None);
-        assert!(chat.notices[0].contains("there is no control [*]"), "{:?}", chat.notices);
+        assert_eq!(chat.queued(&Redactor::new(), &before), None);
+        assert!(chat.notices[0].text().contains("there is no control [*]"), "{:?}", chat.notices);
     }
 
     /// A toggle that disables Delete makes a Delete planned behind it a step on a page the plan was not made for; a
@@ -1616,10 +1745,10 @@ mod tests {
         disabled.operations.clear();
         let click = || vec![Act::Click { id: "main:1".into(), on: None }];
         let mut chat = planned(&page(std::slice::from_ref(&save)), click());
-        assert_eq!(chat.queued(&page(std::slice::from_ref(&disabled))), None);
-        assert!(chat.notices[0].contains("because the page changed"), "{:?}", chat.notices);
+        assert_eq!(chat.queued(&Redactor::new(), &page(std::slice::from_ref(&disabled))), None);
+        assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
         let mut chat = planned(&page(std::slice::from_ref(&disabled)), click());
-        assert!(chat.queued(&page(&[save])).is_some(), "{:?}", chat.notices);
+        assert!(chat.queued(&Redactor::new(), &page(&[save])).is_some(), "{:?}", chat.notices);
     }
 
     #[test]
@@ -1696,7 +1825,9 @@ mod tests {
     #[test]
     fn an_edit_replaces_its_one_passage_and_keeps_the_rest() {
         let text = "| a |     |\nKeep this.\nUpdated for 1.15.";
-        let edit = |shown: &str, old: &str, new: &str| edited(Some(shown), Some(shown), true, old, new);
+        let edit = |shown: &str, old: &str, new: &str| {
+            edited(Some(shown), Some(shown), true, old, new).map_err(|why| why.text().to_owned())
+        };
         assert_eq!(edit(text, "\nUpdated for 1.15.", ""), Ok("| a |     |\nKeep this.".into()));
         assert_eq!(edit("ab", "b", "bc"), Ok("abc".into()));
         assert!(edit("a a", "a", "b").unwrap_err().contains("occurs 2 times"));
@@ -1707,8 +1838,18 @@ mod tests {
         assert!(edited(None, None, true, "a", "b").is_err());
         // A masked value, a sensitive field's mask or a contenteditable's trimmed text would be written back as read.
         let inexact = "not shown to you exactly";
-        assert!(edited(Some("key \u{2022}\u{2022}"), Some("key hi"), true, "key", "k").unwrap_err().contains(inexact));
-        assert!(edited(Some("Keep\nRemove"), Some("Keep\nRemove"), false, "Remove", "").unwrap_err().contains(inexact));
+        assert!(
+            edited(Some("key \u{2022}\u{2022}"), Some("key hi"), true, "key", "k")
+                .unwrap_err()
+                .text()
+                .contains(inexact)
+        );
+        assert!(
+            edited(Some("Keep\nRemove"), Some("Keep\nRemove"), false, "Remove", "")
+                .unwrap_err()
+                .text()
+                .contains(inexact)
+        );
     }
 
     #[test]
