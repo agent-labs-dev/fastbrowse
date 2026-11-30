@@ -20,10 +20,9 @@ The result names the resource that ran out in `budget.resource` and the limit it
 
 - Model calls, which pick each action and write the answer.
 - Verification calls, which check each claim against the page text it cites.
-- Optional web search, reported as a search cost line.
 - The browser. A cloud browser is billed by time and added when the run stops.
 
-`--max-dollars` caps model and web-search spend and `--max-steps` caps the number of actions. Neither changes the browser bill. Steps default to 100 and dollars to unlimited, so set a dollar cap when a task is one of many.
+`--max-dollars` caps model spend and `--max-steps` caps the number of actions. Neither changes the browser bill. Steps default to 100 and dollars to unlimited, so set a dollar cap when a task is one of many.
 
 ```sh
 uvx fastbrowse "find the cheapest nonstop flight to Lisbon next Friday" \
