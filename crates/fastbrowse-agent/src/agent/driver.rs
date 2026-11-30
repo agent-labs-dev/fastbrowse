@@ -250,6 +250,9 @@ pub(super) enum Act {
         /// The record the caller's schema asks for, offered only when the caller gave one.
         #[serde(default)]
         data: Option<Value>,
+        /// The page text each of data's fields was filled from: a field is a claim, and a claim cites a quote.
+        #[serde(default)]
+        cites: Vec<DataCite>,
     },
     GiveUp {
         status: GiveUp,
@@ -274,12 +277,22 @@ impl Act {
             Act::Goto { url } => vec![url.clone()],
             Act::Upload { file, .. } => vec![file.clone()],
             Act::GiveUp { reason, .. } => vec![reason.clone()],
-            Act::Done { answer, data, .. } => {
-                answer.iter().map(|claim| format!("{claim:?}")).chain(data.iter().map(Value::to_string)).collect()
-            }
+            Act::Done { answer, data, cites, .. } => answer
+                .iter()
+                .map(|claim| format!("{claim:?}"))
+                .chain(data.iter().map(Value::to_string))
+                .chain(cites.iter().flat_map(|cite| cite.quotes.iter().cloned()))
+                .collect(),
             _ => Vec::new(),
         }
     }
+}
+
+/// The passages one of `data`'s fields was filled from, quoted as a claim's are, so the result's evidence holds them.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub(super) struct DataCite {
+    field: String,
+    quotes: Vec<String>,
 }
 
 /// The ways the model may end a run short of done.
@@ -395,7 +408,9 @@ bar, is quoted as one passage you read off it that names what the value belongs 
 a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. Give an empty answer \
 only when the task asks to be told nothing; a task that asks to have a page read for it is answered with what the page \
 says, quoted. When done has a data field, data is the record the caller's schema describes, filled from the pages \
-shown to you, and done is refused with the schema's error when data does not fit it. Set numbered when the task asks for a numbered list, and \
+shown to you, and done is refused with the schema's error when data does not fit it. cites gives, for each field of \
+data that holds a value, the field and the quotes it was filled from, copied exactly as a claim's are; done is \
+refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
@@ -498,9 +513,20 @@ impl ResponseSchema for Actions {
         let mut done =
             vec![("answer", json!({"type": "array", "items": claim})), ("numbered", json!({"type": "boolean"}))];
         if let Some(record) = &self.record {
+            let fields: Vec<&str> = record.fields().iter().map(|field| field.key.as_str()).collect();
             let (record, record_defs) = prefixed_defs(record.json_schema(), "Record");
             defs.extend(record_defs);
             done.push(("data", record));
+            let cite = json!({
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string", "enum": fields},
+                    "quotes": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["field", "quotes"],
+                "additionalProperties": false,
+            });
+            done.push(("cites", json!({"type": "array", "items": cite})));
         }
         let tools = [
             Actions::tool("click", &[("id", string.clone()), ("on", nullable.clone())]),
@@ -1196,32 +1222,53 @@ impl Agent {
         };
         let on = |id: &Option<String>| id.as_deref().map(control);
         let made = match &act {
-            Act::Done { answer, numbered, data } => {
+            Act::Done { answer, numbered, data, cites } => {
                 // Done means the page in front of the model shows the task done, and the model names what answers.
                 // A caller's schema is the model's to fill too, from what it read: checked here against that schema,
-                // a record that does not fit goes back with the schema's error, as a quote no page holds does.
+                // a record that does not fit goes back with the schema's error, as a quote no page holds does. Each
+                // field holding a value is a claim about the page, so it cites the text it came from, read into the
+                // evidence as a claim's quotes are: unchecked, a run ended complete on values no page showed.
                 state.chat.data = None;
+                let mut cited_quotes = Vec::new();
                 if let Some(record) = output_schema {
                     let checked = match data {
                         Some(data) => record.validate(data).map_err(|error| error.to_string()),
                         None => Err("it has no data, which the caller's schema asks for".into()),
-                    };
+                    }
+                    .map_err(|error| format!("{error}. Rewrite data to fit the schema"));
+                    let checked = checked.and_then(|data| {
+                        let filled = data.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null());
+                        let uncited: Vec<String> = filled
+                            .map(|(key, _)| key)
+                            .filter(|key| !cites.iter().any(|cite| &cite.field == *key && !cite.quotes.is_empty()))
+                            .map(|key| format!("{key:?}"))
+                            .collect();
+                        if uncited.is_empty() {
+                            Ok(data)
+                        } else {
+                            Err(format!(
+                                "data's {} cites no page text, and each field that holds a value cites in cites the \
+                                 quotes it was filled from",
+                                uncited.join(", ")
+                            ))
+                        }
+                    });
+                    cited_quotes = cites.iter().flat_map(|cite| cite.quotes.iter().cloned()).collect();
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
                             state.chat.queue.clear();
-                            state.chat.notices.push(
-                                self.redact(&format!("done was refused: {error}. Rewrite data to fit the schema.")),
-                            );
+                            state.chat.notices.push(self.redact(&format!("done was refused: {error}.")));
                             self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }
                     }
                 }
                 state.chat.answer = None;
-                if !answer.is_empty() {
-                    let quotes: Vec<String> =
-                        crate::memory::unique(answer.iter().flat_map(|claim| claim.quotes().iter().cloned()));
+                if !answer.is_empty() || !cited_quotes.is_empty() {
+                    let quotes: Vec<String> = crate::memory::unique(
+                        answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
+                    );
                     let capture = self.capture().await?;
                     let earlier = std::mem::take(&mut state.chat.shown);
                     let ranging: Vec<String> = crate::memory::unique(
@@ -1289,8 +1336,14 @@ impl Agent {
                     let note = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| ids[at].clone());
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
-                    match WrittenAnswer::new(claims.collect(), *numbered) {
-                        Ok(written) => state.chat.answer = Some(written),
+                    // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
+                    let written = if answer.is_empty() {
+                        Ok(None)
+                    } else {
+                        WrittenAnswer::new(claims.collect(), *numbered).map(Some)
+                    };
+                    match written {
+                        Ok(written) => state.chat.answer = written,
                         Err(errors) => {
                             state.chat.queue.clear();
                             state.chat.notices.push(
@@ -1771,6 +1824,7 @@ mod tests {
         // writes the caller's record itself.
         assert!(SYSTEM.contains("a task that asks to have a page read for it is answered with what the page"));
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
+        assert!(SYSTEM.contains("refused when such a field cites none"));
         assert!(SYSTEM.contains("A heading's `# ` is not page text"));
     }
 
@@ -1865,6 +1919,7 @@ mod tests {
         }
         let without = (Actions { record: None }).json_schema();
         assert!(done(&without)["properties"].get("data").is_none());
+        assert!(done(&without)["properties"].get("cites").is_none());
         let record = json!({
             "type": "object",
             "properties": {"item": {"$ref": "#/$defs/Item"}},
@@ -1875,6 +1930,8 @@ mod tests {
         let with = (Actions { record: Some(record) }).json_schema();
         let data = &done(&with)["properties"]["data"];
         assert!(data.is_object(), "{with:#}");
+        // Each field the driver fills cites its quotes under the caller's own property name.
+        assert_eq!(done(&with)["properties"]["cites"]["items"]["properties"]["field"]["enum"], json!(["item"]));
         let text = with.to_string();
         for reference in text.split("\"$ref\":\"").skip(1) {
             let name = reference.split('"').next().unwrap().trim_start_matches("#/$defs/");

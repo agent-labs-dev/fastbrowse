@@ -85,7 +85,9 @@ impl Agent {
         if !acted && self.page.over_http() && (state.asks_steps || intent == OutputIntent::CarriedOut) {
             return Err(self.page.needs_browser(reason.into()).into());
         }
-        if !acted && matches!(intent, OutputIntent::CarriedOut) {
+        // A caller's record is what such a run hands back, so a done whose data was accepted has done what it can by
+        // reading: refused here, a run asked to "open the page and fill the record" was refused every done and stalled.
+        if !acted && state.chat.data.is_none() && matches!(intent, OutputIntent::CarriedOut) {
             // What was read did not do it, so it answers nothing yet.
             state.notes = Notes::default();
             state.to_carry_out = true;

@@ -322,9 +322,11 @@ its record twice, or one whose records Jev left unjudged, is left out of the ans
 with the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
 writes them, and every draft receives the steps as the run's own record. A composer that returns no claims leaves the
 answer `unverified`. Code ends a run over a whole list, or the pages a task names, `unverified` while a page of it is
-unread,. A run with a caller-supplied output schema has
+unread. A run with a caller-supplied output schema has
 the driver write the record itself, as `done`'s `data`, from the pages it was shown: data the schema refuses is
-refused back to the driver with the schema's error, and the accepted record is the result's `data`.
+refused back to the driver with the schema's error. Each field holding a value cites, in `done`'s `cites`, the
+quotes it was filled from, found word for word as a claim's are and kept in the result's evidence; a field that cites
+none is refused back to the driver. The accepted record is the result's `data`.
 A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts the driver
 quoted, with the same words quoted on more than one page stated once and citing each. A quote is a span code cut from
 the page, such as a table cell or a sentence, and is given as cut.

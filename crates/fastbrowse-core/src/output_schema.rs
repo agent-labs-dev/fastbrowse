@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use serde_json::{Map, Number, Value};
 
-use crate::llm::ResponseSchema;
 use crate::py::json::scalar_repr;
 use crate::py::text;
 use crate::schema::{self, Field as SchemaField, ModelTy, Ty};
@@ -140,8 +139,8 @@ pub struct ObjectType {
 pub struct OutputField {
     /// The property name, which data is read by and written under.
     pub key: String,
-    /// The Python field name: the property name where Python allows it, and otherwise the nearest one it does. A run
-    /// shows this name to the models when it asks for the value.
+    /// The Python field name: the property name where Python allows it, and otherwise the nearest one it does, with the
+    /// property name as its alias.
     pub name: String,
     pub required: bool,
     pub description: Option<String>,
@@ -665,8 +664,7 @@ impl ObjectType {
         .ty()
     }
 
-    /// `model_validate(data).model_dump(mode="json")`. A run fills the model by field name, a caller by property name;
-    /// either is taken, and the caller's name is written. A property left out of `required` may be absent, which is
+    /// `model_validate(data).model_dump(mode="json")`, by the caller's property names. A property left out of `required` may be absent, which is
     /// not the same as null: the caller's own schema refuses a null where it allowed only a missing key, so an absent
     /// one stays absent.
     fn validate(&self, value: &Value, at: &str) -> Result<Value, ValidationError> {
@@ -676,8 +674,7 @@ impl ObjectType {
         let mut dumped = Map::new();
         for field in &self.fields {
             let here = if at.is_empty() { field.key.clone() } else { format!("{at}.{}", field.key) };
-            let given = data.get(&field.key).or_else(|| data.get(&field.name));
-            match given {
+            match data.get(&field.key) {
                 Some(item) => {
                     dumped.insert(field.key.clone(), field.ty.validate(item, &here)?);
                 }
@@ -686,7 +683,7 @@ impl ObjectType {
             }
         }
         if self.closed {
-            let named = |key: &String| self.fields.iter().any(|f| &f.key == key || &f.name == key);
+            let named = |key: &String| self.fields.iter().any(|f| &f.key == key);
             if let Some(extra) = data.keys().find(|key| !named(key)) {
                 let here = if at.is_empty() { extra.clone() } else { format!("{at}.{extra}") };
                 return invalid(&here, "Extra inputs are not permitted");
@@ -708,23 +705,6 @@ impl OutputModel {
     /// `model_json_schema()`.
     pub fn json_schema(&self) -> Value {
         schema::json_schema(&self.root.ty())
-    }
-}
-
-impl ResponseSchema for OutputModel {
-    fn name(&self) -> String {
-        self.root.name.clone()
-    }
-
-    fn json_schema(&self) -> Value {
-        OutputModel::json_schema(self)
-    }
-
-    fn validate_json(&self, text: &str) -> Result<Value, String> {
-        // Unparseable JSON is reported as pydantic reports it; a caller's own schema checks keep their own wording.
-        let data: Value = serde_json::from_str(text)
-            .map_err(|e| crate::validation::errors_json(vec![crate::validation::json_invalid(text, &e)]))?;
-        self.validate(&data).map_err(|e| e.to_string())
     }
 }
 
@@ -1138,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_run_that_fills_the_model_by_field_name_gets_the_callers_names_back() {
+    fn test_a_property_python_cannot_name_keeps_the_callers_name_in_the_data() {
         let model = output_model(&json!({
             "type": "object",
             "properties": {"order-id": {"type": "string"}, "class": {"type": "integer"}, "total": {"type": "number"}},
@@ -1148,8 +1128,7 @@ mod tests {
         let name = |key: &str| model.fields().iter().find(|f| f.key == key).unwrap().name.clone();
         assert_eq!(name("order-id"), "order_id");
         assert_eq!(name("class"), "class_");
-        // `verification.extract` keys what it found by field name and dumps with no arguments.
-        let filled = json!({ name("order-id"): "A-17", name("class"): 2, name("total"): 9.5 });
+        let filled = json!({"order-id": "A-17", "class": 2, "total": 9.5});
         assert_eq!(dumped(&model, filled), json!({"order-id": "A-17", "class": 2, "total": 9.5}));
     }
 }

@@ -37,6 +37,12 @@ def steps(task: str) -> tuple[Step, ...]:
     return tuple(found)
 
 
+def quoting(text: str) -> Step:
+    """The driver's done answering with `text`, which it quotes from the page: nothing reads the page in its place."""
+    claim = {"text": text, "quotes": [text], "pages": [], "tally": None, "within": None}
+    return Step(operation=Operation.DONE, label="", pick=json.dumps([claim]))
+
+
 _READING = frozenset(
     {
         Operation.READ,

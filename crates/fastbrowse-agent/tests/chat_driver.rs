@@ -567,8 +567,18 @@ async fn test_done_data_is_checked_against_the_schema_and_returned() {
         }
         json!({"next": "", "actions": [turn]})
     };
-    let driver =
-        Driver::new([with(None), with(Some(json!({"label": 3}))), with(Some(json!({"label": "Date"}))), give_up()]);
+    // Data cited with no claim written is an answer of its own: its quotes are what the run read.
+    let cited = json!({"next": "", "actions": [{
+        "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
+        "cites": [{"field": "label", "quotes": ["a date"]}],
+    }]});
+    let driver = Driver::new([
+        with(None),
+        with(Some(json!({"label": 3}))),
+        with(Some(json!({"label": "Date"}))),
+        cited,
+        give_up(),
+    ]);
     let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone());
     let options = RunOptions {
         start: Some("https://example.test/".into()),
@@ -583,8 +593,10 @@ async fn test_done_data_is_checked_against_the_schema_and_returned() {
         "{}",
         driver.told(2)
     );
+    assert!(driver.told(3).contains("data's \"label\" cites no page text"), "{}", driver.told(3));
     assert_eq!(result.status, Status::Complete, "{:?}", result.error);
     assert_eq!(result.data, json!({"label": "Date"}));
+    assert!(result.evidence.iter().any(|evidence| evidence.quote.contains("a date")), "{:?}", result.evidence);
 }
 
 /// A plan is made on each action doing what it was meant to: after a click on a dialog row out of view failed, the

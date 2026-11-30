@@ -642,29 +642,6 @@ impl Notes {
             .collect()
     }
 
-    /// The quotes anything may build on: the current ones.
-    pub fn usable_evidence(&self) -> IndexMap<String, Evidence> {
-        self.facts
-            .iter()
-            .filter(|(key, _)| self.current(key))
-            .filter_map(|(key, fact)| fact.evidence.as_ref().map(|evidence| (key.clone(), evidence.clone())))
-            .collect()
-    }
-
-    /// The usable evidence a later read has not superseded, and a quote the given capture still shows there.
-    ///
-    /// A superseded fact stays as context but is not a current value, so offering it would let the extraction copy a
-    /// price the final page corrected; a quote from another page still stands.
-    pub fn current_evidence(&self, capture: Option<&Capture>) -> IndexMap<String, Evidence> {
-        let current = self.usable_evidence();
-        let Some(capture) = capture else { return current };
-        let page = address(&capture.url);
-        current
-            .into_iter()
-            .filter(|(_, evidence)| address(&evidence.url) != page || shows(&capture.text, &evidence.quote))
-            .collect()
-    }
-
     pub fn derived(&self, key: &str) -> bool {
         self.facts.get(key).is_some_and(|fact| fact.evidence.is_none())
     }
@@ -1229,10 +1206,10 @@ mod tests {
             let mut notes = Notes::new([old.clone(), fresh.clone()]);
             let shown = if still_shown { format!("{}\n{}", fresh.text, old.text) } else { fresh.text.clone() };
             notes.supersede("https://example.test", "after", &shown);
-            assert_eq!(notes.current_evidence(None).contains_key(&fact_id(&old)), still_shown);
-            assert!(notes.current_evidence(None).contains_key(&fact_id(&fresh)));
+            assert_eq!(notes.current(&fact_id(&old)), still_shown);
+            assert!(notes.current(&fact_id(&fresh)));
             notes.add(old.clone());
-            assert!(notes.current_evidence(None).contains_key(&fact_id(&old)));
+            assert!(notes.current(&fact_id(&old)));
         }
     }
 

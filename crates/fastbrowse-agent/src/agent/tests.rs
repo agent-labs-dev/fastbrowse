@@ -2454,7 +2454,7 @@ impl Page for FinishPage {
     }
 
     fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
-        // A schema run's extraction captures the page it ends on: the one `composition_repair_state` read, unchanged.
+        // The page the run ends on is the one `composition_repair_state` read, unchanged.
         Box::pin(async { Ok(capture(&[(BlockKind::Paragraph, "Record B: 34")])) })
     }
 
