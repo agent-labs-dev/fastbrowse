@@ -1620,3 +1620,23 @@ async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
         assert!(system.contains(told), "{told}\n{system}");
     }
 }
+
+/// A credential reaches a page only by opening the address the caller wrote. Typed into a field, the masked form of
+/// that address stays masked, whatever origin the field is on, so a page cannot get the password typed into it.
+#[tokio::test]
+async fn test_a_masked_credentialed_address_typed_into_a_field_stays_masked() {
+    let masked = "https://[secret:address_credentials]@crm.test/";
+    for typed in [masked, "https://[secret:address_credentials]@crm.test.evil.example/"] {
+        let page = Arc::new(DatePage::default());
+        let driver =
+            Driver::new([json!({"next": "", "actions": [{"tool": "type", "id": "1", "text": typed}]}), give_up()]);
+        let jev = Arc::new(ScriptedJev::new(Vec::new()));
+        run_task(page.clone(), driver.clone(), jev, "Open https://ops:K3y9pw@crm.test/ then stop.").await;
+        assert!(driver.told(0).contains(masked), "the driver reads the address masked");
+        let acted = page.acted.lock().unwrap();
+        let fill =
+            acted.iter().find(|action| action.operation == fastbrowse_core::models::Operation::Fill).expect("a fill");
+        assert_eq!(fill.text.as_deref(), Some(typed));
+        assert!(!format!("{acted:?}").contains("K3y9pw"), "the credential reached the browser");
+    }
+}

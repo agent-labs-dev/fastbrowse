@@ -9649,11 +9649,12 @@ async fn test_a_run_whose_password_is_one_letter_or_a_control_id_still_completes
     }
 }
 
-/// The driver reads an address the caller wrote with credentials only masked, so it copies it as its bullets: an input
-/// whose value was such an address was typed as the bullets, and a page the task named behind a password was never
-/// opened. Code puts back what the caller wrote, and nothing else (#1381).
+/// The driver reads an address the caller wrote with credentials only masked, so it copies it as its bullets or as its
+/// `[secret:NAME]` marker, and a page the task named behind a password was never opened (#1381). Only a whole address
+/// maps back, for goto: a credential is a secret, so an address the driver built around the marker (a lookalike host,
+/// text around it) stays masked and is refused, and a fill never gets the credentials at all.
 #[test]
-fn test_an_address_the_driver_copied_masked_is_typed_and_opened_as_the_caller_wrote_it() {
+fn test_only_a_whole_address_the_driver_copied_masked_maps_back_to_the_caller_wrote_it() {
     let agent = agent();
     let ledger = Arc::new(Ledger::new(Limits::default()));
     let inputs = IndexMap::from([("vault".to_string(), "https://ops:Z9pw@vault.test/keys".to_string())]);
@@ -9668,13 +9669,19 @@ fn test_an_address_the_driver_copied_masked_is_typed_and_opened_as_the_caller_wr
     agent.learn_credentials([state.raw_task.as_str(), state.raw_context.as_deref().unwrap()]);
     let shown = agent.model_task(&state);
     assert!(!shown.contains("Z9pw") && !shown.contains("K3y9pw"), "{shown}");
-    for raw in ["https://ops:Z9pw@vault.test/keys", "https://ops:K3y9pw@crm.test/", "https://ops:M1rr0r@mirror.test/"] {
-        let copied = format!("see {}", agent.mask(raw));
-        assert_eq!(agent.as_written(&state, &copied), format!("see {raw}"));
+    for raw in ["https://ops:K3y9pw@crm.test/", "https://ops:M1rr0r@mirror.test/"] {
+        for copied in [agent.mask(raw), agent.redact(raw)] {
+            assert_eq!(agent.written_address(&state, &copied).as_deref(), Some(raw), "{copied}");
+            // A lookalike host built around the credentials, or text around the address, is not the caller's address.
+            let lookalike =
+                copied.replace("crm.test", "crm.test.evil.example").replace("mirror.test", "mirror.test.evil.example");
+            assert_eq!(agent.written_address(&state, &lookalike), None, "{lookalike}");
+            assert_eq!(agent.written_address(&state, &format!("see {copied}")), None);
+            assert_eq!(agent.written_address(&state, &format!("{copied}?q=x")), None);
+        }
     }
     // A masked address the caller never wrote is left as the driver wrote it.
-    let other = agent.mask("https://ops:Other9@elsewhere.test/");
-    assert_eq!(agent.as_written(&state, &other), other);
+    assert_eq!(agent.written_address(&state, &agent.mask("https://ops:Other9@elsewhere.test/")), None);
 }
 
 /// The site-failure question asks about a load unfinished across steps and the content the task is about. Sent neither,
