@@ -629,24 +629,36 @@
   // A list item read as one block: a leaf holding no other item, whose text would otherwise take the outer item's place.
   const wholeItem = el => el.tagName === 'LI' && leaf(el) && !holdsPlaced(el);
 
+  // The runs of a parent's children, keyed once per parent: a card's run is its tag and the one class set it adds
+  // state classes to (the current release among the rest). That is the smallest non-empty class set of a sibling of its
+  // tag that lies inside its own, when no other set of that size does; otherwise its own set.
+  const runsOfParent = new WeakMap();
+  function runsOf(parent) {
+    let runs = runsOfParent.get(parent);
+    if (runs) return runs;
+    const sets = [...parent.children].map(card => ({ card, tag: card.tagName, classes: [...card.classList].sort() }));
+    const distinct = new Map(sets.map(set => [`${set.tag} ${set.classes.join(' ')}`, set]));
+    runs = { keyOf: new Map(), cardsOf: new Map() };
+    for (const { card, tag, classes } of sets) {
+      const inside = [...distinct.values()].filter(
+        other => other.tag === tag && other.classes.length && other.classes.length < classes.length && other.classes.every(token => classes.includes(token)),
+      );
+      const fewest = Math.min(...inside.map(other => other.classes.length));
+      const smallest = inside.filter(other => other.classes.length === fewest);
+      const key = `${tag} ${(smallest.length === 1 ? smallest[0].classes : classes).join(' ')}`;
+      runs.keyOf.set(card, key);
+      if (!runs.cardsOf.has(key)) runs.cardsOf.set(key, []);
+      runs.cardsOf.get(key).push(card);
+    }
+    runsOfParent.set(parent, runs);
+    return runs;
+  }
+
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
   function repeated(el) {
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
-    // Siblings of the same tag and class set, or of the one class set the card adds state classes to (the current
-    // release among the rest): its own set, unless exactly one sibling of its tag has a smaller non-empty set inside it.
-    const sameTag = [...(el.parentNode?.children ?? [])].filter(sibling => sibling.tagName === el.tagName);
-    const runKey = card => {
-      const classes = [...card.classList];
-      const bases = new Set(
-        sameTag
-          .map(other => [...other.classList])
-          .filter(other => other.length && other.length < classes.length && other.every(token => classes.includes(token)))
-          .map(other => other.sort().join(' ')),
-      );
-      return bases.size === 1 ? [...bases][0] : classes.sort().join(' ');
-    };
-    const key = runKey(el);
-    const siblings = sameTag.filter(sibling => runKey(sibling) === key);
+    const runs = el.parentNode ? runsOf(el.parentNode) : null;
+    const siblings = runs?.cardsOf.get(runs.keyOf.get(el)) ?? [];
     if (siblings.length >= 3) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {

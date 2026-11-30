@@ -1122,8 +1122,6 @@ async fn test_non_records_fall_back_to_the_walk() {
     }
 }
 
-/// A product card states its price and its name each under a heading, and read as separate blocks the price was in
-/// neither the record's text nor its name's block, so a maximum over prices found no price on any laptop.
 /// A card a state class marks, such as the current release among the rest, is still one of its run.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_card_a_state_class_marks_is_still_one_of_its_run() {
@@ -1131,6 +1129,7 @@ async fn test_a_card_a_state_class_marks_is_still_one_of_its_run() {
         format!("<div class='{classes}'><h3><a href='/p/{version}/'>{version}</a></h3><p>Released {version}</p></div>")
     };
     let cards = [
+        ("1.0.dev7", "release release--pre release--yanked"),
         ("1.0.dev6", "release release--pre"),
         ("0.29.0", "release release--current"),
         ("0.28.1", "release"),
@@ -1143,11 +1142,13 @@ async fn test_a_card_a_state_class_marks_is_still_one_of_its_run() {
     let capture = content_capture(&h.page).await;
     let records: Vec<_> =
         capture.blocks.iter().filter(|b| b.kind == BlockKind::Record).map(|b| text_of(&capture, b)).collect();
-    assert_eq!(records.len(), 4, "{records:?}");
+    assert_eq!(records.len(), 5, "{records:?}");
     assert!(records.iter().any(|text| text.starts_with("0.29.0")), "{records:?}");
     h.close().await;
 }
 
+/// A product card states its price and its name each under a heading, and read as separate blocks the price was in
+/// neither the record's text nor its name's block, so a maximum over prices found no price on any laptop.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_repeated_card_with_two_headings_is_one_whole_record() {
     let cards: String = (0..3)

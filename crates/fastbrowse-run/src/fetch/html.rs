@@ -769,8 +769,9 @@ impl Tree {
     }
 }
 
-/// The class set a card's run is keyed by: its own, unless exactly one sibling of its tag has a smaller non-empty set
-/// inside it, which makes it that sibling's card with state classes added. `capture.js` states the same rule.
+/// The class set a card's run is keyed by: the smallest non-empty set of a sibling of its tag that lies inside its own,
+/// which makes it that sibling's card with state classes added, when no other set of that size does; otherwise its
+/// own. `capture.js` states the same rule.
 fn base_classes<'a>(tag: &str, classes: &[&'a str], siblings: &[(&str, Vec<&'a str>)]) -> Vec<&'a str> {
     let mut bases: Vec<&Vec<&'a str>> = siblings
         .iter()
@@ -782,6 +783,8 @@ fn base_classes<'a>(tag: &str, classes: &[&'a str], siblings: &[(&str, Vec<&'a s
         })
         .map(|(_, other)| other)
         .collect();
+    let fewest = bases.iter().map(|base| base.len()).min();
+    bases.retain(|base| Some(base.len()) == fewest);
     bases.sort_unstable();
     bases.dedup();
     match bases.as_slice() {
@@ -2306,7 +2309,8 @@ mod tests {
             )
         };
         let html = format!(
-            "<h2>Release history</h2><div class=\"timeline\">{}{}{}{}</div>",
+            "<h2>Release history</h2><div class=\"timeline\">{}{}{}{}{}</div>",
+            row("1.0.dev7", "release release--pre release--yanked", "Sep 2, 2026"),
             row("1.0.dev6", "release release--pre", "Aug 31, 2026"),
             row("0.29.0", "release release--current", "Nov 26, 2026"),
             row("0.28.1", "release", "Dec 6, 2024"),
@@ -2315,7 +2319,7 @@ mod tests {
         let (_, found) = blocks(&html, "https://a.example/");
         let records: Vec<&str> =
             found.iter().filter(|b| b.kind == BlockKind::Record).map(|b| b.text.as_str()).collect();
-        assert_eq!(records.len(), 4, "{records:?}");
+        assert_eq!(records.len(), 5, "{records:?}");
         assert!(records.iter().any(|text| text.starts_with("0.29.0")), "{records:?}");
     }
 
