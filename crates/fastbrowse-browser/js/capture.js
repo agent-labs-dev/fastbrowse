@@ -1064,5 +1064,13 @@
     held,
     ...(json && served ? { json_text: served.textContent } : {}),
   };
-  return JSON.parse(JSON.stringify(result).replace(/[\uFDD0\uFDD1]/g, ''));
+  // A deep copy without the marks, written without JSON: a page that adds `Array.prototype.toJSON` (MooTools 1.2) makes
+  // JSON.stringify turn every array into one string, so `blocks` arrived as text and the whole capture failed to parse.
+  const unmarked = value => {
+    if (typeof value === 'string') return value.replace(/[\uFDD0\uFDD1]/g, '');
+    if (Array.isArray(value)) return value.map(unmarked);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unmarked(v)]));
+    return value;
+  };
+  return unmarked(result);
 })

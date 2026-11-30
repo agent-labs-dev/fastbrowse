@@ -2001,3 +2001,16 @@ async fn a_native_date_fill_reports_the_field() {
     assert_eq!(result.landed.as_ref().map(|receiver| receiver.element.as_str()), Some(day.id.as_str()));
     h.close().await;
 }
+
+/// MooTools 1.2 gives every array a `toJSON` that returns a string, so a capture handed back through
+/// `JSON.stringify` arrived with `blocks` as text and failed to parse on dia.govt.nz.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_adds_array_to_json_is_still_captured() {
+    let Some(h) = harness().await else { return };
+    h.goto("/token.html").await;
+    eval_active(&h.session, "Array.prototype.toJSON = function () { return JSON.stringify(Array.from(this)); }").await;
+    set_body(&h.session, "<h1>Department</h1><p>Counter services are by appointment only.</p>").await;
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Counter services are by appointment only."));
+    h.close().await;
+}
