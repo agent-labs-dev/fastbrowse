@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use fastbrowse_core::decision::Edges;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{LLMPurpose, Operation, RunResult, Status, StepChoice, StepOutcome, UntilCheck};
 use fastbrowse_core::page::{Control, Observation, Unread};
@@ -307,6 +308,13 @@ struct Turn {
     actions: Vec<Act>,
 }
 
+/// The notice a screenshot comes with when no listed control could be numbered on it.
+const SCREENSHOT: &str = "The screenshot you took of the viewport is attached.";
+
+/// The notice a screenshot comes with that carries the listed controls' numbers.
+const SCREENSHOT_NUMBERED: &str = "The screenshot you took of the viewport is attached. Each listed control in view has \
+     its number drawn in a magenta tag at its top-left corner: above the control where that covers nothing else listed, otherwise inside its top edge.";
+
 /// What `read_text` or `read_controls` showed: `lines` are items `first` onward of `total`, and the header says the
 /// range held, so a read cut to fit the model's context names only the lines it still shows.
 #[derive(Debug, Clone)]
@@ -355,7 +363,9 @@ Tools:
 - click(id, on); on is null, except on a control marked drawn, such as a map or canvas, where it names the thing to \
 click inside it as your screenshot shows it, such as \"the blue square labelled Depot\". type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
 - type_secret(id, name) types the secret with that name; you never see its value. Use only the secret names given.
-- key(id, key) presses a key or chord in the control, such as Enter, Escape, Tab or ArrowDown.
+- key(id, key) moves keyboard focus to the control, then presses a key or chord in it, such as Enter, Escape, Tab \
+or ArrowDown. Moving focus can end what keys began in another control: an item lifted for a keyboard drag is held \
+only while it keeps focus, so the keys that move and drop it are pressed on the lifted item, not on the item it goes by.
 - drag(id, to) drags a control that can drag and drops it on the control `to`; on a control marked drawn, such as a \
 canvas, give to as null and the path is drawn from a screenshot.
 - upload(id, file) attaches the file with that name to a control that can upload. Use only the file names given.
@@ -1279,17 +1289,42 @@ impl Agent {
             // Actions planned behind it were planned without the image, which is what the model asked to see first.
             Act::Screenshot => {
                 state.chat.queue.clear();
+                // The model's copy carries each listed control's number; the clean one is kept, as quotes are read
+                // off it. A control in another process's frame has no box, so no number drawn.
+                let listed: Vec<(String, String)> = observation
+                    .controls
+                    .iter()
+                    .filter_map(|control| {
+                        let number = state.chat.numbers.get(&(observation.document_key.clone(), control.id.clone()));
+                        Some((control.id.clone(), number?.to_string()))
+                    })
+                    .collect();
+                let ids: Vec<String> = listed.iter().map(|(id, _)| id.clone()).collect();
+                // Measured before the picture and again after it, as a click's target is (`click_sighted`): a number
+                // drawn from boxes read after it sat over another control when a layout shifted in between. A page
+                // that cannot be measured sends the picture unnumbered.
+                let placed = self.page.edges(&ids).await.unwrap_or_default();
                 let pictured =
                     match self.screenshots().await?.pop() {
                         Some(png) => {
                             let key = read_key(observation);
                             let new = !state.chat.pictures.iter().any(|(pictured, _)| *pictured == key);
-                            state.chat.image = Some(png.clone());
+                            let edges = self.page.edges(&ids).await.unwrap_or_default();
+                            let marks: Vec<(String, Edges)> = listed
+                                .into_iter()
+                                .filter_map(|(id, number)| {
+                                    let unmoved = *placed.get(&id)?;
+                                    (edges.get(&id) == Some(&unmoved)).then_some((number, unmoved))
+                                })
+                                .collect();
+                            let marked = if marks.is_empty() { None } else { super::seeing::numbered(&png, &marks) };
+                            state.chat.notices.push(Notice::new().rule(if marked.is_some() {
+                                SCREENSHOT_NUMBERED
+                            } else {
+                                SCREENSHOT
+                            }));
+                            state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));
                             state.chat.pictures.push((key, png));
-                            state
-                                .chat
-                                .notices
-                                .push(Notice::new().rule("The screenshot you took of the viewport is attached."));
                             new
                         }
                         // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
@@ -1724,6 +1759,15 @@ mod tests {
         assert!(SYSTEM.contains("effect says the failure is the site's reply to what it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("unavailable stays the status when the way to its result is barred too"));
+    }
+
+    /// A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of: the press
+    /// moved focus there first, and the list dropped the lifted item where it was (#1466).
+    #[test]
+    fn the_driver_is_told_a_key_moves_focus_to_its_control_first() {
+        assert!(SYSTEM.contains("key(id, key) moves keyboard focus to the control, then presses a key"));
+        assert!(SYSTEM.contains("an item lifted for a keyboard drag is held"));
+        assert!(SYSTEM.contains("only while it keeps focus"));
     }
 
     #[test]
