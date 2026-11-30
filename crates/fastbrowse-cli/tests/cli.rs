@@ -483,6 +483,23 @@ async fn test_replay_accounting_is_printed_only_for_a_replayed_run() {
 }
 
 #[tokio::test]
+async fn test_open_chrome_is_refused_on_a_run_that_does_not_use_the_extension() {
+    // The refusal comes before any file or secret is read, so a missing one never hides it.
+    for (flag, message) in [
+        ("--cloud", "--cloud cannot be combined with --open-chrome"),
+        ("--fetch", "--fetch starts no browser, so it cannot be combined with --open-chrome"),
+    ] {
+        for extra in [&[][..], &["--secret", "p=NOT_SET"][..], &["--file", "/nonexistent/fbx-missing"][..]] {
+            let argv: Vec<&str> =
+                ["t", "--json", flag, "--open-chrome"].into_iter().chain(extra.iter().copied()).collect();
+            let ran = cli(&argv).await;
+            assert!(ran.call.is_none());
+            assert!(ran.json()["error"].as_str().unwrap().contains(message), "{flag} {extra:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_usage_errors_match_argparse() {
     let usage = include_str!("../generated/cli.txt").split("\n\n").next().unwrap();
     for (argv, message) in [
