@@ -233,7 +233,7 @@ fn scripted_jev(script: &Value, questions: &Value, log: &[Value]) -> Value {
                     | "prohibits"
             ) {
                 0.0
-            } else if matches!(key.as_str(), "coverage" | "exact" | "carried") || key.starts_with("claim") {
+            } else if key == "carried" {
                 1.0
             } else {
                 script["noul"].as_f64().unwrap_or(0.0)
@@ -491,8 +491,6 @@ fn status_case() -> Value {
         claim("After waiting: live, updated 16:59:27", "live, updated 16:59:27"),
     ]);
     case["chat"] = format!("wait; done={answer}").into();
-    // Jev holds each claim supported by its quote, and the two together to cover the task.
-    case["jev"]["nouls"] = serde_json::json!({"claim0": 0.9, "claim1": 0.9, "coverage": 0.9});
     let screen = |key: &str, text: &str| {
         let mut screen = case["site"]["screens"]["missing"].clone();
         let observation = &mut screen["observation"];
