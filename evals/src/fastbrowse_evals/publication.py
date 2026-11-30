@@ -263,8 +263,16 @@ def _sources(
             continue
         grouped.setdefault((run.path, arm), []).append(result)
     sources: list[Source] = []
-    for (path, arm), results in grouped.items():
-        run = next(run for run, _ in selected.values() if run.path == path)
+    runs = {run.path: run for run, _ in selected.values()}
+    # Newest first by the run's own timestamp, not its date: a group names its first source's build, and two runs of
+    # one day would otherwise be ordered by their opaque run ids.
+    newest_first = sorted(
+        grouped.items(),
+        key=lambda item: (runs[item[0][0]].manifest.created_at, runs[item[0][0]].manifest.run_id, item[0][1]),
+        reverse=True,
+    )
+    for (path, arm), results in newest_first:
+        run = runs[path]
         agent_sha, runner_sha, _ = metadata[path]
         # A fastbrowse run before the harness reported its release recorded only the harness's name, which names no
         # version, so its source records none.
@@ -284,7 +292,7 @@ def _sources(
                 models=sorted(models),
             )
         )
-    return sorted(sources, key=lambda source: (source.measured_on, source.run_id, source.arm), reverse=True)
+    return sources
 
 
 def _provenance(run: LoadedRun) -> tuple[str, str, dict[str, str]]:
@@ -456,7 +464,7 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
             if arm not in partial:
                 continue
             excluded_by_group.setdefault(group_id, []).extend(
-                ExcludedTask(arm=arm, task=task.id, reason=task.excluded.get(arm))
+                ExcludedTask(arm=arm, task=task.id, kind=task.excluded[arm].kind, reason=task.excluded[arm].reason)
                 for task in _catalog_tasks()
                 if task.id in task_ids_by_group[group_id] and not eligible(arm, task)
             )
