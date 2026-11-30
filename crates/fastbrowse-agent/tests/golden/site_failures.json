@@ -214,7 +214,7 @@
    ],
    "final_url": "https://shop.test/prices"
   },
-  "chat": "click Prices; navigate https://shop.test/prices; done=[{\"text\": \"The price list shows Kettle $20 and Mug $5.\", \"quotes\": [\"Kettle $20\", \"Mug $5\"], \"pages\": [], \"tally\": null, \"within\": null}]"
+  "chat": "click Prices; navigate https://shop.test/prices; done=[{\"text\": \"The price list shows Kettle $20 and Mug $5.\", \"across\": false, \"quotes\": [\"Kettle $20\", \"Mug $5\"], \"pages\": [], \"tally\": null, \"within\": null}]"
  },
  {
   "name": "a navigation the browser cannot complete is stated to the driver, and a driver that never gives up ends on the step limit",
