@@ -1,6 +1,8 @@
 """`scripts/aur_package.py`: the AUR package is written whole from the release it pins."""
 
 import importlib.util
+import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,20 @@ def test_a_release_is_written_into_both_files() -> None:
     assert "\tpkgver = 9.9.9\n\tpkgrel = 1\n" in written[".SRCINFO"]
     assert "/fastbrowse-9.9.9.tar.gz\n" in written[".SRCINFO"]
     assert f"\tsha256sums = {NEW.sha256}\n" in written[".SRCINFO"]
+
+
+def test_the_package_requires_the_lower_bounds_the_release_declares() -> None:
+    declared = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    bounds = {
+        match[1]: match[2]
+        for requirement in declared
+        if (match := re.match(r"([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?>=([^,]+)", requirement))
+    }
+    written = aur_package.render(NEW)
+
+    for text in written.values():
+        for name in ("httpx", "packaging", "pydantic"):
+            assert f"python-{name}>={bounds[name]}" in text
 
 
 def test_the_package_builds_fastbrowse_alone() -> None:
