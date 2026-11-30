@@ -160,7 +160,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    timeout-minutes: 15
+    timeout-minutes: 90
     steps:
       # The default branch's code whatever started the run, never the pull request's or a dispatched branch's: this
       # job holds the commit token.
