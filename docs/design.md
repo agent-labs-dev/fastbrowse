@@ -3,9 +3,9 @@
 fastbrowse splits a browser agent into four owners:
 
 - **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
-- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
+- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
 - **An LLM helps where nothing can be copied.** With no start page given, it proposes the first address from the task. It writes an answer that has to be composed from the notes.
-- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out, or a requested step the page shows the site does not allow refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Once the run has acted, Jev's finish check answers whether every step the task asks for was carried out: `done`, `undone` (the driver is told and goes on), or `refused` (the driver is told the site does not allow the step, and can end the run `blocked` with `give_up`). It judges from the current page and the run's actions, the first of which is the run's own opening of its start page, so a task that says to open a page and go on from it is not held undone for the opening.
+- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
 
 That loop runs in Rust, in [crates/](../crates): `fastbrowse-agent` holds the run loop, `fastbrowse-browser`
 the page and its indexing, `fastbrowse-clients` the Jev and LLM clients, and `fastbrowse-py` builds them as
@@ -430,8 +430,8 @@ This safety reading preserves the pending action's guards and leaves download no
 Jev identifies whether the task requests a final image, text, both, or an action without a report. A requested
 final screenshot does not require step frames. Image-only output skips answer composition and text evidence
 requirements; a request for both keeps the text evidence checks. An HTTP-first run opens a browser when
-its requested output needs pixels. When the run has a browser page, the done check and the composer
-are told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
+its requested output needs pixels. When the run has a browser page, the composer
+is told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
 that page is the one the task asks to have pictured, and the answer need not say whether one is attached. A fresh secret check or a known address credential can withhold the image, and the
 two are then told no screenshot is attached and why; a finished task without its requested image ends
 `error` (`FinalFrame/uncaptured` or `FinalFrame/withheld`). Python and Rust expose the PNG as `RunResult.final_frame`.
@@ -453,7 +453,7 @@ page: a model screenshot for Jev or the LLM, a PNG step frame, a screenshot arti
 page can paint `document.URL` on a canvas, where no text check sees it, so every image path asks one gate, the one live
 frames and recordings ask, and the boundary every Jev and LLM request passes refuses a request carrying an image while
 the run holds. The page state tells Jev that screenshots are withheld because the run holds an address credential, and
-the done check and the composer are told no screenshot is attached. Without a credential, PNG step
+the composer is told no screenshot is attached. Without a credential, PNG step
 frames and the final screenshot are checked against the page as it is when each is taken, and withheld while it shows
 a resolved secret.
 

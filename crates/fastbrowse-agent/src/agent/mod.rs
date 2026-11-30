@@ -52,9 +52,7 @@ use state::{Flow, RunState, Stop};
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes};
 use crate::policy::HistoryEntry;
-use crate::retrieval::{
-    ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, noticed, partial_answer,
-};
+use crate::retrieval::{ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, partial_answer};
 use fastbrowse_core::output_schema::OutputModel;
 
 /// A fresh observation can wait three seconds for loading, and a background capture needs time to activate.
@@ -307,15 +305,6 @@ impl Agent {
         drop(redactor);
         if held {
             self.page.hold_images();
-        }
-    }
-
-    /// Drop the cards of controls the run's history keeps, once the run holds an address credential: taken before it
-    /// was learnt, they are images of pages that may show it, and no image of a page leaves such a run.
-    pub(super) fn forget_looks(&self, state: &mut RunState) {
-        if self.images_withheld() {
-            state.look = None;
-            state.opened.iter_mut().chain(state.history.iter_mut()).for_each(|entry| entry.look = None);
         }
     }
 
@@ -709,7 +698,8 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if stop.status == Status::BudgetExceeded && !state.notes.evidence().is_empty() {
+            if matches!(stop.status, Status::BudgetExceeded | Status::NeedsLogin) && !state.notes.evidence().is_empty()
+            {
                 // What was read is still cited evidence; a caller told only "budget_exceeded" has to browse again for it.
                 let notes = if state.compose { state.notes_to_compose() } else { state.notes.clone() };
                 // Records listed one after another answer no count: a list read to its end came back as a dump of it.
@@ -733,8 +723,9 @@ impl Agent {
                     // A stop keeps its own status: what was read is returned as a partial answer, and only the driver's
                     // passing done completes a run.
                     let partial = marked_partial(composed);
-                    let error = error.or_else(|| state.refused.then(|| self.redact(finishing::REFUSED)));
-                    return self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
+                    let mut result = self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
+                    result.wall = self.wall(stop);
+                    return result;
                 }
                 // A task that only carries something out reports what it read after its last step, as at done, and
                 // whether it is one is asked only when that would leave out an answer read before such a step. Asking
@@ -744,7 +735,9 @@ impl Agent {
                 {
                     let _ = self.output_intent(state).await;
                 }
-                return self.partial_result(&notes, Some(state), ledger, stop.status, error, budget);
+                let mut result = self.partial_result(&notes, Some(state), ledger, stop.status, error, budget);
+                result.wall = self.wall(stop);
+                return result;
             }
             let wall = self.wall(stop);
             let outcome = Outcome { error, evidence: stop.evidence.clone(), wall, budget, ..Outcome::default() };
@@ -871,14 +864,6 @@ impl Agent {
         error: Option<String>,
         budget: Option<BudgetStop>,
     ) -> RunResult {
-        let undone = (status != Status::Complete)
-            .then(|| {
-                state
-                    .and_then(|state| state.undone.as_deref())
-                    .map(|step| noticed(&finishing::undone_notice(step), partial.clone()))
-            })
-            .flatten();
-        let partial = undone.as_ref().unwrap_or(partial);
         let cited =
             notes.expand_evidence_ids(partial.claims.iter().flat_map(|c| c.evidence_ids.iter().map(String::as_str)));
         let (answer, citations) = self.public_answer(partial);
@@ -1039,14 +1024,6 @@ impl Agent {
             "composition_pending": state.compose,
             "retained_notes": state.notes.render_for_navigation(),
         }))
-    }
-
-    /// How the run reached the page `observation` shows, as the action and the page it was taken on; None for a page it
-    /// did not navigate to.
-    fn reached_by(&self, state: &RunState, observation: &Observation) -> Option<String> {
-        let (destination, source) = state.navigation_from.as_ref()?;
-        let action = state.navigated_by.as_deref().filter(|_| *destination == state::read_key(observation))?;
-        Some(self.mask(&format!("{action} on {}", source.url)))
     }
 
     /// Stored secrets this origin may receive. With any, a sign-in wall is a step to take, not a stop.

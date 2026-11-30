@@ -76,8 +76,8 @@ Direct TypeSafe remains available and adds no service between fastbrowse and the
 The Vercel AI Gateway is a last resort rather than a recommended Jev route. `AI_GATEWAY_API_KEY` alone
 serves the LLM and also serves Jev as the last resort; beside a direct or OpenRouter key it adds a Jev backup.
 
-Jev images go to OpenRouter and to TypeSafe's own API. On those routes the check that the task's steps were carried out is sent the viewport
-screenshot when a control on the page is drawn or pictured: the state names it `viewport_screenshot`, and the request carries the PNG in TypeSafe's
+Jev images go to OpenRouter and to TypeSafe's own API. On those routes the questions that find a drawn control on the page are sent the viewport
+screenshot: the state names it `viewport_screenshot`, and the request carries the PNG in TypeSafe's
 `assets` map with the `TypeSafe-Danger-Zone-Images` header. A screenshot outside TypeSafe's documented
 sizes, or one taken while a secret shows as page text, is not sent. A Jev request is fitted to TypeSafe's
 32 MiB body limit by its bytes as sent, base64 pictures included, before it goes: past it, recent actions'
@@ -108,7 +108,7 @@ runs on that click as on any other.
 
 ## What Jev is asked
 
-The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; whether the task's steps were carried out; and which notes are records of a tally and which number in each is its field. The one choice it makes outside a gate is the entry: a run with no start page and an Exa key has it pick among the LLM's proposed addresses and search queries. Questions that share one state go in one request, and an answer cannot see another: the start of a run asks, in one request on the task alone, whether the task forbids any action beside its dates and output form, while the start page opens, so the first gated action does not wait on it. A next page code opens from the list's own pager is not classified, since no model proposed it and the run only reads it; every address the driver or caller writes is.
+The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; and which notes are records of a tally and which number in each is its field. The one choice it makes outside a gate is the entry: a run with no start page and an Exa key has it pick among the LLM's proposed addresses and search queries. Questions that share one state go in one request, and an answer cannot see another: the start of a run asks, in one request on the task alone, whether the task forbids any action beside its dates and output form, while the start page opens, so the first gated action does not wait on it. A next page code opens from the list's own pager is not classified, since no model proposed it and the run only reads it; every address the driver or caller writes is.
 
 A question that decides whether an action is harmless sees only the task and the page's origin: the page's own text is what would argue a harmful action is harmless. The questions for a control that saves a form also state what the run changed in that form, from its own steps: each field it filled, the value the field held before and the value typed, and the control the run clicked to open the form. Only the run's steps since it last opened that form count, so a form a page reuses for another record starts clean.
 
@@ -151,7 +151,7 @@ An unpriced route still reports unknown cost. Answered image requests use the pr
 This is estimated spend, not provider-reported billing; output is free. Cancellation before dispatch adds
 no charge. All three routes reach Typesafe, so an outage there can affect all three.
 
-The check for completed or refused actions encodes controls as a table with `columns` and ordered `rows` when its complete HTTP wire encoding
+A page-state question (site failure, sign-in wall, drawn-control lookup) encodes controls as a table with `columns` and ordered `rows` when its complete HTTP wire encoding
 is shorter than the list of objects. Each control keeps its label,
 context, role, value, checked state and selection when present; a null cell means that property is absent.
 Text extraction and other lists keep their object representation. Page text, notes and action history keep their existing representation.
@@ -204,7 +204,7 @@ and where fastbrowse follows it:
 
   Jev ties a judgment to the text beside it: a word or a task it has to look up elsewhere in the request is
   linked less reliably. A further cut to this text needs the same probe before it ships.
-- **Match state to the question.** The finish check uses the redacted viewport, the recent actions and working notes. Counts, totals and extremes in a composed answer are worked out in code, never verified by Jev ([below](#where-jev-is-not-used)).
+- **Match state to the question.** An authorization check uses the task and the element it gates. Counts, totals and extremes in a composed answer are worked out in code, never verified by Jev ([below](#where-jev-is-not-used)).
 
 ## Where Jev is not used
 

@@ -185,10 +185,10 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture.svg" alt="The run opens its start page; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, Jev judges whether the task was carried out, and the answer cites every claim.">
+  <img src="assets/architecture.svg" alt="The run opens its start page; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, and the answer cites every claim.">
 </picture>
 
-One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible, whether the task's steps were carried out, and which records a count, total or extreme takes in. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
+One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
 `--authorize`, secrets reach models by name only, and supported cookie banners are refused through autoconsent.
 More in [docs/design.md](docs/design.md).
 

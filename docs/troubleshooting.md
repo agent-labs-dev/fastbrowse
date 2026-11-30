@@ -74,7 +74,8 @@ exit 1. An `error` with `retryable` true is an outage the run did not cause; see
 - The site answered HTTP 401 and the driver found no way on. The error is
   `Could not complete the task after HTTP 401 at <url> in this browser session; the cause is unknown.`
 - A secret is declared, but for a different origin. A field is offered only the secrets declared for the
-  origin of the frame it sits in, so this reads the same as no secret.
+  origin of the frame it sits in, so this reads the same as no secret. A page that shows only a sign-in link, with no
+  field yet, is judged by its own origin, so a secret declared only for the origin the link leads to does not cover it.
 - A secret is declared for the origin but resolves to nothing, such as a password manager item that changed
   during the run. The failure kind is `Secret/sign-in` and the error is `sign-in required at <origin>: secret <name> is not available there`.
 

@@ -333,7 +333,7 @@
   "chat": "navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status"
  },
  {
-  "name": "a run that says done on a 404 page that does not show the task done is refused and ends on the step limit",
+  "name": "a run that says done on a 404 page that does not show the task done ends as that failure",
   "task": "Open the price list and show it.",
   "start": "https://shop.test/missing",
   "site": {
@@ -402,11 +402,16 @@
    },
    "actions": []
   },
-  "llm": {},
+  "llm": {
+   "AnswerDraft": [
+    {
+     "claims": []
+    }
+   ]
+  },
   "jev": {
    "noul": 0.1,
    "nouls": {
-    "carried": 0.0,
     "coverage": 0.0
    }
   },
@@ -414,7 +419,8 @@
    "max_steps": 30
   },
   "expect": {
-   "status": "budget_exceeded"
+   "status": "error",
+   "error": "HTTP 404"
   },
   "chat": "done"
  }
