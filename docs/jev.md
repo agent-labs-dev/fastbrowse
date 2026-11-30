@@ -108,7 +108,7 @@ runs on that click as on any other.
 
 ## What Jev is asked
 
-The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; whether the task's steps were carried out; which quoted spans a read keeps; and whether a claim, tally or coverage holds against its quotes. The one choice it makes outside a gate is the entry: a run with no start page and an Exa key has it pick among the LLM's proposed addresses and search queries. Questions that share one state go in one request, and an answer cannot see another: the start of a run asks, in one request on the task alone, whether the task forbids any action beside its dates and output form, while the start page opens, so the first gated action does not wait on it. A next page code opens from the list's own pager is not classified, since no model proposed it and the run only reads it; every address the driver or caller writes is.
+The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; whether the task's steps were carried out; which quoted spans a read keeps; and which notes are records of a tally and which number in each is its field. The one choice it makes outside a gate is the entry: a run with no start page and an Exa key has it pick among the LLM's proposed addresses and search queries. Questions that share one state go in one request, and an answer cannot see another: the start of a run asks, in one request on the task alone, whether the task forbids any action beside its dates and output form, while the start page opens, so the first gated action does not wait on it. A next page code opens from the list's own pager is not classified, since no model proposed it and the run only reads it; every address the driver or caller writes is.
 
 A question that decides whether an action is harmless sees only the task and the page's origin: the page's own text is what would argue a harmful action is harmless. The questions for a control that saves a form also state what the run changed in that form, from its own steps: each field it filled, the value the field held before and the value typed, and the control the run clicked to open the form. Only the run's steps since it last opened that form count, so a form a page reuses for another record starts clean.
 
@@ -229,7 +229,7 @@ row is a place fastbrowse keeps Jev out:
 | Jev's limit | What fastbrowse does instead |
 |:--|:--|
 | It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats. No question asks Jev whether a stated count holds |
-| It is not a calculator, and numeric representations underperform | A composed total or extreme takes the number Jev picks in each record, and code adds or compares them. The claim is then asked only whether it states nothing besides the tally and, for an extreme, which record it names, as a choice code compares with the records it found at the extreme |
+| It is not a calculator, and numeric representations underperform | A composed total or extreme takes the number Jev picks in each record, and code adds or compares them. No question asks Jev whether the claim around the value holds |
 | It does not generate | Prose, answers and table rows are the LLM's |
 
 Asked whether a claim of 10 quotes followed from its 10 cited quotes, Jev answered 0.43 to 0.53, about what it gave
@@ -245,11 +245,8 @@ needs more context than the decision model accepts. A heading or link, or a quot
 list item that is only a link, is never offered as a whole record that lacks the field, since it only names its record. For a total or extreme, one choice qualifies the record and selects its quoted
 numeric field together. A whole record with a missing field remains distinct from a note that is not a record,
 and withholds the result after deduplication. Questions narrowing large numeric offers receive the same source
-context; code computes the total or ordering. A worked count or total is checked for facts outside its calculation.
-That check permits a subset of the calculated facts, such as a group count without its rank spelled out; answer
-coverage is judged separately. Each requested calculation is checked independently, so a count and a maximum
-can both answer one task even when their record descriptions differ. Grouped counts are checked as counts per
-field, not against the name or place of the group code computed.
+context; code computes the total or ordering. Each requested calculation is worked out
+independently, so a count and a maximum can both answer one task even when their record descriptions differ.
 
 ## Unused primitives
 

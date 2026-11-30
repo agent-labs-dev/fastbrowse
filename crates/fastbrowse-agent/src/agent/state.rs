@@ -12,9 +12,8 @@ use indexmap::IndexMap;
 
 use super::recovery::{Idle, Withheld};
 use crate::error::AgentError;
-use crate::memory::{Fact, Notes, address, fact_id};
+use crate::memory::{Fact, Notes, address};
 use crate::policy::{Form, HistoryEntry, Look};
-use crate::retrieval::ComposedAnswer;
 use crate::retrieval::whole_page_facts;
 
 /// Reads a page gets between finished reads: one that did not finish is tried once more, then the page counts as read.
@@ -307,8 +306,6 @@ pub(crate) struct RunState {
     /// its fields new.
     pub written: HashMap<String, Written>,
     pub recoveries: i64,
-    /// Rejected drafts sent back to the navigator. Unlike `recoveries`, no new page or read renews it.
-    pub rewrites: i64,
     /// The one renderer hang this run may recover without risking a replay of the action.
     pub hung_page_reopened: bool,
     /// The source of the latest navigation, scoped to the destination that followed it.
@@ -385,11 +382,6 @@ pub(crate) struct RunState {
     pub compose: bool,
     /// A caller's schema is filled after DONE, so its result is not a selected prose answer yet.
     pub extraction_pending: bool,
-    /// A rejected draft is feedback, never a new page fact or evidence of progress.
-    pub composition_feedback: Option<String>,
-    pub composition_partial: Option<PartialComposition>,
-    /// The caller's schema result filled when a draft was sent back, so a run that ends on the rewrite still returns it.
-    pub schema_partial: Option<crate::verification::Extraction>,
     /// Pages read for one fact, whole: Jev can pick one fact from a list's first page and only see on the next that
     /// the answer is composed. They join the notes for the composer alone, since steps deciding on them stopped early.
     pub read_whole: Vec<Capture>,
@@ -448,10 +440,6 @@ pub(crate) struct RunState {
     pub redecided: bool,
 }
 
-/// A rejected draft's claims that held, under a notice naming what was withheld, the notes it was written from, and how
-/// many steps the run had taken then.
-pub type PartialComposition = (ComposedAnswer, Vec<(Fact, bool)>, usize);
-
 impl RunState {
     /// What the run has done, as a model judging that is shown it: the opening of its first page, then its steps.
     pub fn actions_taken(&self) -> impl Iterator<Item = &HistoryEntry> {
@@ -473,43 +461,20 @@ impl RunState {
         }
     }
 
-    pub fn composition_sources(notes: &Notes) -> Vec<(Fact, bool)> {
-        notes.facts().iter().map(|fact| ((*fact).clone(), notes.superseded(&fact_id(fact)))).collect()
-    }
-
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
         self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown).collect()
     }
 
-    /// The steps this run sent that commit a change the site keeps, as the coverage check is told of them.
-    pub fn committed_steps(&self) -> Vec<serde_json::Value> {
-        self.history.iter().filter(|entry| entry.committed).map(HistoryEntry::kept).collect()
-    }
-
-    /// Marks the step just sent as one the run made, for the coverage check to be told of: an irreversible commit, or a
-    /// reversible change the site keeps, such as a saved setting. Only a commit opens the conditions later commits
-    /// are checked against.
-    /// Returns whether a commit was taken.
-    pub fn record_kept_step(&mut self, committed: bool, keeps: bool) -> bool {
-        if !(committed || keeps)
-            || self.history.last().is_none_or(|entry| entry.outcome != fastbrowse_core::models::StepOutcome::Executed)
-        {
-            return false;
-        }
-        if committed {
+    /// Counts the step just sent as a commit the run made when it sent one and was executed: only a commit opens the
+    /// conditions later commits are checked against. Returns whether a commit was taken.
+    pub fn record_commit(&mut self, committed: bool) -> bool {
+        let taken = committed
+            && self.history.last().is_some_and(|entry| entry.outcome == fastbrowse_core::models::StepOutcome::Executed);
+        if taken {
             self.commits += 1;
         }
-        if let Some(last) = self.history.last_mut() {
-            last.committed = true;
-        }
-        committed
-    }
-
-    pub fn checked_composition(&self, notes: &Notes) -> Option<&ComposedAnswer> {
-        let (partial, sources, steps) = self.composition_partial.as_ref()?;
-        let current = *sources == Self::composition_sources(notes) && *steps == self.executed_steps().len();
-        (!partial.claims.is_empty() && current).then_some(partial)
+        taken
     }
 
     /// What one read leaves in the notes: its facts, the page kept whole when one fact was picked from it, and the
@@ -540,7 +505,7 @@ impl RunState {
         self.notes.remember_capture(capture, steps_taken);
         for quote in quotes {
             let text = quote.quote.clone();
-            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::JevChoice));
+            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code));
         }
         true
     }
@@ -799,7 +764,6 @@ impl RunState {
             unchanged: 0,
             written: HashMap::new(),
             recoveries: 0,
-            rewrites: 0,
             hung_page_reopened: false,
             navigation_from: None,
             navigated_by: None,
@@ -827,9 +791,6 @@ impl RunState {
             changed_page: None,
             compose: false,
             extraction_pending: false,
-            composition_feedback: None,
-            composition_partial: None,
-            schema_partial: None,
             read_whole: Vec::new(),
             to_carry_out: false,
             asks_steps: false,

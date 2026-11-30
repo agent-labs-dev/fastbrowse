@@ -13,6 +13,21 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 - `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
 - The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+- **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
+  claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
+  asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
+  up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
+  as written, each quote still found word for word in a page the run read and each count, total or extreme still
+  worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
+  leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
+  writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
+  back to the driver with what code found, and the refused done counts toward the stall rule. A composed claim code
+  cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
+  the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
+  ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+- A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
+- The driver's refusals and rules stay readable when a run holds a secret of one character. The whole message was masked, so a one-character secret blanked that character in every code-written notice, such as "done was refused" or "does not take text", and the driver could not read what it was told. Code now marks which parts of a message it wrote and masks the rest, so text quoted from a page, the task or a model, a control label for instance, is still masked wherever it holds the secret.
+- A line cut from the page's reply to a sent commit, kept in the notes, is read by `code`, a new `reader` value on a step's facts in the protocol and every SDK. It was recorded as `jev_choice`, though no Jev call chose it. The protocol version is now 5, so an older client and this binary refuse each other at `initialize`.
 
 ## [0.12.1] - 2026-11-28
 

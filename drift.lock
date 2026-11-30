@@ -18,7 +18,7 @@ sig = "18421c479344cb29"
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-core/src/safety.rs"
-sig = "6713601f8c540a22"
+sig = "7f3af109c3c7f16d"
 
 [[bindings]]
 doc = "blog/agent-credentials-scoped.md"
@@ -48,7 +48,7 @@ sig = "a01aa7f7f571931a"
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"
 target = "crates/fastbrowse-core/src/models.rs"
-sig = "81f8625db0fdc2e6"
+sig = "7c8b3ff2a07ee9a7"
 
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
@@ -73,7 +73,7 @@ sig = "529f4974cc915607"
 [[bindings]]
 doc = "blog/browser-automation-cost-per-run.md"
 target = "crates/fastbrowse-core/src/models.rs"
-sig = "81f8625db0fdc2e6"
+sig = "7c8b3ff2a07ee9a7"
 
 [[bindings]]
 doc = "blog/mcp-browser-tool.md"
@@ -103,4 +103,4 @@ sig = "529f4974cc915607"
 [[bindings]]
 doc = "blog/verify-browser-agent-results.md"
 target = "crates/fastbrowse-core/src/models.rs"
-sig = "81f8625db0fdc2e6"
+sig = "7c8b3ff2a07ee9a7"
