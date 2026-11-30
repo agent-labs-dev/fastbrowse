@@ -31,6 +31,7 @@ from parallax.harnesses.browser.cloud import Browser
 from pydantic import JsonValue
 
 from fastbrowse_evals import backend, hosted_api
+from fastbrowse_evals.evidence import turn_status
 
 
 def test_browser_evidence_distinguishes_a_blocked_attempt_from_an_executed_action() -> None:
@@ -155,8 +156,7 @@ def test_product_terminal_statuses_are_gradeable_and_preserved(status: Status) -
     hosted_harness = hosted_api.FastbrowseHostedHarness(observer="plain-cdp")
     hosted_harness._product_status = status
 
-    assert backend._turn_status(status, retryable=False) == "done"
-    assert hosted_api._turn_status(status, retryable=False) == "done"
+    assert turn_status(status, retryable=False) == "done"
     assert backend_harness.trial_details()["status"] == status.value
     assert hosted_harness.trial_details()["status"] == status.value
 
@@ -170,10 +170,27 @@ def test_hosted_product_status_mapping_is_explicit(state: str, status: Status) -
     assert hosted_api._product_status(state) is status
 
 
-def test_an_outage_is_an_environment_interruption_and_any_other_error_the_agents() -> None:
-    for turn_status in (backend._turn_status, hosted_api._turn_status):
-        assert turn_status(Status.ERROR, retryable=True) == "unavailable"
-        assert turn_status(Status.ERROR, retryable=False) == "error"
+@pytest.mark.parametrize("status", list(Status))
+def test_an_outage_is_an_environment_interruption_whatever_status_carries_it(status: Status) -> None:
+    assert turn_status(status, retryable=True) == "unavailable"
+
+
+def test_an_error_the_run_caused_is_the_agents() -> None:
+    assert turn_status(Status.ERROR, retryable=False) == "error"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("unavailable", "unavailable"),
+        ("unverified", "done"),
+        ("needs_confirmation", "done"),
+        ("stuck", "done"),
+        ("observation_limit", "done"),
+    ],
+)
+def test_an_earlier_builds_statuses_are_still_measured(status: str, expected: str) -> None:
+    assert turn_status(status, retryable=False) == expected
 
 
 def test_hosted_unknown_product_status_is_not_silently_an_error() -> None:
@@ -433,3 +450,13 @@ def test_a_task_that_binds_secrets_retains_no_run_artifact(tmp_path: Path) -> No
     assert not assets.root.exists()
     assert "assets" not in harness.trial_metadata
     assert harness.trial_notes == ["run artifacts not retained: the task binds secrets"]
+
+
+def test_a_result_from_a_build_before_retryable_is_measured() -> None:
+    # A campaign installs the measured build over the harness's fastbrowse; earlier RunResults have no `retryable`.
+    output = RunResult(
+        status=Status.COMPLETE, answer="done", data=None, evidence=(), steps=(), cost=CostBreakdown(), artifacts=()
+    )
+    del output.__dict__["retryable"]
+    result = backend._run_result(output, None, Browser(cdp_url="ws://browser"), [], latency_ms=0)
+    assert result["status"] == "done"

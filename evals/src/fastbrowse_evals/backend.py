@@ -14,7 +14,6 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version as installed_version
 from pathlib import Path
-from typing import assert_never
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -28,7 +27,7 @@ from parallax.harnesses.browser import BrowserHarness
 from parallax.harnesses.browser.cloud import Browser, browser_minutes, cloud_browser
 from parallax.models import Capability, CostSource, HarnessInfo, HarnessKind, Isolation, Task, TurnInput
 
-from fastbrowse_evals.evidence import result_answer, step_action
+from fastbrowse_evals.evidence import result_answer, step_action, turn_status
 from fastbrowse_evals.task_specs import answer_model, secrets_origin, start_url
 
 PROVIDER_KEYS = ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "EXA_API_KEY")
@@ -224,24 +223,6 @@ async def _ready_browser(browser: Browser) -> str:
     return browser.cdp_url
 
 
-def _turn_status(status: Status, *, retryable: bool) -> str:
-    # An outage the run did not cause is an environment interruption, which Parallax judges as no agent failure.
-    match status:
-        case Status.ERROR:
-            return "unavailable" if retryable else "error"
-        case (
-            Status.COMPLETE
-            | Status.NEEDS_LOGIN
-            | Status.BLOCKED
-            | Status.NEEDS_INPUT
-            | Status.BUDGET_EXCEEDED
-            | Status.CANCELLED
-        ):
-            return "done"
-        case other:
-            assert_never(other)
-
-
 def evidence_citations(citations: Iterable[Citation]) -> list[dict[str, str]]:
     """Each citation as Parallax's browser evidence holds it: the page and the quote the answer rests on."""
     return [{"url": citation.url, "quote": citation.quote} for citation in citations]
@@ -356,7 +337,7 @@ def _run_result(
             item["page"] = seen_at[step.index]
         steps.append(item)
     return {
-        "status": _turn_status(output.status, retryable=output.retryable),
+        "status": turn_status(output.status, retryable=getattr(output, "retryable", False)),
         "answer": result_answer(output.answer, output.data),
         "error": output.error,
         "final_page": page,
