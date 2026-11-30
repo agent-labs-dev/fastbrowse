@@ -834,7 +834,9 @@ pub struct FreeKeys;
 ///
 /// Strict mode refuses an optional property, so validation fills a default instead. Every constraint validation
 /// enforces stays in the schema, so the model is told each rule its reply is held to. A map with free keys is
-/// refused: Gemini through the Vercel AI Gateway returned one empty where OpenRouter filled it.
+/// refused: Gemini through the Vercel AI Gateway returned one empty where OpenRouter filled it. Every object is closed
+/// with `additionalProperties: false`, which OpenAI's strict mode requires of each one; an object the caller left
+/// open is closed because extra properties are ignored when a record is validated.
 pub fn strict_schema(schema: &Value) -> Result<Value, FreeKeys> {
     match schema {
         Value::Array(items) => items.iter().map(strict_schema).collect::<Result<Vec<_>, _>>().map(Value::Array),
@@ -858,6 +860,9 @@ pub fn strict_schema(schema: &Value) -> Result<Value, FreeKeys> {
                     other => strict_schema(other)?,
                 };
                 result.insert(key.clone(), strict);
+            }
+            if map.get("type").and_then(Value::as_str) == Some("object") && !map.contains_key("additionalProperties") {
+                result.insert("additionalProperties".into(), Value::Bool(false));
             }
             if let Some(Value::Object(properties)) = map.get("properties") {
                 result.insert("required".into(), properties.keys().cloned().map(Value::from).collect());
