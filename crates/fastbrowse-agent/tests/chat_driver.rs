@@ -1437,6 +1437,23 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
 
+/// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
+/// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
+#[tokio::test]
+async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "5"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+}
+
 #[tokio::test]
 async fn test_a_list_across_pages_is_counted_in_two_turns_with_read_pages() {
     let page = QuotesPage::new(0);

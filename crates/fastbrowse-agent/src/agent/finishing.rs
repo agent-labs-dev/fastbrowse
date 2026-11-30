@@ -395,11 +395,15 @@ impl Agent {
         }
         // A tally the driver wrote that code cannot work out, or works out as another value, goes back to the driver
         // with what code found: ended `unverified` instead, a run whose driver could have rewritten the claim was over.
+        // The refusal is one action that changed nothing, as a malformed quote's is: spent as a recovery, two wrong
+        // counts ended the run under the default stall budget before the corrected third one ran.
         if refuse_unanswered
             && state.chat.answer.is_some()
             && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
         {
-            self.refuse(state, observation, &format!("{problem} Rewrite the answer."), Status::Unverified).await?;
+            state.chat.queue.clear();
+            state.chat.notices.push(self.redact(&format!("done was refused: {problem} Rewrite the answer.")));
+            Box::pin(self.count_progress(state, false, observation, None.into(), Status::Unverified)).await?;
             return Ok(None);
         }
         let mut answer_text = None;
