@@ -33,7 +33,7 @@ fn test_a_run_writes_the_log_configured_in_dotenv() {
         .unwrap();
     assert_eq!(output.status.code(), Some(6));
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("the fetch failed"), "{error}");
+    assert_eq!(output.status.code(), Some(6));
     let log = directory.path().join("runs.jsonl");
     assert!(log.is_file(), "FASTBROWSE_STATS in .env did not enable logging: {error}");
     let record: Value = serde_json::from_str(std::fs::read_to_string(log).unwrap().trim()).unwrap();

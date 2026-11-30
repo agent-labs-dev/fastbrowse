@@ -992,6 +992,12 @@ impl Agent {
                 quote(&mut content, &names.join(", "));
                 content.push_rule("\n");
             }
+            // The run opens no page for a task that gave none: the driver chooses where to begin, from what it knows.
+            if crate::start::accept_start(Some(&observation.url)).is_none() {
+                content.push_rule("The browser has no web page open (");
+                quote(&mut content, &observation.url);
+                content.push_rule(") and the task gave no start page. Open one with goto(url).\n");
+            }
         }
         // Told only the first page's names, a run that started on a landing page and reached the sign-in on another
         // origin had no name to type there. A field in a frame takes the secrets of the frame's origin, which a sign-in

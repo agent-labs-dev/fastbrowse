@@ -16,7 +16,6 @@ mod notice;
 mod paging;
 mod reading;
 mod render;
-mod search;
 mod seeing;
 pub(crate) mod state;
 mod superseding;
@@ -69,7 +68,6 @@ const REDRAW_WATCH_SECONDS: f64 = 10.0;
 #[derive(Default)]
 pub struct RunOptions {
     pub start: Option<String>,
-    pub choose_start: bool,
     /// What the caller knows about the task, shown to Jev as background and never as part of the task.
     pub context: Option<String>,
     pub inputs: IndexMap<String, String>,
@@ -539,29 +537,14 @@ impl Agent {
         };
         let start = options.start.as_deref();
         let mut opening = prepared.as_ref().and_then(|state| state.started_url.clone());
-        // `start=None` leaves the browser where it is, which is what a caller stepping a run on from a page it opened
-        // itself wants. `choose_start` is the other case: a caller with a goal and no page at all, who wants the first
-        // address worked out from the task.
+        // `start=None` leaves the browser where it is: a caller stepping a run on from a page it opened itself wants
+        // that, and a caller with a goal and no page leaves the driver a blank page and the goto tool.
         let open = async {
-            let mut chosen = false;
             if opening.is_none() {
-                opening = match start {
-                    Some(start) => Some(start.to_string()),
-                    None if options.choose_start => {
-                        chosen = true;
-                        self.first_page(task, ledger).await?
-                    }
-                    None => None,
-                };
+                opening = start.map(String::from);
             }
-            // Left holding the address the run began with when none opens, so a run that moves to a browser opens it
-            // instead of choosing its start page again.
-            if let Some(first) = opening.as_mut() {
-                self.open_start(first, chosen, task, ledger).await?;
-            }
-            if let (None, Some(opening)) = (start, &opening) {
-                // The caller gave a goal and no page, so this address was worked out from the task.
-                self.front_page_if_blank(opening, browsing_deadline(ledger, false)).await?;
+            if let Some(opening) = opening.as_ref() {
+                self.trace.phase("open", self.page.navigate(opening, None)).await?;
             }
             Ok::<_, Flow>(())
         };

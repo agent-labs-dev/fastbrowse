@@ -272,6 +272,12 @@ impl Agent {
                 let Some(url) = decision.url.clone().filter(|url| {
                     crate::start::accept_start(Some(url)).is_some()
                         || task_urls(&state.raw_task, state.caller_start.as_deref(), true).contains(url)
+                        // An address the caller wrote with credentials is theirs to open as written (#1381); the
+                        // driver saw it masked and `as_written` put it back.
+                        || std::iter::once(state.raw_task.as_str())
+                            .chain(state.raw_context.as_deref())
+                            .flat_map(fastbrowse_core::navigation::written_addresses)
+                            .any(|written| written == *url && matches!(written.split_once("://"), Some(("http" | "https", _))))
                         || state.reload_target(&observation.url).as_ref() == Some(url)
                 }) else {
                     // An address the driver model wrote wrong is its to correct; ended as stuck, one mistyped goto
@@ -488,10 +494,10 @@ impl Agent {
                 Ok(Action::new(Operation::Escape))
             }
             Operation::Back | Operation::Wait => Ok(Action::new(decision.operation)),
-            // No driver tool or replayable recipe step makes a search a step; the start route searches by itself.
-            Operation::Read | Operation::Done | Operation::Search => Err(Flow::Agent(crate::AgentError::Invalid(
-                format!("{} is handled by the loop, not dispatched", decision.operation),
-            ))),
+            Operation::Read | Operation::Done => Err(Flow::Agent(crate::AgentError::Invalid(format!(
+                "{} is handled by the loop, not dispatched",
+                decision.operation
+            )))),
         }
     }
 

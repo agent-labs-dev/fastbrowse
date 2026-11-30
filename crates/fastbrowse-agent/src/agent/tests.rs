@@ -13,8 +13,8 @@ use fastbrowse_core::models::{
     FactReader, LLMPurpose, Limits, Operation, Status, StepOutcome, StepResult,
 };
 use fastbrowse_core::page::{
-    ActResult, Action, BlockKind, BrowserError, CaptchaSolve, Capture, Control, Failure, Media, Observation, Page,
-    PageResult, SourceField,
+    ActResult, Action, BlockKind, BrowserError, Capture, Control, Failure, Media, Observation, Page, PageResult,
+    SourceField,
 };
 use fastbrowse_core::py::{dump::Dump, sha256_hex};
 use fastbrowse_core::telemetry::{Ledger, Trace};
@@ -825,170 +825,6 @@ impl Page for Unfetchable {
     }
 }
 
-/// A stuck page and what reports progress on it: the browser's CAPTCHA solver, a document still loading, or neither.
-/// Each signal's end is a lifecycle event, and the page moves on at `moves_at` seconds, if ever.
-struct Stuck {
-    began: tokio::time::Instant,
-    moves_at: f64,
-    /// When the solver finishes and whether it solved the CAPTCHA; `f64::INFINITY` never finishes.
-    solve: Option<(f64, bool)>,
-    loading_until: f64,
-    /// When the browser stops waiting on the load, as it does once a load has had as long as a navigation is given.
-    load_awaited: f64,
-}
-
-impl Stuck {
-    fn new(moves_at: f64, solve: Option<(f64, bool)>, loading_until: f64) -> Self {
-        Stuck { began: tokio::time::Instant::now(), moves_at, solve, loading_until, load_awaited: f64::INFINITY }
-    }
-
-    fn now(&self) -> f64 {
-        self.began.elapsed().as_secs_f64()
-    }
-
-    fn events(&self) -> impl Iterator<Item = f64> {
-        self.solve.map(|(end, _)| end).into_iter().chain([self.loading_until]).filter(|at| at.is_finite() && *at > 0.0)
-    }
-}
-
-impl Page for Stuck {
-    fn artifacts(&self) -> Vec<Artifact> {
-        Vec::new()
-    }
-
-    fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
-        let url = if self.now() >= self.moves_at { "https://shop.test/results" } else { "https://shop.test/check" };
-        Box::pin(async move { Ok(at(url, &[])) })
-    }
-
-    fn document_changed<'a>(&'a self, _: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    fn navigate<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> BoxFuture<'a, PageResult<()>> {
-        unreachable!("the wait navigates nowhere")
-    }
-
-    fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
-        unreachable!("the wait reads nothing")
-    }
-
-    fn act<'a>(&'a self, _: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
-        unreachable!("the wait acts on nothing")
-    }
-
-    fn redrawn<'a>(&'a self, _: &'a Observation, _: f64, _: Option<&'a str>) -> BoxFuture<'a, PageResult<bool>> {
-        Box::pin(async { Ok(false) })
-    }
-
-    fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
-        unreachable!("the wait takes no screenshot")
-    }
-
-    fn withhold_frames(&self, _: bool) {}
-
-    fn address(&self) -> BoxFuture<'_, PageResult<String>> {
-        unreachable!("the wait asks no address")
-    }
-
-    fn response_status(&self) -> BoxFuture<'_, PageResult<Option<i64>>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn lifecycle_mark(&self) -> u64 {
-        self.events().filter(|at| *at <= self.now()).count() as u64
-    }
-
-    fn wait_for_lifecycle(&self, mark: u64, seconds: f64) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            if mark != self.lifecycle_mark() {
-                return true;
-            }
-            let now = self.now();
-            match self.events().filter(|at| *at > now).reduce(f64::min) {
-                Some(next) if next - now <= seconds => {
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(next - now)).await;
-                    true
-                }
-                _ => {
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(seconds)).await;
-                    false
-                }
-            }
-        })
-    }
-
-    fn captcha_solve(&self) -> Option<CaptchaSolve> {
-        let (end, solved) = self.solve?;
-        let working = self.now() < end;
-        (working || !solved).then(|| CaptchaSolve {
-            url: "https://shop.test/check".into(),
-            vendor: "cloudflare".into(),
-            working,
-        })
-    }
-
-    fn loading(&self) -> Option<f64> {
-        let left = self.loading_until.min(self.load_awaited) - self.now();
-        (left > 0.0).then_some(left)
-    }
-}
-
-fn waiting_on(page: Stuck) -> Agent {
-    Agent::new(Arc::new(page), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM))
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_bot_check_is_waited_on_for_as_long_as_the_solver_works_on_it() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    assert!(waiting_on(Stuck::new(30.0, Some((30.0, true)), 0.0)).outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 30.0);
-    // One the solver gave up on is not waited on past its end.
-    let began = tokio::time::Instant::now();
-    let agent = waiting_on(Stuck::new(f64::INFINITY, Some((30.0, false)), 0.0));
-    assert!(!agent.outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 30.0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_bot_check_with_no_solver_signal_ends_the_wait_at_once() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    let until = Some(began + std::time::Duration::from_secs(40));
-    assert!(!waiting_on(Stuck::new(5.0, None, 0.0)).outwait(&stuck, until).await.expect("waited"));
-    assert_eq!(began.elapsed(), std::time::Duration::ZERO);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_bot_check_solver_wait_ends_at_the_run_deadline() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    let until = Some(began + std::time::Duration::from_secs(40));
-    let agent = waiting_on(Stuck::new(f64::INFINITY, Some((f64::INFINITY, true)), 0.0));
-    assert!(!agent.outwait(&stuck, until).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 40.0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_loading_page_is_waited_on_until_it_draws() {
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    assert!(waiting_on(Stuck::new(20.0, None, 20.0)).outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 20.0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_load_that_never_ends_is_waited_on_only_as_long_as_a_navigation_is_given() {
-    // A server that never answers leaves Chrome loading with no further event: with no run deadline, the wait ends
-    // when the browser stops counting the load as on its way.
-    let stuck = at("https://shop.test/check", &[]);
-    let began = tokio::time::Instant::now();
-    let page = Stuck { load_awaited: 225.0, ..Stuck::new(f64::INFINITY, None, f64::INFINITY) };
-    assert!(!waiting_on(page).outwait(&stuck, None).await.expect("waited"));
-    assert_eq!(began.elapsed().as_secs_f64().round(), 225.0);
-}
-
 #[tokio::test]
 async fn test_a_page_that_needs_a_browser_ends_the_run_blocked_with_its_reason() {
     let agent = Agent::new(
@@ -1001,99 +837,6 @@ async fn test_a_page_that_needs_a_browser_ends_the_run_blocked_with_its_reason()
     assert_eq!(result.status, Status::Blocked);
     assert_eq!(result.error.as_deref(), Some("the page renders its content with scripts"));
     assert!(result.steps.is_empty() && result.evidence.is_empty() && result.final_url.is_none());
-}
-
-/// Proposes a search results page to begin on, and another address once told that page was unreadable.
-#[derive(Default)]
-struct StartProposer {
-    again: Option<&'static str>,
-    told: Mutex<Vec<String>>,
-}
-
-impl LLMClient for StartProposer {
-    fn generate_value<'a>(
-        &'a self,
-        purpose: LLMPurpose,
-        messages: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        ledger: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        if purpose != LLMPurpose::Start {
-            return ScriptedLLM.generate_value(purpose, messages, schema, ledger);
-        }
-        let retold = messages[0].content.starts_with("# Another start page");
-        if retold {
-            self.told.lock().unwrap().push(messages[1].content.to_string());
-        }
-        let url = if retold { self.again } else { Some("https://search.test/search?q=ruff") };
-        Box::pin(async move {
-            let data = schema.validate_json(&json!({"url": url}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-/// A run reading over HTTP began on a search results page it chose, which scripts build, and ended `blocked` before
-/// its first step though the project's own page was readable (#1330). Told the page was unreadable, the proposer
-/// gives another page and the run opens it.
-#[tokio::test]
-async fn test_a_chosen_start_page_scripts_build_is_proposed_again_knowing_it_was_unreadable() {
-    let releases = "https://code.test/ruff/releases";
-    let page = Arc::new(Unfetchable { readable: Some(releases), ..Default::default() });
-    let llm = Arc::new(StartProposer { again: Some(releases), ..Default::default() });
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
-    agent.run("What is the latest version of ruff?", options).await.expect("a result");
-    assert_eq!(*page.opened.lock().unwrap(), vec!["https://search.test/search?q=ruff".to_string(), releases.into()]);
-    let told = llm.told.lock().unwrap().clone();
-    assert_eq!(told.len(), 1);
-    assert!(
-        told[0].ends_with(
-            "# Unreadable addresses\n- https://search.test/search?q=ruff: the page renders its content with scripts"
-        ),
-        "{}",
-        told[0]
-    );
-
-    // With no other page known, the run ends on the page it could not read, as before.
-    let page = Arc::new(Unfetchable::default());
-    let llm = Arc::new(StartProposer { again: Some("https://search.test/search?q=ruff"), ..Default::default() });
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), llm);
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
-    let result = agent.run("What is the latest version of ruff?", options).await.expect("a result");
-    assert_eq!(result.status, Status::Blocked);
-    assert_eq!(result.error.as_deref(), Some("the page renders its content with scripts"));
-    assert_eq!(page.opened.lock().unwrap().len(), 1, "an address already found unreadable is not opened again");
-    // A run that moves to a browser opens the address it could not read, not a second choice of start page.
-    let resume = agent.resume().expect("a browser handoff");
-    assert_eq!(resume.state.started_url.as_deref(), Some("https://search.test/search?q=ruff"));
-}
-
-/// A proposed start page the server does not have is no page a browser could read either. The proposer was told every
-/// failed address was built by scripts, and a run that moved to a browser opened the last guess, a missing page,
-/// instead of the page the run chose.
-#[tokio::test]
-async fn test_a_start_page_proposed_again_is_told_why_each_failed_and_a_browser_opens_the_first() {
-    let guess = "https://code.test/ruff/latest";
-    let page = Arc::new(Unfetchable { missing: Some(guess), ..Default::default() });
-    let llm = Arc::new(StartProposer { again: Some(guess), ..Default::default() });
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), llm.clone());
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
-    let result = agent.run("What is the latest version of ruff?", options).await.expect("a result");
-    assert_eq!(result.status, Status::Blocked);
-    assert_eq!(result.error.as_deref(), Some("the page renders its content with scripts"));
-    assert_eq!(*page.opened.lock().unwrap(), vec!["https://search.test/search?q=ruff".to_string(), guess.into()]);
-    let told = llm.told.lock().unwrap().clone();
-    assert!(
-        told[1].ends_with(
-            "- https://search.test/search?q=ruff: the page renders its content with scripts\n\
-             - https://code.test/ruff/latest: the fetch got HTTP 404"
-        ),
-        "{}",
-        told[1]
-    );
-    let resume = agent.resume().expect("a browser handoff");
-    assert_eq!(resume.state.started_url.as_deref(), Some("https://search.test/search?q=ruff"));
 }
 
 #[tokio::test]
@@ -3494,11 +3237,6 @@ impl LLMClient for EmptyImageLLM {
         schema: &'a dyn ResponseSchema,
         _: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        if purpose == LLMPurpose::RecoveryPages {
-            return Box::pin(async {
-                Err(LLMError::failed(fastbrowse_core::llm::FaultClass::Client, "no route provider"))
-            });
-        }
         // The chat driver ends on the page unread, and reading it is what takes the screenshot.
         if purpose == LLMPurpose::Action {
             return Box::pin(async move {
@@ -6232,21 +5970,6 @@ async fn test_a_read_only_task_can_press_a_navigation_key_but_not_change_a_value
 }
 
 #[tokio::test]
-async fn test_search_entry_groups_more_choices_than_the_provider_accepts() {
-    let jev = Arc::new(FirstChoice { wants: Some("query 599"), ..Default::default() });
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let state = run_state();
-    let options = (0..600).map(|i| (i.to_string(), serde_json::json!(format!("query {i}")))).collect();
-    assert_eq!(agent.choose_entry("Find a source", &state.ledger, options).await.unwrap(), "599");
-    assert_eq!(jev.asked.lock().unwrap().len(), 2);
-}
-
-#[test]
-fn test_a_search_does_not_count_as_a_site_mutation() {
-    assert!(!executed(Some(Operation::Search), None, true).changed_site());
-}
-
-#[tokio::test]
 async fn test_image_storage_keeps_exact_reader_bytes_once() {
     let storage = Arc::new(ImageStorage::default());
     let page = Arc::new(Screenshots(false, Default::default(), false, Some(storage.clone()), Default::default()));
@@ -6886,8 +6609,19 @@ impl Page for Redirecting {
         Box::pin(async move { Ok(page) })
     }
 
-    fn act<'a>(&'a self, _: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
-        unreachable!("the page offers nothing to act on")
+    fn act<'a>(&'a self, action: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
+        assert_eq!(action.operation, Operation::Navigate, "the page offers nothing else to act on");
+        self.navigated.lock().unwrap().push(action.url.clone().unwrap_or_default());
+        Box::pin(async {
+            Ok(ActResult {
+                outcome: StepOutcome::Executed,
+                failure: None,
+                page_changed: true,
+                detail: None,
+                moved: true,
+                landed: None,
+            })
+        })
     }
 
     fn redrawn<'a>(&'a self, _: &'a Observation, _: f64, _: Option<&'a str>) -> BoxFuture<'a, PageResult<bool>> {
@@ -7607,7 +7341,7 @@ impl Sent {
     }
 }
 
-/// An LLM that, asked where to open, gives the first address the task shows it, as written there; anything else it
+/// A driver that, on its first turn, opens the first address the task shows it, as written there; anything else it
 /// answers as `ScriptedLLM` does.
 #[derive(Default)]
 struct OpensTheTasksAddress(SentToLLM);
@@ -7620,28 +7354,28 @@ impl LLMClient for OpensTheTasksAddress {
         schema: &'a dyn ResponseSchema,
         ledger: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        if purpose != LLMPurpose::Start {
-            return self.0.generate_value(purpose, messages, schema, ledger);
-        }
-        self.0.0.lock().unwrap().push(format!("{purpose:?} {messages:?}"));
+        let first_turn = !messages.iter().any(|message| message.role == fastbrowse_core::llm::Role::Assistant);
         let shown = messages.iter().map(|message| message.content.as_str()).collect::<Vec<_>>().join("\n");
         let url = shown.split_whitespace().find(|word| word.starts_with("https://")).map(str::to_string);
+        let (true, Some(url), LLMPurpose::Action) = (first_turn, url, purpose) else {
+            return self.0.generate_value(purpose, messages, schema, ledger);
+        };
+        self.0.0.lock().unwrap().push(format!("{purpose:?} {messages:?}"));
         Box::pin(async move {
-            if let Some(ledger) = ledger {
-                ledger.reserve(CostComponent::Llm, 0.0, 1)?;
-            }
+            let reply = json!({"next": "", "actions": [{"tool": "goto", "url": url}]});
+            let data = schema.validate_json(&reply.to_string()).map_err(LLMError::schema)?;
             let cost = CostLine {
                 purpose: Some(purpose),
                 ..CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0))
             };
-            Ok(Generation { data: json!({"url": url}), cost })
+            Ok(Generation { data, cost })
         })
     }
 }
 
 /// A task naming its address only in its own text, with no start, had the LLM that picks where to open shown the
-/// credentials, and only an address without userinfo could be opened (#1381). The LLM is shown the task masked and
-/// told what the bullets are; giving that address back opens the one the task wrote, credentials and all.
+/// credentials, and only an address without userinfo could be opened (#1381). The driver is shown the task masked;
+/// giving that address back to goto opens the one the task wrote, credentials and all.
 #[tokio::test]
 async fn test_an_address_only_the_task_writes_opens_with_its_credentials_and_reaches_no_model_unmasked() {
     const ADDRESS: &str = "https://shopper:t4sk-pw@shop.test/orders";
@@ -7649,12 +7383,11 @@ async fn test_an_address_only_the_task_writes_opens_with_its_credentials_and_rea
     let llm = Arc::new(OpensTheTasksAddress::default());
     let page = Arc::new(Redirecting { landed: ADDRESS, ..Default::default() });
     let agent = Agent::new(page.clone(), sent.jev.clone(), llm.clone()).with_trace(sent.trace.clone());
-    let options = super::RunOptions { choose_start: true, ..Default::default() };
+    let options = super::RunOptions::default();
     let result = agent.run(&format!("Tell me what {ADDRESS} says"), options).await.expect("a result");
     assert_eq!(page.navigated.lock().unwrap().first().map(String::as_str), Some(ADDRESS));
     assert_eq!(page.withheld.lock().unwrap().first(), Some(&(0, true)), "frames shown before the open");
     let asked = llm.0.0.lock().unwrap().clone();
-    assert!(asked.iter().any(|sent| sent.starts_with("Start") && sent.contains("withheld from you")), "{asked:?}");
     let mut written = sent.written(&result);
     written.extend(asked);
     for sent in &written {

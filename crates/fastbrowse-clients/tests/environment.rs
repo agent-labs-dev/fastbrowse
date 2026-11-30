@@ -364,7 +364,7 @@ fn completion(cost: Option<f64>) -> Response {
 async fn llm_requests(env: &[(&str, &str)], cost: Option<f64>) -> (Vec<Request>, Generation<Value>) {
     let script = Script::new([common::Step::Reply(completion(cost))]);
     let llm = settings(env).llm(&script.http()).unwrap();
-    let result = llm.generate_value(LLMPurpose::Start, &[Message::user("?")], &answer_model(), None).await.unwrap();
+    let result = llm.generate_value(LLMPurpose::Compose, &[Message::user("?")], &answer_model(), None).await.unwrap();
     (script.requests(), result)
 }
 
@@ -417,12 +417,12 @@ async fn test_the_gateway_states_the_schema_a_provider_may_not_hold_the_reply_to
     });
     let llm = settings(&[("AI_GATEWAY_API_KEY", "g")]).llm(&http).unwrap();
     let messages = [Message::user("Plan the task.")];
-    let plan = llm.generate_value(LLMPurpose::Start, &messages, &common::plan_model(), None).await.unwrap();
+    let plan = llm.generate_value(LLMPurpose::Compose, &messages, &common::plan_model(), None).await.unwrap();
     assert_eq!(plan.data["requirements"][0]["kind"], "fact");
     // OpenRouter routes only to providers that hold the reply to the schema, so its prompt carries no copy.
     let script = Script::new([common::Step::Reply(completion(Some(0.001)))]);
     let llm = settings(&[("OPENROUTER_API_KEY", "o")]).llm(&script.http()).unwrap();
-    llm.generate_value(LLMPurpose::Start, &messages, &answer_model(), None).await.unwrap();
+    llm.generate_value(LLMPurpose::Compose, &messages, &answer_model(), None).await.unwrap();
     let sent = &script.bodies()[0];
     assert_eq!(sent["input"].as_array().unwrap().len(), 1, "{sent}");
     assert_eq!(sent["text"]["format"]["type"], "json_schema");
@@ -436,7 +436,7 @@ async fn test_gateway_usage_without_a_cost_is_bounded() {
     let script =
         Script::new([common::Step::Reply(completion(None)), common::Step::Reply(Response::json(200, &endpoints))]);
     let llm = settings(&[("AI_GATEWAY_API_KEY", "g")]).llm(&script.http()).unwrap();
-    let result = llm.generate_value(LLMPurpose::Start, &[Message::user("?")], &answer_model(), None).await.unwrap();
+    let result = llm.generate_value(LLMPurpose::Compose, &[Message::user("?")], &answer_model(), None).await.unwrap();
     let model = DEFAULT_LLM;
     assert_eq!(script.requests()[1].url, format!("https://ai-gateway.vercel.sh/v1/models/{model}/endpoints"));
     assert_eq!(result.cost.basis, CostBasis::Bounded);
@@ -655,7 +655,7 @@ async fn test_openrouter_gives_luna_and_gemini_low_reasoning_deepseek_none_and_o
 /// `low`. A null reading the title of a record that has one sends the run back to gather again.
 #[tokio::test]
 async fn test_the_field_reader_reasons_at_medium_where_other_purposes_reason_at_low() {
-    for (purpose, effort) in [(LLMPurpose::Groups, "medium"), (LLMPurpose::Start, "low")] {
+    for (purpose, effort) in [(LLMPurpose::Groups, "medium"), (LLMPurpose::Compose, "low")] {
         let script = Script::new([common::Step::Reply(completion(Some(0.0001)))]);
         let llm = settings(&[("OPENROUTER_API_KEY", "o")]).llm(&script.http()).unwrap();
         llm.generate_value(purpose, &[Message::user("?")], &answer_model(), None).await.unwrap();

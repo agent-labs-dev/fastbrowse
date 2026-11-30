@@ -49,6 +49,8 @@ struct DatePage {
     /// Each measure finds every control a little lower than the one before, as a layout that shifts under the picture.
     shifting: bool,
     measured: std::sync::atomic::AtomicUsize,
+    /// No web page is open: the browser shows a blank tab.
+    blank: bool,
     /// The text the Date field holds, shown as its value as a browser reads it.
     dated: Mutex<Option<String>>,
     acted: Mutex<Vec<Action>>,
@@ -115,10 +117,11 @@ impl Page for DatePage {
         let offscreen = self.offscreen.clone();
         let viewport = if self.unplaced { "" } else { "Pick a date" };
         let modal = self.modal.clone();
+        let url = if self.blank { "about:blank" } else { "https://example.test/" };
         Box::pin(async move {
             Ok(serde_json::from_value(json!({
                 "modal": modal,
-                "url": "https://example.test/", "title": "Pick a date",
+                "url": url, "title": "Pick a date",
                 "page_key": if open { "open" } else { "closed" }, "document_key": "doc",
                 "captured_at": "2026-11-18T00:00:00Z", "viewport_text": viewport, "offscreen_text": offscreen, "tabs": [],
                 "controls": controls
@@ -421,6 +424,26 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
         "{}",
         sent[0][1].content.as_str()
     );
+}
+
+/// A task that gave no start page left the browser on a blank tab, and the run once chose a page for the driver. The
+/// driver is told no page is open and opens one itself.
+#[tokio::test]
+async fn test_a_task_with_no_start_tells_the_driver_no_page_is_open_and_it_opens_one_with_goto() {
+    let driver = Driver::new([give_up()]);
+    let page = Arc::new(DatePage { blank: true, ..Default::default() });
+    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver.clone());
+    agent.run("Read the date on example.test", RunOptions::default()).await.expect("a result");
+    let first = driver.sent.lock().unwrap()[0][1].content.to_string();
+    assert!(
+        first.contains(
+            "The browser has no web page open (about:blank) and the task gave no start page. Open one with goto(url).\n"
+        ),
+        "{first}"
+    );
+    let opened = Driver::new([give_up()]);
+    run(Arc::new(DatePage::default()), opened.clone()).await;
+    assert!(!opened.sent.lock().unwrap()[0][1].content.contains("no web page open"));
 }
 
 /// A comment task named its text "the TEXT input" and ended needs_input on the box the input was for (#1112): the

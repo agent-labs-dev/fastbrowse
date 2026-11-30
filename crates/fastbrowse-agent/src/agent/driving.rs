@@ -6,7 +6,7 @@ use std::time::Instant;
 use fastbrowse_core::decision::{EVEN_ODDS, jev_takes_png};
 use fastbrowse_core::effects::{Effect, SETTING_ROLES, Setting, effect, state_key};
 use fastbrowse_core::models::{
-    Decider, Event, Image, Operation, Status, StepChoice, StepEvent, StepFailure, StepOutcome, StepResult,
+    Decider, Event, Image, Operation, StepChoice, StepEvent, StepFailure, StepOutcome, StepResult,
 };
 use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
@@ -16,13 +16,11 @@ use serde_json::{Map, Value, json};
 
 use super::covered::{Covered, uncover};
 use super::finishing::UNREPORTED;
-use super::helpers::{decision_label, describe, drew_something, netloc_of, path_of, scheme_of};
-use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop, Unsure, read_key};
+use super::helpers::{decision_label, describe};
+use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Unsure, read_key};
 
 use super::{Agent, REDRAW_WATCH_SECONDS, browsing_deadline};
 use crate::policy::{Commit, Decision, FieldChange, Form, HistoryEntry, Submitted};
-use crate::start::{accept_start, propose_readable_start, propose_start};
-use fastbrowse_core::navigation::written_addresses;
 use fastbrowse_core::output_schema::OutputModel;
 
 /// The key of the prohibition question in the task-judgment request and in the gate's own.
@@ -133,74 +131,6 @@ impl Agent {
         }
     }
 
-    /// The page to begin on when the caller named none, proposed from the task.
-    pub(super) async fn first_page(
-        &self,
-        task: &str,
-        ledger: &std::sync::Arc<fastbrowse_core::telemetry::Ledger>,
-    ) -> Step<Option<String>> {
-        if self.page.search_price().is_some() {
-            return self.search_entry(task, ledger).await;
-        }
-        let proposal = propose_start(&*self.llm, &self.mask(task), Some(ledger)).await?;
-        ledger.record([proposal.cost])?;
-        let proposed = proposal.data.url.as_deref();
-        // The model was shown the task masked, so an address the task writes with credentials comes back as its
-        // bullets, and opens as the caller wrote it; any other address with userinfo is refused (`accept_start`).
-        let written = proposed.and_then(|proposed| {
-            written_addresses(task).into_iter().find(|address| address != proposed && self.mask(address) == proposed)
-        });
-        let Some(opening) = written.or_else(|| accept_start(proposed)) else {
-            return Err(Stop::new(
-                Status::NeedsInput,
-                "Start/no-page",
-                "the task names no page to start from, and none was given",
-            )
-            .into());
-        };
-        self.learn_credentials([opening.as_str()]);
-        self.event("start_page", || Map::from_iter([("url".into(), opening.clone().into())]));
-        Ok(Some(opening))
-    }
-
-    /// Opens the page the run begins on. A start page the run chose itself that an HTTP read cannot use is replaced by
-    /// one proposed knowing why each address failed, until a page opens or none is known: a `--fetch` run has no other
-    /// way past it, and ended `blocked` before its first step (#1330). When none opens, `opening` is left the address
-    /// the run first chose, so a run that moves to a browser opens that page rather than a guess an HTTP read also
-    /// failed on, which may be an address the site does not serve.
-    pub(super) async fn open_start(
-        &self,
-        opening: &mut String,
-        chosen: bool,
-        task: &str,
-        ledger: &std::sync::Arc<fastbrowse_core::telemetry::Ledger>,
-    ) -> Step {
-        let first = opening.clone();
-        let mut unreadable: Vec<(String, String)> = Vec::new();
-        let mut first_error = None;
-        loop {
-            let error = match self.trace.phase("open", self.page.navigate(opening, None)).await {
-                Ok(()) => return Ok(()),
-                Err(error) if chosen && error.needs_browser() && self.page.over_http() => error,
-                Err(error) => return Err(error.into()),
-            };
-            self.event("start_page_unreadable", || {
-                Map::from_iter([("url".into(), opening.clone().into()), ("error".into(), error.to_string().into())])
-            });
-            unreadable.push((opening.clone(), error.to_string()));
-            let first_error = first_error.get_or_insert(error);
-            let proposal = propose_readable_start(&*self.llm, task, &unreadable, Some(ledger)).await?;
-            ledger.record([proposal.cost])?;
-            let tried = |url: &String| unreadable.iter().any(|(seen, _)| seen == url);
-            let Some(next) = accept_start(proposal.data.url.as_deref()).filter(|url| !tried(url)) else {
-                *opening = first;
-                return Err(first_error.clone().into());
-            };
-            self.event("start_page", || Map::from_iter([("url".into(), next.clone().into())]));
-            *opening = next;
-        }
-    }
-
     /// Independent task judgments share startup's request. Date extraction runs only when Jev finds a date;
     /// output judgments are kept for their existing point of use, so list walking does not start sooner.
     pub(super) async fn task_judgments(
@@ -276,81 +206,6 @@ impl Agent {
         let references = extracted.data.dates;
         self.event("task_dates", || Map::from_iter([("dates".into(), json!(references))]));
         Ok(TaskJudgments { dates: references, prohibits, output })
-    }
-
-    /// Go to the site's front page when the address this run chose for itself opened nothing.
-    ///
-    /// A start page worked out from the task is a guess at an address, and a guess can name a path the site does not
-    /// serve. Only the path was ever in doubt, so the front page of the site already chosen is where to be. A start
-    /// page the caller gave is left alone. Returns whether it went there.
-    pub(super) async fn front_page_if_blank(&self, opened: &str, until: Option<tokio::time::Instant>) -> Step<bool> {
-        if matches!(path_of(opened).as_str(), "" | "/") {
-            return Ok(false);
-        }
-        let observation = self.observe().await?;
-        if drew_something(&observation) {
-            return Ok(false);
-        }
-        // A page built by script is observable before it draws: navigation returns at `readyState`, and hydration
-        // follows, so a deep route that was right is not abandoned for being slow.
-        if self.outwait(&observation, until).await? && drew_something(&self.observe().await?) {
-            return Ok(false);
-        }
-        let front = format!("{}://{}", scheme_of(opened), netloc_of(opened));
-        self.event("start_page_blank", || {
-            Map::from_iter([("proposed".into(), opened.into()), ("front".into(), front.clone().into())])
-        });
-        self.page.navigate(&front, None).await?;
-        Ok(true)
-    }
-
-    /// Re-observe until the page is no longer `stuck`, returning whether it moved.
-    ///
-    /// The page is waited on only while something says it is still on its way: the browser's CAPTCHA solver is working
-    /// on it, or its document or a frame in it is still loading. Each wait is for the page's next lifecycle event, and
-    /// the run's browsing deadline `until` bounds them all. A run with no time limit waits for the event, though for a
-    /// load no longer than a navigation is given: a server that never answers sends none. With neither signal the
-    /// page is re-read once and the wait ends, and a CAPTCHA the solver gave up on ends it too: nothing else will
-    /// clear it.
-    pub(super) async fn outwait(&self, stuck: &Observation, until: Option<tokio::time::Instant>) -> Step<bool> {
-        let mut mark = self.page.lifecycle_mark();
-        let mut solving = false;
-        loop {
-            if self.observe().await?.page_key != stuck.page_key {
-                return Ok(true);
-            }
-            let bound = match self.page.captcha_solve().filter(|solve| solve.url == stuck.url) {
-                Some(solve) if solve.working => {
-                    if !solving {
-                        self.event("captcha_solving", || {
-                            Map::from_iter([("url".into(), solve.url.into()), ("vendor".into(), solve.vendor.into())])
-                        });
-                    }
-                    solving = true;
-                    f64::INFINITY
-                }
-                Some(solve) => {
-                    self.event("captcha_unsolved", || {
-                        Map::from_iter([("url".into(), solve.url.into()), ("vendor".into(), solve.vendor.into())])
-                    });
-                    return Ok(false);
-                }
-                None => match self.page.loading() {
-                    Some(left) => left,
-                    None => return Ok(false),
-                },
-            };
-            let seconds = match until {
-                Some(until) => until.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64(),
-                None => f64::INFINITY,
-            }
-            .min(bound);
-            if seconds <= 0.0 {
-                return Ok(false);
-            }
-            self.page.wait_for_lifecycle(mark, seconds).await;
-            mark = self.page.lifecycle_mark();
-        }
     }
 
     /// The decision's action, dropped when the page redraws its target while it is built.

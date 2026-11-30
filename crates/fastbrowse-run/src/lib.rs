@@ -1312,11 +1312,6 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
         Some(llm) => llm,
         None => Arc::from(settings.llm(&http)?),
     };
-    let search = settings
-        .exa_api_key
-        .as_ref()
-        .filter(|key| key.is_set())
-        .map(|key| fastbrowse_clients::search::Exa::new(http.clone(), key.clone()));
     let mut fetch_spent: Vec<CostLine> = Vec::new();
     let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
     let mut limits = task.limits.clone();
@@ -1349,18 +1344,8 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             host.browser_api_key = settings.browser_key().ok().map(str::to_string);
         }
         let speculate = !task.fetch && host.open_browser.is_none() && host.browser_api_key.is_some();
-        let read = fetched(
-            &task,
-            &host,
-            schema.clone(),
-            &config,
-            http.clone(),
-            clients,
-            search.clone(),
-            origins.clone(),
-            on_event,
-            &told,
-        );
+        let read =
+            fetched(&task, &host, schema.clone(), &config, http.clone(), clients, origins.clone(), on_event, &told);
         let (read, started) = if speculate {
             // Started only once the caller's check allows a browser; the run's own check runs again before it is used.
             let (task, host, chrome, http) = (task.clone(), host.clone(), chrome.clone(), http.clone());
@@ -1536,14 +1521,6 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             cdp = cdp.with_cursor();
         }
         let page: Arc<dyn Page> = Arc::new(cdp);
-        let page: Arc<dyn Page> = match &search {
-            Some(provider) => Arc::new(fetch::search::SearchPage::new(
-                page,
-                fetch::FetchedPage::new(http.clone(), origins.clone(), host.check_access.clone()),
-                provider.clone(),
-            )),
-            None => page,
-        };
         if let Some(path) = &task.record {
             match Recording::start(opened.clone(), path).await {
                 Ok(started) => *recording.lock().await = Some(started),
@@ -1562,9 +1539,6 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             .with_page_ready(host.page_ready.clone());
         let run = RunOptions {
             start: task.start.clone(),
-            // With no page named, the first address is worked out from the task, unless attaching to an existing
-            // window where the page is preserved.
-            choose_start: task.start.is_none() && !attach,
             context: task.context.clone(),
             inputs: task.inputs.clone().unwrap_or_default(),
             attachments: attachments(&task),
@@ -1738,7 +1712,6 @@ async fn fetched(
     config: &Config,
     http: Http,
     (jev, llm): (Arc<dyn DecisionClient>, Arc<dyn LLMClient>),
-    search: Option<fastbrowse_clients::search::Exa>,
     origins: Option<Vec<String>>,
     on_event: EventHandler,
     told: &Told,
@@ -1777,9 +1750,6 @@ async fn fetched(
     };
     let fetched = Arc::new(fetched_page());
     let page: Arc<dyn Page> = fetched.clone();
-    let search_page =
-        search.map(|provider| Arc::new(fetch::search::SearchPage::new(page.clone(), fetched_page(), provider)));
-    let page: Arc<dyn Page> = search_page.as_ref().map_or(page, |page| page.clone());
     let agent = Agent::new(page, jev, llm)
         .with_redactor(redactor)
         .with_config(config.clone())
@@ -1788,9 +1758,6 @@ async fn fetched(
         .with_events(Some(on_event));
     let run = RunOptions {
         start: task.start.clone(),
-        // With no page named, the first address is worked out from the task, the same way a browser run with no
-        // `start` begins.
-        choose_start: task.start.is_none(),
         context: task.context.clone(),
         inputs: task.inputs.clone().unwrap_or_default(),
         attachments: attachments(task),
@@ -1810,8 +1777,7 @@ async fn fetched(
     // saw in the document is the other: its script clears it only in a browser.
     let bot_check = result.wall.as_ref().is_some_and(|wall| wall.kind == WallKind::BotCheck);
     let frame = result.failure_kind.as_deref().is_some_and(|kind| kind.starts_with("FinalFrame/"));
-    let needs_browser = (result.status == Status::Blocked || frame)
-        && (fetched.needed_browser() || search_page.as_ref().is_some_and(|page| page.needed_browser()) || bot_check);
+    let needs_browser = (result.status == Status::Blocked || frame) && (fetched.needed_browser() || bot_check);
     let spent = ledger.state().clone();
     Ok(Read { result, needs_browser, spent, resume: agent.resume() })
 }

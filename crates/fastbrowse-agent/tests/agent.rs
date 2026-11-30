@@ -315,10 +315,6 @@ impl LLMClient for CaseLLM {
             }
             let data = match nth(&self.case["llm"][&schema_name], made) {
                 Some(data) => data.clone(),
-                // A case knows of no pages unless it says so.
-                None if matches!(schema_name.as_str(), "KnownPages" | "RecoveryPages") => {
-                    serde_json::json!({"urls": []})
-                }
                 None => panic!("{}: no scripted {schema_name} answer", self.case["name"]),
             };
             if let Some(failure) = data["raise"].as_str() {
@@ -346,7 +342,6 @@ async fn play(case: &Value) -> (Value, Vec<Value>) {
     let agent = Agent::new(page, jev, llm).with_config(config);
     let options = RunOptions {
         start: case["start"].as_str().map(String::from),
-        choose_start: case["choose_start"].as_bool().unwrap_or(false),
         limits: (!case["limits"].is_null()).then(|| serde_json::from_value::<Limits>(case["limits"].clone()).unwrap()),
         authorization: (!case["authorization"].is_null())
             .then(|| serde_json::from_value::<Authorization>(case["authorization"].clone()).unwrap()),
@@ -360,26 +355,17 @@ async fn play(case: &Value) -> (Value, Vec<Value>) {
 /// Asked to open example.com, follow its link and report the heading the link leads to, a run that had read that
 /// heading had its DONE refused, the opening of example.com judged never carried out, and ended stuck (#1373): the
 /// done check was shown the click and the read, not the run's own opening of its first page. Shown that opening first,
-/// Jev judged every step carried out. It is shown whether the caller gave the page or the run worked it out from the
-/// task, with the page it landed on, and is no step: a run that only opened and read is still told it took none.
+/// Jev judged every step carried out. It is shown with the page it landed on, and is no step: a run that only opened
+/// and read is still told it took none.
 #[tokio::test(start_paused = true)]
 async fn the_done_check_is_shown_the_runs_opening_of_its_first_page() {
-    for (name, chat, opened, landed, stepped) in [
-        (
-            "an HTTP 404 page goes to Jev, and its DONE ends the run",
-            "done",
-            "https://shop.test/missing",
-            "https://shop.test/missing",
-            false,
-        ),
-        (
-            "a start page worked out from the task that opens nothing falls back to the front page",
-            "click About; done",
-            "https://site.test/deep/path",
-            "https://site.test",
-            true,
-        ),
-    ] {
+    for (name, chat, opened, landed, stepped) in [(
+        "an HTTP 404 page goes to Jev, and its DONE ends the run",
+        "done",
+        "https://shop.test/missing",
+        "https://shop.test/missing",
+        false,
+    )] {
         let mut case = case(name);
         case["chat"] = chat.into();
         let (_, log) = play(&case).await;

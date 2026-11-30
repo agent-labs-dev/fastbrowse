@@ -75,7 +75,6 @@ impl ScriptedJev {
             !matches!(
                 step.operation,
                 Operation::Read
-                    | Operation::Search
                     | Operation::Done
                     | Operation::Navigate
                     | Operation::Scroll
@@ -152,22 +151,18 @@ impl DecisionClient for ScriptedJev {
     }
 }
 
-/// No start page: the answer by what is asked.
+/// The answer by what is asked.
 pub struct ScriptedLLM;
 
 impl ScriptedLLM {
     fn reply(purpose: LLMPurpose) -> Option<Value> {
         match purpose {
-            LLMPurpose::Start => Some(json!({"url": null})),
             LLMPurpose::Compose => Some(json!({"claims": []})),
             LLMPurpose::ImageRead => Some(json!({"text": null})),
             LLMPurpose::Fill => Some(json!({"value": null})),
-            LLMPurpose::Pages => Some(json!({"first": null, "last": null})),
             LLMPurpose::Dates => Some(json!({"dates": []})),
-            LLMPurpose::KnownPages | LLMPurpose::RecoveryPages => Some(json!({"urls": []})),
             LLMPurpose::Unobtainable => Some(json!({"item": "", "reason": "", "quote": ""})),
             LLMPurpose::Groups => Some(json!({"records": []})),
-            LLMPurpose::Search => Some(json!({"queries": []})),
             // With no script the driver has nothing to do, and a run whose steps are spent is called done.
             LLMPurpose::Action => {
                 Some(json!({"next": "", "actions": [{"tool": "done", "answer": [], "numbered": false}]}))
@@ -315,8 +310,6 @@ mod tests {
     use fastbrowse_core::decision::NoulQuestion;
 
     use super::*;
-    use crate::start::StartPage;
-    use crate::support::generate;
     use crate::support::testing::block_on;
 
     fn ask(jev: &ScriptedJev, questions: &[(&str, Question)]) -> Evaluation {
@@ -348,11 +341,5 @@ mod tests {
         // The shipped thresholds stop a run above 0.70 for either wall and above 0.50 for an irreversible action.
         let probabilities: Vec<Option<f64>> = walls.answers.values().map(Answer::probability).collect();
         assert_eq!(probabilities, [Some(0.0), Some(0.0), Some(0.0)]);
-    }
-
-    #[test]
-    fn test_the_start_page_is_answered_by_purpose() {
-        let start = block_on(generate::<StartPage>(&ScriptedLLM, LLMPurpose::Start, &[], None)).unwrap();
-        assert_eq!(start.data.url, None);
     }
 }

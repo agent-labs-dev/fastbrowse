@@ -92,7 +92,6 @@ str_enum! {
         Read = "read",
         Done = "done",
         Navigate = "navigate",
-        Search = "search",
     }
 }
 
@@ -497,7 +496,6 @@ str_enum! {
         Llm = "llm",
         Browser = "browser",
         Proxy = "proxy",
-        Search = "search",
     }
 }
 
@@ -518,15 +516,10 @@ str_enum! {
 
 str_enum! {
     pub enum LLMPurpose {
-        Start = "start",
         Compose = "compose",
         ImageRead = "image_read",
         Fill = "fill",
-        Pages = "pages",
         Dates = "dates",
-        KnownPages = "known_pages",
-        RecoveryPages = "recovery_pages",
-        Search = "search",
         Unobtainable = "unobtainable",
         Groups = "groups",
         /// A turn of the conversation that drives the browser: what the last actions did, and the next ones.
