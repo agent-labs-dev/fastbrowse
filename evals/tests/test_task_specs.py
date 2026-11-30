@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import httpx
@@ -143,3 +144,13 @@ def test_the_demo_login_file_supplies_every_login_variable_a_core_task_binds() -
     wanted = {name for spec in specs() if spec.suite == "core" for name in secret_env(spec).values()}
     assert wanted
     assert wanted <= _demo_logins().keys()
+
+
+def test_every_demo_login_line_reads_the_same_in_a_shell_and_in_github_env() -> None:
+    lines = (_EVALS / "demo-logins.env").read_text().splitlines()
+    assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*=[^\s$'\"\\`]+", line) for line in lines if line and line[0] != "#")
+
+
+@pytest.mark.parametrize("workflow", ["benchmark-campaign.yml", "paper-campaign.yml"])
+def test_a_campaign_workflow_loads_the_demo_login_file(workflow: str) -> None:
+    assert "evals/demo-logins.env" in (_EVALS.parent / ".github" / "workflows" / workflow).read_text()

@@ -252,7 +252,7 @@ jobs:
           uv venv --python 3.11 .venv
           uv pip install --python .venv/bin/python -r requirements.txt
       - name: Load the demo logins
-        run: grep -v '^#' evals/demo-logins.env >> "$GITHUB_ENV"
+        run: grep -Ev '^(#|$)' evals/demo-logins.env >> "$GITHUB_ENV"
       - name: Run the shard
         id: shard
         env:

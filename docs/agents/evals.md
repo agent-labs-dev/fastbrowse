@@ -47,9 +47,8 @@ uv run --project evals --no-sync ruff check evals/src evals/tests
   src/fastbrowse_evals/task_specs.py)
 ```
 
-A run that selects a login task (the `core` suite holds six) needs that site's demo login in its environment, or
-Parallax marks the task invalid and `parallax compare` refuses the pair. The logins are public, so
-`evals/demo-logins.env` holds them and the campaign workflows set the same values. Load the file first:
+A run that selects login tasks needs each site's demo login in its environment, or Parallax marks those tasks invalid and `parallax compare` refuses the pair. The logins are public, so
+`evals/demo-logins.env` holds them and the campaign workflows load the same file. Load the file first:
 
 ```sh
 set -a; . evals/demo-logins.env; set +a
