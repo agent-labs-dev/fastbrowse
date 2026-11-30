@@ -138,6 +138,8 @@ pub const INPUT_HISTORY_JS: &str = concat!(
 /// new window, the tab was announced from 0.08 to 2.5 seconds after the click, and the one a loaded machine
 /// announced later than the settle after the click was never followed: the run read the page that opened it.
 pub const POPUP_ANNOUNCE_SECONDS: f64 = 5.0;
+/// The isolated world a blob or data download is read back in, out of reach of the page's scripts.
+const DOWNLOAD_WORLD: &str = "fastbrowse-download";
 /// The isolated world a tab's HTTP status is read in, out of reach of the page's scripts.
 pub const STATUS_WORLD: &str = "fastbrowse-status";
 
@@ -322,9 +324,6 @@ pub(crate) struct State {
     /// Session -> context id -> unique id, for each page world of a document that session shows: its own and every
     /// same-process frame's, each of which reads its own listeners (snapshot.js `reader`).
     pub(crate) main_worlds: HashMap<String, HashMap<i64, String>>,
-    /// (session, frame) -> the frame's main-world execution context, so a page-side read runs in the frame that
-    /// asked for it and not in its session's top frame.
-    pub(crate) frame_contexts: HashMap<(String, String), i64>,
     pub(crate) active_target_id: String,
     /// Set while the page may show a secret: frames are still acked, so the cast keeps pace, but not delivered.
     pub(crate) frames_withheld: bool,
@@ -1698,32 +1697,21 @@ impl Shared {
                 {
                     let id = context["id"].as_i64().unwrap_or_default();
                     let unique = str_of(&context["uniqueId"]);
-                    let frame = str_of(&context["auxData"]["frameId"]);
-                    let mut state = self.state.lock().unwrap();
-                    state.main_worlds.entry(session.to_owned()).or_default().insert(id, unique);
-                    state.frame_contexts.insert((session.to_owned(), frame), id);
-                    drop(state);
+                    self.state.lock().unwrap().main_worlds.entry(session.to_owned()).or_default().insert(id, unique);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
             "Runtime.executionContextDestroyed" => {
-                if let Some(session) = session {
-                    let id = params["executionContextId"].as_i64().unwrap_or_default();
-                    let mut state = self.state.lock().unwrap();
-                    state.frame_contexts.retain(|(owner, _), context| owner != session || *context != id);
-                    if let Some(worlds) = state.main_worlds.get_mut(session) {
-                        worlds.remove(&id);
-                        drop(state);
-                        self.worlds_changed.send_modify(|n| *n += 1);
-                    }
+                if let Some(session) = session
+                    && let Some(worlds) = self.state.lock().unwrap().main_worlds.get_mut(session)
+                {
+                    worlds.remove(&params["executionContextId"].as_i64().unwrap_or_default());
+                    self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
             "Runtime.executionContextsCleared" => {
                 if let Some(session) = session {
-                    let mut state = self.state.lock().unwrap();
-                    state.main_worlds.remove(session);
-                    state.frame_contexts.retain(|(owner, _), _| owner != session);
-                    drop(state);
+                    self.state.lock().unwrap().main_worlds.remove(session);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
@@ -1871,7 +1859,6 @@ impl Shared {
                 state.request_bytes_due.retain(|(sid, _), _| *sid != child);
                 state.documents.remove(&child);
                 state.main_worlds.remove(&child);
-                state.frame_contexts.retain(|(owner, _), _| *owner != child);
                 state.error_pages.remove(&child);
                 state.navigating.retain(|(sid, _), _| *sid != child);
                 state.frames_loading.retain(|(sid, _), _| *sid != child);
@@ -2624,15 +2611,13 @@ async fn capture_local_download(
     url: &str,
     name: &str,
 ) -> Result<(), BoxError> {
-    let context = shared
-        .state
-        .lock()
-        .unwrap()
-        .frame_contexts
-        .get(&(session_id.to_owned(), frame_id.to_owned()))
-        .copied()
-        .ok_or("the frame that made the file has no live context")?;
     let session = shared.session();
+    // The page's own scripts can replace `fetch` and the blob readers in its main world, so the read runs in a world
+    // they cannot reach, over the same document and the same address.
+    let world = session
+        .send("Page.createIsolatedWorld", json!({"frameId": frame_id, "worldName": DOWNLOAD_WORLD}), Some(session_id))
+        .await?;
+    let context = world["executionContextId"].as_i64().ok_or("the frame that made the file has no live context")?;
     let expression =
         format!("fetch({address}).then((response) => response.blob())", address = Value::String(url.to_owned()));
     let params = json!({"expression": expression, "contextId": context, "awaitPromise": true});

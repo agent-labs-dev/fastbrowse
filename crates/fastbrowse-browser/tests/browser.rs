@@ -509,7 +509,8 @@ async fn test_a_click_that_downloads_is_a_page_change_not_a_dead_click() {
 }
 
 /// A download of a `blob:` address has no response for `Fetch` to pause: Chrome saves it on its own, so the run reads
-/// it back from the page, and the click that made it is a page change, not a dead click.
+/// it back from the page, in a world its scripts cannot reach, and the click that made it is a page change, not a dead
+/// click.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_click_that_downloads_a_blob_keeps_the_file() {
     let _turn = turn().await;
@@ -517,7 +518,9 @@ async fn test_a_click_that_downloads_a_blob_keeps_the_file() {
     h.goto("").await;
     eval_active(
         &h,
-        "document.body.innerHTML = \"<a id='save' download='notes.txt'>Save notes</a>\"; \
+        "window.fetch = () => Promise.reject(new Error('the page replaced fetch')); \
+         FileReader.prototype.readAsDataURL = function () { throw new Error('the page replaced the reader'); }; \
+         document.body.innerHTML = \"<a id='save' download='notes.txt'>Save notes</a>\"; \
          document.getElementById('save').href = URL.createObjectURL(new Blob(['blob download bytes']));",
     )
     .await;

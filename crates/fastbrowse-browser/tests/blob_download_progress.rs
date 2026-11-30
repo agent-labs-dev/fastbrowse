@@ -11,16 +11,11 @@ use serde_json::json;
 async fn test_exporting_the_same_blob_through_a_new_url_is_not_new_progress() {
     let fake = FakeChrome::start().await;
     let session = fake.session(fake.connection()).await;
-    testing::dispatch(
-        &session,
-        "Runtime.executionContextCreated",
-        json!({"context": {"id": 7, "uniqueId": "u7", "auxData": {"isDefault": true, "frameId": "main"}}}),
-        Some("session"),
-    );
     // Export handlers commonly call URL.createObjectURL(new Blob(...)) on each click. Chrome gives each
     // invocation a different UUID even when the exported filename and content are unchanged.
     for (index, uuid) in ["first-object", "second-object"].into_iter().enumerate() {
         let before = session.downloads_settled();
+        fake.fail("Page.createIsolatedWorld", Reply::Result(json!({"executionContextId": 9})));
         fake.fail("Runtime.evaluate", Reply::Result(json!({"result": {"objectId": "blob"}})));
         fake.queue(
             "Runtime.callFunctionOn",
