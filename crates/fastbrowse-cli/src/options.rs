@@ -204,6 +204,7 @@ pub fn merged_secrets(
 pub fn error_result(kind: impl Into<String>, error: impl Into<String>) -> RunResult {
     RunResult {
         browser: None,
+        retryable: false,
         status: Status::Error,
         budget: None,
         answer: None,

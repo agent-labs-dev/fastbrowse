@@ -35,15 +35,10 @@ pub fn exit_code(status: Status) -> i32 {
     match status {
         Status::Complete => 0,
         Status::Error => 1,
-        Status::NeedsConfirmation => 3,
         Status::NeedsLogin => 4,
         Status::NeedsInput => 5,
         Status::Blocked => 6,
         Status::BudgetExceeded => 7,
-        Status::Unavailable => 8,
-        Status::Stuck => 9,
-        Status::Unverified => 10,
-        Status::ObservationLimit => 11,
         Status::Cancelled => 12,
     }
 }

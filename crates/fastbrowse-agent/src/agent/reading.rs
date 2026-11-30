@@ -1,13 +1,11 @@
 //! Reading a page into the notes: the quotes the driver's done cites, each found on a page it was shown.
 
-use fastbrowse_core::effects::state_key;
 use fastbrowse_core::page::{Capture, Observation};
 use fastbrowse_core::py::text;
 use serde_json::Map;
 
 use super::Agent;
-use super::helpers::read_sources;
-use super::state::{FailureCause, RunState, tab_key};
+use super::state::RunState;
 use fastbrowse_core::models::{Evidence, FactReader};
 
 use crate::memory::{Fact, address, latest_page};
@@ -125,9 +123,6 @@ impl Agent {
         // Several quotes are parts of one answer, written up together, as is one a count, total or extreme ranges over:
         // a single quote picked as the whole answer ended a whole-list count on its first page.
         let compose = quotes.len() > 1 || !ranging.is_empty() || !pages.is_empty();
-        // Known before the earlier pages are recorded: counted after them, an answer quoting only pages read before
-        // added no evidence, and a done that gathered it renewed no budget.
-        let known = read_sources(&state.notes);
         // A page kept whole with none of its quotes cited is recorded too: unrecorded, its capture was unknown to the
         // notes, so no quote card on it was proved a whole record and Jev counted the footer "Made with love by Zyte"
         // as one quote, which left the count by author unworked.
@@ -138,7 +133,7 @@ impl Agent {
         }
         before.sort_by_key(|(at, _)| *at);
         // A page kept whole is read with its quotes, as one read: added after it, a done citing only `pages` read no
-        // facts, so it renewed no budget, kept no capture artifact and traced none of the records it counted.
+        // facts, so it kept no capture artifact and traced none of the records it counted.
         for (at, facts) in &mut before {
             if whole_before.contains(at) {
                 facts.extend(crate::retrieval::whole_page_facts(&earlier[*at]));
@@ -153,47 +148,19 @@ impl Agent {
             self.record_read(state, page, facts, compose);
         }
         state.mark_read(observation);
-        self.end_read(state, capture, observation, known, current, compose);
+        self.end_read(state, capture, current, compose);
         state.compose |= compose;
         Ok(ids)
     }
 
-    /// Record the facts read off the page in front. Only new evidence makes a read progress, renewing the stall budget.
-    fn end_read(
-        &self,
-        state: &mut RunState,
-        capture: Capture,
-        observation: &Observation,
-        known: std::collections::BTreeSet<(String, Option<String>, String)>,
-        facts: Vec<Fact>,
-        compose: bool,
-    ) {
+    /// Record the facts read off the page in front.
+    fn end_read(&self, state: &mut RunState, capture: Capture, facts: Vec<Fact>, compose: bool) {
         let added = facts.len();
         if added > 0 {
             self.seen().read_captures.entry(capture.sha256.clone()).or_insert_with(|| capture.text.clone());
         }
         self.record_read(state, &capture, facts, compose);
-        // A timer changes the capture hash, so only a new source quote is progress.
-        // The same page read again in a browser after a fetch differs in small print, which is not new evidence.
-        let again = state.fetched.remove(&capture.url);
-        let progressed = !again && read_sources(&state.notes).iter().any(|key| !known.contains(key));
-        if progressed {
-            state.evidence_reads += 1;
-            // The page read is on screen as the evidence comes in, so an action that leaves it as it was has nothing
-            // read since: a hover after a read was judged a return after new evidence, and so progress.
-            state.reached.insert(state_key(observation), state.evidence_reads);
-            state.shown.insert(tab_key(observation), state.evidence_reads);
-            // Evidence from a page the run knows reports the site failed renews no recovery: each done quoting the error
-            // panel again reset the count that ends such a run as unavailable, and a driver rewording it never ended.
-            let failing = state
-                .site_failure
-                .as_ref()
-                .is_some_and(|failure| failure.url == observation.url && failure.cause == FailureCause::Reported);
-            if !failing {
-                state.renew_stall();
-                state.recoveries = 0;
-            }
-        }
+        state.fetched.remove(&capture.url);
     }
 
     /// Record `facts` read off `capture` into the notes, and trace them: the trace keeps the typed capture and each

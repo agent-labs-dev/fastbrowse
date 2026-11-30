@@ -6,11 +6,10 @@ use std::sync::Arc;
 use fastbrowse_core::decision::{Answer, DecisionError};
 use fastbrowse_core::llm::LLMError;
 use fastbrowse_core::models::{Attachment, Authorization, Evidence, Status, StepChoice, StepResult, WallKind};
-use fastbrowse_core::page::{BrowserError, Capture, Control, Observation};
+use fastbrowse_core::page::{BrowserError, Capture, Observation};
 use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
 use indexmap::IndexMap;
 
-use super::recovery::{Idle, Withheld};
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes, address};
 use crate::policy::{Form, HistoryEntry, Look};
@@ -65,48 +64,20 @@ pub(crate) struct Stop {
     pub evidence: Vec<Evidence>,
     /// The wall this stop names when the page alone cannot say: a bot check reads like any other page.
     pub wall: Option<WallKind>,
+    /// The stop is an outage that can clear by itself, so the same run later may pass if this one changed nothing.
+    pub retryable: bool,
 }
 
 impl Stop {
     pub fn new(status: Status, rule: impl Into<String>, error: impl Into<String>) -> Stop {
-        Stop { status, rule: rule.into(), error: Some(error.into()), evidence: Vec::new(), wall: None }
-    }
-}
-
-/// What a fill or select has written into one document: the fields it has written to, and each field with the
-/// exact text or selection it received. A widget that redraws on every keystroke (a date picker's grid) changes the
-/// page while the text lands nowhere, so the pair is what tells a repeat write from a new one.
-///
-/// A field is known by what the page says it is, not by its element: a form that rejects a submit can draw its fields
-/// again, and the new element is still the field the run already wrote.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Written {
-    fields: HashSet<String>,
-    values: HashSet<String>,
-}
-
-impl Written {
-    fn field(control: &Control) -> String {
-        serde_json::json!([control.role, control.label, control.context, control.input_name]).to_string()
-    }
-
-    /// One field with one value, kept as a single key because a document holds many of both.
-    fn key(control: &Control, value: &str) -> String {
-        format!("{}\u{0}{value}", Self::field(control))
-    }
-
-    pub(crate) fn record(&mut self, control: &Control, value: &str) {
-        self.fields.insert(Self::field(control));
-        self.values.insert(Self::key(control, value));
-    }
-
-    /// Whether this field has received any value.
-    pub(crate) fn wrote(&self, control: &Control) -> bool {
-        self.fields.contains(&Self::field(control))
-    }
-
-    pub(crate) fn holds(&self, control: &Control, value: &str) -> bool {
-        self.values.contains(&Self::key(control, value))
+        Stop {
+            status,
+            rule: rule.into(),
+            error: Some(error.into()),
+            evidence: Vec::new(),
+            wall: None,
+            retryable: false,
+        }
     }
 }
 
@@ -114,13 +85,11 @@ impl Written {
 #[derive(Debug, Clone)]
 pub(crate) struct Unsure {
     pub reason: String,
-    /// How the run ends if recovery finds no other way: a missing value is still the user's to give.
-    pub gives_up_as: Status,
 }
 
 impl Unsure {
     pub fn new(reason: impl Into<String>) -> Unsure {
-        Unsure { reason: reason.into(), gives_up_as: Status::Stuck }
+        Unsure { reason: reason.into() }
     }
 }
 
@@ -237,25 +206,25 @@ impl SiteFailure {
 
     /// Whether the failure can clear by itself, so trying the address again is worth offering.
     pub fn transient(&self) -> bool {
-        self.stop().status == Status::Unavailable
+        self.stop().retryable
     }
 
     /// A status that can clear with time, a navigation the browser could not complete and a failure the page reports
-    /// all leave the site unavailable for now; the same run later may pass.
+    /// all leave the site down for now: an `error` the same run later may pass.
     pub fn stop(&self) -> Stop {
-        let status = match self.cause {
-            FailureCause::Http(401) => Status::NeedsLogin,
-            FailureCause::Http(403) => Status::Blocked,
-            FailureCause::Http(status) if matches!(status, 408 | 419 | 429) || status >= 500 => Status::Unavailable,
-            FailureCause::Http(_) => Status::Stuck,
-            FailureCause::Navigation(_) | FailureCause::Reported => Status::Unavailable,
+        let (status, retryable) = match self.cause {
+            FailureCause::Http(401) => (Status::NeedsLogin, false),
+            FailureCause::Http(403) => (Status::Blocked, false),
+            FailureCause::Http(status) if matches!(status, 408 | 419 | 429) || status >= 500 => (Status::Error, true),
+            FailureCause::Http(_) => (Status::Error, false),
+            FailureCause::Navigation(_) | FailureCause::Reported => (Status::Error, true),
         };
         let rule = match &self.cause {
             FailureCause::Http(status) => format!("SiteFailure/http-{status}"),
             FailureCause::Navigation(_) => "SiteFailure/navigation".into(),
             FailureCause::Reported => "SiteFailure/reported".into(),
         };
-        Stop::new(status, rule, format!("Could not complete the task after {}", self.message()))
+        Stop { retryable, ..Stop::new(status, rule, format!("Could not complete the task after {}", self.message())) }
     }
 }
 
@@ -295,47 +264,21 @@ pub(crate) struct RunState {
     /// whose start page answered 404 searched the site, stalled on the results and ended `no_progress`, since leaving
     /// the address forgot its failure (#931).
     pub start_failure: Option<SiteFailure>,
-    pub unchanged: i64,
     /// The conversation the chat driver holds with the LLM, when it picks the run's actions.
     pub(super) chat: super::driver::Chat,
-    /// What a fill or select has written, by page address, so only a field's first new value counts as progress by
-    /// itself. A submit that loads the same address again is still the same form: a new document there does not make
-    /// its fields new.
-    pub written: HashMap<String, Written>,
-    pub recoveries: i64,
     /// The one renderer hang this run may recover without risking a replay of the action.
     pub hung_page_reopened: bool,
     /// The source of the latest navigation, scoped to the destination that followed it.
     pub navigation_from: Option<((String, String), Observation)>,
     /// The action that made the latest navigation, as "click 'Learn more'".
     pub navigated_by: Option<String>,
-    /// Each page state reached, with `evidence_reads` when it was last on screen: going back to one with nothing read
-    /// since is going round, not forward.
-    pub reached: HashMap<String, usize>,
-    /// Each tab shown, with `evidence_reads` when it was last on screen. A tab switch is judged by this and not by
-    /// `reached`: it changes which tab is on screen and nothing in it, so a live page whose controls tick (quotes,
-    /// clocks, counters) is a new page state on every return and made a loop of switches look like progress (#1219).
-    /// The tab, not its document: a tab that reloads itself keeps its id and changes its document.
-    pub shown: HashMap<String, usize>,
-    /// Every viewport position a page has shown, by address and the browser's stable scroll identity. `reached` keys a
-    /// page state by its controls, which a scroll leaves as they were, so it cannot tell new and repeated positions
-    /// apart (#1137).
-    pub viewed: HashSet<String>,
+    /// Each page state reached, keyed by its controls: a failure the site reported is cleared once the run reaches one
+    /// it has not been in.
+    pub reached: HashSet<String>,
+    /// Actions the browser refused because something covered their target, named again once the page changes.
+    pub(super) covered: Vec<super::covered::Covered>,
     /// Addresses actually observed, including pages reached through ordinary links. Recovery proposes unseen routes.
     pub visited_addresses: HashSet<String>,
-    /// Reads that added evidence, counted over the run.
-    pub evidence_reads: usize,
-    /// `evidence_reads` when a return to a page state already reached last counted as progress. One read buys one
-    /// return: a run going round a cycle of several states otherwise had each of them judged a return after new
-    /// evidence in turn, so one read on Google Flights renewed progress four times while it cleared and reapplied a
-    /// filter the site failed on (#976).
-    pub returned_at: usize,
-    /// The action whose page change the next observation judges: a new page state, or the first return after new
-    /// evidence to one seen before it, is progress.
-    pub landing: Option<Withheld>,
-    /// The actions that moved nothing since the last one that did. Done again they do the same, so asks leave them out;
-    /// one the browser refused as covered is left out only until a performed action changes the page.
-    pub idle: Vec<Idle>,
     /// The page the last action was taken on, until the next observation says what it did.
     pub acted_from: Option<Observation>,
     /// Jev's word, comparing the viewport before and after a click placed by sight, that the click changed what the
@@ -349,12 +292,6 @@ pub(crate) struct RunState {
     /// The gate let the step go as a change the site keeps, such as a save, so the text the page adds in reply is what
     /// records it: an editor's "Saved." read as "only the page text changed", and the save was judged never made.
     pub keeping: bool,
-    /// The change the site keeps was answered with text the page did not show before, such as "Saved.". The state a
-    /// page reaches is keyed by its controls, so that reply alone left the save on a state already seen, the stall rule
-    /// withheld it, and the run went on looking for a save it had made. Saving again adds no new text. A click on a
-    /// control told apart by its pixels is answered the same way: Leaflet's triangle swapped one popup for another, and
-    /// its "I am a polygon." alone was the progress.
-    pub replied: bool,
     /// The page's text after a sent commit, piece by piece, with the pieces its reply added (such as "Changes saved
     /// successfully") marked, for the loop to cut as quotes from a capture of that page. Held only in the step's effect,
     /// a CurseForge save's own notice could not be cited, and the true answer "the site said the changes were saved"
@@ -552,14 +489,6 @@ impl RunState {
         }
     }
 
-    /// A step or read moved the run on, so the stall budget starts again and nothing done before is stalled. A read that
-    /// found new evidence reset the count but kept the stalled actions, so a route left out before it stayed hidden
-    /// after it, though the one stall rule renews the budget on new evidence.
-    pub fn renew_stall(&mut self) {
-        self.unchanged = 0;
-        self.idle.clear();
-    }
-
     /// The page is read now: the notes hold what it shows. Every link known to
     /// lead to it leads to a read page.
     pub fn mark_read(&mut self, observation: &Observation) {
@@ -681,14 +610,12 @@ impl RunState {
         RunState {
             ledger,
             fetched: self.read_urls.clone(),
-            landing: None,
-            idle: Vec::new(),
+            covered: Vec::new(),
             acted_from: None,
             drawn_changed: None,
             sighted: None,
             followed: None,
             changed_page: None,
-            unchanged: 0,
             committing: false,
             dialog_form: None,
             commits: 0,
@@ -725,26 +652,17 @@ impl RunState {
             site_failure: None,
             start_failure: None,
             chat: Default::default(),
-            unchanged: 0,
-            written: HashMap::new(),
-            recoveries: 0,
             hung_page_reopened: false,
             navigation_from: None,
             navigated_by: None,
-            reached: HashMap::new(),
-            shown: HashMap::new(),
-            viewed: HashSet::new(),
+            reached: HashSet::new(),
+            covered: Vec::new(),
             visited_addresses: HashSet::new(),
-            evidence_reads: 0,
-            returned_at: 0,
-            landing: None,
-            idle: Vec::new(),
             acted_from: None,
             drawn_changed: None,
             sighted: None,
             keeping: false,
             look: None,
-            replied: false,
             sent_text: Vec::new(),
             downloads_forbidden: None,
             prohibits: None,
@@ -781,11 +699,6 @@ impl RunState {
             redecided: false,
         }
     }
-}
-
-/// The tab on screen, which a tab switch is judged by. The address stands in for a page that lists no tabs.
-pub(crate) fn tab_key(observation: &Observation) -> String {
-    observation.tabs.iter().find(|tab| tab.active).map_or_else(|| observation.url.clone(), |tab| tab.id.clone())
 }
 
 /// What a read is filed under: the document, and its address within it. A single-page app routes between addresses

@@ -9,7 +9,6 @@ use serde_json::{Map, Value};
 use super::acting::Carried;
 use super::helpers::unsent_fact;
 use super::notice::Notice;
-use super::recovery::{DONE, Idle};
 use super::state::{Extent, FailureCause, OutputIntent, RunState, SiteFailure, Step, Stop};
 use super::{Agent, Outcome};
 use std::collections::HashSet;
@@ -18,17 +17,12 @@ use crate::memory::{Fact, Notes};
 use crate::retrieval::{Screenshot, compose_answer, draft_answer, written_answer};
 
 impl Agent {
-    /// Refuse a done for `reason`: spend a recovery on it and tell the driver why, in those words.
-    async fn refuse(
-        &self,
-        state: &mut RunState,
-        observation: &Observation,
-        reason: Notice,
-        gives_up_as: Status,
-    ) -> Step {
-        self.recover(state, observation, reason.text(), gives_up_as).await?;
+    /// Refuse a done for `reason` and tell the driver why, in those words. The driver plans again from it: the run
+    /// goes on until it finishes, gives up or spends its budget. Actions queued behind the done were planned on the
+    /// belief that it would end the run, so they are dropped.
+    fn refuse(&self, state: &mut RunState, reason: Notice) {
+        state.chat.queue.clear();
         state.chat.notices.push(Notice::new().rule("done was refused: ").then(reason));
-        Ok(())
     }
 
     /// Whether the answer goes out with a screenshot of the page the run ends on, which the checks that judge it are
@@ -64,7 +58,7 @@ impl Agent {
         if let Some(unsent) = unsent_fact(&state.history, observation)
             && self.stops_to_confirm(state, observation).await?
         {
-            return Err(Stop::new(Status::NeedsConfirmation, "Confirm/unsent-form", unsent).into());
+            return Err(Stop::new(Status::NeedsInput, "Confirm/unsent-form", unsent).into());
         }
         let intent = self.output_intent(state).await?;
         if intent.attaches_screenshot() && self.page.over_http() {
@@ -91,11 +85,10 @@ impl Agent {
             // What was read did not do it, so it answers nothing yet.
             state.notes = Notes::default();
             state.to_carry_out = true;
-            self.refuse(state, observation, Notice::new().rule(reason), Status::Stuck).await?;
+            self.refuse(state, Notice::new().rule(reason));
             return Ok(None);
         }
         // Acting is not having done everything asked: a read that answers can come before the steps the task put first.
-        // A step the site refuses is no step left to take: the run reads and answers, and ends unverified (#779).
         // A step tried and not carried out, such as a click on a covered button, is asked about too: a task that wants
         // text after a step is not one whose only step is reading. So is a task that asks for a step when none has been
         // taken: a page can already show what it asks to be made (#1186).
@@ -112,8 +105,7 @@ impl Agent {
             self.site_failed(state, observation).await?.then_some(Carried::SiteFailed)
         };
         // A page reporting that the site failed is not where the task ends: the failure can clear, so the run is sent
-        // back to retry it, and past the stall budget it ends as that failure (unavailable) rather than complete on an
-        // error panel.
+        // back to retry it, or to give up as blocked, rather than complete on an error panel.
         let here = state.site_failure.as_ref().filter(|failure| failure.url == observation.url);
         if carried == Some(Carried::SiteFailed) {
             // A failed send stands wherever the run is now: looking for its result elsewhere and finding another failure
@@ -133,12 +125,12 @@ impl Agent {
             let reason = if sent {
                 "The site's reply to what the run sent reports a failure, so the task is not done and whether it went \
                 through is unknown: sending it again can make it twice. Look for its result where the site shows it, or \
-                give up as unavailable."
+                give up."
             } else {
                 "The page reports that the site failed to deliver what was asked, so the task is not done: open the page \
-                again with goto(its address), which loads it afresh, or repeat the action that led to it."
+                again with goto(its address), which loads it afresh, repeat the action that led to it, or give up."
             };
-            self.refuse(state, observation, Notice::new().rule(reason), Status::Unavailable).await?;
+            self.refuse(state, Notice::new().rule(reason));
             return Ok(None);
         }
         if here.is_some_and(|failure| failure.cause == FailureCause::Reported) {
@@ -156,7 +148,7 @@ impl Agent {
                     .rule("The task step ")
                     .quoted(self, &format!("{step:?}"))
                     .rule(" has not been carried out, so it is not done.");
-                self.refuse(state, observation, reason, Status::Stuck).await?;
+                self.refuse(state, reason);
                 return Ok(None);
             }
         }
@@ -190,10 +182,10 @@ impl Agent {
             && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage)
         {
-            self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
+            self.refuse(state, Notice::new().rule(UNANSWERED));
             return Ok(None);
         }
-        let Some(result) = Box::pin(self.conclude_attempt(state, observation, true)).await? else {
+        let Some(result) = Box::pin(self.conclude_attempt(state, observation)).await? else {
             return Ok(None);
         };
         let reached = match until {
@@ -210,7 +202,6 @@ impl Agent {
             ..crate::policy::HistoryEntry::new(Some(Operation::Done), None, StepOutcome::Failed, false)
         });
         self.record_failure(state, observation, Operation::Done, reason, None, None, None, Decider::Code).await?;
-        Box::pin(self.count_progress(state, false, observation, Idle::performed(DONE), Status::Stuck)).await?;
         Ok(None)
     }
 
@@ -250,7 +241,7 @@ impl Agent {
         };
         match Box::pin(self.step(state, observation, &decision)).await {
             Err(super::state::Flow::Unsure(unsure)) => {
-                self.refuse(state, observation, Notice::new().quoted(self, &unsure.reason), unsure.gives_up_as).await?;
+                self.refuse(state, Notice::new().quoted(self, &unsure.reason));
             }
             other => other?,
         }
@@ -318,16 +309,11 @@ impl Agent {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) async fn conclude(&self, state: &mut RunState, observation: &Observation) -> Step<RunResult> {
-        Ok(self.conclude_attempt(state, observation, false).await?.expect("terminal conclusion"))
-    }
-
-    async fn conclude_attempt(
+    /// The result of a done the checks before it let through, or None when the answer it makes is refused.
+    pub(super) async fn conclude_attempt(
         &self,
         state: &mut RunState,
         observation: &Observation,
-        refuse_unanswered: bool,
     ) -> Step<Option<RunResult>> {
         let intent = self.output_intent(state).await?;
         if intent != OutputIntent::Image {
@@ -360,34 +346,49 @@ impl Agent {
         } else {
             draft_answer(&state.notes)
         };
+        // Each problem goes back to the driver as a refused done, with the fact it needs to fix it: ended as a status
+        // of its own instead, a run whose driver could have read on or rewritten the claim was over.
         // A task that wants to be told something is not done on facts none of which answers it: such a run ended
         // `complete` with no answer (#1343).
         let unanswered = answered.is_none()
             && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
-        if unanswered && refuse_unanswered {
-            self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
+        if unanswered {
+            self.refuse(state, Notice::new().rule(UNANSWERED));
             return Ok(None);
         }
-        // A tally the driver wrote that code cannot work out, or works out as another value, goes back to the driver
-        // with what code found: ended `unverified` instead, a run whose driver could have rewritten the claim was over.
-        // The refusal is one action that changed nothing, as a malformed quote's is: spent as a recovery, two wrong
-        // counts ended the run under the default stall budget before the corrected third one ran.
-        if refuse_unanswered
-            && state.chat.answer.is_some()
-            && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
-        {
-            state.chat.queue.clear();
-            state
-                .chat
-                .notices
-                .push(Notice::new().rule("done was refused: ").quoted(self, &problem).rule(" Rewrite the answer."));
-            Box::pin(self.count_progress(state, false, observation, None.into(), Status::Unverified)).await?;
+        // A tally code cannot work out, or works out as another value, goes back with what code found.
+        if let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone()) {
+            self.refuse(state, Notice::new().quoted(self, &problem).rule(" Rewrite the answer."));
+            return Ok(None);
+        }
+        // A whole-list answer from part of the list is not the whole: a limit or a refused page left one unread. The same
+        // holds for the pages a task names.
+        let unread = state.extent.walks().then(|| state.unread_list_pages().next().cloned()).flatten();
+        if let Some(unread) = unread {
+            let reason = match state.extent {
+                Extent::Pages(Some((first, last))) => Notice::new()
+                    .rule("The task covers pages ")
+                    .count(first)
+                    .rule(" to ")
+                    .count(last)
+                    .rule(" of the list, and ")
+                    .quoted(self, &unread)
+                    .rule(" was not read: read it before done."),
+                _ => Notice::new()
+                    .rule("The list continues at ")
+                    .quoted(self, &unread)
+                    .rule(", which this run did not read: read it before done."),
+            };
+            self.refuse(state, reason);
+            return Ok(None);
+        }
+        if state.refused {
+            self.refuse(state, Notice::new().rule(REFUSED_STEP));
             return Ok(None);
         }
         let mut answer_text = None;
         let mut citations = Vec::new();
-        let answer_problem = answered.as_ref().and_then(|answer| answer.problem.clone());
         if let Some(composed) = answered {
             let (text, cited) = self.public_answer(&composed);
             answer_text = (!text.is_empty()).then_some(text);
@@ -395,40 +396,7 @@ impl Agent {
         }
         // The driver's record, checked against the caller's schema when its done was accepted.
         let data = state.chat.data.clone().unwrap_or(Value::Null);
-        let mut status = if answer_problem.is_some() { Status::Unverified } else { Status::Complete };
-        // Each check that leaves the answer unverified names itself, and the first, as with `error`, is the kind.
-        let mut kind = answer_problem.is_some().then_some("Done/answer-problem");
-        // A problem can quote a withheld claim, which can hold what the run typed.
-        let mut error = answer_problem.map(|problem| self.redact(&problem));
-        // A whole-list answer from part of the list is not the whole: a limit or a refused page left one unread. The same
-        // holds for the pages a task names.
-        if state.extent.walks()
-            && let Some(unread) = state.unread_list_pages().next()
-        {
-            status = Status::Unverified;
-            let message = match state.extent {
-                Extent::Pages(Some((first, last))) => format!(
-                    "The task covers pages {first} to {last} of the list; {unread} was not read, so the answer covers only part of them."
-                ),
-                _ => format!(
-                    "The list continues at {unread}, which this run did not read, so the answer covers only part of it."
-                ),
-            };
-            error.get_or_insert_with(|| self.redact(&message));
-            kind.get_or_insert("Done/list-unread");
-        }
-        if unanswered {
-            status = Status::Unverified;
-            error.get_or_insert_with(|| UNANSWERED.to_string());
-            kind.get_or_insert("Done/unanswered");
-        }
-        if state.refused {
-            status = Status::Unverified;
-            error.get_or_insert_with(|| self.redact(REFUSED));
-            kind.get_or_insert("Done/refused");
-        }
         let outcome = Outcome {
-            error,
             answer: answer_text,
             data,
             evidence: one_citation_per_quote(evidence, &state.notes),
@@ -438,8 +406,7 @@ impl Agent {
         if let Some(observed) = self.observed() {
             self.observe_if_changed(&observed).await?;
         }
-        let mut result = self.result(Some(state), &state.ledger.clone(), status, outcome);
-        result.failure_kind = kind.map(Into::into);
+        let result = self.result(Some(state), &state.ledger.clone(), Status::Complete, outcome);
         Ok(Some(self.ending_frame(result, intent.attaches_screenshot()).await))
     }
 }
@@ -575,6 +542,10 @@ pub(super) fn undone_notice(step: &str) -> String {
 }
 
 /// The error of a run whose finish check found a step the site does not allow; the answer names the step.
+/// Why a done after a step the site refused goes back to the driver: the step is not done, and only the driver knows
+/// whether another way to it exists.
+const REFUSED_STEP: &str = "The site refused a step the task asks for, so the task is not done: carry it out another way, or give up as refused and say what the site refused.";
+
 pub(super) const REFUSED: &str = "A step the task asks for was not carried out because the site does not allow it, as the page or the recent actions show. The answer reports what was and was not done.";
 
 /// What a task carried out read once its last step that changes the site was taken: the outcome it reports. What was

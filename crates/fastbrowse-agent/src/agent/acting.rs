@@ -463,7 +463,7 @@ impl Agent {
                     if self.page.over_http() {
                         return Err(self.page.needs_browser(reason).into());
                     }
-                    return Err(Unsure { reason, gives_up_as: Status::Stuck }.into());
+                    return Err(Unsure::new(reason).into());
                 }
                 // The chat driver names its option, which must be one the select offers.
                 let Some(Given::Text(option)) = &decision.given else {
@@ -985,7 +985,7 @@ impl Agent {
         let held = format!("{} {}", decision.operation, text::repr(label));
         let reason = format!("{held} {}", if authorized { NOT_ASKED } else { NOT_AUTHORIZED });
         self.record_refusal(state, observation, decision, &self.redact(&reason), label).await?;
-        Err(Stop::new(Status::NeedsConfirmation, "Confirm/irreversible", reason).into())
+        Err(Stop::new(Status::NeedsInput, "Confirm/irreversible", reason).into())
     }
 
     /// Why the page does not show a conditional commit allowed, or `None` when it does: Jev's yes that it shows the
@@ -1214,7 +1214,7 @@ impl Agent {
             [only] if instead.is_empty() => return Ok(Chosen::Option(only.clone())),
             [] => {
                 return Err(
-                    Stop::new(Status::Stuck, "Choice/no-options", format!("no options to answer: {question}")).into()
+                    Stop::new(Status::Error, "Choice/no-options", format!("no options to answer: {question}")).into()
                 );
             }
             _ => {}

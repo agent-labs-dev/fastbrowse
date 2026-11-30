@@ -1658,10 +1658,11 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
         }
         Some(Ok(result)) => result,
         Some(Err(refusal)) => {
-            // A cloud browser that cannot be started is an outage, not a failed run.
+            // A cloud browser that cannot be started is an outage, which a later run may pass.
             RunResult {
                 browser: None,
-                status: if refusal.unavailable { Status::Unavailable } else { Status::Error },
+                retryable: refusal.unavailable,
+                status: Status::Error,
                 budget: None,
                 answer: None,
                 data: Value::Null,
@@ -1798,6 +1799,7 @@ async fn fetched(
         // the exception's class name.
         let result = RunResult {
             browser: None,
+            retryable: false,
             status: Status::Error,
             budget: None,
             answer: None,
@@ -1857,10 +1859,11 @@ async fn fetched(
     };
     let result = outcome.map_err(|error| RunError::Invalid(error.to_string()))?;
     // Read from the page rather than the message: a refusal the page itself raised means the task needs a browser. It
-    // ends the run blocked, or unverified when the refusal was the screenshot an ending frame asked for. A bot check Jev
+    // ends the run blocked, or an error when the refusal was the screenshot an ending frame asked for. A bot check Jev
     // saw in the document is the other: its script clears it only in a browser.
     let bot_check = result.wall.as_ref().is_some_and(|wall| wall.kind == WallKind::BotCheck);
-    let needs_browser = matches!(result.status, Status::Blocked | Status::Unverified)
+    let frame = result.failure_kind.as_deref().is_some_and(|kind| kind.starts_with("FinalFrame/"));
+    let needs_browser = (result.status == Status::Blocked || frame)
         && (fetched.needed_browser() || search_page.as_ref().is_some_and(|page| page.needed_browser()) || bot_check);
     let spent = ledger.state().clone();
     Ok(Read { result, needs_browser, spent, resume: agent.resume() })

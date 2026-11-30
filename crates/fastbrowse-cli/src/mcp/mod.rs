@@ -107,16 +107,17 @@ impl Default for ServerConfig {
     }
 }
 
-/// What a caller can do about a status other than `complete`. A run that ended `unavailable` or `error` names its
-/// cause too, since the caller reads this field first and "see error" sent it to a second one.
-pub fn next_step(status: Status, allow_authorize: bool, error: Option<&str>) -> Option<String> {
-    let fixed = match status {
+/// What a caller can do about a status other than `complete`. A run that ended `error` names its cause too, since the
+/// caller reads this field first and "see error" sent it to a second one.
+pub fn next_step(result: &RunResult, allow_authorize: bool) -> Option<String> {
+    // A run held before an irreversible step waits on the user's say-so, which `authorize` gives.
+    let confirm = result.failure_kind.as_deref().is_some_and(|kind| kind.starts_with("Confirm/"));
+    let fixed = match result.status {
         Status::Complete => return None,
-        Status::Unverified => "The run could not verify every requirement or answer claim. Treat it as unconfirmed.",
-        Status::NeedsConfirmation if allow_authorize => {
+        Status::NeedsInput if confirm && allow_authorize => {
             "Stopped before an irreversible action. Confirm with the user, then call again with authorize."
         }
-        Status::NeedsConfirmation => {
+        Status::NeedsInput if confirm => {
             "Stopped before an irreversible action, and this server does not allow authorize. Ask the user to do this \
              step, or to restart the server with --allow-authorize."
         }
@@ -124,11 +125,12 @@ pub fn next_step(status: Status, allow_authorize: bool, error: Option<&str>) -> 
             "The site needs a sign-in no configured secret covers. The server's operator can add one with --secret or \
              --bitwarden, or sign in once in the server's --profile."
         }
-        Status::Blocked => {
+        Status::Blocked if result.wall.is_some() => {
             "The site showed a bot check (a CAPTCHA) that did not clear. It is not a sign-in and no secret passes it. \
              Try a start URL past the check, or ask the user to run it headed and solve the check once in the \
              server's --profile."
         }
+        Status::Blocked => "The site refused a step the task needs; see error. Try another way to the goal.",
         Status::NeedsInput => {
             "A required value or file is missing, or an upload exceeds its size limit; see error. Add missing text to \
              the task and call again. This tool cannot supply file attachments."
@@ -137,13 +139,15 @@ pub fn next_step(status: Status, allow_authorize: bool, error: Option<&str>) -> 
             "The run was stopped before it finished, by its caller or by the user in their browser. Call again only if \
              the user still wants it."
         }
-        Status::BudgetExceeded => "A limit was reached. Call again with a higher explicit limit or split the task.",
-        Status::Stuck | Status::ObservationLimit => "Try a start URL closer to the goal, or a narrower task.",
-        Status::Unavailable => "A model or browser provider was unavailable. Call again later.",
+        Status::BudgetExceeded => {
+            "A limit was reached. Call again with a higher explicit limit, a start URL closer to the goal, or a \
+             narrower task."
+        }
+        Status::Error if result.retryable => "A site, model or browser provider was unavailable. Call again later.",
         Status::Error => "A model or browser failure.",
     };
-    Some(match (status, error.filter(|error| !error.is_empty())) {
-        (Status::Unavailable | Status::Error, Some(error)) => format!("{fixed} Cause: {error}"),
+    Some(match (result.status, result.error.as_deref().filter(|error| !error.is_empty())) {
+        (Status::Error, Some(error)) => format!("{fixed} Cause: {error}"),
         _ => fixed.to_owned(),
     })
 }
@@ -378,7 +382,7 @@ pub fn browse_result(
         "answer": result.answer,
         "data": result.data,
         "citations": citations,
-        "next_step": next_step(result.status, config.allow_authorize, result.error.as_deref()),
+        "next_step": next_step(&result, config.allow_authorize),
         "error": result.error,
         "final_url": result.final_url,
         "live_url": live_url,

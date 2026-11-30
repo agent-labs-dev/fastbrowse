@@ -10,19 +10,16 @@ use fastbrowse_core::models::{
 };
 use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
-use fastbrowse_core::py::sha256_hex;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::may_be_irreversible;
 use serde_json::{Map, Value, json};
 
+use super::covered::{Covered, uncover};
 use super::finishing::UNREPORTED;
 use super::helpers::{decision_label, describe, drew_something, netloc_of, path_of, scheme_of};
-use super::notice::Notice;
-use super::recovery::{Idle, uncover, withheld};
-use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop, Unsure, Written, read_key, tab_key};
+use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop, Unsure, read_key};
 
 use super::{Agent, REDRAW_WATCH_SECONDS, browsing_deadline};
-use crate::memory::address;
 use crate::policy::{Commit, Decision, FieldChange, Form, HistoryEntry, Submitted};
 use crate::start::{accept_start, propose_readable_start, propose_start};
 use fastbrowse_core::navigation::written_addresses;
@@ -557,32 +554,8 @@ impl Agent {
         // Showing another tab leaves the one it left as it was.
         let stayed = matches!(decision.operation, Operation::Scroll | Operation::ScrollUp | Operation::SwitchTab);
         state.changed_page = (executed && changed && !stayed).then(|| read_key(observation));
-        // A value edit answers "was this progress" itself, and its answer beats `changed`: the popup a fill draws
-        // IS a page change, so `changed` alone kept crediting the identical re-fill. `changed` decides every other
-        // operation, by the page state it lands on.
-        let written = state.written.entry(address(&observation.url)).or_default();
-        let edit = edit_progress(decision, &action, written);
-        // Every write is remembered, including one the page judged for itself: a second, different value on a
-        // control has to be recorded or the same text coming back later reads as new.
-        if executed
-            && let Some(target) = &decision.target
-            && let Some(held) = held_value(&action)
-        {
-            written.record(target, &held);
-        }
         // A click placed by sight that changed no element was judged by the pixels it changed.
         let drawn = state.drawn_changed.take();
-        let judged = match edit {
-            _ if !executed => Some(false),
-            _ if drawn.is_some() => drawn,
-            Some(edited) => Some(edited),
-            // The fingerprint reads neither field values nor focus, so a field left reported no change even when
-            // its change handler rewrote it. Nor does it read a control without text, so a hover that showed a
-            // card's icon-only buttons also reported no change. The page state each lands on judges it, as for a
-            // page change.
-            None if matches!(decision.operation, Operation::Blur | Operation::Hover) => None,
-            None => (!changed).then_some(false),
-        };
         // The DOM diff of a surface whose picture changed as meant would add that nothing visible changed.
         state.acted_from = (drawn != Some(true)).then(|| observation.clone());
         // The address a click or navigation asked for, so reading where it landed also reads that address: a
@@ -611,7 +584,7 @@ impl Agent {
             };
             let mut done = effect(observation, &landed, Some(target), false);
             if done.changed {
-                uncover(&mut state.idle, observation, &landed, &mut done.summary);
+                uncover(&mut state.covered, observation, &landed, &mut done.summary);
             }
             state.acted_from = None;
             state.settle_change(&landed);
@@ -653,8 +626,6 @@ impl Agent {
             put_now = (!done.put.is_empty()).then(|| (landed.url.clone(), done.put));
             effect_now = Some(done.summary);
         }
-        // None for a page change, which the next observation judges by the page state it lands on.
-        let progressed = judged;
         // What the browser saw the action do (a download, a new tab, why it failed) is stated to Jev beside the
         // page change the next observation finds: a download leaves the page as it was.
         if effect_now.is_none() {
@@ -712,7 +683,6 @@ impl Agent {
             });
         }
         let note = self.redact(act.detail.as_deref().unwrap_or_default());
-        let refused = (act.outcome == StepOutcome::Failed && !note.is_empty()).then(|| note.clone());
         let facts: Vec<_> = state.notes.facts()[facts_before.min(state.notes.facts().len())..]
             .iter()
             .map(|fact| self.public_fact(fact, &state.notes))
@@ -733,49 +703,11 @@ impl Agent {
             choices: Vec::new(),
         };
         self.record_step(state, step, false, frame).await?;
-        match progressed {
-            Some(progressed) => {
-                let covered_target_id = decision
-                    .target
-                    .as_ref()
-                    .filter(|_| act.outcome == StepOutcome::Covered)
-                    .map(|target| target.id.clone());
-                let stalled = Idle { outcome: act.outcome, covered_target_id, refused, ..Idle::tried(decision) };
-                self.count_progress(state, progressed, observation, stalled, Status::Stuck).await
-            }
-            None => {
-                state.landing = Some(withheld(decision));
-                Ok(())
-            }
-        }
-    }
-
-    /// The one stall rule: `stall.unchanged_actions` steps in a row that moved nothing tell the driver so, with the stalled
-    /// action refused if taken again. A step moves the run on when it gathers evidence, writes a new value, reaches a page state never
-    /// seen, or makes the first return since the last evidence to a page state seen before it.
-    pub(super) async fn count_progress(
-        &self,
-        state: &mut RunState,
-        progressed: bool,
-        observation: &Observation,
-        stalled: Idle,
-        gives_up_as: Status,
-    ) -> Step {
-        if progressed {
-            state.renew_stall();
-            return Ok(());
-        }
-        state.unchanged += 1;
-        state.idle.push(stalled.clone());
-        if state.unchanged >= self.config.stall.unchanged_actions {
-            let unchanged = state.unchanged;
-            let reason = format!("no_progress ({unchanged})");
-            Box::pin(self.recover(state, observation, &reason, gives_up_as)).await?;
-            state.chat.notices.push(
-                Notice::new()
-                    .count(unchanged as usize)
-                    .rule(" actions in a row changed nothing. Try a different control or way to the goal."),
-            );
+        if act.outcome == StepOutcome::Covered
+            && let Some(target) = &decision.target
+            && let Some(label) = decision_label(decision)
+        {
+            state.covered.push(Covered { operation: decision.operation, label, target_id: target.id.clone() });
         }
         Ok(())
     }
@@ -893,45 +825,18 @@ impl Agent {
         Ok(Some(self.page.act(&retargeted, &raw).await?))
     }
 
-    /// Note the page state reached and judge the last page change by it: a state never seen, or the first return to
-    /// one seen before the last evidence was gathered, is progress. A state never seen renews the recovery budget.
+    /// Note the address reached, and clear a site failure once the run reaches a page state it has not been in.
     pub(super) async fn settle(&self, state: &mut RunState, observation: &Observation) -> Step {
         state.visited_addresses.insert(observation.url.clone());
-        let state_last = state.reached.insert(state_key(observation), state.evidence_reads);
-        let tab_last = state.shown.insert(tab_key(observation), state.evidence_reads);
-        // The viewport is part of what a page shows: a scroll that lands on a part never shown moved the run on even
-        // though the page state, keyed by its controls, is one it has been in.
-        let unseen_view =
-            state.viewed.insert(sha256_hex(json!([observation.url, observation.viewport_key]).to_string().as_bytes()));
-        let scrolled = matches!(state.landing, Some(Some((Operation::Scroll | Operation::ScrollUp, _))));
-        // A tab switch moves nothing inside either tab, so it lands on a new place only when that tab was not
-        // shown before. Its controls are not compared: a live page ticks them between visits.
-        let switched = matches!(state.landing, Some(Some((Operation::SwitchTab, _))));
-        let last = if switched { tab_last } else { state_last };
-        if last.is_none() {
-            if let Some(failure) = &state.site_failure
-                && !failure.sent
-                && (observation.url != failure.url
-                    || (failure.cause != FailureCause::Reported
-                        && observation.response_status.is_some_and(|status| (200..400).contains(&status))))
-                && observation.response_status.is_none_or(|status| status < 400)
-            {
-                state.site_failure = None;
-            }
-            state.recoveries = 0;
-        }
-        let replied = std::mem::take(&mut state.replied);
-        if let Some(stalled) = state.landing.take() {
-            let returned =
-                last.is_some_and(|seen_at| seen_at < state.evidence_reads) && state.returned_at < state.evidence_reads;
-            if returned {
-                state.returned_at = state.evidence_reads;
-            }
-            // A scroll back to a part already shown is going round, however long ago the last evidence was gathered.
-            let progressed =
-                if scrolled { last.is_none() || unseen_view || replied } else { last.is_none() || returned || replied };
-            Box::pin(self.count_progress(state, progressed, observation, Idle::performed(stalled), Status::Stuck))
-                .await?;
+        if state.reached.insert(state_key(observation))
+            && let Some(failure) = &state.site_failure
+            && !failure.sent
+            && (observation.url != failure.url
+                || (failure.cause != FailureCause::Reported
+                    && observation.response_status.is_some_and(|status| (200..400).contains(&status))))
+            && observation.response_status.is_none_or(|status| status < 400)
+        {
+            state.site_failure = None;
         }
         Ok(())
     }
@@ -1100,11 +1005,8 @@ impl Agent {
             // marker opened read as "only the page text changed", and the step was judged never carried out. So does a
             // control told apart only by its pixels (it has a card): Leaflet's unnamed triangle swapped one popup for
             // another, read as "showed 1 control: Close popup; removed 1 control: Close popup", and was clicked again.
-            let shown = fastbrowse_core::effects::shown_text(&before, observation);
-            state.replied =
-                (state.committing || keeping || last.look.is_some()) && shown.iter().any(|piece| piece.added);
             if state.committing || keeping {
-                state.sent_text = shown;
+                state.sent_text = fastbrowse_core::effects::shown_text(&before, observation);
             }
             fastbrowse_core::effects::effect_of_commit(&before, observation, None, waited)
         } else {
@@ -1131,21 +1033,11 @@ impl Agent {
         // A Wait is told how far a playing clock moved, but a clock that moves by itself removes no cover.
         let moved = done.changed && (!waited || effect(&before, observation, None, false).changed);
         if moved && last.outcome == StepOutcome::Executed {
-            uncover(&mut state.idle, &before, observation, &mut done.summary);
-        }
-        // A page can change while an attempted action goes stale. Reconsider it on the new page, including Back,
-        // but keep stale actions withheld when the next observation still shows the same page state.
-        if done.changed && last.outcome == StepOutcome::Stale {
-            let attempted = last.operation.map(|operation| (operation, last.target.clone()));
-            state.idle.retain(|idle| idle.action != attempted);
+            uncover(&mut state.covered, &before, observation, &mut done.summary);
         }
         // Text or controls changed after the click attempt, so the earlier read is out of date even when the browser
-        // did not perform the click. A covered click's own focus change must not make its target available again.
+        // did not perform the click.
         if done.changed && last.operation == Some(Operation::Click) {
-            if last.outcome != StepOutcome::Covered {
-                let clicked = Some((Operation::Click, last.target.clone()));
-                state.idle.retain(|idle| idle.action != clicked);
-            }
             // Field by field, since `last` borrows the run's steps: this is `RunState::page_changed`.
             let page = read_key(observation);
             if let Some(read) = state.read_documents.get_mut(&page) {
@@ -1437,54 +1329,6 @@ impl Agent {
         self.page.withhold_frames(revealed || held);
         revealed
     }
-}
-
-/// Whether `sent` stands in `page` as a text of its own, not inside a longer word: "cat" is not shown by "category",
-/// nor "$5" by "$50". Both are whitespace-normalised. An edge of `sent` that is no letter or digit (a price's "$",
-/// a sentence's "!") bounds nothing, as the page's characters beside it are not a word's.
-pub(super) fn shows(page: &str, sent: &str) -> bool {
-    let (first, last) = (sent.chars().next(), sent.chars().next_back());
-    page.match_indices(sent).any(|(start, found)| {
-        let before = page[..start].chars().next_back();
-        let after = page[start + found.len()..].chars().next();
-        let bounded = |edge: Option<char>, beside: Option<char>| {
-            !edge.is_some_and(char::is_alphanumeric) || !beside.is_some_and(char::is_alphanumeric)
-        };
-        bounded(first, before) && bounded(last, after)
-    })
-}
-
-/// Rewriting the observed field value vetoes progress even when the page changes, and the first new value a field
-/// receives is progress even when the page does not: a page's fingerprint ignores field values, so a three-field
-/// checkout form counted three unchanged steps and tripped the stall recovery every run.
-pub(super) fn edit_progress(decision: &Decision, action: &Action, written: &Written) -> Option<bool> {
-    if !matches!(decision.operation, Operation::Fill | Operation::Select) {
-        return None;
-    }
-    let target = decision.target.as_ref()?;
-    // A list that allows several choices toggles the option named, so naming a chosen one again takes it out: the
-    // page the step lands on, which reads every chosen option, judges it.
-    if target.input_type.as_deref() == Some("select-multiple") {
-        return None;
-    }
-    let held = held_value(action)?;
-    if target.value.as_deref() == Some(held.as_str()) {
-        return Some(false);
-    }
-    // A widget can redraw while rejecting repeated text, so a page change alone does not prove the value was set.
-    // A field the form emptied can still receive the same text again.
-    let kept_another = target.value.as_deref().is_some_and(|value| !value.is_empty());
-    if kept_another && written.holds(target, &held) {
-        return Some(false);
-    }
-    if written.wrote(target) { None } else { Some(true) }
-}
-
-/// The value an action writes, as the page would show it. A secret's value never leaves the page, so only its length
-/// is observed.
-fn held_value(action: &Action) -> Option<String> {
-    let text = action.text.as_ref()?;
-    Some(if action.secret { "\u{2022}".repeat(text.chars().count()) } else { text.clone() })
 }
 
 pub(super) fn require(target: Option<&Control>) -> Step<&Control> {
