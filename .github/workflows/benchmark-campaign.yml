@@ -778,8 +778,8 @@ jobs:
             --out "$GITHUB_WORKSPACE/candidate/benchmark-candidate.json"
       - name: Record the run facts
         # What the site shows beside the figures: the run date, harness and judge. Each group's card shows the newest
-        # date its own sources record (site_groups); this campaign-wide date is the fallback for a group without them.
-        # The date and harness come from the candidate, so a candidate rebuilt later from finished runs keeps when and
+        # date and the harness its own sources record (site_groups); this campaign-wide date is the fallback for a group
+        # without them. They come from the candidate, so a candidate rebuilt later from finished runs keeps when and
         # how they were measured rather than the rebuild's own date and checkout.
         env:
           # Source records carry the measurement dates; the dispatch date is only a fallback for old artifacts.
@@ -789,7 +789,6 @@ jobs:
           candidate="$GITHUB_WORKSPACE/candidate/benchmark-candidate.json"
           RUN_ON="$(jq -r '[.groups[].sources[]?.measured_on] | max // empty' "$candidate")"
           RUN_ON="${RUN_ON:-$DISPATCHED_ON}"
-          HARNESS_SHA="$(jq -r .runner_sha "$candidate")"
           # An official suite has its own run date and upstream judge, read from its Parallax manifest and results.
           groups="$(
             find "$GITHUB_WORKSPACE/official-runs" -type f -name parallax-verify.json -print0 2> /dev/null \
@@ -806,9 +805,9 @@ jobs:
               | jq -s 'map({key: .group, value: .value}) | from_entries'
           )"
           test -n "$groups" || groups='{}'
-          jq -n --arg run_on "$RUN_ON" --arg harness "fastbrowse-evals at ${HARNESS_SHA:0:7}" \
+          jq -n --arg run_on "$RUN_ON" \
             --arg judge "$PARALLAX_JUDGE_MODELS through OpenRouter" --argjson groups "$groups" \
-            '{run_on: $run_on, harness: $harness, judge: $judge, groups: $groups}' \
+            '{run_on: $run_on, judge: $judge, groups: $groups}' \
             > "$GITHUB_WORKSPACE/candidate/run-facts.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
