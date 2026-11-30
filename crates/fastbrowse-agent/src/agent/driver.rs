@@ -624,7 +624,6 @@ pub(super) fn decision(
         tab_id: None,
         operation_confidence: 1.0,
         destination: None,
-        replayed: false,
         by_code: false,
         given,
     }
@@ -831,27 +830,6 @@ impl Agent {
                         .quoted(self, &shown)
                         .rule(" changed nothing; plan again from the page below."),
                 );
-            }
-            // Saved steps from an earlier run go first, through the same gates as the driver's own actions.
-            if let Some(decision) = state
-                .replay
-                .as_mut()
-                .and_then(|replay| replay.ahead(&observation.url, &observation.controls, &state.inputs))
-            {
-                match Box::pin(self.step(state, &observation, &decision)).await {
-                    Ok(()) => continue,
-                    Err(Flow::Unsure(unsure)) => {
-                        let reason = self.redact(&unsure.reason);
-                        if let Some(replay) = state.replay.as_mut() {
-                            replay.refused(&reason);
-                        }
-                    }
-                    Err(flow) => return Err(flow),
-                }
-            }
-            if let Some(notice) = state.replay.as_mut().and_then(|replay| replay.take_notice()) {
-                // The notice names the saved step's control label, which is the page's.
-                state.chat.notices.push(Notice::new().quoted(self, &notice));
             }
             let queued = state.chat.queued(&self.redactor(), &observation);
             let act = match queued {

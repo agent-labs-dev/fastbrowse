@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fastbrowse_agent::agent::{Agent, RecipeSink, Resume, RunOptions};
+use fastbrowse_agent::agent::{Agent, Resume, RunOptions};
 use fastbrowse_browser::adapters::browser_use_cloud::{BrowserUseCloudBrowser, BrowserUseCloudOptions};
 use fastbrowse_browser::adapters::local_chrome::LocalChromeProcess;
 use fastbrowse_browser::error::BrowserError;
@@ -144,7 +144,6 @@ pub struct Host {
     pub on_event: Option<EventHandler>,
     pub on_frame: Option<FrameHandler>,
     pub until: Option<UntilCheck>,
-    pub recipe_sink: Option<RecipeSink>,
     /// The caller's browser, opened only if the run reaches a step that needs one: it answers the address to attach
     /// to, and the caller closes it after the run.
     pub open_browser: Option<OpenBrowser>,
@@ -255,8 +254,6 @@ pub enum Field {
     Viewport,
     CloudTimeoutMinutes,
     Record,
-    Recipe,
-    SaveRecipe,
     Cursor,
     Downloads,
     Extension,
@@ -290,8 +287,6 @@ impl Field {
             Self::Viewport => "viewport",
             Self::CloudTimeoutMinutes => "cloud_timeout_minutes",
             Self::Record => "record",
-            Self::Recipe => "recipe",
-            Self::SaveRecipe => "save_recipe",
             Self::Cursor => "cursor",
             Self::Downloads => "downloads",
             Self::Extension => "extension",
@@ -373,8 +368,6 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
             (Field::Viewport, task.viewport.is_some()),
             (Field::CloudTimeoutMinutes, task.cloud_timeout_minutes.is_some()),
             (Field::Record, task.record.is_some()),
-            (Field::Recipe, task.recipe.is_some()),
-            (Field::SaveRecipe, task.save_recipe.is_some()),
             (Field::Cursor, task.cursor == Some(true)),
             (Field::Downloads, task.downloads.is_some()),
             (Field::Extension, extension),
@@ -868,8 +861,6 @@ fn reads_first(task: &RunTask, chrome: &LocalChrome) -> bool {
         || !(task.browser
             || task.wants_extension()
             || task.record.is_some()
-            || task.recipe.is_some()
-            || task.save_recipe.is_some()
             || task.attach
             || task.target_match.is_some()
             || task.cdp_url.is_some()
@@ -1170,18 +1161,10 @@ fn admit(redactor: &Mutex<Redactor>, task: &RunTask, secrets: &[SecretRef]) -> R
     Ok(())
 }
 
-/// What else the run reads that the caller wrote, learnt before anything is shown: a recipe, whose start is refused at
-/// load when it carries credentials but whose steps' links, labels and text can write an address a replay shows a
-/// model, and the settings' text, whose base addresses may carry the provider's credentials (#1381).
-fn learn_credentials(
-    redactor: &Mutex<Redactor>,
-    recipe: Option<&fastbrowse_core::recipe::Recipe>,
-    settings: &Settings,
-) -> bool {
+/// What else the run reads that the caller wrote, learnt before anything is shown: the settings' text, whose base
+/// addresses may carry the provider's credentials (#1381).
+fn learn_credentials(redactor: &Mutex<Redactor>, settings: &Settings) -> bool {
     let mut redactor = redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(recipe) = recipe.and_then(|recipe| serde_json::to_value(recipe).ok()) {
-        redactor.register_tree(&recipe);
-    }
     settings.text().iter().for_each(|(_, value)| redactor.register_tree(value));
     redactor.holds_credentials()
 }
@@ -1280,7 +1263,7 @@ pub async fn run_task(task: RunTask, mut host: Host) -> Result<RunResult, RunErr
     exited(outcome, &redactor)
 }
 
-async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor>>) -> Result<RunResult, RunError> {
+async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor>>) -> Result<RunResult, RunError> {
     // A resolver that declares no secret gives the run none to type, as an empty list to `serve` does; counting the
     // resolver itself refused a fetch run for an empty `ScopedSecrets` that serve and the CLI accept.
     let secrets = host.secrets.as_ref().is_some_and(|secrets| !secrets.available().is_empty());
@@ -1288,18 +1271,6 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
     if host.open_browser.is_some() && task.viewport.is_some() {
         return Err(RunError::Invalid("viewport cannot be applied to a browser handed through open_browser".into()));
     }
-    if let Some(path) = &task.save_recipe {
-        fastbrowse_core::recipe::Recipe::check_destination(path)
-            .map_err(|error| RunError::Invalid(format!("cannot save a recipe to {}: {error}", path.display())))?;
-    }
-    let recipe =
-        task.recipe.as_deref().map(fastbrowse_core::recipe::Recipe::load).transpose().map_err(RunError::Invalid)?;
-    if recipe.as_ref().is_some_and(|recipe| recipe.task != task.task) {
-        return Err(RunError::Invalid(
-            "the recipe task differs from this task; record a new recipe for changed instructions".into(),
-        ));
-    }
-    let recipe_sink = host.recipe_sink.clone().or_else(|| task.save_recipe.is_some().then(RecipeSink::default));
     if task.fetch && host.browser_api_key.is_some() {
         return Err(RunError::Invalid("fetch starts no browser, so it cannot be combined with browser_api_key".into()));
     }
@@ -1313,7 +1284,7 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
     let http = http.with_trace(trace);
     // Learned before anything reads the task: the consent check, the extension's tab group and the first frame all
     // come before the agent, and each took an address's credentials as the caller wrote them (#1381).
-    learn_credentials(&redactor, recipe.as_ref(), &settings);
+    learn_credentials(&redactor, &settings);
     settings.validate_credentials(&mut redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
     let (warning_task, warning_tx, warning_stop_tx) = host
         .on_event
@@ -1356,7 +1327,7 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
     let ahead_starting: Arc<tokio::sync::Mutex<Option<BrowserUseCloudBrowser>>> = Arc::default();
     let mut starting: Option<BrowserUseCloudBrowser> = None;
     let mut ahead = Ahead::None;
-    if task.recipe.is_none() && task.save_recipe.is_none() && reads_first(&task, &chrome) {
+    if reads_first(&task, &chrome) {
         let on_event = noting(host.on_event.clone(), &told);
         let began = std::time::Instant::now();
         let clients = (jev.clone(), llm.clone());
@@ -1500,7 +1471,6 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
         };
         let connection = BrowserConnection { allowed_origins: origins.clone(), ..connection };
         let attach = connection.attach;
-        task.start = recipe_start(task.start.as_deref(), recipe.as_ref(), attach);
         // One predicate for every image of the start page: a frame, a recording and a live view all show its pixels,
         // address bar included, before any reading can say what they show. A start holding a declared secret got a
         // live view while its frames were held (#1381).
@@ -1604,8 +1574,6 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
             authorization: task.authorization.clone(),
             until: host.until.clone(),
             resume: resume.take(),
-            recipe: recipe.clone(),
-            recipe_sink: recipe_sink.clone(),
         };
         let result = agent.run(&task.task, run).await.map_err(|error| Refused {
             kind: Some(error.failure_kind()),
@@ -1683,19 +1651,6 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
     };
     let mut result = finish(result, recording_failed, &told, fetch_spent, browser_cost, recordings)?;
     result.browser = browser_used;
-    if result.status == Status::Complete
-        && let (Some(path), Some(sink)) = (&task.save_recipe, &recipe_sink)
-    {
-        let outcome = sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        if let Some(outcome) = outcome
-            && let Err(error) = outcome.recipe.save(path)
-        {
-            fastbrowse_browser::warn(&format!(
-                "the run completed but its recipe could not be written to {}: {error}",
-                path.display()
-            ));
-        }
-    }
     Ok(result)
 }
 
@@ -1715,14 +1670,6 @@ fn finish(
         return Err(RunError::Recording(message).after(told, result.cost.lines, result.recordings));
     }
     Ok(result)
-}
-
-fn recipe_start(
-    explicit: Option<&str>,
-    recipe: Option<&fastbrowse_core::recipe::Recipe>,
-    attach: bool,
-) -> Option<String> {
-    explicit.map(str::to_owned).or_else(|| (!attach).then(|| recipe.and_then(|recipe| recipe.start.clone())).flatten())
 }
 
 /// `limits` less what a fetched attempt spent, for the browser run that follows it, or the limit the attempt used up.
@@ -1853,8 +1800,6 @@ async fn fetched(
         authorization: task.authorization.clone(),
         until: host.until.clone(),
         resume: None,
-        recipe: None,
-        recipe_sink: None,
     };
     let Ok(outcome) = host.cancel.guard(agent.run(&task.task, run)).await else {
         return Err(cancelled(told, ledger.breakdown().lines, Vec::new(), None, host.cancel.reason()));
@@ -2049,7 +1994,7 @@ mod tests {
         let clean = RunTask { task: "Read https://shop.test/orders".into(), ..RunTask::default() };
         let fresh: Arc<Mutex<Redactor>> = Arc::default();
         admit(&fresh, &clean, &[]).unwrap();
-        assert!(!learn_credentials(&fresh, None, &Settings::default()));
+        assert!(!learn_credentials(&fresh, &Settings::default()));
         // A caller's JSON is decoded before anything reads it, so an `@` it escaped is an `@` here, and a context
         // that is itself JSON keeps its addresses masked within it.
         let decoded: RunTask = serde_json::from_str(
@@ -2060,20 +2005,10 @@ mod tests {
         admit(&json, &decoded, &[]).unwrap();
         let context = json.lock().unwrap().redact(decoded.context.as_deref().unwrap_or_default());
         assert_eq!(context, r#"{"crm": "https://[secret:address_credentials]@crm.test/"}"#);
-        // A replayed recipe's start opens the run as a caller's start does.
-        let replayed: Arc<Mutex<Redactor>> = Arc::default();
-        let recipe = fastbrowse_core::recipe::Recipe {
-            version: fastbrowse_core::recipe::RECIPE_VERSION,
-            task: clean.task.clone(),
-            start: Some("https://ops:r3cipe-pw@shop.test/".into()),
-            steps: Vec::new(),
-        };
-        assert!(learn_credentials(&replayed, Some(&recipe), &Settings::default()));
-        assert!(!replayed.lock().unwrap().redact("it said r3cipe-pw").contains("r3cipe-pw"));
-        // So do the settings' base addresses, which a provider's error can repeat.
+        // The settings' base addresses, which a provider's error can repeat, are learnt too.
         let settings = Settings { llm_base_url: Some("https://ops:ba5e-pw@llm.test/v1".into()), ..Settings::default() };
         let based: Arc<Mutex<Redactor>> = Arc::default();
-        assert!(learn_credentials(&based, None, &settings));
+        assert!(learn_credentials(&based, &settings));
         assert!(!based.lock().unwrap().redact("401 for ba5e-pw").contains("ba5e-pw"));
     }
 
@@ -2187,7 +2122,7 @@ mod tests {
                 Ok(settings) if settings.text().is_empty() => {}
                 Ok(settings) => {
                     let redactor = Mutex::default();
-                    assert!(learn_credentials(&redactor, None, &settings), "{name} unlearnt");
+                    assert!(learn_credentials(&redactor, &settings), "{name} unlearnt");
                     let said = redactor.lock().unwrap().redact("said env-pw");
                     assert!(!said.contains("env-pw"), "{name} unlearnt");
                 }
@@ -2256,27 +2191,6 @@ mod tests {
         assert!(matches!(error.cause(), RunError::Recording(_)));
         let receipt = error.receipt().expect("recording failure must retain the closed browser's charges");
         assert_eq!(receipt.cost.lines, [fetch, model, browser]);
-    }
-
-    #[test]
-    fn a_recipe_start_is_used_only_when_the_caller_did_not_supply_one() {
-        let recipe = fastbrowse_core::recipe::Recipe {
-            version: 1,
-            task: "t".into(),
-            start: Some("https://saved.example/".into()),
-            steps: vec![],
-        };
-        assert_eq!(recipe_start(None, Some(&recipe), false).as_deref(), Some("https://saved.example/"));
-        assert_eq!(
-            recipe_start(Some("https://explicit.example/"), Some(&recipe), false).as_deref(),
-            Some("https://explicit.example/")
-        );
-        assert_eq!(recipe_start(None, None, false), None);
-        assert_eq!(recipe_start(None, Some(&recipe), true), None);
-        assert_eq!(
-            recipe_start(Some("https://explicit.example/"), Some(&recipe), true).as_deref(),
-            Some("https://explicit.example/")
-        );
     }
 
     /// A stand-in Browser Use Cloud that creates a browser at `$0.01` so far, with a DevTools address that never

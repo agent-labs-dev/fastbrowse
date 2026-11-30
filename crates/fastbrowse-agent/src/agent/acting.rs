@@ -7,7 +7,6 @@ use fastbrowse_core::navigation::task_urls;
 use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
-use fastbrowse_core::recipe::RecipeText;
 use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, allowed_question,
     asks_for_credentials, changes_a_value, changes_credentials, conditional_question, control_action,
@@ -411,20 +410,10 @@ impl Agent {
                     return Err(self.page.needs_browser(reason).into());
                 }
                 let text = match &decision.given {
-                    // Text the task states word for word is the task's, so a recipe types it again; any other text
-                    // the driver wrote may come from the page, so a replay leaves it to the driver.
-                    Some(Given::Text(text)) => {
-                        state.text_source = Some(if state.given_task.contains(text.as_str()) {
-                            RecipeText::Literal(text.clone())
-                        } else {
-                            RecipeText::Live
-                        });
-                        text.clone()
-                    }
+                    Some(Given::Text(text)) => text.clone(),
                     // A secret the chat driver names is resolved here, for this field's origin only: the driver never
                     // sees its value.
                     Some(Given::Secret(name)) => {
-                        state.text_source = Some(RecipeText::Secret(name.clone()));
                         let origin = self.target_origin(target);
                         self.secret(name, &origin, target.sensitive || asks_for_credentials(&self.raw_target(target)))
                             .await?
@@ -434,17 +423,6 @@ impl Agent {
                         return Err(Stop::new(Status::Error, "Fill/no-text", "a fill named no text to type").into());
                     }
                 };
-                // The task shows each input's value beside its name, so Jev copies or writes it like any value the
-                // task gives; typed as it was given, it is the input, and a recipe types the next run's value.
-                // Text the caller's own task also states, or that two inputs share, may not be the input's, and stays as
-                // it was: "fill country with US" beside `username=US` is the task's US.
-                let mut given = state.inputs.iter().filter(|(_, value)| **value == text).map(|(name, _)| name);
-                if matches!(state.text_source, Some(RecipeText::Literal(_) | RecipeText::Live))
-                    && !state.given_task.contains(text.as_str())
-                    && let (Some(name), None) = (given.next(), given.next())
-                {
-                    state.text_source = Some(RecipeText::Input(name.clone()));
-                }
                 Ok(Action {
                     target_id: Some(target.id.clone()),
                     secret: self.reveals_text(&text),

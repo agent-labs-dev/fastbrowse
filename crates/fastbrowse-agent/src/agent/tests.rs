@@ -233,7 +233,6 @@ fn button(label: &str) -> Control {
 
 pub(super) fn code_decision(operation: Operation, target: Option<Control>) -> Decision {
     Decision {
-        replayed: false,
         by_code: false,
         operation,
         url: None,
@@ -1143,10 +1142,8 @@ async fn test_an_unreachable_opening_is_a_retryable_error_without_a_resume() {
                 Arc::new(ScriptedJev::new(Vec::new())),
                 Arc::new(ScriptedLLM),
             );
-            let sink: super::RecipeSink = Arc::default();
             let options = super::RunOptions {
                 start: Some("https://example.test/".into()),
-                recipe_sink: Some(sink.clone()),
                 limits: Some(Limits { max_jev_calls, ..Default::default() }),
                 ..Default::default()
             };
@@ -1161,7 +1158,6 @@ async fn test_an_unreachable_opening_is_a_retryable_error_without_a_resume() {
                 })
             );
             assert!(agent.resume().is_none(), "only a browser handoff keeps an unopened run");
-            assert!(sink.lock().unwrap().is_none(), "an unopened run has no recipe");
         }
     }
 }
@@ -4147,7 +4143,7 @@ impl LLMClient for DateWriter {
 }
 
 #[tokio::test]
-async fn a_value_typed_as_an_input_gave_it_is_saved_as_that_input() {
+async fn a_value_typed_as_an_input_gave_is_typed_as_given() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(Answers(Some("write"))), Arc::new(DateWriter::default()));
     let inputs = IndexMap::from([("date".to_string(), "2026-11-04".to_string())]);
     let mut state = RunState::new(
@@ -4164,11 +4160,6 @@ async fn a_value_typed_as_an_input_gave_it_is_saved_as_that_input() {
     let fill = given_decision(Operation::Fill, target, "2026-11-04");
     let action = agent.action(&mut state, &observation(&[]), &fill).await.unwrap();
     assert_eq!(action.text.as_deref(), Some("2026-11-04"));
-    assert_eq!(state.text_source, Some(fastbrowse_core::recipe::RecipeText::Input("date".into())));
-    // The task's own 2026-11-04 is the task's, whatever an input also holds, and a recipe of the same task types it.
-    state.given_task = "Book a table for input date, from 2026-11-04".into();
-    agent.action(&mut state, &observation(&[]), &fill).await.unwrap();
-    assert_eq!(state.text_source, Some(fastbrowse_core::recipe::RecipeText::Literal("2026-11-04".into())));
 }
 
 /// The scripted Jev, its every choice held at `confidence`, and the states it was shown.
@@ -5543,32 +5534,6 @@ async fn test_an_unsent_form_stops_before_an_unneeded_image_read() {
     );
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(state.output_intent, super::state::OutputIntent::Unknown);
-}
-
-#[test]
-fn a_late_task_secret_clears_a_previous_recipe_outcome() {
-    let agent = agent();
-    let mut state = run_state();
-    state.given_task = "Log in as ada@example.test".into();
-    let sink = Default::default();
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_some());
-    agent.redactor().register("username", "ada@example.test", None);
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_none());
-}
-
-#[test]
-fn a_late_start_url_secret_clears_a_previous_recipe_outcome() {
-    let agent = agent();
-    let mut state = run_state();
-    state.started_url = Some("https://example.test/?token=private-token".into());
-    let sink = Default::default();
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_some());
-    agent.redactor().register("token", "private-token", None);
-    agent.store_recipe(&state, &sink);
-    assert!(sink.lock().unwrap().is_none());
 }
 
 fn composition_repair_state() -> RunState {
@@ -7048,27 +7013,18 @@ async fn test_image_storage_cancelled_write_publishes_no_artifact() {
 }
 
 #[test]
-fn model_task_preserves_caller_scope_without_changing_recipe_identity() {
+fn model_task_preserves_caller_scope_without_changing_the_raw_task() {
     let agent = agent();
     let mut state = run_state();
     state.raw_task = "Compare this site's plan with https://other.test/pricing.".into();
-    state.given_task = state.raw_task.clone();
     state.caller_start = Some("https://start.test/catalog?view=all#plans".into());
     state.started_url = state.caller_start.clone();
-    let original = state.given_task.clone();
+    let original = state.raw_task.clone();
     assert_eq!(
         agent.model_task(&state),
         "The browser opened https://start.test/catalog?view=all#plans for this task. Compare this site's plan with https://other.test/pricing."
     );
     assert_eq!(state.raw_task, original);
-    assert_eq!(state.given_task, original);
-    let sink = Default::default();
-    agent.store_recipe(&state, &sink);
-    let saved = sink.lock().unwrap();
-    let recipe = &saved.as_ref().unwrap().recipe;
-    assert_eq!(recipe.task, original);
-    assert_eq!(recipe.start, state.caller_start);
-    drop(saved);
     state.caller_start = None;
     assert_eq!(agent.model_task(&state), original);
 }

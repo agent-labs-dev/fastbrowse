@@ -119,14 +119,13 @@ impl Operation {
 }
 
 str_enum! {
-    /// Who chose a step: the model driving the run, a rule in code, or a saved recipe action. A run never writes `jev`,
+    /// Who chose a step: the model driving the run, or a rule in code. A run never writes `jev`,
     /// which stays in the protocol for traces and SDKs that name it.
-    doc: "Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.";
+    doc: "Who chose a step: the model (llm) or a rule in code. A run never writes jev.";
     pub enum Decider {
         Llm = "llm",
         Jev = "jev",
         Code = "code",
-        Recipe = "recipe",
     }
 }
 

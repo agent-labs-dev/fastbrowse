@@ -235,7 +235,6 @@ impl Agent {
             tab_id: None,
             operation_confidence: 1.0,
             destination: None,
-            replayed: false,
             by_code: true,
             given: None,
         };

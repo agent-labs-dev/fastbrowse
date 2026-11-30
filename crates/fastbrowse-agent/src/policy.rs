@@ -379,9 +379,6 @@ pub struct Decision {
     /// Drop target of a drag: the control the element the driver chose to drag is released onto.
     #[serde(default)]
     pub destination: Option<Control>,
-    /// A recipe step carried out again: no model chose it in this run, so no model's confidence vouches for it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub replayed: bool,
     /// A step the run's own code chose rather than the driver, such as opening an unread next page of a whole-list task.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_code: bool,
@@ -401,16 +398,10 @@ pub enum Given {
 }
 
 impl Decision {
-    /// Who chose this step: a replayed recipe, the run's own code, or the driver.
+    /// Who chose this step: the run's own code, or the driver.
     pub fn decider(&self) -> fastbrowse_core::models::Decider {
         use fastbrowse_core::models::Decider;
-        if self.replayed {
-            Decider::Recipe
-        } else if self.by_code {
-            Decider::Code
-        } else {
-            Decider::Llm
-        }
+        if self.by_code { Decider::Code } else { Decider::Llm }
     }
 
     pub fn confidence(&self) -> f64 {

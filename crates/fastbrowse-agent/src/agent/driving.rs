@@ -35,22 +35,6 @@ pub(super) struct TaskJudgments {
     pub output: Option<Box<indexmap::IndexMap<String, fastbrowse_core::decision::Answer>>>,
 }
 
-fn recipe_step(
-    decision: &Decision,
-    raw: &Observation,
-    action: &Action,
-    source: Option<fastbrowse_core::recipe::RecipeText>,
-    reveals: impl Fn(&str) -> bool,
-) -> Option<fastbrowse_core::recipe::RecipeStep> {
-    let mut recorded = decision.clone();
-    if let Some(target) = &decision.target
-        && let Some(raw_target) = raw.controls.iter().find(|control| control.id == target.id)
-    {
-        recorded.target = Some(raw_target.clone());
-    }
-    super::replay::step_of(&raw.url, &recorded, action, source, reveals)
-}
-
 /// What `unless_redrawn` came back with.
 pub(super) enum Watched<T> {
     Done(T),
@@ -511,18 +495,6 @@ impl Agent {
             result = clicked;
         }
         let executed = result.outcome == StepOutcome::Executed;
-        if decision.replayed
-            && let Some(replay) = state.replay.as_mut()
-        {
-            replay.settled(executed);
-        }
-        let source = state.text_source.take();
-        if executed
-            && super::replay::recorded(decision.operation)
-            && let Some(step) = recipe_step(decision, &raw, &action, source, |text| self.reveals_text(text))
-        {
-            state.recipe_log.push(step);
-        }
         if action.operation == Operation::Navigate
             && result.outcome == StepOutcome::Failed
             && let (Some(url), Some(error)) = (&action.url, &result.detail)
@@ -723,11 +695,6 @@ impl Agent {
         frame: Option<Vec<u8>>,
     ) -> Step {
         state.hung_page_reopened = true;
-        if decision.replayed
-            && let Some(replay) = state.replay.as_mut()
-        {
-            replay.settled(false);
-        }
         let label = decision_label(decision);
         // A click or navigation may have reached a new page before its renderer hung: reopen that page, not the one
         // the step started on. The target metadata answers without the renderer.
@@ -1332,55 +1299,6 @@ pub(super) fn require(target: Option<&Control>) -> Step<&Control> {
     target.ok_or_else(|| {
         Flow::from(fastbrowse_core::decision::DecisionError::failed("operation needs a target and Jev offered none"))
     })
-}
-
-#[cfg(test)]
-mod recipe_tests {
-    use super::*;
-    use fastbrowse_core::recipe::RecipeText;
-    use fastbrowse_core::safety::Redactor;
-
-    #[test]
-    fn recipe_recording_omits_raw_secret_metadata_after_model_masking() {
-        let mut redactor = Redactor::new();
-        redactor.register("account", "hunter2", Some("https://shop.test"));
-        for (url, label) in
-            [("https://shop.test/?account=hunter2", "Continue"), ("https://shop.test/", "Continue as hunter2")]
-        {
-            let target = Control::new("next", "button", label, [Operation::Click]);
-            let raw: Observation = serde_json::from_value(json!({
-                "url": url, "title": "t", "page_key": "k", "captured_at": "2026-09-26T20:00:00Z",
-                "controls": [target.dump()], "viewport_text": "", "tabs": [],
-            }))
-            .unwrap();
-            let masked = Control { label: redactor.mask(label), ..target };
-            let decision = super::super::tests::code_decision(Operation::Click, Some(masked));
-            let action = Action::new(Operation::Click);
-            assert!(
-                super::super::replay::step_of(&redactor.mask(url), &decision, &action, None, |text| redactor
-                    .reveals(text))
-                .is_some()
-            );
-            assert!(recipe_step(&decision, &raw, &action, None, |text| redactor.reveals(text)).is_none());
-        }
-    }
-
-    #[test]
-    fn recipe_recording_keeps_named_secret_fill_on_an_ordinary_field() {
-        let mut redactor = Redactor::new();
-        redactor.register("account", "hunter2", Some("https://shop.test"));
-        let target = Control::new("account", "textbox", "Account", [Operation::Fill]);
-        let raw: Observation = serde_json::from_value(json!({
-            "url": "https://shop.test/", "title": "t", "page_key": "k", "captured_at": "2026-09-26T20:00:00Z",
-            "controls": [target.dump()], "viewport_text": "", "tabs": [],
-        }))
-        .unwrap();
-        let decision = super::super::tests::code_decision(Operation::Fill, Some(target));
-        let action = Action { text: Some("hunter2".into()), secret: true, ..Action::new(Operation::Fill) };
-        let source = RecipeText::Secret("account".into());
-        let step = recipe_step(&decision, &raw, &action, Some(source.clone()), |text| redactor.reveals(text)).unwrap();
-        assert_eq!(step.text, Some(source));
-    }
 }
 
 /// What an image of the page is taken for (`Agent::image`).

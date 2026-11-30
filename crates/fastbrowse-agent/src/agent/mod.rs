@@ -16,7 +16,6 @@ mod notice;
 mod paging;
 mod reading;
 mod render;
-mod replay;
 mod search;
 mod seeing;
 pub(crate) mod state;
@@ -83,19 +82,7 @@ pub struct RunOptions {
     pub until: Option<UntilCheck>,
     /// The run a page without a browser ended, which this one carries on from where it stopped.
     pub resume: Option<Resume>,
-    pub recipe: Option<fastbrowse_core::recipe::Recipe>,
-    pub recipe_sink: Option<RecipeSink>,
 }
-
-/// The executed steps and replay accounting, returned after a run ends.
-#[derive(Clone)]
-pub struct RecipeOutcome {
-    pub recipe: fastbrowse_core::recipe::Recipe,
-    pub replayed: usize,
-    pub fell_back: usize,
-}
-
-pub type RecipeSink = Arc<Mutex<Option<RecipeOutcome>>>;
 
 /// A run that ended on a page without a browser: what it knew, and where it stood.
 pub struct Resume {
@@ -212,28 +199,6 @@ impl Agent {
 
     fn redact(&self, value: &str) -> String {
         self.redactor().redact(value)
-    }
-
-    fn store_recipe(&self, state: &RunState, sink: &RecipeSink) {
-        let mut sink = sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let task = self.redact(&state.given_task);
-        let start = state.started_url.as_deref().map(|url| self.redact(url));
-        if task != state.given_task || start.as_deref() != state.started_url.as_deref() {
-            *sink = None;
-            // Redaction changes exact replay identity; retaining the original would persist a resolved secret.
-            eprintln!(
-                "warning: the run used a resolved secret in its task or start URL, so no replay recipe was saved"
-            );
-            return;
-        }
-        let recipe = fastbrowse_core::recipe::Recipe {
-            version: fastbrowse_core::recipe::RECIPE_VERSION,
-            task,
-            start,
-            steps: replay::safe_steps(state.recipe_log.clone(), |text| self.reveals_text(text)),
-        };
-        let (replayed, fell_back) = state.replay.as_ref().map_or((0, 0), |replay| (replay.replayed, replay.fell_back));
-        *sink = Some(RecipeOutcome { recipe, replayed, fell_back });
     }
 
     fn mask(&self, value: &str) -> String {
@@ -397,9 +362,6 @@ impl Agent {
                 }
             };
             requested_frame = slot.as_ref().is_some_and(|state| state.output_intent.attaches_screenshot());
-            if let (Some(sink), Some(state)) = (&options.recipe_sink, &slot) {
-                self.store_recipe(state, sink);
-            }
             changed = slot.as_ref().and_then(|state| finishing::changed_fields(&state.history));
             if let Some(state) = slot.take() {
                 let url = self.page.browser_address().or_else(|| self.raw().map(|page| page.url));
@@ -541,7 +503,6 @@ impl Agent {
             "inputs": options.inputs,
             "attachments": options.attachments.iter().map(|attachment| [&attachment.name, &attachment.mime_type]).collect::<Vec<_>>(),
             "output_schema": schema,
-            "recipe": options.recipe,
             "secrets": secrets,
             "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
         }));
@@ -629,7 +590,6 @@ impl Agent {
             state.dates = judgments.dates;
             state.output_answers = judgments.output;
             state.prohibits = judgments.prohibits;
-            state.replay = options.recipe.clone().map(replay::Replay::new);
             state.raw_context = options.context.clone();
             state.caller_start = start.map(String::from);
             Ok(Box::new(state))

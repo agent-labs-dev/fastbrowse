@@ -1676,9 +1676,9 @@ fn carries_image(value: &Value) -> bool {
 /// password-less token), its JSON context (an escaped `@`), an input's name (a quote, a tab and a newline) and value (a
 /// one-letter password) and a redirect, on a page that echoes each of them plain, percent-encoded and as the
 /// `Authorization: Basic` the browser sent, with and without padding, shows none of them to any model, event, trace
-/// record, result, `until` check, recording, saved recipe, refused recipe or Debug print, and sends no image of the page to Jev, the
+/// record, result, `until` check, recording or Debug print, and sends no image of the page to Jev, the
 /// LLM, a step event, a frame or the result, while the browser is given every address whole (#1381). The run's only
-/// stderr writes (`fastbrowse_browser::warn` and the recipe warning) carry no page text or address.
+/// stderr writes (`fastbrowse_browser::warn`) carry no page text or address.
 #[tokio::test]
 async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_frames() {
     use fastbrowse_core::py::base64;
@@ -1752,10 +1752,6 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
     let handed = Handed::default();
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let recording = scratch.join(format!("canary-{}.mp4", std::process::id()));
-    let (replayed, saved) = (
-        scratch.join(format!("canary-{}-replayed.json", std::process::id())),
-        scratch.join(format!("canary-{}-saved.json", std::process::id())),
-    );
     // Without ffmpeg the recording is refused before any frame, and the recording's content went unchecked in CI;
     // CI's rust job installs it, so this fails by name wherever it is missing.
     assert!(
@@ -1774,18 +1770,6 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
         "Read the orders. The key page is http://ops:{task_pw}@127.0.0.1:{port}/key, and the repository \
          http://{token}@127.0.0.1:{port}/repo, neither needed now."
     );
-    // A recipe's start is refused with a credential in it, by a message that does not repeat the address.
-    std::fs::write(
-        &replayed,
-        serde_json::json!({
-            "version": fastbrowse_core::recipe::RECIPE_VERSION,
-            "task": instruction,
-            "start": format!("http://ops:{head}\t{tail}@127.0.0.1:{port}/"),
-            "steps": [],
-        })
-        .to_string(),
-    )
-    .unwrap();
     let task = RunTask {
         task: instruction.clone(),
         context: Some(format!(r#"{{"crm": "http://ops:{context_pw}@127.0.0.1:{port}/crm"}}"#)),
@@ -1794,7 +1778,6 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
             format!("http://ops:{value_pw}@127.0.0.1:{port}/vault"),
         )])),
         start: Some(format!("http://ops:{head}\t{tail}@127.0.0.1:{port}/")),
-        save_recipe: Some(saved.clone()),
         record: Some(recording.clone()),
         launch: true,
         browser: true,
@@ -1839,20 +1822,12 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
     )
     .await
     .unwrap_err();
-    let replay =
-        run_task(RunTask { task: instruction, recipe: Some(replayed.clone()), ..RunTask::default() }, Host::default())
-            .await
-            .unwrap_err()
-            .to_string();
-    assert!(replay.contains("not a recipe"), "{replay}");
     let mut sinks = vec![
-        ("recipe refusal", replay),
         ("result", serde_json::to_string(&result).unwrap()),
         ("painted result", serde_json::to_string(&painted).unwrap()),
         ("refusal", refused.to_string()),
         ("task debug", printed),
         ("connection debug", connection),
-        ("saved recipe", std::fs::read_to_string(&saved).unwrap_or_default()),
     ];
     sinks.extend(handed.checked.lock().unwrap().iter().map(|url| ("until", url.clone())));
     sinks.extend(
@@ -1925,9 +1900,7 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
     if pictured != 0 {
         leaks.push(format!("{pictured} events carry an image"));
     }
-    for path in [&recording, &replayed, &saved] {
-        let _ = std::fs::remove_file(path);
-    }
+    let _ = std::fs::remove_file(&recording);
     assert!(leaks.is_empty(), "the run leaked: {leaks:#?}");
     // The browser itself was given the redirect's address whole and answered the 401 with its credentials.
     let sent = base64::encode(format!("ops:{redirect_pw}").as_bytes());
