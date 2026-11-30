@@ -5621,8 +5621,10 @@ fn read_answer(state: &mut RunState, page: &Observation, extent: Extent) {
 fn read_written(state: &mut RunState, page: &Observation, extent: Extent) {
     read_note(state, page, extent, false);
     let note = crate::memory::fact_id(state.notes.facts()[0]);
-    let claim = serde_json::from_value(json!({"text": "A quote by the author.", "quotes": ["A quote by the author."]}))
-        .expect("a claim");
+    let claim = serde_json::from_value(
+        json!({"text": "A quote by the author.", "across": false, "quotes": ["A quote by the author."]}),
+    )
+    .expect("a claim");
     state.chat.answer = Some(crate::retrieval::WrittenAnswer::new(vec![(claim, vec![note])], false).unwrap());
 }
 
