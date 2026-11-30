@@ -632,8 +632,12 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 | Popup ownership | `Target.targetCreated.openerId` equals our target | pass | pass |
 | Dialogs | `Page.javascriptDialogOpening` + `Page.handleJavaScriptDialog` | pass | pass |
 
-Downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
-(512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it.
+Network downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
+(512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it. A `blob:` or
+`data:` download is never paused by `Fetch`, so `Page.downloadWillBegin` triggers a read of it from the frame that made
+it, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
+the same ceiling; its name is the event's `suggestedFilename`, and a page that will not hand the blob over is a refusal.
+A repeated download is the same name or address and the same bytes; a blob's fresh address on every export does not make it new.
 A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run
 that clicked an export it could not hold says the file was not saved instead of reporting success. The
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced

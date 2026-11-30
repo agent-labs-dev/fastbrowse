@@ -2605,7 +2605,7 @@ async fn capture_download(
         refuse_download(shared, name, url, too_large(shared, raw.len() as u64));
         return Ok(());
     }
-    keep_download(shared, name, url, mime, &raw, complete).await
+    keep_download(shared, name, url, url, mime, &raw, complete).await
 }
 
 /// Raw bytes read from the page per command. Each comes back as one base64 string inside one frame of the extension
@@ -2643,7 +2643,8 @@ async fn capture_local_download(
     let read = read_blob(shared, session_id, blob, url, name).await;
     let _ = session.send("Runtime.releaseObject", json!({"objectId": blob}), Some(session_id)).await;
     let Some((raw, mime)) = read? else { return Ok(()) };
-    keep_download(shared, name.to_owned(), url, &mime, &raw, true).await
+    // A page mints a new object address on every export, so what repeats is the name and the bytes.
+    keep_download(shared, name.to_owned(), url, name, &mime, &raw, true).await
 }
 
 /// The blob's bytes and type, or `None` after recording the refusal for a blob over the ceiling. The length that
@@ -2692,11 +2693,13 @@ async fn read_blob(
     Ok(Some((raw, mime.unwrap_or_default().to_owned())))
 }
 
-/// Stores a downloaded body as an artifact and records it for the run to read.
+/// Stores a downloaded body as an artifact and records it for the run to read. `identity` and the bytes say whether a
+/// later download saves what an earlier one did; `url` is kept as the file's origin.
 async fn keep_download(
     shared: &Arc<Shared>,
     name: String,
     url: &str,
+    identity: &str,
     mime: &str,
     raw: &[u8],
     complete: bool,
@@ -2708,7 +2711,7 @@ async fn keep_download(
     let mut state = shared.state.lock().unwrap();
     state.artifacts.push(artifact);
     state.downloads_captured += 1;
-    state.download_keys.push(Some((url.to_owned(), crate::page::sha256_bytes(raw))));
+    state.download_keys.push(Some((identity.to_owned(), crate::page::sha256_bytes(raw))));
     match readable {
         Ok(texts) => state.download_texts.extend(texts.into_iter().map(|(name, text)| DownloadText {
             mime: kind.clone(),
