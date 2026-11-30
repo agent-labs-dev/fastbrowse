@@ -15,8 +15,7 @@ use super::{Agent, Outcome};
 use std::collections::HashSet;
 
 use crate::memory::{Fact, Notes};
-use crate::retrieval::{ComposedAnswer, Screenshot, compose_answer, draft_answer, written_answer};
-use crate::verification::{ExtractOptions, Extraction, RecordSchema, extract};
+use crate::retrieval::{Screenshot, compose_answer, draft_answer, written_answer};
 
 impl Agent {
     /// Refuse a done for `reason`: spend a recovery on it and tell the driver why, in those words.
@@ -59,7 +58,6 @@ impl Agent {
         &self,
         state: &mut RunState,
         observation: &Observation,
-        output_schema: Option<&RecordSchema>,
         until: Option<&UntilCheck>,
     ) -> Step<Option<RunResult>> {
         // A form filled and left unsent is an ending of its own when that is where the task said to stop and ask.
@@ -87,7 +85,7 @@ impl Agent {
         if !acted && self.page.over_http() && (state.asks_steps || intent == OutputIntent::CarriedOut) {
             return Err(self.page.needs_browser(reason.into()).into());
         }
-        if !acted && output_schema.is_none() && matches!(intent, OutputIntent::CarriedOut) {
+        if !acted && matches!(intent, OutputIntent::CarriedOut) {
             // What was read did not do it, so it answers nothing yet.
             state.notes = Notes::default();
             state.to_carry_out = true;
@@ -160,16 +158,6 @@ impl Agent {
                 return Ok(None);
             }
         }
-        // Jev can say DONE on what it never read, or on a page its last action changed, and an answer comes only from
-        // what it read.
-        let unread = state.read_documents.get(&super::state::read_key(observation)) != Some(&false);
-        if intent != OutputIntent::Image
-            && output_schema.is_none()
-            && (state.notes.facts().is_empty() || (!observation.document_key.is_empty() && unread))
-        {
-            let capture = self.capture().await?;
-            self.read(state, capture, observation, state.compose).await?;
-        }
         // Ending on a failed page with nothing read is that failure, not a finished task.
         if state.notes.facts().is_empty()
             && let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url)
@@ -178,7 +166,7 @@ impl Agent {
         }
         // A drawn page's answer may be only in its pixels, so it is read before the run treats "nothing read" as a
         // step short of the answer. Without this the run recovers on a page whose answer is in the image it shows.
-        if intent != OutputIntent::Image && output_schema.is_none() {
+        if intent != OutputIntent::Image {
             self.read_drawn_page(state, observation).await?;
         }
         // A task over a whole list, or over pages of it the task names, is not done while a next page it covers is
@@ -193,15 +181,14 @@ impl Agent {
         // DONE on nothing that answers, when the task wants to be told something, is a step short of the answer. Notes
         // can hold facts that answer nothing, such as the link a page offered the steps, and no answer is drafted from
         // them: DONE there ended a run complete with no answer (#1174).
-        if output_schema.is_none()
-            && !state.notes.answered()
+        if !state.notes.answered()
             && !state.compose
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage)
         {
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
-        let Some(result) = Box::pin(self.conclude_attempt(state, observation, output_schema, true)).await? else {
+        let Some(result) = Box::pin(self.conclude_attempt(state, observation, true)).await? else {
             return Ok(None);
         };
         let reached = match until {
@@ -220,27 +207,6 @@ impl Agent {
         self.record_failure(state, observation, Operation::Done, reason, None, None, None, Decider::Code).await?;
         Box::pin(self.count_progress(state, false, observation, Idle::performed(DONE), Status::Stuck)).await?;
         Ok(None)
-    }
-
-    /// The caller's schema, filled from a capture taken inside this branch so it overlaps the answer, each field chosen
-    /// to agree with `answer`'s claims.
-    pub(super) async fn schema_fields(
-        &self,
-        state: &RunState,
-        output_schema: Option<&RecordSchema>,
-        answer: Option<&ComposedAnswer>,
-    ) -> Step<Option<Extraction>> {
-        let Some(schema) = output_schema else { return Ok(None) };
-        let capture = self.capture().await?;
-        let claims: Option<Vec<String>> =
-            answer.map(|answer| answer.claims.iter().map(|claim| claim.text.clone()).collect());
-        let options = ExtractOptions {
-            notes: Some(&state.notes),
-            tokens: self.config.tokens.clone(),
-            ledger: Some(&state.ledger),
-            answer: claims.as_deref().filter(|claims| !claims.is_empty()),
-        };
-        Ok(Some(extract(&*self.jev, &self.model_task(state), &capture, schema, &options).await?))
     }
 
     /// Open a next page of the list that a task over the whole list, or over pages of it it names, left unread, as a
@@ -348,27 +314,21 @@ impl Agent {
     }
 
     #[cfg(test)]
-    pub(super) async fn conclude(
-        &self,
-        state: &mut RunState,
-        observation: &Observation,
-        output_schema: Option<&RecordSchema>,
-    ) -> Step<RunResult> {
-        Ok(self.conclude_attempt(state, observation, output_schema, false).await?.expect("terminal conclusion"))
+    pub(super) async fn conclude(&self, state: &mut RunState, observation: &Observation) -> Step<RunResult> {
+        Ok(self.conclude_attempt(state, observation, false).await?.expect("terminal conclusion"))
     }
 
     async fn conclude_attempt(
         &self,
         state: &mut RunState,
         observation: &Observation,
-        output_schema: Option<&RecordSchema>,
         refuse_unanswered: bool,
     ) -> Step<Option<RunResult>> {
         let intent = self.output_intent(state).await?;
-        if intent != OutputIntent::Image && output_schema.is_none() {
+        if intent != OutputIntent::Image {
             self.read_drawn_page(state, observation).await?;
         }
-        let mut evidence: Vec<Evidence> = state.notes.facts().iter().filter_map(|fact| fact.evidence.clone()).collect();
+        let evidence: Vec<Evidence> = state.notes.facts().iter().filter_map(|fact| fact.evidence.clone()).collect();
         let reports = intent != OutputIntent::CarriedOut;
         let answered = if intent == OutputIntent::Image {
             None
@@ -397,9 +357,7 @@ impl Agent {
         };
         // A task that wants to be told something is not done on facts none of which answers it: such a run ended
         // `complete` with no answer (#1343).
-        let unanswered = output_schema.is_none()
-            && answered.is_none()
-            && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
+        let unanswered = answered.is_none() && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
         if unanswered && refuse_unanswered {
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
@@ -423,14 +381,13 @@ impl Agent {
         let mut answer_text = None;
         let mut citations = Vec::new();
         let answer_problem = answered.as_ref().and_then(|answer| answer.problem.clone());
-        // Each field is chosen from what the answer gives, so data cannot name what the answer does not.
-        let extraction = self.schema_fields(state, output_schema, answered.as_ref()).await?;
         if let Some(composed) = answered {
             let (text, cited) = self.public_answer(&composed);
             answer_text = (!text.is_empty()).then_some(text);
             citations = cited;
         }
-        let mut data = Value::Null;
+        // The driver's record, checked against the caller's schema when its done was accepted.
+        let data = state.chat.data.clone().unwrap_or(Value::Null);
         let mut status = if answer_problem.is_some() { Status::Unverified } else { Status::Complete };
         // Each check that leaves the answer unverified names itself, and the first, as with `error`, is the kind.
         let mut kind = answer_problem.is_some().then_some("Done/answer-problem");
@@ -463,16 +420,6 @@ impl Agent {
             error.get_or_insert_with(|| self.redact(REFUSED));
             kind.get_or_insert("Done/refused");
         }
-        if let Some(extraction) = extraction {
-            data = extraction.data.unwrap_or(Value::Null);
-            evidence.extend(extraction.evidence);
-            if let Some(problem) = &extraction.problem {
-                status = Status::Unverified;
-                // An unverified result says what could not be verified, never `error: null`.
-                error.get_or_insert_with(|| self.redact(problem));
-                kind.get_or_insert("Done/extraction-problem");
-            }
-        }
         let outcome = Outcome {
             error,
             answer: answer_text,
@@ -490,7 +437,8 @@ impl Agent {
     }
 }
 
-pub(super) const UNANSWERED: &str = "Nothing read so far answers the task, so it is not done.";
+pub(super) const UNANSWERED: &str =
+    "Nothing quoted so far answers the task, so it is not done: done's answer quotes the page text that answers it.";
 
 /// Said before the fields a run that ended without finishing changed, each with what it left there.
 pub(super) const CHANGED: &str =

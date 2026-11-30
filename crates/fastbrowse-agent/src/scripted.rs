@@ -105,7 +105,13 @@ impl DecisionClient for ScriptedJev {
             match question {
                 Question::Choice(question) => {
                     let options: Vec<&String> = question.criteria.keys().collect();
-                    let scripted = (key == "steps").then(|| if self.acts { "acts" } else { "reads" }.to_string());
+                    // A script that acts is a task carried out on the page; one that only reads asks to be told what
+                    // it read, and its done quotes it.
+                    let scripted = match key.as_str() {
+                        "steps" => Some(if self.acts { "acts" } else { "reads" }.to_string()),
+                        "pick" if self.acts => Some("carried_out".to_string()),
+                        _ => None,
+                    };
                     let choice = scripted
                         .filter(|choice| options.contains(&choice))
                         .or_else(|| options.first().map(|option| option.to_string()))

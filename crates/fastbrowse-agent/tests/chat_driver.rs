@@ -542,18 +542,49 @@ async fn test_a_secret_is_typed_by_name_and_its_value_never_reaches_the_driver()
     assert!(sent.iter().flatten().all(|message| !message.content.contains("hunter2")));
 }
 
+/// A done on a page the driver quoted nothing from is refused, and nothing reads the page for it: an answer is only
+/// what the driver quotes.
 #[tokio::test]
-async fn test_done_reads_the_page_in_front_of_it_and_ends_in_one_turn() {
+async fn test_done_with_nothing_quoted_is_refused_and_no_read_is_taken() {
     let page = Arc::new(DatePage::default());
-    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]})]);
-    let result = run(page, driver.clone()).await;
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-    assert_eq!(driver.sent.lock().unwrap().len(), 1);
+    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]}), give_up()]);
+    let result = run_task(page, driver.clone(), supporting(), "Report what the page says.").await;
+    assert_ne!(result.status, Status::Complete, "{:?}", result.error);
+    assert!(driver.told(1).contains("Nothing quoted so far answers the task"), "{}", driver.told(1));
+    assert!(result.steps.iter().all(|step| step.operation != fastbrowse_core::models::Operation::Read));
+}
+
+/// The record the caller's schema asks for is the driver's own, written in done: one that does not fit is refused
+/// with the schema's error, and one that does is the result's data.
+#[tokio::test]
+async fn test_done_data_is_checked_against_the_schema_and_returned() {
+    let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
+    let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
+    let with = |data: Option<Value>| {
+        let mut turn = done("The field asks for a date.", &["a date"]);
+        if let Some(data) = data {
+            turn["data"] = data;
+        }
+        json!({"next": "", "actions": [turn]})
+    };
+    let driver =
+        Driver::new([with(None), with(Some(json!({"label": 3}))), with(Some(json!({"label": "Date"}))), give_up()]);
+    let agent = Agent::new(Arc::new(DatePage::default()), supporting(), driver.clone());
+    let options = RunOptions {
+        start: Some("https://example.test/".into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        output_schema: Some(Arc::new(model)),
+        ..Default::default()
+    };
+    let result = agent.run("Open the date field and go to the next month.", options).await.expect("a result");
+    assert!(driver.told(1).contains("done was refused: it has no data"), "{}", driver.told(1));
     assert!(
-        result.steps.iter().any(|step| step.operation == fastbrowse_core::models::Operation::Read),
-        "{:?}",
-        result.steps
+        driver.told(2).contains("done was refused") && driver.told(2).contains("Rewrite data"),
+        "{}",
+        driver.told(2)
     );
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({"label": "Date"}));
 }
 
 /// A plan is made on each action doing what it was meant to: after a click on a dialog row out of view failed, the

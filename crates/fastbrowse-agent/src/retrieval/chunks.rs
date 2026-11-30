@@ -4,12 +4,32 @@ use std::ops::Range;
 
 use fastbrowse_core::citations::table_blocks;
 use fastbrowse_core::effects::ShownPiece;
-use fastbrowse_core::models::{Evidence, Link};
+use fastbrowse_core::models::{Evidence, FactReader, Link};
 use fastbrowse_core::page::{Block, BlockKind, Capture};
 use fastbrowse_core::py::text;
 
 use super::text::Page;
+use crate::memory::Fact;
 use crate::support::compute;
+
+/// A page as notes to compose from, one fact per whole block, so a table row stays one record: counted cell by cell,
+/// "London" had lost whose office it was, and a table of twelve came back as seven. Every block, not the passages that
+/// narrowed a question: a count from those misses the records in the passages left out.
+pub(crate) fn whole_page_facts(capture: &Capture) -> Vec<Fact> {
+    // Each block's evidence looks at every other block, so a page of many blocks is long work (#1284).
+    compute(|| {
+        let page = Page::new(capture);
+        capture
+            .blocks
+            .iter()
+            .filter(|block| !text::strip(page.slice(block.start, block.end)).is_empty())
+            .map(|block| {
+                let quote = evidence(&page, block, block.start, block.end);
+                Fact::read(text::strip(&quote.quote), quote.clone(), FactReader::JevChoice)
+            })
+            .collect()
+    })
+}
 
 /// `_evidence`: the span `start..end` of `block`, as code cut it from the capture.
 pub(crate) fn evidence(page: &Page<'_>, block: &Block, start: i64, end: i64) -> Evidence {

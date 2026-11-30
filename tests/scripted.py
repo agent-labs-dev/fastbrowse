@@ -90,10 +90,12 @@ class ScriptedJev:
         )
 
     def _choice(self, key: str) -> str | None:
+        # A script that acts is a task carried out on the page; one that only reads asks to be told what it read, and
+        # its done quotes it.
         if key == "steps":
             return "acts" if self._acts else "reads"
-        if key == "read_assessment":
-            return "absent"
+        if key == "pick" and self._acts:
+            return "carried_out"
         return None
 
 

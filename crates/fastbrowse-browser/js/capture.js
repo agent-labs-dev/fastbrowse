@@ -1028,7 +1028,6 @@
       const fragment = link.getAttribute('href').trim().startsWith('#') || (target.hash && target.href.split('#')[0] === page);
       if (target.protocol === 'javascript:' || fragment) continue;
       const metadata = { label: nameOf(link) || drawn(link) || null, href: imageSource(link.href), near: near(link) };
-      // choices.rs (LINK_METADATA) keeps `near` out of a read's answer candidates by the line's opening words.
       push('observation', `Link element DOM metadata: ${JSON.stringify(metadata)}. The link has no text.`, { at: link });
     }
     if (root === document.body) {

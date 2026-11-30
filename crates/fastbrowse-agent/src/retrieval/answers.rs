@@ -3669,9 +3669,6 @@ mod tests {
         let (_, text) = written.split_once(": ").unwrap();
         let shown: Value = serde_json::from_str(text).unwrap();
         assert_eq!(shown["source_kind"], "document_title");
-        let field = crate::retrieval::fields::ScalarField::new(crate::retrieval::fields::Annotation::Str);
-        let candidates = crate::retrieval::fields::field_candidates_from_notes(&notes, &field, None).unwrap();
-        assert_eq!(candidates[0].context, "(document title) Service documentation");
     }
 
     /// The composer states a place only from a note that gives one: told to list items in order, it wrote places no

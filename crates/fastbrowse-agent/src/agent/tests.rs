@@ -2628,7 +2628,7 @@ async fn test_a_done_answers_from_the_picked_note() {
     );
 
     let page = observation(&[]);
-    let result = agent.finish(&mut state, &page, None, None).await.expect("finish").expect("a completed result");
+    let result = agent.finish(&mut state, &page, None).await.expect("finish").expect("a completed result");
     assert_eq!(result.status, Status::Complete);
     // One request asks whether the steps the task asks for were done; nothing is composed.
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -2652,7 +2652,7 @@ async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
     let agent = Agent::new(Arc::new(FinishPage(reply.clone())), jev.clone(), Arc::new(ScriptedLLM));
     state.recoveries = agent.config.stall.max_recoveries;
 
-    let result = agent.finish(&mut state, &reply, None, None).await;
+    let result = agent.finish(&mut state, &reply, None).await;
     assert!(matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Unavailable), "{result:?}");
 }
 
@@ -2692,7 +2692,7 @@ async fn test_a_done_with_a_step_of_the_task_undone_is_not_complete() {
     let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
     state.recoveries = agent.config.stall.max_recoveries;
 
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    let result = agent.finish(&mut state, &observation(&[]), None).await;
     assert!(
         matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("enter the code the Phone page shows")))
     );
@@ -2732,7 +2732,7 @@ async fn test_a_done_with_no_step_taken_on_a_task_that_asks_for_one_checks_the_t
     let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
     state.recoveries = agent.config.stall.max_recoveries;
 
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    let result = agent.finish(&mut state, &observation(&[]), None).await;
     assert!(
         matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("task step"))),
         "{result:?}"
@@ -2771,7 +2771,7 @@ async fn test_a_done_after_a_step_that_was_not_carried_out_checks_the_task_steps
     let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
     state.recoveries = agent.config.stall.max_recoveries;
 
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    let result = agent.finish(&mut state, &observation(&[]), None).await;
     assert!(
         matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("task step"))),
         "{result:?}"
@@ -2795,7 +2795,7 @@ async fn page_facts_after(operation: Operation, target: Option<&str>) -> String 
     let agent = Agent::new(Arc::new(FinishPage(landed.clone())), jev.clone(), Arc::new(ScriptedLLM));
     state.recoveries = agent.config.stall.max_recoveries;
     agent.note_effect(&mut state, &landed);
-    let _ = agent.finish(&mut state, &landed, None, None).await;
+    let _ = agent.finish(&mut state, &landed, None).await;
     jev.3.lock().unwrap()[0]["page_facts"].to_string()
 }
 
@@ -2894,7 +2894,7 @@ async fn test_a_done_whose_remaining_step_the_site_refuses_ends_unverified_with_
         Arc::new(ScriptedLLM),
     );
 
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await.expect("finish").expect("a result");
+    let result = agent.finish(&mut state, &observation(&[]), None).await.expect("finish").expect("a result");
     assert_eq!(result.status, Status::Unverified);
     assert_eq!(result.failure_kind.as_deref(), Some("Done/refused"));
     assert!(result.answer.is_some());
@@ -3168,7 +3168,7 @@ async fn test_a_task_carried_out_is_not_held_to_reporting_facts() {
     let llm = Arc::new(NoCompose(CoverageComposer(cited)));
     let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), llm);
 
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await.expect("finish").expect("a result");
+    let result = agent.finish(&mut state, &observation(&[]), None).await.expect("finish").expect("a result");
     assert_eq!(result.status, Status::Complete, "{:?}", result.error);
     assert!(result.answer.unwrap().starts_with("We have your request: 'billing'."));
     assert!(!jev.3.lock().unwrap().is_empty(), "the steps are still judged");
@@ -3203,7 +3203,7 @@ async fn test_a_task_carried_out_answers_only_with_what_it_read_after_its_last_s
         }
         let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
         let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev, Arc::new(ScriptedLLM));
-        let result = agent.finish(&mut state, &observation(&[]), None, None).await.expect("finish").expect("a result");
+        let result = agent.finish(&mut state, &observation(&[]), None).await.expect("finish").expect("a result");
         assert_eq!(result.status, Status::Complete, "{:?}", result.error);
         answers.push(result.answer.map(|answer| answer.lines().next().unwrap_or_default().to_string()));
     }
@@ -3242,61 +3242,6 @@ async fn test_a_stopped_task_carried_out_answers_only_with_what_it_read_after_it
     assert_eq!(answers[0], None, "a task carried out answered with the form read before its choice");
     // A task that asks to be told keeps what it read: a later step need not change what that read found.
     assert!(answers[1].as_deref().is_some_and(|answer| answer.contains("United Kingdom")), "{answers:?}");
-}
-
-/// Picks, for every read requirement, the candidate whose value is the field's, and fails if it is not offered; with no
-/// field, it says the page holds nothing for the requirement. It says yes to the actions' context question with the given
-/// probability.
-struct FieldReader(Option<&'static str>, f64);
-
-impl fastbrowse_core::decision::DecisionClient for FieldReader {
-    fn evaluate<'a>(
-        &'a self,
-        _: &'a serde_json::Value,
-        questions: &'a IndexMap<String, fastbrowse_core::decision::Question>,
-    ) -> BoxFuture<'a, Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>> {
-        use fastbrowse_core::decision::{Answer, ChoiceAnswer, NoulAnswer, Question};
-        let answers = questions
-            .iter()
-            .map(|(key, question)| {
-                let question = match question {
-                    Question::Choice(question) => question,
-                    Question::Noul(_) => {
-                        let answer = NoulAnswer { kind: Default::default(), probability: self.1 };
-                        return (key.clone(), Answer::Noul(answer));
-                    }
-                    _ => panic!("{key} is neither a read choice nor the context question"),
-                };
-                let wanted = |offered: &serde_json::Value| match self.0 {
-                    Some(field) => offered.get("value").and_then(serde_json::Value::as_str) == Some(field),
-                    None => offered.as_str().is_some_and(|text| text.starts_with("This page contains no evidence")),
-                };
-                let (choice, _) = question
-                    .criteria
-                    .iter()
-                    .find(|(_, offered)| wanted(offered))
-                    .unwrap_or_else(|| panic!("{:?} is not offered: {:?}", self.0, question.criteria));
-                let probabilities =
-                    question.criteria.keys().map(|c| (c.clone(), f64::from(u8::from(c == choice)))).collect();
-                let answer =
-                    ChoiceAnswer { kind: Default::default(), choice: choice.clone(), probabilities, confidence: 0.97 };
-                (key.clone(), Answer::Choice(answer))
-            })
-            .collect();
-        Box::pin(async move {
-            Ok(fastbrowse_core::decision::Evaluation {
-                model: "jev".into(),
-                answers,
-                input_tokens: 0,
-                cost: free(),
-                requests: 1,
-            })
-        })
-    }
-
-    fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
-        ScriptedJev::new(Vec::new()).profile()
-    }
 }
 
 /// Answers every question with `pick`, or leaves them unanswered when there is none.
@@ -3372,94 +3317,29 @@ impl DecisionClient for Picks {
     }
 }
 
-/// Records each request's state and composes every read.
-#[derive(Default)]
-struct ReadsRecorded(Mutex<Vec<serde_json::Value>>);
-
-impl DecisionClient for ReadsRecorded {
-    fn evaluate<'a>(
-        &'a self,
-        state: &'a serde_json::Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        self.0.lock().unwrap().push(state.clone());
-        let answers = questions
-            .iter()
-            .map(|(key, question)| {
-                let answer = match question {
-                    Question::Choice(_) => Answer::Choice(ChoiceAnswer {
-                        kind: Default::default(),
-                        choice: "synthesis".into(),
-                        probabilities: IndexMap::from([("synthesis".to_string(), 1.0)]),
-                        confidence: 1.0,
-                    }),
-                    _ => Answer::Noul(NoulAnswer { kind: Default::default(), probability: 0.5 }),
-                };
-                (key.clone(), answer)
-            })
-            .collect();
-        Box::pin(
-            async move { Ok(Evaluation { model: "jev".into(), answers, input_tokens: 0, cost: free(), requests: 1 }) },
-        )
-    }
-
-    fn profile(&self) -> DecisionProfile {
-        DecisionProfile::jev()
-    }
-}
-
-/// Asked for the title of the page "Learn more" leads to, Jev read the help page the run reached as a list of reserved
-/// domains and picked a heading in it (#1174): the read was shown the page alone. A read of a page the run navigated to
-/// is told the action that led there and the page it was taken on.
-#[tokio::test]
-async fn test_a_read_is_told_how_the_run_reached_the_page() {
-    let jev = Arc::new(ReadsRecorded::default());
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let help = at("https://www.iana.org/help/example-domains", &[]);
-    let page = capture(&[(BlockKind::Paragraph, "Example Domains")]);
-    agent.read(&mut state, page.clone(), &help, true).await.unwrap();
-    state.history.push(executed(Some(Operation::Click), Some("Learn more"), true));
-    state.acted_from = Some(at("https://example.com/", &[]));
-    agent.note_effect(&mut state, &help);
-    state.read_documents.clear();
-    agent.read(&mut state, page, &help, true).await.unwrap();
-    let reads = jev.0.lock().unwrap();
-    assert_eq!(reads[0].get("page_reached_by"), None, "a page the run did not navigate to");
-    assert_eq!(reads.last().unwrap()["page_reached_by"], "click 'Learn more' on https://example.com/");
-}
-
-/// A click that went stale dispatched nothing, so a page that arrived after it was not reached by it.
-#[tokio::test]
-async fn test_a_read_is_not_told_a_step_that_dispatched_nothing_reached_the_page() {
-    let jev = Arc::new(ReadsRecorded::default());
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let help = at("https://www.iana.org/help/example-domains", &[]);
-    state.history.push(HistoryEntry {
-        outcome: StepOutcome::Stale,
-        ..executed(Some(Operation::Click), Some("Learn more"), true)
-    });
-    state.acted_from = Some(at("https://example.com/", &[]));
-    agent.note_effect(&mut state, &help);
-    agent.read(&mut state, capture(&[(BlockKind::Paragraph, "Example Domains")]), &help, true).await.unwrap();
-    assert_eq!(jev.0.lock().unwrap()[0].get("page_reached_by"), None);
+/// Reads `quotes` off `page` as a done that quotes them does, returning whether they were new evidence.
+fn quote_read(agent: &Agent, state: &mut RunState, page: Capture, observation: &Observation, quotes: &[&str]) -> bool {
+    let before = state.evidence_reads;
+    let quotes: Vec<String> = quotes.iter().map(|quote| quote.to_string()).collect();
+    let cited = super::reading::Cited { quotes: &quotes, ranging: &[], pages: &[], pictured: None };
+    agent.read_quoted(state, page, &[], observation, cited).expect("the page holds each quote");
+    state.evidence_reads > before
 }
 
 #[tokio::test]
 async fn test_only_new_read_evidence_renews_recovery_without_an_explicit_read_step() {
     let field = "Capacity: 12";
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(FieldReader(Some(field), 0.1)), Arc::new(ScriptedLLM));
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.recoveries = 1;
     state.unchanged = 2;
     let page = capture(&[(BlockKind::Paragraph, field)]);
-    assert!(agent.read(&mut state, page.clone(), &observation(&[]), true).await.expect("new evidence"));
+    assert!(quote_read(&agent, &mut state, page.clone(), &observation(&[]), &[field]));
     assert_eq!((state.unchanged, state.recoveries), (0, 0));
 
     state.recoveries = 1;
     state.unchanged = 2;
-    assert!(!agent.read(&mut state, page, &observation(&[]), true).await.expect("repeated evidence"));
+    assert!(!quote_read(&agent, &mut state, page, &observation(&[]), &[field]));
     assert_eq!((state.unchanged, state.recoveries), (2, 1));
 }
 
@@ -3467,11 +3347,11 @@ async fn test_only_new_read_evidence_renews_recovery_without_an_explicit_read_st
 async fn a_reads_trace_event_rebuilds_the_notes_it_made() {
     let field = "Capacity: 12";
     let trace = Trace::collecting();
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(FieldReader(Some(field), 0.1)), Arc::new(ScriptedLLM))
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM))
         .with_trace(trace.clone());
     let mut state = run_state();
     let page = capture(&[(BlockKind::Heading, "Venue"), (BlockKind::Paragraph, field)]);
-    assert!(agent.read(&mut state, page.clone(), &observation(&[]), true).await.expect("new evidence"));
+    assert!(quote_read(&agent, &mut state, page.clone(), &observation(&[]), &[field]));
 
     let events = trace.events();
     let read = events.iter().find(|event| event["event"] == "read").expect("a read event");
@@ -3492,7 +3372,7 @@ async fn a_reads_trace_event_rebuilds_the_notes_it_made() {
 async fn the_trace_of_two_reads_of_one_text_rebuilds_the_notes_a_composition_saw() {
     let field = "Released: 2026-01-01";
     let trace = Trace::collecting();
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(FieldReader(Some(field), 0.1)), Arc::new(ScriptedLLM))
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM))
         .with_trace(trace.clone());
     let mut state = run_state();
     // The captures carry the metadata a replay must keep: a table, a whole-record flag and a source field. Defaults
@@ -3509,7 +3389,7 @@ async fn the_trace_of_two_reads_of_one_text_rebuilds_the_notes_a_composition_saw
     files.blocks[1].fields =
         vec![SourceField { path: vec!["released".into()], start, end: start + field.len() as i64 }];
     for page in [releases, files] {
-        agent.read(&mut state, page, &observation(&[]), true).await.expect("a read");
+        quote_read(&agent, &mut state, page, &observation(&[]), &[field]);
     }
     let evidences: Vec<_> = state.notes.facts().iter().filter_map(|fact| fact.evidence.as_ref()).collect();
     assert!(
@@ -3608,13 +3488,13 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
     let field = "Capacity: 12";
     let trace = Trace::collecting();
     let page = capture(&[(BlockKind::Paragraph, "Password: hunter2"), (BlockKind::Paragraph, field)]);
-    let agent = Agent::new(Arc::new(Captured(page)), Arc::new(FieldReader(Some(field), 0.1)), Arc::new(ScriptedLLM))
+    let agent = Agent::new(Arc::new(Captured(page)), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM))
         .with_trace(trace.clone());
     agent.redactor().register("password", "hunter2", None);
     let mut state = run_state();
     let masked = agent.capture().await.expect("capture");
     assert!(!masked.text.contains("hunter2"));
-    assert!(agent.read(&mut state, masked.clone(), &observation(&[]), true).await.expect("new evidence"));
+    assert!(quote_read(&agent, &mut state, masked.clone(), &observation(&[]), &[field]));
 
     let events = trace.events();
     let read = events.iter().find(|event| event["event"] == "read").expect("a read event");
@@ -3624,128 +3504,6 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
     let mut rebuilt = crate::memory::Notes::default();
     rebuilt.record(&recorded, read["steps_taken"].as_u64().unwrap() as usize, facts);
     assert_eq!(rebuilt.facts(), state.notes.facts());
-}
-
-#[tokio::test]
-async fn an_absent_revisit_does_not_use_old_context_as_fresh_evidence() {
-    let mut agent = Agent::new(Arc::new(NoPage), Arc::new(Picks(&[("task", "synthesis")])), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let earlier = capture(&[(BlockKind::Paragraph, "List: Alpha, Beta")]);
-    agent.read(&mut state, earlier.clone(), &observation(&[]), false).await.unwrap();
-    assert!(state.compose);
-    agent.jev = Arc::new(FieldReader(Some("Answer: 42"), 0.1));
-    let later = capture(&[(BlockKind::Paragraph, "List: Alpha, Beta"), (BlockKind::Paragraph, "Answer: 42")]);
-    agent.read(&mut state, later, &observation(&[]), false).await.unwrap();
-    assert!(state.notes.answered());
-    assert!(!state.compose);
-    agent.jev = Arc::new(Picks(&[("task", "absent")]));
-    assert!(!agent.read(&mut state, earlier, &observation(&[]), false).await.unwrap());
-    assert!(state.notes.answered());
-    assert_eq!(state.notes.supporting()[0].1.text, "Answer: 42");
-}
-
-#[tokio::test]
-async fn a_pick_on_one_page_leaves_another_pages_material_to_be_composed() {
-    // Counting a site's Einstein quotes: the list page was read whole to count from, then the author page's read
-    // picked "Quotes by: GoodReads.com", and that line came back verbatim as the answer.
-    let mut agent = Agent::new(Arc::new(NoPage), Arc::new(Picks(&[("task", "synthesis")])), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let list = capture(&[(BlockKind::Paragraph, "Quote one by Albert Einstein"), (BlockKind::Paragraph, "Next")]);
-    agent.read(&mut state, list, &observation(&[]), false).await.unwrap();
-    assert!(state.compose);
-    agent.jev = Arc::new(FieldReader(Some("Quotes by: GoodReads.com"), 0.1));
-    let mut author = capture(&[(BlockKind::Paragraph, "Quotes by: GoodReads.com")]);
-    author.url = "https://example.test/author/Albert-Einstein/".into();
-    agent.read(&mut state, author, &observation(&[]), false).await.unwrap();
-    assert!(state.notes.answered());
-    assert!(state.compose, "the list page's quotes still need writing up beside the author page's pick");
-}
-
-fn read_document() -> Observation {
-    Observation { document_key: "document".into(), ..observation(&[]) }
-}
-
-#[tokio::test]
-async fn a_read_jev_left_unanswered_is_retried_once() {
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(Answers(None)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let (page, seen) = (capture(&[(BlockKind::Paragraph, "Trains run hourly.")]), read_document());
-    agent.read(&mut state, page.clone(), &seen, false).await.unwrap();
-    assert!(!Agent::page_read(&state, &seen), "a read Jev gave no answer to took nothing from the page");
-    agent.read(&mut state, page, &seen, false).await.unwrap();
-    assert!(Agent::page_read(&state, &seen), "a second unfinished read counts the page read");
-}
-
-#[tokio::test]
-async fn an_empty_page_is_retried_once_then_counts_read() {
-    let seen = read_document();
-    let agent = Agent::new(Arc::new(FinishPage(seen.clone())), Arc::new(Answers(None)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let empty = capture(&[]);
-    agent.read(&mut state, empty.clone(), &seen, false).await.unwrap();
-    assert!(!Agent::page_read(&state, &seen), "an empty capture is not a read of the page");
-    agent.read(&mut state, empty, &seen, false).await.unwrap();
-    assert!(Agent::page_read(&state, &seen));
-}
-
-#[tokio::test]
-async fn an_absent_read_marks_the_page_at_once() {
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(FieldReader(None, 0.1)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let seen = read_document();
-    state.first_url = Some(seen.url.clone());
-    agent.read(&mut state, capture(&[(BlockKind::Paragraph, "Trains run hourly.")]), &seen, false).await.unwrap();
-    assert!(Agent::page_read(&state, &seen), "a read that found nothing for the task finished");
-}
-
-#[tokio::test]
-async fn a_finished_read_resets_the_retry() {
-    let mut agent = Agent::new(Arc::new(NoPage), Arc::new(Answers(None)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let (page, seen) = (capture(&[(BlockKind::Paragraph, "Trains run hourly.")]), read_document());
-    agent.read(&mut state, page.clone(), &seen, false).await.unwrap();
-    agent.jev = Arc::new(FieldReader(None, 0.1));
-    agent.read(&mut state, page.clone(), &seen, false).await.unwrap();
-    assert!(Agent::page_read(&state, &seen));
-    // An action changed the page, as a click does.
-    state.read_documents.insert(super::state::read_key(&seen), true);
-    agent.jev = Arc::new(Answers(None));
-    agent.read(&mut state, page.clone(), &seen, false).await.unwrap();
-    assert!(!Agent::page_read(&state, &seen), "the changed page gets its own retry");
-    agent.read(&mut state, page, &seen, false).await.unwrap();
-    assert!(Agent::page_read(&state, &seen));
-}
-
-#[tokio::test]
-async fn a_change_to_the_page_restarts_its_tries() {
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(Answers(None)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let (page, seen) = (capture(&[(BlockKind::Paragraph, "Trains run hourly.")]), read_document());
-    agent.read(&mut state, page.clone(), &seen, false).await.unwrap();
-    // An action changed the page in place, as a click on a single-page app does.
-    state.page_changed(super::state::read_key(&seen));
-    agent.read(&mut state, page, &seen, false).await.unwrap();
-    assert!(!Agent::page_read(&state, &seen), "the changed page's first unfinished read is retried");
-}
-
-#[tokio::test]
-async fn test_jev_reads_a_field_value_on_a_task_that_also_acts() {
-    let field = "Date Picker 2: 27/12/2026";
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(FieldReader(Some(field), 0.1)), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.raw_task = "Pick the last Sunday of December 2026 in Date Picker 2 and report the date shown there.".into();
-    // How a capture states a form field: its label, then the value it holds.
-    let page = capture(&[
-        (BlockKind::Heading, "Date Picker"),
-        (BlockKind::Paragraph, "Date Picker 1: 01/01/2026"),
-        (BlockKind::Paragraph, field),
-    ]);
-    let added = agent.read(&mut state, page, &observation(&[]), false).await.expect("a read");
-    assert!(added);
-    let fact = state.notes.facts().into_iter().find(|f| f.answers).expect("a fact");
-    assert_eq!(fact.reader, FactReader::JevChoice);
-    assert_eq!(fact.text, field);
-    assert_eq!(fact.evidence.as_ref().map(|e| e.quote.as_str()), Some(field));
 }
 
 // -- A stall is put to Jev again, with what went wrong -----------------------------------------------------------
@@ -4152,7 +3910,7 @@ async fn test_requested_final_screenshot_is_captured_with_default_config() {
     let mut state = run_state();
     state.raw_task = "Take a screenshot of the page and return it.".into();
     let page = observation(&[]);
-    let result = agent.conclude(&mut state, &page, None).await.expect("completion");
+    let result = agent.conclude(&mut state, &page).await.expect("completion");
     assert_eq!(state.output_intent, super::state::OutputIntent::Image);
     assert!(
         result.final_frame.is_some(),
@@ -4421,7 +4179,7 @@ async fn test_an_image_only_finish_does_not_read_or_compose_text() {
     let mut state = run_state();
     state.compose = true;
     let page = Observation { visual_content: true, ..observation(&[]) };
-    let result = agent.finish(&mut state, &page, None, None).await.unwrap().unwrap();
+    let result = agent.finish(&mut state, &page, None).await.unwrap().unwrap();
     assert_eq!(result.status, Status::Complete);
     assert!(result.final_frame.is_some());
     assert!(result.answer.is_none());
@@ -4435,7 +4193,7 @@ async fn test_an_http_image_request_escalates_before_reading_or_capturing() {
         Arc::new(IntentJev::new("image")),
         Arc::new(ScriptedLLM),
     );
-    let failure = agent.finish(&mut run_state(), &observation(&[]), None, None).await.expect_err("a browser is needed");
+    let failure = agent.finish(&mut run_state(), &observation(&[]), None).await.expect_err("a browser is needed");
     assert!(format!("{failure:?}").contains("NeedsBrowser"));
     assert!(format!("{failure:?}").contains("screenshot of the rendered page"));
 }
@@ -4449,7 +4207,7 @@ async fn test_an_http_task_with_a_step_to_take_escalates_whatever_it_reports() {
         Agent::new(Arc::new(Unfetchable { opens: false, ..Default::default() }), Arc::new(jev), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.raw_task = "Reply to the comment, then report whether the page confirms the reply was posted.".into();
-    let failure = agent.finish(&mut state, &observation(&[]), None, None).await.expect_err("a browser is needed");
+    let failure = agent.finish(&mut state, &observation(&[]), None).await.expect_err("a browser is needed");
     assert!(format!("{failure:?}").contains("no step has done it"), "{failure:?}");
     assert!(state.asks_steps);
 }
@@ -4460,14 +4218,14 @@ async fn test_text_and_image_cannot_finish_without_text_evidence() {
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("text_image")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.recoveries = agent.config.stall.max_recoveries;
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    let result = agent.finish(&mut state, &observation(&[]), None).await;
     assert!(
-        matches!(result, Err(Flow::Stop(stop)) if stop.status == Status::Unverified && stop.error.as_deref().is_some_and(|error| error.contains("Nothing read so far answers")))
+        matches!(result, Err(Flow::Stop(stop)) if stop.status == Status::Unverified && stop.error.as_deref().is_some_and(|error| error.contains("Nothing quoted so far answers")))
     );
 }
 
-/// A read that kept only a fact for the steps leaves notes that answer nothing, so DONE there is a step short of the
-/// answer, as DONE on nothing read is: a run ended complete with no answer on the page it was told to leave (#1174).
+/// A fact kept only for the steps leaves notes that answer nothing, so DONE there is a step short of the answer, as
+/// DONE on nothing read is: a run ended complete with no answer on the page it was told to leave (#1174).
 #[tokio::test]
 async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
     let page = Screenshots(Default::default(), false, Default::default(), true, None, Default::default(), false, false);
@@ -4475,12 +4233,15 @@ async fn test_done_on_notes_that_answer_nothing_is_not_finished() {
     let mut state = run_state();
     state.recoveries = agent.config.stall.max_recoveries;
     let seen = observation(&[]);
-    let reader = Agent::new(Arc::new(NoPage), Arc::new(Picks(&[("task", "steps")])), Arc::new(ScriptedLLM));
     let start = capture(&[(BlockKind::Paragraph, "Learn more")]);
-    reader.read(&mut state, start, &seen, true).await.unwrap();
+    state.notes.add(Fact::read("Learn more", block_evidence(&start, "s0"), FactReader::JevChoice));
     assert!(!state.notes.facts().is_empty() && !state.notes.answered());
-    let result = agent.finish(&mut state, &seen, None, None).await;
-    assert!(matches!(result, Ok(None)), "the run goes on: {result:?}");
+    let result = agent.finish(&mut state, &seen, None).await;
+    assert!(
+        matches!(&result, Err(Flow::Stop(stop))
+            if stop.status == Status::Unverified && stop.error.as_deref() == Some(super::finishing::UNANSWERED)),
+        "{result:?}"
+    );
 }
 
 /// A hover only shows what is under the pointer, as a scroll shows what is below: a gallery run that hovered an image
@@ -4497,7 +4258,7 @@ async fn test_a_task_to_carry_out_is_not_done_by_hovering() {
         StepOutcome::Executed,
         true,
     ));
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    let result = agent.finish(&mut state, &observation(&[]), None).await;
     assert!(
         matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("no step has done it"))),
         "{result:?}"
@@ -4514,7 +4275,7 @@ async fn test_text_and_image_returns_both_evidenced_text_and_frame() {
         Notes::new(
             [Fact::read("The answer is 42", block_evidence(&captured, "s0"), FactReader::JevChoice).answering()],
         );
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await.unwrap().unwrap();
+    let result = agent.finish(&mut state, &observation(&[]), None).await.unwrap().unwrap();
     assert_eq!(result.status, Status::Complete);
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("42")));
     assert!(result.final_frame.is_some());
@@ -4525,7 +4286,7 @@ async fn test_text_and_image_returns_both_evidenced_text_and_frame() {
 async fn test_required_screenshot_withheld_for_a_fresh_secret_is_unverified() {
     let agent = Agent::new(Arc::new(Screenshots::default()), Arc::new(IntentJev::new("image")), Arc::new(ScriptedLLM));
     agent.redactor().register("credential", "private-token", None);
-    let result = agent.conclude(&mut run_state(), &observation(&[]), None).await.unwrap();
+    let result = agent.conclude(&mut run_state(), &observation(&[])).await.unwrap();
     assert_eq!(result.status, Status::Unverified);
     assert!(result.final_frame.is_none());
     assert_eq!(result.error.as_deref(), Some("The requested final screenshot could not be captured."));
@@ -4548,7 +4309,7 @@ async fn test_text_report_frames_stay_optional_and_step_frames_still_capture() {
         let agent =
             Agent::new(Arc::new(Screenshots::default()), Arc::new(IntentJev::new("text")), Arc::new(ScriptedLLM))
                 .with_config(config);
-        let result = agent.conclude(&mut run_state(), &observation(&[]), None).await.unwrap();
+        let result = agent.conclude(&mut run_state(), &observation(&[])).await.unwrap();
         assert_eq!(result.final_frame.is_some(), frames);
     }
 }
@@ -5236,7 +4997,7 @@ async fn test_an_answer_every_check_holds_ends_complete_whatever_the_list_shows(
     state
         .notes
         .add(Fact::read("Drum Roaster - GBP 210.00", block_evidence(&page, "s0"), FactReader::JevChoice).answering());
-    let done = agent.conclude(&mut state, &observation(&[]), None).await.unwrap();
+    let done = agent.conclude(&mut state, &observation(&[])).await.unwrap();
     assert_eq!(done.status, Status::Complete, "{:?}", done.error);
     assert!(done.answer.unwrap_or_default().contains("Drum Roaster costs GBP 210.00."));
 }
@@ -5251,8 +5012,9 @@ async fn test_a_route_left_and_returned_to_in_one_document_stays_read() {
     state.acted_from = Some(results.clone());
     state.history.push(executed(Some(Operation::Back), None, true));
     agent().note_effect(&mut state, &product);
-    assert!(!Agent::page_read(&state, &product));
-    assert!(Agent::page_read(&state, &results));
+    let read = |page: &Observation| state.read_documents.get(&super::state::read_key(page)) == Some(&false);
+    assert!(!read(&product));
+    assert!(read(&results));
     state.changed_page = Some(super::state::read_key(&results));
     state.acted_from = Some(results.clone());
     agent().note_effect(&mut state, &results);
@@ -5467,18 +5229,6 @@ async fn test_partial_composition_obeys_the_run_deadline() {
     assert_eq!(result.failure_kind.as_deref(), Some("Budget/seconds"));
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record A: 99")));
     assert!(!result.evidence.is_empty());
-}
-
-#[test]
-fn test_a_synthesis_read_reports_the_source_material_it_kept() {
-    let mut state = run_state();
-    state.compose = true;
-    let page = capture(&[(BlockKind::Paragraph, "Elapsed time 0:03")]);
-    state.notes.add(Fact::read("Elapsed time 0:03", block_evidence(&page, "s0"), FactReader::JevChoice));
-    assert_eq!(
-        state.read_note(),
-        "Read this content. The notes hold source material for an answer that still needs composing."
-    );
 }
 
 /// A Reference field a blur leaves. Chrome's page fingerprint reads neither field values nor focus, so the browser
@@ -6205,7 +5955,7 @@ async fn test_an_unsent_form_stops_before_an_unneeded_image_read() {
     state.notes = Notes::new([Fact::read("The form is ready", block_evidence(&capture, "s0"), FactReader::JevChoice)]);
     state.read_documents.insert(super::state::read_key(&page), false);
     state.history.push(typed_into("Reference"));
-    let result = agent.finish(&mut state, &page, None, None).await;
+    let result = agent.finish(&mut state, &page, None).await;
     assert!(matches!(result, Err(Flow::Stop(ref stop)) if stop.status == Status::NeedsConfirmation), "{result:?}");
     assert_eq!(llm.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(state.output_intent, super::state::OutputIntent::Unknown);
@@ -6328,7 +6078,7 @@ async fn test_a_refused_step_keeps_its_answer_unverified() {
     let agent = Agent::new(Arc::new(FinishPage(page.clone())), Arc::new(jev), Arc::new(RecordB(Default::default())));
     let mut state = composition_repair_state();
     state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Click), None, StepOutcome::Executed, true));
-    let result = agent.finish(&mut state, &page, None, None).await.unwrap().expect("a refused step ends the run");
+    let result = agent.finish(&mut state, &page, None).await.unwrap().expect("a refused step ends the run");
     assert!(state.refused, "the done check found the step refused");
     assert_eq!(result.status, Status::Unverified);
     assert!(result.answer.unwrap().contains("Record B: 34"));
@@ -6825,27 +6575,8 @@ async fn test_done_on_page_one_of_a_whole_list_task_opens_the_next_page_instead(
     read_one(&mut state, &first, Extent::EveryPage);
     state.note_pager_pages(&first);
 
-    let finished = agent.finish(&mut state, &first, None, None).await.expect("the run goes on");
+    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
     assert!(finished.is_none(), "a whole-list task finished with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    assert_eq!(step.decided_by, Decider::Code);
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_schema_output_on_a_whole_list_opens_the_next_page_instead() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    let model = fastbrowse_core::output_schema::output_model(&json!({"type": "object", "properties": {}})).unwrap();
-    let schema = crate::verification::RecordSchema::from_output(model);
-
-    let finished = agent.finish(&mut state, &first, Some(&schema), None).await.expect("the run goes on");
-    assert!(finished.is_none(), "schema output must not bypass whole-list coverage");
     let step = state.steps.last().expect("a step opened the next page");
     assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
     assert_eq!(step.decided_by, Decider::Code);
@@ -6869,7 +6600,7 @@ async fn test_done_on_a_list_whose_read_gave_the_answer_in_one_passage_finishes_
     state.note_pager_pages(&first);
 
     assert_eq!(state.unread_pager_page(), None);
-    let finished = agent.finish(&mut state, &first, None, None).await.expect("the run ends");
+    let finished = agent.finish(&mut state, &first, None).await.expect("the run ends");
     assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate), "{:?}", state.steps);
     let result = finished.expect("the run ends on page 1");
     assert_eq!(result.status, Status::Complete, "{:?}", result.error);
@@ -6888,7 +6619,7 @@ async fn test_done_on_a_list_page_read_from_its_screenshot_opens_the_next_page()
     state.compose = true;
     state.note_pager_pages(&first);
 
-    let finished = agent.finish(&mut state, &first, None, None).await.expect("the run goes on");
+    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
     assert!(finished.is_none(), "a whole-list task finished from page 1's screenshot with page 2 unread");
     let step = state.steps.last().expect("a step opened the next page");
     assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
@@ -6906,7 +6637,7 @@ async fn test_done_on_a_record_page_after_leaving_the_list_returns_to_its_unread
     let record = at("https://list.test/author/a/", &[]);
     state.mark_read(&record);
 
-    let finished = agent.finish(&mut state, &record, None, None).await.expect("the run goes on");
+    let finished = agent.finish(&mut state, &record, None).await.expect("the run goes on");
     assert!(finished.is_none(), "a whole-list task finished on one record's page");
     let step = state.steps.last().expect("a step opened the next page");
     assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
@@ -6926,7 +6657,7 @@ async fn test_done_on_a_task_about_what_one_page_shows_concludes_with_a_next_pag
     // The run ends on an answer, which a task that wants to be told something needs.
     read_answer(&mut state, &first, Extent::Shown);
 
-    let finished = agent.finish(&mut state, &first, None, None).await.expect("finished");
+    let finished = agent.finish(&mut state, &first, None).await.expect("finished");
     assert!(finished.is_some(), "a task about one page went on to the next");
     assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate));
 }
@@ -6942,7 +6673,7 @@ async fn test_a_whole_list_answer_with_a_next_page_still_unread_is_not_complete(
     // The run opened page 2 already and could not read it, so it concludes.
     state.pager_followed.insert("https://list.test/page/2/".into());
 
-    let result = agent.conclude(&mut state, &first, None).await.expect("a conclusion");
+    let result = agent.conclude(&mut state, &first).await.expect("a conclusion");
     assert_eq!(result.status, Status::Unverified);
     assert_eq!(result.failure_kind.as_deref(), Some("Done/list-unread"));
     let error = result.error.expect("the unread page is named");
@@ -6957,13 +6688,13 @@ async fn test_a_next_page_that_redirects_is_read_once_its_landing_page_is() {
     let first = paged("https://list.test/", "/page/2/");
     read_one(&mut state, &first, Extent::EveryPage);
     state.note_pager_pages(&first);
-    assert!(agent.finish(&mut state, &first, None, None).await.expect("the run goes on").is_none());
+    assert!(agent.finish(&mut state, &first, None).await.expect("the run goes on").is_none());
 
     // The site sends `/page/2/` on to `/page/2`; reading where it landed reads the page the list named.
     let landed = at("https://list.test/page/2", &[]);
     agent.note_effect(&mut state, &landed);
     state.mark_read(&landed);
-    let result = agent.conclude(&mut state, &landed, None).await.expect("a conclusion");
+    let result = agent.conclude(&mut state, &landed).await.expect("a conclusion");
     let error = result.error.unwrap_or_default();
     assert!(!error.contains("did not read"), "{error}");
 }
@@ -7058,7 +6789,7 @@ async fn review_a_redirected_next_page_preserves_the_list_without_matching_recor
     let first = paged("https://list.test/", "/page/2/");
     read_one(&mut state, &first, Extent::EveryPage);
     state.note_pager_pages(&first);
-    assert!(agent.finish(&mut state, &first, None, None).await.expect("follow next page").is_none());
+    assert!(agent.finish(&mut state, &first, None).await.expect("follow next page").is_none());
 
     // The server removes a trailing slash. This page has no quotes by the requested author, but page 3 may.
     let second = paged("https://list.test/page/2", "/page/3/");
@@ -7103,7 +6834,7 @@ async fn test_done_after_the_last_page_a_task_names_finishes() {
     // The run ends on an answer, which a task that wants to be told something needs.
     read_answer(&mut state, &second, Extent::Pages(Some((1, 2))));
 
-    let finished = agent.finish(&mut state, &second, None, None).await.expect("finished");
+    let finished = agent.finish(&mut state, &second, None).await.expect("finished");
     assert!(finished.is_some(), "a task over the first two pages went on to page 3");
     assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate));
 }
@@ -7117,7 +6848,7 @@ async fn test_done_inside_a_named_page_range_opens_the_next_page() {
     read_one(&mut state, &first, Extent::Pages(Some((1, 3))));
     state.note_pager_pages(&first);
 
-    let finished = agent.finish(&mut state, &first, None, None).await.expect("the run goes on");
+    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
     assert!(finished.is_none(), "a task over the first three pages finished with page 2 unread");
     let step = state.steps.last().expect("a step opened the next page");
     assert_eq!((step.operation, step.decided_by), (Operation::Navigate, Decider::Code));
@@ -7133,7 +6864,7 @@ async fn test_a_named_page_range_past_page_one_walks_the_pages_before_it() {
     read_one(&mut state, &first, Extent::Pages(Some((3, 5))));
     state.note_pager_pages(&first);
 
-    let finished = agent.finish(&mut state, &first, None, None).await.expect("the run goes on");
+    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
     assert!(finished.is_none(), "a task over pages 3 to 5 finished on page 1");
     assert!(state.pager_followed.contains("https://list.test/page/2/"));
 }
@@ -7149,7 +6880,7 @@ async fn test_a_named_page_range_with_an_unread_page_is_unverified() {
     // The run opened page 2 already and could not read it.
     state.pager_followed.insert("https://list.test/page/2/".into());
 
-    let result = agent.conclude(&mut state, &first, None).await.expect("a conclusion");
+    let result = agent.conclude(&mut state, &first).await.expect("a conclusion");
     assert_eq!(result.status, Status::Unverified);
     let error = result.error.expect("the unread page is named");
     assert!(error.contains("https://list.test/page/2/") && error.contains("pages 1 to 3"), "{error}");
@@ -7209,7 +6940,7 @@ async fn test_a_named_page_range_without_numbers_never_walks() {
     // The run ends on an answer, which a task that wants to be told something needs.
     read_answer(&mut state, &first, Extent::Pages(None));
 
-    let result = agent.conclude(&mut state, &first, None).await.expect("a conclusion");
+    let result = agent.conclude(&mut state, &first).await.expect("a conclusion");
     assert_ne!(result.status, Status::Unverified, "{:?}", result.error);
 }
 
@@ -7616,17 +7347,6 @@ async fn test_secret_control_metadata_is_masked_before_observation() {
     assert_eq!(control.validation_message.as_deref(), Some("••••••• is not accepted"));
 }
 
-#[test]
-fn an_unread_page_of_the_records_a_run_composes_from_holds_evidence() {
-    // Counting quotes across ten pages, the read of page 10, asked again whether the page held anything, said no:
-    // page 10 was dropped from the count.
-    let page = Observation { document_key: "page-10".into(), ..at("https://quotes.test/page/10/", &[]) };
-    let mut state = run_state();
-    assert!(!Agent::page_shows(&state, &page));
-    state.compose = true;
-    assert!(Agent::page_shows(&state, &page));
-}
-
 #[tokio::test]
 async fn test_a_role_key_is_classified_before_an_unauthorized_press() {
     let tab = Control::new("t", "tab", "Saved report", [Operation::Click]);
@@ -7957,7 +7677,7 @@ async fn a_text_task_done_on_nothing_read_ends_unverified_once_recovery_runs_out
     let agent = Agent::new(Arc::new(page), Arc::new(IntentJev::new("text")), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.recoveries = agent.config.stall.max_recoveries;
-    let result = agent.finish(&mut state, &observation(&[]), None, None).await;
+    let result = agent.finish(&mut state, &observation(&[]), None).await;
     assert!(
         matches!(&result, Err(Flow::Stop(stop))
             if stop.status == Status::Unverified && stop.error.as_deref() == Some(super::finishing::UNANSWERED)),
@@ -7965,25 +7685,11 @@ async fn a_text_task_done_on_nothing_read_ends_unverified_once_recovery_runs_out
     );
 }
 
-/// A run whose requested fields the page cannot fill is unverified, and its kind names the extraction, not the answer.
-#[tokio::test]
-async fn a_conclusion_whose_schema_fields_the_page_lacks_names_the_extraction() {
-    let agent = Agent::new(Arc::new(Picker::new()), Arc::new(IntentJev::new("text")), Arc::new(ScriptedLLM));
-    let model = fastbrowse_core::output_schema::output_model(&json!({
-        "type": "object", "properties": {"seats": {"type": "integer"}}, "required": ["seats"],
-    }))
-    .unwrap();
-    let schema = crate::verification::RecordSchema::from_output(model);
-    let result = agent.conclude(&mut run_state(), &observation(&[]), Some(&schema)).await.unwrap();
-    assert_eq!(result.status, Status::Unverified, "{:?} {:?}", result.error, result.data);
-    assert_eq!(result.failure_kind.as_deref(), Some("Done/extraction-problem"));
-}
-
 /// #1343: a task that wants to be told something and ends with nothing answering it is not `complete`.
 #[tokio::test]
 async fn a_text_task_concluded_with_no_answer_is_not_complete() {
     let agent = Agent::new(Arc::new(Screenshots::default()), Arc::new(IntentJev::new("text")), Arc::new(ScriptedLLM));
-    let result = agent.conclude(&mut run_state(), &observation(&[]), None).await.unwrap();
+    let result = agent.conclude(&mut run_state(), &observation(&[])).await.unwrap();
     assert_eq!(result.answer, None);
     assert_eq!(result.status, Status::Unverified);
     assert_eq!(result.failure_kind.as_deref(), Some("Done/unanswered"));
@@ -8811,8 +8517,9 @@ async fn test_a_run_that_stops_for_a_person_leaves_them_its_tab() {
 /// result leaves the run, whatever path built it.
 #[tokio::test]
 async fn test_a_run_unverified_at_done_names_the_fields_it_changed() {
-    let jev = Noul(ScriptedJev::new(steps("click Notify followers")), REFUSED);
-    let agent = Agent::new(Arc::new(Picker::new()), Arc::new(jev), driven(steps("click Notify followers")));
+    let script = r#"click Notify followers; done=[{"text": "The page says Choose a ticket.", "quotes": ["Choose a ticket"], "pages": [], "tally": null, "within": null}]"#;
+    let jev = Noul(ScriptedJev::new(steps(script)), REFUSED);
+    let agent = Agent::new(Arc::new(Picker::new()), Arc::new(jev), driven(steps(script)));
     let options = super::RunOptions { start: Some("https://shop.test/ticket".into()), ..Default::default() };
     let result = agent.run("Turn on Notify followers and tell me what the page says", options).await.unwrap();
     assert_eq!(result.status, Status::Unverified, "{:?}", result.error);
@@ -9504,7 +9211,7 @@ async fn test_no_image_of_the_page_leaves_a_run_that_holds_an_address_credential
     agent.redactor().register_address("https://ops:Pixel9w@shop.test/");
     let mut state = run_state();
     state.raw_task = "Take a screenshot of the page and return it.".into();
-    let result = agent.conclude(&mut state, &observation(&[]), None).await.expect("completion");
+    let result = agent.conclude(&mut state, &observation(&[])).await.expect("completion");
     assert!(result.final_frame.is_none(), "the final frame was taken");
     assert_eq!(result.status, Status::Unverified);
     assert_eq!(result.failure_kind.as_deref(), Some("FinalFrame/withheld"));
@@ -9641,7 +9348,7 @@ async fn test_a_run_whose_password_is_one_letter_or_a_control_id_still_completes
     for password in ["p", "e1"] {
         let url = format!("https://ops:{password}@shop.test/");
         let page = Arc::new(OneButton { url: url.clone(), clicked: Mutex::default() });
-        let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), driven(steps("click Go")));
+        let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(steps("click Go"))), driven(steps("click Go")));
         let options = super::RunOptions { start: Some(url), ..Default::default() };
         let result = agent.run("Press Go.", options).await.unwrap();
         assert_eq!(result.status, Status::Complete, "{password}: {:?}", result.error);

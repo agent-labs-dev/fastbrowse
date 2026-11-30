@@ -1,4 +1,4 @@
-//! Retrieval against every call the Python implementation's tests made, as `tests/golden/retrieval*.json` hold them.
+//! Retrieval against every call the Python implementation's tests made, as `tests/golden/retrieval.json` holds them.
 //! `FASTBROWSE_UPDATE_GOLDEN=1` re-records them (see `common::capture`).
 
 mod common;
@@ -6,36 +6,11 @@ mod common;
 use common::capture::*;
 use common::*;
 use fastbrowse_agent::memory::Notes;
-use fastbrowse_agent::retrieval::*;
-use fastbrowse_core::decision::{ChoiceAnswer, MAX_CHOICE_OPTIONS};
-use fastbrowse_core::page::{Block, Capture};
+use fastbrowse_agent::retrieval::page_quotes;
+use fastbrowse_core::page::Capture;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::telemetry::{Ledger, Trace};
 use serde_json::{Value, json};
-
-fn strings(value: &Value) -> Vec<String> {
-    match value {
-        // A test that passed one id as a string had Python iterate its characters.
-        Value::String(text) => text.chars().map(String::from).collect(),
-        Value::Null => Vec::new(),
-        other => parse(other),
-    }
-}
-
-fn opt<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Option<T> {
-    args.get(key).filter(|value| !value.is_null()).map(parse)
-}
-
-fn field(value: &Value) -> ScalarField {
-    scalar_field(&value["$field"])
-}
-
-fn outcome<T: Dump>(result: fastbrowse_agent::error::Result<T>) -> Value {
-    match result {
-        Ok(value) => json!({"result": value.dump()}),
-        Err(error) => error_outcome(&error),
-    }
-}
 
 /// Runs one case and returns every way Rust differed from the recording, or with `update` the case re-recorded.
 fn replay(case: &Value, update: bool) -> Result<Option<Value>, String> {
@@ -50,65 +25,8 @@ fn replay(case: &Value, update: bool) -> Result<Option<Value>, String> {
     let llm = KeyedLLM::new(case, ledgers, log.clone());
     let trace = Trace::collecting();
     let notes: Option<Notes> = args.get("notes").filter(|n| n.get("$notes").is_some()).map(notes_arg);
-    let capture = || parse::<Capture>(&args["capture"]);
     let result: Value = match name {
-        "leading_quotes" => json!({"result": page_quotes(&capture()).dump()}),
-        "read_candidates" => {
-            let blocks: Option<Vec<Block>> = opt(args, "blocks");
-            json!({"result": read_candidates(&capture(), blocks.as_deref()).dump()})
-        }
-        "field_question" => {
-            let candidates: Vec<Candidate> = parse(&args["candidates"]);
-            let record_fields = strings(args.get("record_fields").unwrap_or(&Value::Null));
-            outcome(field_question(
-                &field(&args["field"]),
-                &candidates,
-                args.get("name").and_then(Value::as_str),
-                args.get("task").and_then(Value::as_str),
-                &record_fields,
-                MAX_CHOICE_OPTIONS,
-                false,
-            ))
-        }
-        "field_candidates" => match field_candidates(&capture(), &field(&args["field"])) {
-            Ok(found) => json!({"result": found.dump()}),
-            Err(unsupported) => json!({"result": unsupported.dump()}),
-        },
-        "field_candidates_from_notes" => {
-            let capture: Option<Capture> = opt(args, "capture");
-            match field_candidates_from_notes(notes.as_ref().unwrap(), &field(&args["field"]), capture.as_ref()) {
-                Ok(found) => json!({"result": found.dump()}),
-                Err(unsupported) => json!({"result": unsupported.dump()}),
-            }
-        }
-        "copy_field" => {
-            let answer: ChoiceAnswer = parse(&args["answer"]);
-            let candidates: Vec<Candidate> = parse(&args["candidates"]);
-            json!({"result": copy_field(&answer, &candidates).map(|(v, e)| json!([v.dump(), e.dump()]))})
-        }
-        "merge_candidates" => {
-            let groups: Vec<Vec<Candidate>> = parse(&args["groups"]);
-            let groups: Vec<&[Candidate]> = groups.iter().map(Vec::as_slice).collect();
-            json!({"result": merge_candidates(&groups).dump()})
-        }
-        "choose_candidate" => {
-            let candidates: Vec<Candidate> = parse(&args["candidates"]);
-            let record_fields = strings(args.get("record_fields").unwrap_or(&Value::Null));
-            let chosen = block_on(choose_candidate(
-                &jev,
-                &args["state"],
-                &field(&args["field"]),
-                &candidates,
-                args["name"].as_str().unwrap(),
-                args["task"].as_str().unwrap(),
-                &record_fields,
-                ledger.as_ref(),
-            ));
-            match chosen {
-                Ok(found) => json!({"result": found.map(|(v, e)| json!([v.dump(), e.dump()]))}),
-                Err(error) => error_outcome(&error),
-            }
-        }
+        "leading_quotes" => json!({"result": page_quotes(&parse::<Capture>(&args["capture"])).dump()}),
         other => return Err(format!("no replay for {other}")),
     };
     if let Some(log) = log {
@@ -174,5 +92,5 @@ fn clip(value: &Value) -> String {
 
 #[test]
 fn every_recorded_call_makes_the_same_requests_and_decisions() {
-    replay_files("retrieval", &["retrieval.json", "retrieval_large.json"], |_| None, replay);
+    replay_files("retrieval", &["retrieval.json"], |_| None, replay);
 }

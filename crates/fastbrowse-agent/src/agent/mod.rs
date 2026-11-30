@@ -55,7 +55,7 @@ use crate::policy::HistoryEntry;
 use crate::retrieval::{
     ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, noticed, partial_answer,
 };
-use crate::verification::RecordSchema;
+use fastbrowse_core::output_schema::OutputModel;
 
 /// A fresh observation can wait three seconds for loading, and a background capture needs time to activate.
 const ENDING_FRAME_SECONDS: f64 = 6.0;
@@ -75,7 +75,7 @@ pub struct RunOptions {
     pub context: Option<String>,
     pub inputs: IndexMap<String, String>,
     pub attachments: Vec<Attachment>,
-    pub output_schema: Option<Arc<RecordSchema>>,
+    pub output_schema: Option<Arc<OutputModel>>,
     pub limits: Option<Limits>,
     /// A ledger the caller reads after the run. It carries its own limits, so `limits` is not read beside it.
     pub ledger: Option<Arc<Ledger>>,
@@ -526,7 +526,7 @@ impl Agent {
             "attachments": options.attachments.iter().map(|attachment| [&attachment.name, &attachment.mime_type]).collect::<Vec<_>>(),
             // The whole schema the models are shown, descriptions and all: a field's description is written into
             // the question that asks for it, and learnt by its key alone, one reached Jev unmasked (#1381).
-            "output_schema": options.output_schema.as_ref().map(|schema| schema.model.json_schema()),
+            "output_schema": options.output_schema.as_ref().map(|schema| schema.json_schema()),
             "recipe": options.recipe,
             "secrets": secrets,
             "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
@@ -1002,14 +1002,13 @@ impl Agent {
 
     fn decision_notes(&self, state: &RunState) -> String {
         // Retained evidence can contain a requested value that the selected answer leaves out.
-        let selected = (!state.compose && !state.extraction_pending)
+        let selected = (!state.compose)
             .then(|| draft_answer(&Self::answer_notes(state)))
             .flatten()
             .map(|answer| self.public_answer(&answer).0);
         fastbrowse_core::py::json::dumps(&json!({
             "selected_answer": selected,
             "composition_pending": state.compose,
-            "structured_output_pending": state.extraction_pending,
             "retained_notes": state.notes.render_for_navigation(),
         }))
     }
@@ -1020,18 +1019,6 @@ impl Agent {
         let (destination, source) = state.navigation_from.as_ref()?;
         let action = state.navigated_by.as_deref().filter(|_| *destination == state::read_key(observation))?;
         Some(self.mask(&format!("{action} on {}", source.url)))
-    }
-
-    /// This page was read and no action has changed it since.
-    pub(super) fn page_read(state: &RunState, observation: &Observation) -> bool {
-        !observation.document_key.is_empty() && state.read_documents.get(&state::read_key(observation)) == Some(&false)
-    }
-
-    /// Whether the page is known to hold evidence for the task: the run is composing from records and this page is
-    /// unread. A read of such a page is not asked again whether it holds any: the run that read ten pages of quotes for
-    /// a count was told page 10 held none by its read, and its answer said page 10 was never read.
-    pub(super) fn page_shows(state: &RunState, observation: &Observation) -> bool {
-        state.compose && !Self::page_read(state, observation)
     }
 
     /// Stored secrets this origin may receive. With any, a sign-in wall is a step to take, not a stop.

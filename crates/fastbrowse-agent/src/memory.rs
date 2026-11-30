@@ -506,14 +506,6 @@ impl Notes {
         }
     }
 
-    /// Whether code blanked a secret value inside `evidence`'s quote, so a `•` in it is a mask, not page text.
-    pub fn masks_secret(&self, evidence: &Evidence) -> bool {
-        let key = (evidence.capture_sha256.clone(), evidence.url.clone(), evidence.captured_at);
-        self.masked
-            .get(&key)
-            .is_some_and(|spans| spans.iter().any(|&(start, end)| start < evidence.end && evidence.start < end))
-    }
-
     /// Whether `evidence` quotes one whole record block of a remembered capture: every part of a card or comment the
     /// page rendered, so what it does not show, that record does not show on the page.
     pub fn whole_record(&self, evidence: &Evidence) -> bool {

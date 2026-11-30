@@ -36,9 +36,6 @@ pub struct HistoryEntry {
     /// What the action visibly did: the address, controls shown or removed, and values before and after.
     #[serde(default)]
     pub effect: Option<String>,
-    /// The read added facts, rather than just visiting the content.
-    #[serde(default, deserialize_with = "lax::boolean")]
-    pub read_progress: bool,
     /// True for a click that chose an option or ticked a box, a value set and kept in the record as a typed one is;
     /// unset otherwise, so the actions a model is shown do not each carry it.
     #[serde(default, deserialize_with = "lax::opt_boolean")]
@@ -233,7 +230,6 @@ impl HistoryEntry {
             note: None,
             text: None,
             effect: None,
-            read_progress: false,
             setting: None,
             added: false,
             set: Vec::new(),

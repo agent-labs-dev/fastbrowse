@@ -270,15 +270,10 @@ without a target retains viewport scrolling.
 
 The passages a `done` quotes are the answer's evidence: code finds each word for word in the capture of the page the
 driver was shown, the page `done` was called on first and then the latest earlier page that holds it, and cuts the span
-as a fact. A quote no page holds is refused back to the driver. After a step that sent something (a click or Enter that submits a form), the text the page added in reply, such as "Changes saved successfully", is cut from the capture the same way and kept as a note, so a claim about the site's reply can cite it. When the driver quoted nothing and the notes hold nothing
-that answers, a finishing read offers Jev one bounded choice over the page's quoted spans, with two more answers: the
-page does not hold the answer, or the answer must be composed from more than one fact. A `done` on notes that answer
-nothing is a step short of the answer. On a page with more spans than one choice can offer, a
-relevance pass narrows them first. If no value choice fits, a page that fits Jev's input limit can still supply
-facts for synthesis. Jev's pick stands. Code cut the spans from the capture, so neither Jev nor the LLM
-writes page text. A span Jev picks becomes a fact, and identical values from the same page and frame share one choice
-with all their source contexts. When Jev says the answer must be composed, every nonempty source block is kept as a fact and the
-answer is composed when the run tries to finish.
+as a fact. A quote no page holds is refused back to the driver. After a step that sent something (a click or Enter that submits a form), the text the page added in reply, such as "Changes saved successfully", is cut from the capture the same way and kept as a note, so a claim about the site's reply can cite it. Nothing reads the page in the driver's place: a `done` that quotes
+nothing, on notes that hold nothing that answers, is refused as a step short of the answer, and the driver is told to
+quote the page text that answers. Code cut the spans from the capture, so the LLM never writes page text. A `done`
+that quotes more than one passage, or works something out across records, is composed when the run tries to finish.
 
 A fresh read, including source quotes kept for synthesis, retires earlier facts from the same address when their
 quotes are no longer shown. The facts stay as history. Quotes still shown and evidence from other addresses remain.
@@ -327,15 +322,12 @@ its record twice, or one whose records Jev left unjudged, is left out of the ans
 with the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
 writes them, and every draft receives the steps as the run's own record. A composer that returns no claims leaves the
 answer `unverified`. Code ends a run over a whole list, or the pages a task names, `unverified` while a page of it is
-unread, unless Jev's read found one passage that alone answers the task, such as a total the list states. Runs with a
-caller-supplied output schema choose each field after the answer is written, with its claims beside the candidates: a
-field choice alone cannot compare records, and chose the other package where the answer worked out which was newer.
-When a string value occupies part of a source passage, both the source choice and the word-boundary questions retain
-the record's other field names and the selected source's context. A whole table row carries its header rather than an
-unknown column label.
-A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts Jev picked, with
-the same words picked on more than one page stated once and citing each. A pick is a span code cut from the page, such
-as a table cell or a sentence, and is given as cut.
+unread,. A run with a caller-supplied output schema has
+the driver write the record itself, as `done`'s `data`, from the pages it was shown: data the schema refuses is
+refused back to the driver with the schema's error, and the accepted record is the result's `data`.
+A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts the driver
+quoted, with the same words quoted on more than one page stated once and citing each. A quote is a span code cut from
+the page, such as a table cell or a sentence, and is given as cut.
 JSON record fields retain their exact captured spans. The composer can select a field by its local identifier
 instead of retyping its contents, and code copies its whitespace unchanged. Selectors are unavailable for masked
 fields, partial field quotes and context fragments. Other source parts must still match their source text exactly.
