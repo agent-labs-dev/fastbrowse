@@ -803,7 +803,7 @@
             }
           ],
           "default": 100,
-          "description": "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit.",
+          "description": "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit, which removes the only default bound.",
           "title": "Max Steps"
         },
         "max_jev_calls": {

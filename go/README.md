@@ -37,7 +37,7 @@ Model keys come from the environment, as the fastbrowse command reads them: `TYP
 `OPENROUTER_API_KEY` for the LLM. A run uses a Browser Use Cloud browser with `BROWSER_USE_API_KEY`, or local Chrome
 with `BrowserOptions.Local`.
 
-A run ends in a `Status`; a run that needs a login or got stuck is read from the result, not returned as an error.
+A run ends in a `Status`; a run that needs a login or gave up is read from the result, not returned as an error.
 Cancelling `ctx` stops a run, and `Run` returns once its browser has closed. One `Client` runs one task at a time:
 a second `Run` while one is active gets an `*RPCError` with `ErrorCodeBusy`. Start one client per concurrent run.
 

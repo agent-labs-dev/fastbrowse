@@ -2509,9 +2509,10 @@ async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
 }
 
 /// A send met a 503, and the page holding its result asked for a sign-in: giving up there as needs_login told the
-/// caller to sign in and send again, though the send may have gone through.
+/// caller to sign in and send again, though the send may have gone through. The driver's status stands, and the send's
+/// failure rides beside it as the cause.
 #[tokio::test]
-async fn test_a_give_up_after_a_failed_send_reports_the_send_failure() {
+async fn test_a_give_up_after_a_failed_send_keeps_the_status_and_carries_the_send_failure() {
     let mut state = run_state();
     let page = Observation { url: "https://example.test/login".into(), ..observation(&[]) };
     state.site_failure = Some(SiteFailure { sent: true, ..SiteFailure::http("https://example.test/message", 503, 0) });
@@ -2520,7 +2521,10 @@ async fn test_a_give_up_after_a_failed_send_reports_the_send_failure() {
     let give_up = super::driver::Act::GiveUp { status: super::driver::GiveUp::NeedsLogin, reason: "sign-in".into() };
 
     let result = agent.dispatch(&mut state, &page, give_up, None, None).await;
-    assert!(matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Error && stop.retryable), "{result:?}");
+    assert!(
+        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::NeedsLogin && stop.retryable && stop.rule == "SiteFailure/http-503"),
+        "{result:?}"
+    );
 }
 
 /// A refused done leaves no record behind: its data passed the schema, but a quote it cited is on no page, and the
@@ -4196,9 +4200,9 @@ impl fastbrowse_core::decision::DecisionClient for Unsure {
 }
 
 #[tokio::test]
-async fn test_a_give_up_on_a_page_that_reports_a_failure_ends_as_it() {
-    // USITC's DataWeb said "Http failure response for ...: 0 Unknown Error" on the page the task needed, and the run
-    // ended needs_input rather than as the failure the page reported.
+async fn test_a_give_up_on_a_page_that_reports_a_failure_keeps_the_status() {
+    // A page that reported its data requests failed does not turn the driver's needs_input into an error: the status
+    // stands and the failure is carried as the cause, for a harness to judge an interruption.
     let agent =
         Agent::new(Arc::new(Screenshots::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
     let mut state = run_state();
@@ -4208,7 +4212,10 @@ async fn test_a_give_up_on_a_page_that_reports_a_failure_ends_as_it() {
         Some(SiteFailure { url: page.url.clone(), cause: FailureCause::Reported, since: 0, sent: false });
     let give_up = super::driver::Act::GiveUp { status: super::driver::GiveUp::NeedsInput, reason: "Apply".into() };
     let error = agent.dispatch(&mut state, &page, give_up, None, None).await.err();
-    assert!(matches!(error, Some(Flow::Stop(ref stop)) if stop.status == Status::Error && stop.retryable), "{error:?}");
+    assert!(
+        matches!(error, Some(Flow::Stop(ref stop)) if stop.status == Status::NeedsInput && stop.retryable && stop.rule == "SiteFailure/reported"),
+        "{error:?}"
+    );
 }
 
 // -- A covered click is put to Jev's eyes: pressed where the screenshot shows the control, only when Jev is sure ----
@@ -6015,7 +6022,7 @@ fn test_a_404_or_410_says_the_page_does_not_exist() {
 
 /// A give-up on a page the run reached after its start address failed is the driver's own: a run whose start answered
 /// 503 and that then met a sign-in ended `error`, retryable, so its caller retried instead of signing in. A give-up on
-/// the page the site failed still ends as that failure.
+/// the page the site failed keeps the driver's status too, with the failure as its cause.
 #[tokio::test]
 async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     let start = "https://mods.test/project/skyward";
@@ -6030,7 +6037,7 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
         Err(Flow::Stop(stop)) => stop,
         ended => panic!("{ended:?}"),
     };
-    assert_eq!((stop.status, stop.retryable), (Status::Error, true), "a give-up on the failed page is its failure");
+    assert_eq!((stop.status, stop.retryable), (Status::Blocked, true), "the failed page rides as the cause");
 
     let mut state = run_state();
     agent.note_effect(&mut state, &failed);

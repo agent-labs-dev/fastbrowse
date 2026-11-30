@@ -57,7 +57,7 @@ a binary of your own instead. Model keys come from the environment, as the fastb
 `BROWSER_USE_API_KEY`, or your own Chrome through the fastbrowse extension with `BrowserOptions.builder().local(true)`;
 `.launch(true)` starts a separate Chrome instead.
 
-`run` returns a `CompletableFuture<RunResult>`. A run ends in a `Status`; a run that needs a login or got stuck is
+`run` returns a `CompletableFuture<RunResult>`. A run ends in a `Status`; a run that needs a login or gave up is
 read from the result, not thrown. Cancelling the future stops the run, and the next run on the client waits until its
 browser has closed. One client runs one task at a time: a second `run` while one is active fails with an
 `RpcException` whose code is `Protocol.ERROR_BUSY`. Start one client per concurrent run.

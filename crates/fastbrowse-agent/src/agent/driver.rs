@@ -449,8 +449,7 @@ brought, is not the outcome of that action, and the run is not done on it: the s
 page again with goto(its address), which loads it afresh, or repeat the action that led to it, and give_up once \
 retrying has not cleared it. When an action's effect says the failure is the site's reply to what it sent, whether it \
 went through is unknown and sending it again can make it twice: look for its result where the site shows it, or \
-give_up. A run that gives up on a failure the site reported ends as that failure, whatever status you give, since it \
-is what stopped the task even when the way to its result is barred too, such as by a sign-in.
+give_up. Your status is the run's status; a failure the site reported is recorded beside it as the cause.
 
 An action the task did not ask for that cannot be undone (buying, sending, deleting, submitting) is refused unless the \
 user authorized it; you are told when an action was refused and why. Do not repeat a refused action, or a failed one \
@@ -1459,24 +1458,20 @@ impl Agent {
             Act::Wait { .. } if self.page.over_http() => {
                 return Err(self.page.needs_browser("the page needs its scripts run to finish loading".into()).into());
             }
-            // A send the site failed is what stopped the task, as the driver is told: a run that met a sign-in on the way
-            // to its result and gave up needs_login sent its caller to sign in and send it again, maybe twice.
-            Act::GiveUp { .. } if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.sent) => {
-                return Err(failure.stop().into());
-            }
-            // A run that gives up on the page the site failed ends as that failure, which code knows from the response:
-            // BU Bench bu2-196 gave up needs_input on a field labelled "undefined" on a page whose own data requests
-            // failed, as if a person could supply it. A failure on a page the run has left does not overrule the
-            // driver: it may have met a sign-in or a bot check since, and a caller told to retry would never pass it.
-            Act::GiveUp { .. }
-                if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url) =>
-            {
-                return Err(failure.stop().into());
-            }
             Act::GiveUp { status, reason } => {
                 // A bot check is a wall the page alone cannot name: a caller routing on `wall.kind` got no wall at all.
                 let wall = (*status == GiveUp::BotCheck).then_some(fastbrowse_core::models::WallKind::BotCheck);
-                return Err(Stop { wall, ..Stop::new(status.status(), "Chat/give-up", self.redact(reason)) }.into());
+                let mut stop = Stop { wall, ..Stop::new(status.status(), "Chat/give-up", self.redact(reason)) };
+                // The driver's status stands. A failure the site reported on this page, or on a send, is carried as
+                // information: its kind and whether it can clear, which a harness reads to judge an interruption.
+                if let Some(failure) =
+                    state.site_failure.as_ref().filter(|failure| failure.sent || failure.url == observation.url)
+                {
+                    let site = failure.stop();
+                    stop.rule = site.rule;
+                    stop.retryable = site.retryable;
+                }
+                return Err(stop.into());
             }
             // A page fetched over HTTP was never drawn: a browser opens it to show it.
             Act::Screenshot if self.page.over_http() => {
@@ -2003,7 +1998,7 @@ mod tests {
         assert!(SYSTEM.contains("page again with goto(its address), which loads it afresh, or repeat the action"));
         assert!(SYSTEM.contains("give_up once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
-        assert!(SYSTEM.contains("ends as that failure, whatever status you give"));
+        assert!(SYSTEM.contains("Your status is the run's status"));
     }
 
     /// A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of: the press

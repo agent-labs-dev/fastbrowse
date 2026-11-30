@@ -178,7 +178,7 @@ included.
 
 | `budget.resource` | Error | Set by |
 |:--|:--|:--|
-| `steps` | `step limit <n> reached` | `--max-steps`, `Limits(max_steps=...)`; 100 by default |
+| `steps` | `step limit <n> reached` | `--max-steps`, `Limits(max_steps=...)`; 100 by default, and `max_steps=None` removes the only default bound on a run |
 | `dollars` | `spend limit $<n> reached` | `--max-dollars`, `Limits(max_dollars=...)` |
 | `dollars` | `spend limit $<n> cannot be enforced: a call reported no cost` | the same dollar cap |
 | `seconds` | `time limit <n>s reached` | `Limits(max_seconds=...)`, the MCP server's `--max-seconds` |

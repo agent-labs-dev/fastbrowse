@@ -36,6 +36,13 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   done included. An action that changed nothing is stated to the driver, naming the action and that the page did
   not change; an irreversible repeat stays behind the authorization gate. The protocol version is now 7, so an older client and this binary refuse each other at
   `initialize`.
+- **Breaking: a config that carries `stall` no longer loads.** `Config.stall`, `StallRules`, `unchanged_actions` and
+  `max_recoveries` are deleted and an unknown config key is refused, so remove `stall` from a config file or an
+  embedder's `Config`; there is no compatibility shim. `Limits.max_steps` set to `None` removes the only bound a run has
+  by default, so set a step, dollar or time limit when it is.
+- A driver's `give_up` status stands. A site failure on the page it gave up on, or on a send, no longer turns
+  `needs_input` or `needs_login` into an `error`; the failure's kind is the result's `failure_kind` and `retryable` says
+  whether it can clear, which a harness reads to judge an interruption.
 
 - **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
   claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was

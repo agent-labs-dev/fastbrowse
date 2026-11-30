@@ -486,7 +486,7 @@ class Attachment(Frozen):
 class Limits(Frozen):
     max_steps: int | None = Field(default=100, gt=0)
     """Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
-    takes for it. None sets no step limit."""
+    takes for it. None sets no step limit, which removes the only default bound."""
     max_jev_calls: int | None = Field(default=None, gt=0)
     """Logical Jev evaluations. A retried request adds cost but not a call."""
     max_llm_calls: int | None = Field(default=None, gt=0)

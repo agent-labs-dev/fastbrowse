@@ -1116,7 +1116,7 @@ fn default_max_steps() -> Option<i64> {
 #[serde(deny_unknown_fields)]
 pub struct Limits {
     /// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code takes for
-    /// it. `None` sets no step limit.
+    /// it. `None` sets no step limit, which removes the only default bound.
     #[serde(default = "default_max_steps", deserialize_with = "lax::opt_int_gt0")]
     pub max_steps: Option<i64>,
     /// Logical Jev evaluations. A retried request adds cost but not a call.
@@ -1152,7 +1152,7 @@ impl Schema for Limits {
             "Limits",
             vec![
                 Field::default("max_steps", int(), Value::from(DEFAULT_MAX_STEPS)).doc(
-                    "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit.",
+                    "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit, which removes the only default bound.",
                 ),
                 Field::default("max_jev_calls", int(), Value::Null)
                     .doc("Logical Jev evaluations. A retried request adds cost but not a call."),

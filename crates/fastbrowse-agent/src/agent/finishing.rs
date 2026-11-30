@@ -541,7 +541,6 @@ pub(super) fn undone_notice(step: &str) -> String {
     )
 }
 
-/// The error of a run whose finish check found a step the site does not allow; the answer names the step.
 /// Why a done after a step the site refused goes back to the driver: the step is not done, and only the driver knows
 /// whether another way to it exists.
 const REFUSED_STEP: &str = "The site refused a step the task asks for, so the task is not done: carry it out another way, or give up as refused and say what the site refused.";

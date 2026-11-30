@@ -506,7 +506,7 @@ The server's flags set what a calling model may do; a call can ask for less, nev
 | `--allow-authorize` | let a call pass `authorize`; without it irreversible actions always stop at `needs_input` |
 | `--secret NAME=ENV_VAR@ORIGIN` | typed when a call's start page is on `ORIGIN`; the model sees `NAME` only |
 | `--bitwarden ITEM` | a vault login a call may name in `bitwarden` |
-| `--max-steps N`, `--max-dollars N`, `--max-seconds N` | ceilings per call; steps default to 100, the others to unlimited |
+| `--max-steps N`, `--max-dollars N`, `--max-seconds N` | ceilings per call; steps default to 100, the others to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--max-concurrent N` | runs at once, default 1; more calls wait |
 | `--transport http`, `--host`, `--port` | streamable HTTP at `/mcp` instead of stdio |
 

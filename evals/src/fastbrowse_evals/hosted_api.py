@@ -158,13 +158,23 @@ def _product_status(state: str) -> Status:
             return Status.ERROR
         case "canceled":
             return Status.CANCELLED
+        # Statuses earlier builds reported, as the seven that replaced them (src/fastbrowse/evals/status.py grades
+        # stored rows the same way): a hosted service on an older build still answers with them.
+        case "unavailable":
+            return Status.ERROR
+        case "observation_limit":
+            return Status.BUDGET_EXCEEDED
+        case "needs_confirmation":
+            return Status.NEEDS_INPUT
+        case "stuck" | "stalled" | "unverified":
+            return Status.BLOCKED
         case _:
             return Status(state)
 
 
 def _retryable(run: dict[str, Any]) -> bool:
     # An expired session is the provider's outage, as an `error` run the service reports retryable is.
-    return status_of(run) == "expired" or bool(run.get("retryable"))
+    return status_of(run) in {"expired", "unavailable"} or bool(run.get("retryable"))
 
 
 def _turn_status(status: Status, *, retryable: bool) -> str:

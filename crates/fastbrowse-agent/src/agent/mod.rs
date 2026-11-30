@@ -709,9 +709,8 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if !state.notes.evidence().is_empty() {
-                // What was read is still cited evidence, whatever ended the run: a caller told only "blocked" or
-                // "budget_exceeded" has to browse again for it.
+            if stop.status == Status::BudgetExceeded && !state.notes.evidence().is_empty() {
+                // What was read is still cited evidence; a caller told only "budget_exceeded" has to browse again for it.
                 let notes = if state.compose { state.notes_to_compose() } else { state.notes.clone() };
                 // Records listed one after another answer no count: a list read to its end came back as a dump of it.
                 let reporting = ledger.for_answer();
@@ -1125,8 +1124,6 @@ pub fn breakdown(lines: Vec<CostLine>) -> CostBreakdown {
     CostBreakdown { lines }
 }
 
-/// A run whose page has no browser behind it reached a step only a browser can take. The document was never the
-/// problem and a second attempt cannot help, so it ends `blocked` with the reason, carrying nothing it read.
 /// The steps a run took that may have changed a site. `retryable` tells a caller the same run may pass later, which is
 /// safe only while this is empty: running it again after a post that went through posts twice.
 fn changed_steps(state: Option<&RunState>) -> Vec<String> {
@@ -1149,6 +1146,8 @@ fn changed_site_warning(message: &str, changed: &[String]) -> String {
     )
 }
 
+/// A run whose page has no browser behind it reached a step only a browser can take. The document was never the
+/// problem and a second attempt cannot help, so it ends `blocked` with the reason, carrying nothing it read.
 fn blocked_without_browser(message: String) -> RunResult {
     RunResult {
         browser: None,

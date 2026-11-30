@@ -488,7 +488,7 @@ public sealed record Limits
 {
     /// <summary>
     /// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
-    /// takes for it. None sets no step limit.
+    /// takes for it. None sets no step limit, which removes the only default bound.
     /// </summary>
     [JsonPropertyName("max_steps")]
     public long? MaxSteps { get; init; }

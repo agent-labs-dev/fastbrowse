@@ -291,7 +291,7 @@ const (
 
 type Limits struct {
 	// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
-	// takes for it. None sets no step limit.
+	// takes for it. None sets no step limit, which removes the only default bound.
 	MaxSteps *int64 `json:"max_steps,omitempty"`
 	// Logical Jev evaluations. A retried request adds cost but not a call.
 	MaxJevCalls *int64 `json:"max_jev_calls,omitempty"`

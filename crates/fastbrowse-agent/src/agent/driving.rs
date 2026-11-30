@@ -827,7 +827,6 @@ impl Agent {
 
     /// Note the address reached, and clear a site failure once the run reaches a page state it has not been in.
     pub(super) async fn settle(&self, state: &mut RunState, observation: &Observation) -> Step {
-        state.visited_addresses.insert(observation.url.clone());
         if state.reached.insert(state_key(observation))
             && let Some(failure) = &state.site_failure
             && !failure.sent

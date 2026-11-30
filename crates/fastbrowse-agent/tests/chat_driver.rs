@@ -505,10 +505,10 @@ async fn test_an_irreversible_escape_the_run_is_not_authorized_for_stops_it_unac
 }
 
 /// The driver ended a flights search complete on the site's "Oops, something went wrong. Reload" panel: a done on a
-/// page Jev reads as the site's failure is sent back to retry it, each time, and giving up there ends the run as that
-/// failure, an error a caller may retry, whatever status the driver gave.
+/// page Jev reads as the site's failure is sent back to retry it, each time, and giving up there keeps the driver's
+/// status, with the failure carried as the cause a caller may retry.
 #[tokio::test]
-async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_a_give_up_ends_as_the_failure() {
+async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_a_give_up_keeps_its_status() {
     let page = Arc::new(DatePage::default());
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "done"}]}),
@@ -517,7 +517,8 @@ async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_a_give
     ]);
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0)]));
     let result = run_with(page, driver.clone(), jev).await;
-    assert_eq!((result.status, result.retryable), (Status::Error, true), "{:?}", result.error);
+    assert_eq!((result.status, result.retryable), (Status::Blocked, true), "{:?}", result.error);
+    assert_eq!(result.failure_kind.as_deref(), Some("SiteFailure/reported"));
     assert!(driver.told(2).contains("reports that the site failed"), "{}", driver.told(2));
     let told = driver.told(1);
     assert!(told.contains("reports that the site failed") && told.contains("goto(its address)"), "{told}");
@@ -537,7 +538,7 @@ async fn test_a_run_that_gives_up_does_not_complete_on_notes_from_a_page_reporti
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0), ("claim0", 1.0)]));
     let result = run_task(page, driver.clone(), jev, "Report what the page says.").await;
     assert!(driver.told(1).contains("reports that the site failed"));
-    assert_eq!((result.status, result.retryable), (Status::Error, true), "{:?}", result.answer);
+    assert_eq!((result.status, result.retryable), (Status::Blocked, true), "{:?}", result.answer);
 }
 
 /// One secret, `pw`, for the test page's origin only.

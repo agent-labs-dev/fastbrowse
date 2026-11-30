@@ -57,7 +57,7 @@ impl OutputIntent {
 pub(crate) struct Stop {
     pub status: Status,
     /// The rule that ended the run, as `RunResult::failure_kind` names it: a fixed name and typed values only, since
-    /// the hosted worker logs it where it never logs `error`. Five runs ended `unavailable` after steps with no kind
+    /// the hosted worker logs it where it never logs `error`. Five runs ended in an outage after steps with no kind
     /// at all, so none of them could be told apart in the logs (#1372).
     pub rule: String,
     pub error: Option<String>,
@@ -157,8 +157,8 @@ pub(crate) enum FailureCause {
     Reported,
 }
 
-/// A site failure on one address, stated to Jev and the done check while the run is on it, and the status a run
-/// ends with when recovery runs out there.
+/// A site failure on one address, stated to Jev and the done check while the run is on it, and the kind a run that
+/// gives up there carries.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SiteFailure {
     pub url: String,
@@ -167,8 +167,8 @@ pub(crate) struct SiteFailure {
     pub since: usize,
     /// The failure is the site's reply to a commit the run sent. Loading the address again shows the page afresh, not
     /// whether what was sent went through, so only a later commit's reply clears it, wherever it lands: cleared by a
-    /// reload of the form a message was posted from, a run that got HTTP 503 for its send ended stuck instead of
-    /// unavailable. It stands when the run leaves the address too, since the driver is sent to look for the result.
+    /// reload of the form a message was posted from, a run that got HTTP 503 for its send lost the failure and
+    /// was no longer told the send may have gone through. It stands when the run leaves the address too, since the driver is sent to look for the result.
     pub sent: bool,
 }
 
@@ -273,8 +273,6 @@ pub(crate) struct RunState {
     pub reached: HashSet<String>,
     /// Actions the browser refused because something covered their target, named again once the page changes.
     pub(super) covered: Vec<super::covered::Covered>,
-    /// Addresses actually observed, including pages reached through ordinary links. Recovery proposes unseen routes.
-    pub visited_addresses: HashSet<String>,
     /// The page the last action was taken on, until the next observation says what it did.
     pub acted_from: Option<Observation>,
     /// Jev's word, comparing the viewport before and after a click placed by sight, that the click changed what the
@@ -650,7 +648,6 @@ impl RunState {
             navigated_by: None,
             reached: HashSet::new(),
             covered: Vec::new(),
-            visited_addresses: HashSet::new(),
             acted_from: None,
             drawn_changed: None,
             sighted: None,
