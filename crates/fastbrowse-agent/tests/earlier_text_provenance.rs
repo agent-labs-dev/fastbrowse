@@ -92,12 +92,11 @@ impl DecisionClient for Questions {
         questions: &'a IndexMap<String, Question>,
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         Box::pin(async move {
-            if questions.contains_key("carried")
-                || (questions.contains_key("met")
-                    && state["recent_actions"]
-                        .as_array()
-                        .and_then(|actions| actions.last())
-                        .is_some_and(|last| last["target"] == "Post (Grace)"))
+            if questions.contains_key("met")
+                && state["recent_actions"]
+                    .as_array()
+                    .and_then(|actions| actions.last())
+                    .is_some_and(|last| last["target"] == "Post (Grace)")
             {
                 self.checks.lock().unwrap().push(state.clone());
             }

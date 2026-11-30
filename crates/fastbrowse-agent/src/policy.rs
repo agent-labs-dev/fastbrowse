@@ -55,11 +55,11 @@ pub struct HistoryEntry {
     /// withheld and counted by.
     #[serde(skip)]
     pub for_step: Option<String>,
-    /// The card of the pictured control the step acted on, as its option showed it. Such a control is named only by
-    /// its place, so without it an editor's Bold and Save read as "button (2 of 5)" and "button (5 of 5)": the run was
-    /// judged not to have made the text bold, and pressed Bold again.
+    /// The step acted on a control told apart only by its pixels: its controls alone do not record what it did, so the
+    /// text the page adds in reply does. Leaflet's unnamed triangle swapped one popup for another, read as one "Close
+    /// popup" shown and one removed, and was clicked again.
     #[serde(skip)]
-    pub look: Option<Look>,
+    pub pictured: bool,
     /// The form the step submitted, kept out of what models are shown but for a question about another submission.
     #[serde(skip)]
     pub submitted: Option<Submitted>,
@@ -225,16 +225,6 @@ impl Submitted {
     }
 }
 
-/// What the place a step acted on looked like: the card the decision saw and, for a click placed in pixels, the same
-/// place after it. A click inside a drawn surface changes nothing but its picture, and the card from before shows the
-/// map's Library pin unselected: shown that card alone, the step after the right click put done at 0.2 and clicked the
-/// map again; shown the pin turned from red to blue, it put done at 0.9.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Look {
-    pub before: Vec<u8>,
-    pub after: Option<Vec<u8>>,
-}
-
 impl HistoryEntry {
     pub fn new(operation: Option<Operation>, target: Option<&str>, outcome: StepOutcome, page_changed: bool) -> Self {
         HistoryEntry {
@@ -251,7 +241,7 @@ impl HistoryEntry {
             set: Vec::new(),
             before: None,
             for_step: None,
-            look: None,
+            pictured: false,
             submitted: None,
             commit: None,
             form: None,
@@ -287,46 +277,8 @@ impl HistoryEntry {
         shown
     }
 
-    /// The entry as shown with its control's card, for a question that sends the card among its images.
-    pub fn seen(&self) -> Value {
-        let mut shown = self.shown();
-        match &self.look {
-            Some(Look { before, after: None }) => shown["looks_like"] = screenshot_reference(before).into(),
-            Some(Look { before, after: Some(after) }) => {
-                shown["looked_like_before"] = screenshot_reference(before).into();
-                shown["looks_like_after"] = screenshot_reference(after).into();
-            }
-            None => {}
-        }
-        shown
-    }
-
-    /// What `seen` adds to an entry, told once in a question that is sent the entries' images. Not told, a Leaflet
-    /// run that had clicked the blue triangle, its card beside "button (2 of 2)" and "I am a polygon." on the page,
-    /// was judged three times not to have clicked it.
-    pub const LOOKS: &str = "A recent action's `looks_like` is an image of the element it acted on, as the page drew \
-                             it before the action and outlined in magenta: it shows which element the action's target \
-                             names. `looked_like_before` and `looks_like_after` are the place a click inside a drawn \
-                             surface acted on, before and after the click.";
-
-    /// `instructions` with `LOOKS` added when an entry of `history` has a card.
-    pub fn told(instructions: &str, history: &[HistoryEntry]) -> String {
-        match history.iter().any(|entry| entry.look.is_some()) {
-            true => format!("{instructions}\n{}", Self::LOOKS),
-            false => instructions.to_string(),
-        }
-    }
-
     pub(crate) fn has_unperformed_actions(history: &[HistoryEntry]) -> bool {
         history.iter().any(|entry| entry.acts() && entry.outcome != StepOutcome::Executed)
-    }
-
-    /// The images `seen` refers to.
-    pub fn looks(history: &[HistoryEntry]) -> impl Iterator<Item = &Vec<u8>> {
-        history
-            .iter()
-            .filter_map(|entry| entry.look.as_ref())
-            .flat_map(|look| std::iter::once(&look.before).chain(&look.after))
     }
 
     /// The step was carried out and acts on the page: a read, scroll, hover or wait only shows what is there, and DONE

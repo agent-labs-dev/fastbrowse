@@ -5,8 +5,8 @@
 
 mod answers;
 #[cfg(test)]
-pub(crate) use answers::{SCREENSHOT_ATTACHED, SCREENSHOT_PICTURED, SCREENSHOT_UNTAKEN, SCREENSHOT_WITHHELD};
-pub(crate) use answers::{Screenshot, WrittenAnswer, WrittenClaim, compose_answer, noticed, written_answer};
+pub(crate) use answers::SCREENSHOT_ATTACHED;
+pub(crate) use answers::{Screenshot, WrittenAnswer, WrittenClaim, compose_answer, written_answer};
 mod chunks;
 mod iso4217;
 mod reduction;

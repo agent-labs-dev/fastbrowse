@@ -1418,6 +1418,7 @@ impl Agent {
                     let ids = match read {
                         Ok(ids) => ids,
                         Err((missing, unshown)) => {
+                            self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
                             state.chat.data = None;
                             let listed = |all: &[String]| {
@@ -1470,6 +1471,7 @@ impl Agent {
                     match written {
                         Ok(written) => state.chat.answer = written,
                         Err(errors) => {
+                            self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
                             state.chat.data = None;
                             state.chat.notices.push(
@@ -1758,11 +1760,8 @@ impl Agent {
         if self.config.step_choices {
             state.choices = self.offered(observation, &decision);
         }
-        // A pictured control is named only by its place, so its card goes into the step's history: without it the
-        // finish check read an editor's Bold and Save as "button (2 of 5)" and "button (5 of 5)" and held a bolded,
-        // saved document undone.
-        let card = self.looks_of(&decision).await?.into_values().next();
-        state.look = card.map(|before| crate::policy::Look { before, after: None });
+        // A pictured control has a card: its history entry is marked so the text the page adds in reply records it.
+        state.pictured = !self.looks_of(&decision).await?.is_empty();
         let before = (state.history.len(), state.unchanged, state.recoveries, state.redecided);
         let stepped = Box::pin(self.step(state, observation, &decision)).await;
         // What the model was shown before this secret resolved may hold its value, as a page showing a demo password
