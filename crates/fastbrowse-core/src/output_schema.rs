@@ -745,9 +745,13 @@ impl OutputType {
                 Value::Array(items.iter().map(|each| item.without_unfilled(each)).collect())
             }
             (OutputType::Object(object), Value::Object(_)) => object.without_unfilled(value),
-            (OutputType::Union(members), Value::Object(_)) => members
+            // A nullable list or object is a union with null: the member of the value's own shape holds its fields.
+            (OutputType::Union(members), Value::Object(_) | Value::Array(_)) => members
                 .iter()
-                .find(|member| matches!(member, OutputType::Object(_)))
+                .find(|member| match value {
+                    Value::Object(_) => matches!(member, OutputType::Object(_)),
+                    _ => matches!(member, OutputType::List(_)),
+                })
                 .map_or_else(|| value.clone(), |member| member.without_unfilled(value)),
             _ => value.clone(),
         }
