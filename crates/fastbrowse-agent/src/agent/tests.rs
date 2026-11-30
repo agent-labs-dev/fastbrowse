@@ -3455,7 +3455,7 @@ impl LLMClient for CoverageComposer {
             let reply = match purpose {
                 LLMPurpose::ImageRead => json!({"text": "premium 3.459 per gallon"}),
                 LLMPurpose::Compose => json!({
-                    "claims": [{"text": [{"prose": "Premium is 3.459 per gallon"}], "evidence_ids": [evidence_id.unwrap_or_default()]}]
+                    "claims": [{"text": [{"prose": "Premium is 3.459 per gallon"}], "across": false, "evidence_ids": [evidence_id.unwrap_or_default()]}]
                 }),
                 _ => json!(null),
             };
@@ -4581,7 +4581,10 @@ impl LLMClient for WritesRecord {
                 ledger.reserve(CostComponent::Llm, 0.0, 1)?;
             }
             let data = schema
-                .validate_json(&json!({"claims": [{"text": [{"prose": self.0}], "evidence_ids": ["e0"]}]}).to_string())
+                .validate_json(
+                    &json!({"claims": [{"text": [{"prose": self.0}], "across": false, "evidence_ids": ["e0"]}]})
+                        .to_string(),
+                )
                 .map_err(LLMError::schema)?;
             Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
         })
@@ -4642,7 +4645,7 @@ impl LLMClient for Writes {
         _: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
         Box::pin(async move {
-            let draft = json!({"claims": [{"text": [{"prose": self.0}], "evidence_ids": ["e0"]}]});
+            let draft = json!({"claims": [{"text": [{"prose": self.0}], "across": false, "evidence_ids": ["e0"]}]});
             let data = schema.validate_json(&draft.to_string()).map_err(LLMError::schema)?;
             Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
         })
@@ -5667,7 +5670,7 @@ impl LLMClient for RecordB {
     ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
         self.0.lock().unwrap().push(messages.to_vec());
         Box::pin(async move {
-            let claims = json!([{"text": [{"prose": "Record B: 34"}], "evidence_ids": ["e0"]}]);
+            let claims = json!([{"text": [{"prose": "Record B: 34"}], "across": false, "evidence_ids": ["e0"]}]);
             let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
             Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
         })

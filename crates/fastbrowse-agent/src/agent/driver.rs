@@ -425,8 +425,8 @@ colours, icons, charts, a canvas, or where things sit. Actions after it in the s
 checking the browser. The next turn tells you whether it changed.
 - dialog() answers the open dialog: it is accepted when it goes ahead with what the task asks, dismissed otherwise.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
-answer is the answer to what the task asks to be told, as claims in reading order, each {text, quotes, pages, tally, \
-within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
+answer is the answer to what the task asks to be told, as claims in reading order, each {text, across, quotes, pages, \
+tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
@@ -440,9 +440,16 @@ invent one, read on, and when no page shows it, give_up (stuck) naming the field
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
+  across says whether the claim names a record's place among records by a value it compares, such as the cheapest, \
+the latest or the second highest, or which of two records is cheaper, or states a count or total of several records. A claim naming such a place sets \
+across true even when it quotes only that one record, and even when a page's order by that value or its own summary \
+of the list, such as a starting price, shows it. A claim that states a record's values and no place among records by \
+a value, an item's place in the order the page lists it, such as the first result, or a count or total one page \
+states as its own, such as a page's own count of its results, sets across false. A claim with across true always \
+has a tally: code checks its value against every record read and against an extreme a page states across them.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
-pages to the address of every page shown to you that its records are on, and quote no record: its quotes hold only \
+pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
 what else the claim states, or are empty. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
 of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value), field (the \
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
@@ -452,9 +459,9 @@ authors with the most quotes, is one such claim per group with its rank, never a
 the value it computes; for a minimum or maximum that names the record, the record's name)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
-that works nothing out across records has tally and within null.
-  done is refused, and you are told why, when a quote is on no page shown to you, or a claim is not supported by its \
-quotes or the claims leave out what the task asks.
+with across false has tally and within null.
+  done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
+tally, a claim with across true has no tally, or a tally's value is not the one code works out from every record read.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), blocked (a bot check on every way to the goal), unavailable (the site is down or the thing does \
@@ -2062,6 +2069,22 @@ mod tests {
     /// named as an error: told nothing about site failures, it took the error for the search's outcome.
     /// A datepicker run set Date Picker 2 to 31/01/2027 and ended stuck: each done quoted the field's control line
     /// (`textbox = "31/01/2027" in "Date Picker 2"`), which no capture holds, though the capture held the value itself.
+    /// Left to set a tally or not, the driver answered a cheapest flight with no tally, quoting one flight, so the check
+    /// of a stated extreme never ran (#1584). Asked whether each claim reaches across records, an extreme a page shows
+    /// by its order or summary is one, and a page's own count it repeats is not.
+    #[test]
+    fn the_driver_is_told_a_claim_across_records_always_has_a_tally() {
+        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within}"));
+        assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
+        assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
+        assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        assert!(SYSTEM.contains("or which of two records is cheaper"));
+        assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
+        assert!(SYSTEM.contains("A claim with across true always has a tally"));
+        assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
+        assert!(SYSTEM.contains("a claim with across true has no tally"));
+    }
+
     #[test]
     fn the_driver_is_told_to_quote_a_field_value_without_its_control_line() {
         assert!(SYSTEM.contains("nor is a control line: quote a field's value alone"));

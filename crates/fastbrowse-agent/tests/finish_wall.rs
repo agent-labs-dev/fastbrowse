@@ -137,7 +137,7 @@ async fn wall_run(turns: Vec<Value>) -> RunResult {
 #[tokio::test]
 async fn test_a_missing_quote_on_a_sign_in_wall_ends_needs_login() {
     let rejected = json!({"next": "", "actions": [{"tool": "done", "answer": [
-        {"text": "Order 123 shipped.", "quotes": ["Order 123 shipped."]}
+        {"text": "Order 123 shipped.", "across": false, "quotes": ["Order 123 shipped."]}
     ]}]});
     let result = wall_run(vec![rejected, give_up()]).await;
     assert_eq!(result.status, Status::NeedsLogin, "{result:?}");
@@ -147,7 +147,7 @@ async fn test_a_missing_quote_on_a_sign_in_wall_ends_needs_login() {
 #[tokio::test]
 async fn test_an_uncited_claim_on_a_sign_in_wall_ends_needs_login() {
     let rejected = json!({"next": "", "actions": [{"tool": "done", "answer": [
-        {"text": "Orders require sign-in.", "quotes": []}
+        {"text": "Orders require sign-in.", "across": false, "quotes": []}
     ]}]});
     let result = wall_run(vec![rejected, give_up()]).await;
     assert_eq!(result.status, Status::NeedsLogin, "{result:?}");
@@ -157,8 +157,8 @@ async fn test_an_uncited_claim_on_a_sign_in_wall_ends_needs_login() {
 #[tokio::test]
 async fn test_a_sign_in_wall_preserves_validated_partial_evidence() {
     let rejected = json!({"next": "", "actions": [{"tool": "done", "answer": [
-        {"text": "The page asks for sign-in.", "quotes": ["Sign in to view your orders."]},
-        {"text": "There are 999 orders.", "quotes": [], "tally": {
+        {"text": "The page asks for sign-in.", "across": false, "quotes": ["Sign in to view your orders."]},
+        {"text": "There are 999 orders.", "across": true, "quotes": [], "tally": {
             "op": "count", "of": "order", "scope": null, "field": null, "rank": null,
             "by": null, "group": null, "written": "999"
         }}

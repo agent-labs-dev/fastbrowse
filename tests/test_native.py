@@ -767,7 +767,13 @@ async def test_a_transient_model_failure_reaches_traced_on_its_clock(
         # Each purpose is asked for its own schema: the driver's turn calls the run done.
         body = request.content.decode()
         if "BrowserActions" in body:
-            claim = {"text": "Version 0.28.1 is out.", "quotes": ["Version 0.28.1 is out."], "pages": [], "tally": None}
+            claim = {
+                "text": "Version 0.28.1 is out.",
+                "across": False,
+                "quotes": ["Version 0.28.1 is out."],
+                "pages": [],
+                "tally": None,
+            }
             proposal = json.dumps({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": False}]})
         else:
             proposal = json.dumps({"urls": []} if "urls" in body else {"url": "https://pypi.example/httpx"})
