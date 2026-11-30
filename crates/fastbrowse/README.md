@@ -2,7 +2,7 @@
 
 A browser agent that picks from the controls a page has. Every page is indexed into the controls it has, and
 one LLM conversation names the actions to take. Jev, a choice model, answers the questions code gates on: whether an
-action is irreversible, whether the task's steps were carried out, and whether an answer holds against its quotes.
+action is irreversible, whether the task's steps were carried out, and which records a count, total or extreme takes in.
 Code owns authorization gates, secret resolution and cost limits.
 
 ```toml

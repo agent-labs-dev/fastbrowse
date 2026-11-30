@@ -68,7 +68,7 @@ export type StepFailure =
   | 'navigation_failed'
   | 'dialog_interrupted'
   | 'browser_error';
-export type FactReader = 'jev_choice' | 'llm_image' | 'llm_quote';
+export type FactReader = 'jev_choice' | 'code' | 'llm_image' | 'llm_quote';
 export type CostComponent = 'jev' | 'llm' | 'browser' | 'proxy' | 'search';
 export type CostBasis = 'metered' | 'estimated' | 'bounded' | 'unsettled' | 'unknown';
 export type LLMPurpose =
@@ -608,7 +608,7 @@ export const Method = {
   RUN_CANCEL: 'run/cancel',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 export const ServerMethod = {
   RUN_EVENT: 'run/event',
   RUN_FRAME: 'run/frame',

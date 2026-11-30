@@ -221,7 +221,7 @@ impl Driver {
 
     /// The last user message of turn `n`.
     fn told(&self, n: usize) -> String {
-        self.sent.lock().unwrap()[n].last().unwrap().content.clone()
+        self.sent.lock().unwrap()[n].last().unwrap().content.to_string()
     }
 }
 
@@ -388,7 +388,7 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
             && sent[0][1].content.contains("\n</task>\nToday, not part of the task: ")
             && sent[0][1].content.contains("next month"),
         "{}",
-        sent[0][1].content
+        sent[0][1].content.as_str()
     );
 }
 
@@ -407,7 +407,7 @@ async fn test_the_first_turn_states_every_input_by_name_and_value() {
         .await
         .expect("a result");
     let sent = driver.sent.lock().unwrap();
-    let first = &sent[0][1].content;
+    let first = sent[0][1].content.as_str();
     assert!(
         first.contains("exactly the TEXT input.\nInputs the user gave, by name: TEXT = 'Version 2.4.1 is out.'"),
         "{first}"
@@ -471,21 +471,6 @@ async fn test_an_irreversible_escape_the_run_is_not_authorized_for_stops_it_unac
     let result = run_with(page.clone(), driver, jev).await;
     assert_eq!(result.status, Status::NeedsConfirmation, "{:?}", result.error);
     assert!(page.acted.lock().unwrap().is_empty(), "{:?}", page.acted.lock().unwrap());
-}
-
-#[tokio::test]
-async fn test_a_done_jev_finds_unsupported_is_refused_and_told_back() {
-    let page = Arc::new(DatePage::default());
-    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "done"}]}), give_up()]);
-    let result =
-        run_with(page, driver.clone(), Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("coverage", 0.0)]))).await;
-    assert_eq!(result.status, Status::Stuck);
-    let told = driver.told(1);
-    assert!(
-        told.contains("done was refused: The composed answer was rejected")
-            && !told.contains("from this page or any page shown to you before"),
-        "{told}"
-    );
 }
 
 /// The driver ended a flights search complete on the site's "Oops, something went wrong. Reload" panel: a done on a
@@ -800,7 +785,7 @@ async fn test_a_conversation_past_the_models_context_drops_the_pages_it_moved_on
     run(page, driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
     assert!(sent[0][1].content.contains(&offscreen), "the first page fits in full");
-    let earlier = &sent[1][1].content;
+    let earlier = sent[1][1].content.as_str();
     assert!(!earlier.contains("comment comment") && earlier.contains("is no longer shown"), "{earlier}");
     assert!(earlier.contains(r#"Page: "Pick a date" https://example.test/"#), "{earlier}");
     assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
@@ -830,16 +815,10 @@ async fn test_done_may_quote_a_page_the_driver_was_shown_before_an_action_replac
         json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
         json!({"next": "", "actions": [done("The total is $43.18.", &["Total: $43.18"])]}),
         give_up(),
-        give_up(),
     ]);
-    run(page, driver.clone()).await;
-    let sent = driver.sent.lock().unwrap();
-    // The turn after the done is where a refused quote is told: without it the loop below checks nothing.
-    assert!(sent.len() >= 3, "the done was judged and the driver told how it went");
-    for turn in sent.iter().skip(2) {
-        let told = &turn.last().unwrap().content;
-        assert!(!told.contains("word for word"), "the earlier page's total was refused: {told}");
-    }
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Complete, "the earlier page's total was refused: {:?}", result.error);
+    assert!(result.answer.unwrap_or_default().contains("$43.18"));
 }
 
 #[tokio::test]
@@ -926,7 +905,7 @@ async fn test_the_browser_a_fetched_page_was_handed_to_is_told_the_task() {
 async fn test_the_driver_is_told_a_check_that_bars_one_way_leaves_the_others() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(system.contains("a check that bars one way, such as a search, leaves the others"), "{system}");
 }
 
@@ -974,7 +953,7 @@ async fn test_the_driver_is_told_to_name_the_pages_a_count_ranges_over() {
     // provider's filter stopped it; code already reads each quoted page whole.
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(
         system.contains(
             "Set pages to the address of every page shown to you that its records are on, and quote no record"
@@ -1379,8 +1358,7 @@ impl Page for QuotesPage {
     }
 }
 
-/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote, and the task
-/// asks to be told how many there are.
+/// The supporting Jev, which also answers a count's questions yes: each quote line is one whole quote.
 struct Counting(Arc<dyn DecisionClient>);
 
 impl DecisionClient for Counting {
@@ -1397,11 +1375,9 @@ impl DecisionClient for Counting {
             let mut evaluation = self.0.evaluate(state, questions).await?;
             for (key, question) in questions {
                 if let (Question::Noul(noul), Some(Answer::Noul(answer))) = (question, evaluation.answers.get_mut(key))
+                    && noul.instructions.contains("exactly one whole")
                 {
-                    let counts = ["exactly one whole", "Does any part of the task ask", "Is every factual statement"];
-                    if counts.iter().any(|asked| noul.instructions.contains(asked)) {
-                        answer.probability = 1.0;
-                    }
+                    answer.probability = 1.0;
                 }
             }
             Ok(evaluation)
@@ -1424,12 +1400,58 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
+/// A count over `pages`, written as the 3 code works out: this capture reads each page as one note, which `Counting`
+/// judges one whole quote, and a done whose count disagrees with code's is refused.
 fn count_all(pages: &[&str]) -> Value {
+    count_as(pages, "3")
+}
+
+fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
-        "by": null, "group": null, "written": "6"});
-    let claim = json!({"text": "There are 6 quotes on the site.", "quotes": [], "pages": pages,
+        "by": null, "group": null, "written": written});
+    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages,
         "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
+}
+
+#[tokio::test]
+async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let page = QuotesPage::new(0);
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
+    let told = driver.told(2);
+    assert!(
+        told.contains(
+            "done was refused: A claim's count, total or extreme is not the one code works out from every \
+             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3'"
+        ),
+        "{told}"
+    );
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+}
+
+/// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
+/// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
+#[tokio::test]
+async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        count_as(&pages, "6"),
+        count_as(&pages, "5"),
+        count_as(&pages, "3"),
+        give_up(),
+    ]);
+    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
 
 #[tokio::test]
@@ -1587,7 +1609,7 @@ async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers
 async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
-    let system = &driver.sent.lock().unwrap()[0][0].content;
+    let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     for told in [
         "read_pages(id, max_pages) follows the next-page link `id`",
         "Their text is held for done: cite them in `pages`",

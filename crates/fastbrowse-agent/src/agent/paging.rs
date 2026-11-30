@@ -8,6 +8,7 @@ use fastbrowse_core::page::{Observation, pager_link};
 
 use super::Agent;
 use super::driver::{Read, read_key};
+use super::notice::Notice;
 use super::render::{line, page_text};
 use super::state::{Flow, RunState, Step};
 use crate::memory::{address, latest_page};
@@ -37,13 +38,18 @@ impl Agent {
         let named = id;
         let id = state.chat.id_of(&observation.document_key, id);
         let Some(link) = observation.controls.iter().find(|control| control.id == id) else {
-            state.chat.notices.push(format!("read_pages was refused: there is no control [{named}] on the page."));
+            state.chat.notices.push(
+                Notice::new()
+                    .rule("read_pages was refused: there is no control [")
+                    .quoted(self, named)
+                    .rule("] on the page."),
+            );
             return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
         };
         if !pager_link(link) {
-            state.chat.notices.push(format!(
-                "read_pages was refused: [{named}] is not a link its page marks as the next page of a list; use one whose \
-                 line says it leads to the next page of a list."
+            state.chat.notices.push(Notice::new().rule("read_pages was refused: [").quoted(self, named).rule(
+                "] is not a link its page marks as the next page of a list; use one whose line says it leads \
+                         to the next page of a list.",
             ));
             return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
         }
@@ -110,26 +116,38 @@ impl Agent {
         };
         let listed = read.iter().map(|url| format!("  {url}")).collect::<Vec<_>>().join("\n");
         let why = match &end {
-            End::Last => "the last page read has no further next-page link, so the list ended there".to_string(),
-            End::MaxPages => "you stopped at max_pages; the last page read links to a further page".to_string(),
-            End::Looped => "a next page led back to a page already read, so the list ended there".to_string(),
-            End::Refused(url) => {
-                format!("{url} was not opened (a rule of the run refused it), so the pages after it are unread")
+            End::Last => {
+                Notice::new().rule("the last page read has no further next-page link, so the list ended there")
             }
-            End::OtherSite(url) => format!("the next page, {url}, is on another site and was not read"),
+            End::MaxPages => Notice::new().rule("you stopped at max_pages; the last page read links to a further page"),
+            End::Looped => Notice::new().rule("a next page led back to a page already read, so the list ended there"),
+            End::Refused(url) => Notice::new()
+                .quoted(self, url)
+                .rule(" was not opened (a rule of the run refused it), so the pages after it are unread"),
+            End::OtherSite(url) => {
+                Notice::new().rule("the next page, ").quoted(self, url).rule(", is on another site and was not read")
+            }
         };
         // Told to read each page before naming a record from it, the driver ranked the books by hand with no tally, and
         // its answer left out two of the cheapest. Told instead that code works a tally out, it wrote "book and price"
         // as tally.written and named no book: code checks the value or record the driver works out, so it reads them.
-        state.chat.notices.push(format!(
-            "read_pages read the page you were on and {} more page(s) of the list, {why}:\n{listed}\nTheir text is held \
-             for done. A count, total, minimum or maximum over the list's records, or a place after one such as the \
-             third cheapest, is a tally: set tally and name these pages in `pages`, and code checks the value or \
-             record you write against every record on them. Only the last page read is shown below, so you have not \
-             seen the text of the other pages listed: read_text(page, from, lines) reads any lines of one, to work \
-             out what a tally writes or to quote a record.",
-            read.len() - 1
-        ));
+        state.chat.notices.push(
+            Notice::new()
+                .rule("read_pages read the page you were on and ")
+                .count(read.len() - 1)
+                .rule(" more page(s) of the list, ")
+                .then(why)
+                .rule(":\n")
+                .quoted(self, &listed)
+                .rule(
+                    "\nTheir text is held for done. A count, total, minimum or maximum over the list's records, or a \
+                     place after one such as the third cheapest, is a tally: set tally and name these pages in \
+                     `pages`, and code checks the value or record you write against every record on them. Only the \
+                     last page read is shown below, so you have not seen the text of the other pages listed: \
+                     read_text(page, from, lines) reads any lines of one, to work out what a tally writes or to quote \
+                     a record.",
+                ),
+        );
         self.count_progress(state, read.len() > 1, &here, None.into(), Status::Stuck).await
     }
 
@@ -160,15 +178,19 @@ impl Agent {
                 match latest_page(held, wanted) {
                     Some(at) => state.chat.shown[at].clone(),
                     None => {
-                        state.chat.notices.push(format!(
-                            "read_text was refused: no page shown to you in this run has the address {wanted:?}."
-                        ));
+                        state.chat.notices.push(
+                            Notice::new()
+                                .rule("read_text was refused: no page shown to you in this run has the address ")
+                                .quoted(self, &format!("{wanted:?}"))
+                                .rule("."),
+                        );
                         return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
                     }
                 }
             }
         };
-        let text = page_text(&capture);
+        // Matched and counted over the redacted page, so a count of lines holding a guess cannot probe a secret.
+        let text = self.redact(&page_text(&capture));
         let all: Vec<&str> = text.lines().collect();
         // The lines wanted, as indexes into the page: the page's lines in order, or those that hold `find`.
         let (wanted, noun, place) = match find.map(str::trim).filter(|find| !find.is_empty()) {
@@ -181,12 +203,13 @@ impl Agent {
         };
         let first = from.max(1);
         if lines == 0 || first as usize > wanted.len() {
+            let refused = Notice::new().rule("read_text was refused: ");
             let why = match (lines, noun) {
-                (0, _) => "it names no lines".to_string(),
-                (_, "matches") => format!("the page has {} lines holding it", wanted.len()),
-                _ => format!("the page has {} lines", all.len()),
+                (0, _) => refused.rule("it names no lines"),
+                (_, "matches") => refused.rule("the page has ").count(wanted.len()).rule(" lines holding it"),
+                _ => refused.rule("the page has ").count(all.len()).rule(" lines"),
             };
-            state.chat.notices.push(format!("read_text was refused: {why}."));
+            state.chat.notices.push(why.rule("."));
             return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
         }
         let last = ((first - 1).saturating_add(lines) as usize).min(wanted.len());
@@ -229,15 +252,18 @@ impl Agent {
         let outside: Vec<_> = marked.controls.iter().filter(|control| !super::render::in_window(control)).collect();
         let first = from.max(1) as usize;
         if count == 0 || first > outside.len() {
+            let refused = Notice::new().rule("read_controls was refused: ");
             let why = if count == 0 {
-                "it names no controls".to_string()
+                refused.rule("it names no controls")
             } else {
-                format!(
-                    "from counts the {total} controls further than a screen from the viewport, 1 to {total}",
-                    total = outside.len()
-                )
+                let total = outside.len();
+                refused
+                    .rule("from counts the ")
+                    .count(total)
+                    .rule(" controls further than a screen from the viewport, 1 to ")
+                    .count(total)
             };
-            state.chat.notices.push(format!("read_controls was refused: {why}."));
+            state.chat.notices.push(why.rule("."));
             return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
         }
         let last = (first - 1).saturating_add(count as usize).min(outside.len());

@@ -217,7 +217,13 @@ def fill_verdict(report: Mapping[str, Any] | None, tasks: Sequence[str], budget:
         if entry["misses"]:
             reasons.append(f"{len(entry['misses'])} replay misses remained")
         if entry.get("upstream_errors"):
-            reasons.append(f"upstream refused {len(entry['upstream_errors'])} requests {entry['upstream_errors']}")
+            # `upstream_messages` joined the entry after `upstream_errors`, and publish judges a fill that an older
+            # branch made, so it may be absent.
+            said = "; ".join(entry.get("upstream_messages", []))
+            reasons.append(
+                f"upstream refused {len(entry['upstream_errors'])} requests {entry['upstream_errors']}"
+                + (f": {said}" if said else "")
+            )
         if entry.get("budget_refusals"):
             reasons.append(f"the budget stopped {entry['budget_refusals']} requests before they were sent")
         if entry.get("unpriced_exchanges"):
@@ -396,6 +402,68 @@ class GitHubGatewayTimeout(RuntimeError):
     """GitHub's gateway returned HTTP 504, leaving the mutation outcome unknown."""
 
 
+class GitHubRateLimited(RuntimeError):
+    """GitHub refused a request for its rate limit, so the mutation was not applied. `wait` is the seconds until
+    the limit says to retry."""
+
+    def __init__(self, message: str, wait: float) -> None:
+        super().__init__(message)
+        self.wait = wait
+
+
+RATE_LIMIT_HEADERS = (
+    "x-ratelimit-resource",
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "retry-after",
+)
+RATE_LIMIT_ATTEMPTS = 3
+SECONDARY_LIMIT_WAIT = 60.0
+
+
+def graphql_rate_limited(response: str) -> bool:
+    """Whether a GraphQL body carries the `RATE_LIMITED` error type GitHub documents for an exhausted primary limit."""
+    try:
+        errors = json.loads(response).get("errors") or []
+    except (ValueError, AttributeError):
+        return False
+    return any(isinstance(error, dict) and error.get("type") == "RATE_LIMITED" for error in errors)
+
+
+def names_rate_limit(response: str) -> bool:
+    """Whether a refusal's JSON body calls itself a rate limit, as GitHub's "API rate limit already exceeded" and
+    "secondary rate limit" messages do; a 403 for a permission carries a different message."""
+    try:
+        message = json.loads(response).get("message")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(message, str) and "rate limit" in message.lower()
+
+
+def rate_limit_wait(status: Sequence[str], headers: Mapping[str, str], now: float, response: str = "") -> float | None:
+    """Seconds GitHub's headers say to wait after a refused call, or None when they do not describe a rate limit.
+    A 403 or 429 is one; GitHub documents HTTP 200 for GraphQL primary exhaustion, so a failed 200 counts only when its
+    error payload says `RATE_LIMITED`. A secondary limit sends `retry-after`; an exhausted primary limit sends
+    `x-ratelimit-remaining: 0` and the reset."""
+    if len(status) < 2:
+        return None
+    if status[1] == "200":
+        if not graphql_rate_limited(response):
+            return None
+    elif status[1] not in ("403", "429"):
+        return None
+    if "retry-after" in headers:
+        return float(headers["retry-after"])
+    if headers.get("x-ratelimit-remaining") == "0":
+        return max(0.0, float(headers["x-ratelimit-reset"]) - now)
+    # GitHub documents that a secondary limit may send neither signal, and says to wait at least a minute then. A 429
+    # and a `RATE_LIMITED` GraphQL error are limits by their status or type; a 403 is one only when its body says so.
+    if status[1] != "403" or names_rate_limit(response):
+        return SECONDARY_LIMIT_WAIT
+    return None
+
+
 def gh(*args: str, token: str, body: Any = None) -> Any:
     """One GitHub REST or GraphQL call as `token`; the body, if any, goes in on stdin."""
     # A GraphQL mutation can commit even if the gateway loses its response. Read the HTTP status line
@@ -411,12 +479,22 @@ def gh(*args: str, token: str, body: Any = None) -> Any:
     )
     response = done.stdout
     status = []
+    limits: dict[str, str] = {}
     if with_status:
         headers, _, response = response.partition("\n\n")
-        status = headers.partition("\n")[0].split(maxsplit=2)
+        status_line, _, header_lines = headers.partition("\n")
+        status = status_line.split(maxsplit=2)
+        fields = (line.partition(":") for line in header_lines.splitlines())
+        limits = {name.strip().lower(): value.strip() for name, _, value in fields}
     if done.returncode != 0:
         stderr = done.stderr.strip()
         error = f"gh api {args[0]} failed: {stderr[:500]}"
+        shown = {name: limits[name] for name in RATE_LIMIT_HEADERS if name in limits}
+        if shown:
+            error += f" ({', '.join(f'{name}: {value}' for name, value in shown.items())})"
+        wait = rate_limit_wait(status, limits, time.time(), response)
+        if wait is not None:
+            raise GitHubRateLimited(error, wait)
         if len(status) >= 2 and status[0].startswith("HTTP/") and status[1] == "504":
             raise GitHubGatewayTimeout(error)
         raise RuntimeError(error)
@@ -762,23 +840,29 @@ def commit_batch(
         {"path": f"bench/cassettes/{path.name}", "contents": base64.b64encode(path.read_bytes()).decode()}
         for path in batch
     ]
-    try:
-        made = gh(
-            "graphql",
-            token=commit_token,
-            body={
-                "query": COMMIT,
-                "variables": {
-                    "input": {
-                        "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
-                        "message": {"headline": headline, "body": body},
-                        "expectedHeadOid": parent,
-                        "fileChanges": {"additions": additions},
-                    },
-                },
+    request = {
+        "query": COMMIT,
+        "variables": {
+            "input": {
+                "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
+                "message": {"headline": headline, "body": body},
+                "expectedHeadOid": parent,
+                "fileChanges": {"additions": additions},
             },
-        )
-        return commit_response(made)
+        },
+    }
+    try:
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return commit_response(gh("graphql", token=commit_token, body=request))
+            except GitHubRateLimited as limited:
+                # A rate-limited request was refused before it ran, so waiting for the limit and sending it again
+                # cannot commit twice.
+                if attempt == RATE_LIMIT_ATTEMPTS:
+                    raise
+                time.sleep(limited.wait + 1)
     except (RuntimeError, json.JSONDecodeError) as error:
         try:
             recovered = recover_commit(
