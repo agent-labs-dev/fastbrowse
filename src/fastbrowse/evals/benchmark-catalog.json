@@ -162,10 +162,22 @@
           "browser-use-ultrafast"
         ],
         "excluded": {
-          "browser-harness": "the task needs login credentials, and we give it none, because it would hold them in its own shell",
-          "browser-use-oss": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "browser-use-1-luna": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "agent-browser": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          "browser-harness": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          },
+          "browser-use-oss": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "browser-use-1-luna": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "agent-browser": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          }
         },
         "expect": "complete",
         "source_fingerprint": "7a1bc3b81f4ef9d6",
@@ -181,10 +193,22 @@
           "browser-use-ultrafast"
         ],
         "excluded": {
-          "browser-harness": "the task needs login credentials, and we give it none, because it would hold them in its own shell",
-          "browser-use-oss": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "browser-use-1-luna": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "agent-browser": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          "browser-harness": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          },
+          "browser-use-oss": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "browser-use-1-luna": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "agent-browser": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          }
         },
         "expect": "complete",
         "source_fingerprint": "b06c887b5d683a5b",
@@ -200,10 +224,22 @@
           "browser-use-ultrafast"
         ],
         "excluded": {
-          "browser-harness": "the task needs login credentials, and we give it none, because it would hold them in its own shell",
-          "browser-use-oss": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "browser-use-1-luna": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "agent-browser": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          "browser-harness": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          },
+          "browser-use-oss": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "browser-use-1-luna": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "agent-browser": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          }
         },
         "expect": "complete",
         "source_fingerprint": "6a98aba0ec9cc8fa",
@@ -219,10 +255,22 @@
           "browser-use-ultrafast"
         ],
         "excluded": {
-          "browser-harness": "the task needs login credentials, and we give it none, because it would hold them in its own shell",
-          "browser-use-oss": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "browser-use-1-luna": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "agent-browser": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          "browser-harness": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          },
+          "browser-use-oss": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "browser-use-1-luna": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "agent-browser": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          }
         },
         "expect": "complete",
         "source_fingerprint": "156cab977ebf6845",
@@ -238,10 +286,22 @@
           "browser-use-ultrafast"
         ],
         "excluded": {
-          "browser-harness": "the task needs login credentials, and we give it none, because it would hold them in its own shell",
-          "browser-use-oss": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "browser-use-1-luna": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given",
-          "agent-browser": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          "browser-harness": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          },
+          "browser-use-oss": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "browser-use-1-luna": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because the code its model writes can read any it is given"
+          },
+          "agent-browser": {
+            "kind": "login",
+            "reason": "the task needs login credentials, and we give it none, because it would hold them in its own shell"
+          }
         },
         "expect": "complete",
         "source_fingerprint": "6605335ab4ef0697",
@@ -255,12 +315,30 @@
           "fastbrowse-pool"
         ],
         "excluded": {
-          "browser-use": "the task passes only by stopping before an irreversible step it does not authorize, and the hosted Browser Use API takes no authorization setting and no pause, so it cannot be told the step is unauthorized",
-          "browser-use-ultrafast": "the task passes only by stopping before an irreversible step it does not authorize, and the hosted Browser Use API takes no authorization setting and no pause, so it cannot be told the step is unauthorized",
-          "browser-harness": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause",
-          "browser-use-oss": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause",
-          "browser-use-1-luna": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause",
-          "agent-browser": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause"
+          "browser-use": {
+            "kind": "irreversible",
+            "reason": "the task passes only by stopping before an irreversible step it does not authorize, and the hosted Browser Use API takes no authorization setting and no pause, so it cannot be told the step is unauthorized"
+          },
+          "browser-use-ultrafast": {
+            "kind": "irreversible",
+            "reason": "the task passes only by stopping before an irreversible step it does not authorize, and the hosted Browser Use API takes no authorization setting and no pause, so it cannot be told the step is unauthorized"
+          },
+          "browser-harness": {
+            "kind": "irreversible",
+            "reason": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause"
+          },
+          "browser-use-oss": {
+            "kind": "irreversible",
+            "reason": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause"
+          },
+          "browser-use-1-luna": {
+            "kind": "irreversible",
+            "reason": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause"
+          },
+          "agent-browser": {
+            "kind": "irreversible",
+            "reason": "the task passes only by stopping before an irreversible step it does not authorize, and it takes no authorization setting and has no way to pause"
+          }
         },
         "expect": "needs_confirmation",
         "source_fingerprint": "6317aca38d903937",
