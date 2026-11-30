@@ -432,7 +432,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ci
-          sparse-checkout: scripts/eval_progress.py
+          sparse-checkout: |
+            scripts/eval_progress.py
+            evals/demo-logins.env
           persist-credentials: false
       # The token stays out of the suite's step: a job's logs are unreadable until it ends, so this is the live view.
       - name: Report progress
@@ -463,7 +465,7 @@ jobs:
           echo "::add-mask::$token"
           { echo "FASTBROWSE_POOL_URL=http://127.0.0.1:18090"; echo "FASTBROWSE_POOL_TOKEN=$token"; } >> "$GITHUB_ENV"
       - name: Load the demo logins
-        run: grep -Ev '^(#|$)' harness/evals/demo-logins.env >> "$GITHUB_ENV"
+        run: grep -Ev '^(#|$)' ci/evals/demo-logins.env >> "$GITHUB_ENV"
       - name: Run the group
         env:
           FASTBROWSE_HOSTED_API_KEY: ${{ secrets.FASTBROWSE_HOSTED_API_KEY }}
