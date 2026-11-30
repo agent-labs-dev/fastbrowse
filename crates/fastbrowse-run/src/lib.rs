@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fastbrowse_agent::agent::{Agent, RecipeSink, Resume, RunOptions};
-use fastbrowse_agent::verification::RecordSchema;
 use fastbrowse_browser::adapters::browser_use_cloud::{BrowserUseCloudBrowser, BrowserUseCloudOptions};
 use fastbrowse_browser::adapters::local_chrome::LocalChromeProcess;
 use fastbrowse_browser::error::BrowserError;
@@ -36,7 +35,7 @@ use fastbrowse_core::models::{
     UntilCheck, WallKind,
 };
 use fastbrowse_core::origins::parse_origins;
-use fastbrowse_core::output_schema::output_model;
+use fastbrowse_core::output_schema::{OutputModel, output_model};
 use fastbrowse_core::page::Page;
 use fastbrowse_core::protocol::run_task_fields;
 use fastbrowse_core::py::text::repr;
@@ -310,7 +309,7 @@ pub type Names<'a> = &'a dyn Fn(Field) -> String;
 
 /// What `check` makes of the arguments that need reading.
 struct Checked {
-    schema: Option<Arc<RecordSchema>>,
+    schema: Option<Arc<OutputModel>>,
     origins: Option<Vec<String>>,
 }
 
@@ -523,10 +522,10 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
     }
     let schema = match &task.output_schema {
         None => None,
-        Some(schema) => Some(Arc::new(RecordSchema::from_output(
+        Some(schema) => Some(Arc::new(
             output_model(&Value::Object(schema.clone()))
                 .map_err(|error| RunError::UnsupportedSchema(format!("output_schema: {error}")))?,
-        ))),
+        )),
     };
     Ok(Checked { schema, origins })
 }
@@ -1785,7 +1784,7 @@ struct Read {
 async fn fetched(
     task: &RunTask,
     host: &Host,
-    schema: Option<Arc<RecordSchema>>,
+    schema: Option<Arc<OutputModel>>,
     config: &Config,
     http: Http,
     (jev, llm): (Arc<dyn DecisionClient>, Arc<dyn LLMClient>),

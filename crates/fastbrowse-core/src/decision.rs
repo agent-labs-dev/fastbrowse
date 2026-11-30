@@ -972,7 +972,7 @@ mod tests {
         let failed = DecisionError::failed("HTTP 500: sk-secret")
             .classed(FaultClass::Http(500))
             .from_call("openrouter", Some(JevPurpose::Verify))
-            .from_call("gateway", Some(JevPurpose::Read));
+            .from_call("gateway", Some(JevPurpose::Locate));
         assert_eq!(failed.failure_kind(), "Failed/openrouter/verify/http-500");
         // A failure no call made, such as a question with no options, keeps the bare variant.
         assert_eq!(

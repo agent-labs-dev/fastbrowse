@@ -25,8 +25,8 @@ use super::{Agent, REDRAW_WATCH_SECONDS, browsing_deadline};
 use crate::memory::address;
 use crate::policy::{Commit, Decision, FieldChange, Form, HistoryEntry, Submitted};
 use crate::start::{accept_start, propose_readable_start, propose_start};
-use crate::verification::RecordSchema;
 use fastbrowse_core::navigation::written_addresses;
+use fastbrowse_core::output_schema::OutputModel;
 
 /// The key of the prohibition question in the task-judgment request and in the gate's own.
 pub(super) const PROHIBITS: &str = "prohibits";
@@ -65,10 +65,10 @@ impl Agent {
     pub(super) async fn run_loop(
         &self,
         state: &mut RunState,
-        output_schema: Option<&RecordSchema>,
+        output_schema: Option<&OutputModel>,
         until: Option<&fastbrowse_core::models::UntilCheck>,
     ) -> Step<fastbrowse_core::models::RunResult> {
-        state.extraction_pending = output_schema.is_some();
+        state.chat.record = output_schema.cloned();
         self.chat_loop(state, output_schema, until).await
     }
 
@@ -399,295 +399,268 @@ impl Agent {
         let mut setting = false;
         let mut set: Vec<FieldChange> = Vec::new();
         let frames = self.on_event.is_some() && self.config.step_frames;
-        let act: ActResult;
-        let changed: bool;
-        // None for a page change, which the next observation judges by the page state it lands on.
-        let progressed: Option<bool>;
-        let frame: Option<Vec<u8>>;
-        if decision.operation == Operation::Read {
-            frame = if frames { self.frame().await? } else { None };
-            let shows = Self::page_shows(state, observation);
-            let capture = self.capture().await?;
-            let read_progress =
-                self.trace.phase("read", Box::pin(self.read(state, capture, observation, shows))).await?;
-            progressed = Some(read_progress);
-            changed = false;
-            let text = state.read_note();
-            let text = self.redact(text);
-            effect_now = Some(text.clone());
-            act = ActResult {
-                outcome: StepOutcome::Executed,
-                failure: None,
-                page_changed: false,
-                detail: Some(text),
-                moved: false,
-                landed: None,
-            };
-        } else {
-            let action = match self.build(state, observation, decision).await? {
-                Watched::Done(action) => action,
-                Watched::Redrawn => {
-                    self.redecide(state, observation);
-                    return Ok(());
-                }
-            };
-            state.redecided = false;
-            if state.committing {
-                // What this commits can still be redirecting or awaiting a 3-D Secure check when the run ends, and
-                // closing the tab would abort it (#748). Handed over here, not when built: a read can discard the built
-                // action, and the tab would stay handed over for a commit never sent.
-                self.page.hand_over_tab();
+        let action = match self.build(state, observation, decision).await? {
+            Watched::Done(action) => action,
+            Watched::Redrawn => {
+                self.redecide(state, observation);
+                return Ok(());
             }
-            if action.operation == Operation::Fill
-                && action.text.as_deref().is_none_or(str::is_empty)
-                && require(decision.target.as_ref())?.value.as_deref().is_none_or(str::is_empty)
+        };
+        state.redecided = false;
+        if state.committing {
+            // What this commits can still be redirecting or awaiting a 3-D Secure check when the run ends, and
+            // closing the tab would abort it (#748). Handed over here, not when built: a read can discard the built
+            // action, and the tab would stay handed over for a commit never sent.
+            self.page.hand_over_tab();
+        }
+        if action.operation == Operation::Fill
+            && action.text.as_deref().is_none_or(str::is_empty)
+            && require(decision.target.as_ref())?.value.as_deref().is_none_or(str::is_empty)
+        {
+            // Typing nothing into an empty field does nothing.
+            let named = text::repr(&describe(require(decision.target.as_ref())?));
+            return Err(Unsure::new(format!("the task gives no text for {named}: leave it empty")).into());
+        }
+        // A click or Enter can replace this page before the step is recorded.
+        let frame = if frames { self.frame().await? } else { None };
+        if action.secret {
+            // Held from the keystrokes on: a page may mirror the value, and only the next reading shows it.
+            self.page.withhold_frames(true);
+            self.seen().secret_typed = true;
+        }
+        let raw = self.raw().unwrap_or_else(|| observation.clone());
+        // A drawn control pressed as one element changes pixels, not elements: a canvas switch or gesture that read
+        // as "nothing visible changed" was withheld as idle, and the run went looking elsewhere. Its frame before
+        // the action lets the one after judge it.
+        // The driver names a thing it saw inside a drawn control: Jev places it there, as pressing the whole surface
+        // clicked its centre and selected nothing.
+        let inside = match (&decision.given, decision.target.as_ref()) {
+            (Some(crate::policy::Given::Text(on)), Some(target))
+                if action.operation == Operation::Click && target.drawn == Some(true) =>
             {
-                // Typing nothing into an empty field does nothing.
-                let named = text::repr(&describe(require(decision.target.as_ref())?));
-                return Err(Unsure::new(format!("the task gives no text for {named}: leave it empty")).into());
+                Some((on.clone(), target.clone()))
             }
-            // A click or Enter can replace this page before the step is recorded.
-            frame = if frames { self.frame().await? } else { None };
-            if action.secret {
-                // Held from the keystrokes on: a page may mirror the value, and only the next reading shows it.
-                self.page.withhold_frames(true);
-                self.seen().secret_typed = true;
+            _ => None,
+        };
+        let drawn_before = match decision.target.as_ref() {
+            Some(target)
+                if inside.is_none()
+                    && matches!(action.operation, Operation::Click | Operation::Drag)
+                    && target.drawn == Some(true) =>
+            {
+                self.viewport().await?
             }
-            let raw = self.raw().unwrap_or_else(|| observation.clone());
-            // A drawn control pressed as one element changes pixels, not elements: a canvas switch or gesture that read
-            // as "nothing visible changed" was withheld as idle, and the run went looking elsewhere. Its frame before
-            // the action lets the one after judge it.
-            // The driver names a thing it saw inside a drawn control: Jev places it there, as pressing the whole surface
-            // clicked its centre and selected nothing.
-            let inside = match (&decision.given, decision.target.as_ref()) {
-                (Some(crate::policy::Given::Text(on)), Some(target))
-                    if action.operation == Operation::Click && target.drawn == Some(true) =>
-                {
-                    Some((on.clone(), target.clone()))
-                }
-                _ => None,
-            };
-            let drawn_before = match decision.target.as_ref() {
-                Some(target)
-                    if inside.is_none()
-                        && matches!(action.operation, Operation::Click | Operation::Drag)
-                        && target.drawn == Some(true) =>
-                {
-                    self.viewport().await?
-                }
-                _ => None,
-            };
-            let acted = if let Some((on, surface)) = &inside {
-                let sighted = self.trace.phase("act", self.click_inside_drawn(state, &raw, surface, on)).await;
-                sighted.map(|clicked| {
-                    clicked.unwrap_or_else(|| ActResult {
-                        outcome: StepOutcome::Failed,
-                        failure: Some(fastbrowse_core::models::StepFailure::MissingTarget),
-                        page_changed: false,
-                        detail: Some(format!(
-                            "{} was not seen inside {}, so nothing was clicked",
-                            text::repr(on),
-                            text::repr(&describe(surface))
-                        )),
-                        moved: false,
-                        landed: None,
-                    })
+            _ => None,
+        };
+        let acted = if let Some((on, surface)) = &inside {
+            let sighted = self.trace.phase("act", self.click_inside_drawn(state, &raw, surface, on)).await;
+            sighted.map(|clicked| {
+                clicked.unwrap_or_else(|| ActResult {
+                    outcome: StepOutcome::Failed,
+                    failure: Some(fastbrowse_core::models::StepFailure::MissingTarget),
+                    page_changed: false,
+                    detail: Some(format!(
+                        "{} was not seen inside {}, so nothing was clicked",
+                        text::repr(on),
+                        text::repr(&describe(surface))
+                    )),
+                    moved: false,
+                    landed: None,
                 })
-            } else {
-                let dispatched = async {
-                    if action.operation == Operation::Wait {
-                        // A WAIT lasts until the page changes, which may be later than a few seconds: a status line
-                        // rewritten every ten seconds was never seen to move. The driver says how long it will wait, as a
-                        // page that never changes held the run to its deadline with the model never told nothing happened.
-                        // The run's own deadline bounds it too, and with neither the page ends it after one armed watch.
-                        let left = browsing_deadline(&state.ledger, state.compose).map_or(f64::INFINITY, |until| {
-                            until.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64()
-                        });
-                        let seconds = match decision.given {
-                            Some(crate::policy::Given::Seconds(asked)) => left.min(asked.max(0.0)),
-                            _ => left,
-                        };
-                        self.page.wait(&action, &raw, seconds).await.map_err(Flow::from)
-                    } else {
-                        self.page.act(&action, &raw).await.map_err(Flow::from)
-                    }
-                };
-                self.trace.phase("act", dispatched).await
+            })
+        } else {
+            let dispatched = async {
+                if action.operation == Operation::Wait {
+                    // A WAIT lasts until the page changes, which may be later than a few seconds: a status line
+                    // rewritten every ten seconds was never seen to move. The driver says how long it will wait, as a
+                    // page that never changes held the run to its deadline with the model never told nothing happened.
+                    // The run's own deadline bounds it too, and with neither the page ends it after one armed watch.
+                    let left = browsing_deadline(&state.ledger, state.compose).map_or(f64::INFINITY, |until| {
+                        until.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64()
+                    });
+                    let seconds = match decision.given {
+                        Some(crate::policy::Given::Seconds(asked)) => left.min(asked.max(0.0)),
+                        _ => left,
+                    };
+                    self.page.wait(&action, &raw, seconds).await.map_err(Flow::from)
+                } else {
+                    self.page.act(&action, &raw).await.map_err(Flow::from)
+                }
             };
-            let mut result = match acted {
-                Ok(result) => result,
+            self.trace.phase("act", dispatched).await
+        };
+        let mut result = match acted {
+            Ok(result) => result,
+            Err(Flow::Browser(BrowserError::PageUnresponsive(_))) if Self::may_reopen(state, decision, &action) => {
+                return self.reopen_hung_page(state, observation, decision, started, frame).await;
+            }
+            Err(error) => return Err(error),
+        };
+        // A drawn surface's twin is the same surface, which pressed as one element would press its centre.
+        if result.outcome == StepOutcome::Stale
+            && let Some(target) = &decision.target
+            && let Some(retried) = self.act_on_twin(&action, observation, target).await?
+        {
+            result = retried;
+        }
+        if let Some(before) = drawn_before.filter(|_| !result.page_changed) {
+            self.judge_by_pixels(state, before, &mut result).await?;
+        }
+        if result.outcome == StepOutcome::Covered
+            && action.operation == Operation::Click
+            && let Some(target) = &decision.target
+            && let Some(clicked) = self.click_where_seen(state, &raw, target).await?
+        {
+            result = clicked;
+        }
+        let executed = result.outcome == StepOutcome::Executed;
+        if decision.replayed
+            && let Some(replay) = state.replay.as_mut()
+        {
+            replay.settled(executed);
+        }
+        let source = state.text_source.take();
+        if executed
+            && super::replay::recorded(decision.operation)
+            && let Some(step) = recipe_step(decision, &raw, &action, source, |text| self.reveals_text(text))
+        {
+            state.recipe_log.push(step);
+        }
+        if action.operation == Operation::Navigate
+            && result.outcome == StepOutcome::Failed
+            && let (Some(url), Some(error)) = (&action.url, &result.detail)
+        {
+            // The browser retried the address before it gave up, and what it gave is the site failure stated to
+            // Jev: it may open the address again, or take another route.
+            let since = match &state.site_failure {
+                Some(failure) if failure.url == *url => failure.since,
+                _ => state.steps.len(),
+            };
+            let cause = FailureCause::Navigation(self.redact(error));
+            // A failed send stands over it, as over any later failure (`note_effect`).
+            if !state.site_failure.as_ref().is_some_and(|failure| failure.sent) {
+                state.site_failure = Some(SiteFailure { url: url.clone(), cause, since, sent: false });
+            }
+        }
+        if executed && let Some(text) = &action.text {
+            typed = Some(if action.secret { "<secret>".to_string() } else { self.mask(text) });
+        }
+        if executed
+            && action.operation == Operation::Drag
+            && let Some(id) = &action.destination_id
+        {
+            // The resulting label or page text may change without naming the control the drag was sent to.
+            destination = observation.controls.iter().find(|control| &control.id == id).map(describe);
+        }
+        let changed = result.page_changed;
+        // A read takes in the whole page, so scrolling leaves it as read.
+        // Showing another tab leaves the one it left as it was.
+        let stayed = matches!(decision.operation, Operation::Scroll | Operation::ScrollUp | Operation::SwitchTab);
+        state.changed_page = (executed && changed && !stayed).then(|| read_key(observation));
+        // A value edit answers "was this progress" itself, and its answer beats `changed`: the popup a fill draws
+        // IS a page change, so `changed` alone kept crediting the identical re-fill. `changed` decides every other
+        // operation, by the page state it lands on.
+        let written = state.written.entry(address(&observation.url)).or_default();
+        let edit = edit_progress(decision, &action, written);
+        // Every write is remembered, including one the page judged for itself: a second, different value on a
+        // control has to be recorded or the same text coming back later reads as new.
+        if executed
+            && let Some(target) = &decision.target
+            && let Some(held) = held_value(&action)
+        {
+            written.record(target, &held);
+        }
+        // A click placed by sight that changed no element was judged by the pixels it changed.
+        let drawn = state.drawn_changed.take();
+        let judged = match edit {
+            _ if !executed => Some(false),
+            _ if drawn.is_some() => drawn,
+            Some(edited) => Some(edited),
+            // The fingerprint reads neither field values nor focus, so a field left reported no change even when
+            // its change handler rewrote it. Nor does it read a control without text, so a hover that showed a
+            // card's icon-only buttons also reported no change. The page state each lands on judges it, as for a
+            // page change.
+            None if matches!(decision.operation, Operation::Blur | Operation::Hover) => None,
+            None => (!changed).then_some(false),
+        };
+        // The DOM diff of a surface whose picture changed as meant would add that nothing visible changed.
+        state.acted_from = (drawn != Some(true)).then(|| observation.clone());
+        // The address a click or navigation asked for, so reading where it landed also reads that address: a
+        // site that redirects `/page/2` to `/page/2/` left the asked one unread, and a whole-list answer unverified.
+        let asked = match action.operation {
+            Operation::Click => decision.target.as_ref().and_then(|target| target.href.as_deref()),
+            Operation::Navigate => decision.url.as_deref(),
+            _ => None,
+        };
+        state.followed = asked
+            .filter(|_| executed)
+            .and_then(|href| url::Url::parse(&observation.url).ok()?.join(href).ok())
+            .map(String::from);
+        if executed
+            && let Some(target) = &decision.target
+            && SETTING_ROLES.contains(&target.role.as_str())
+        {
+            // A menu that closed without the value changing still changes the page, so what the choice set is
+            // stated: Google Flights' "One way" was clicked to the step limit while the history said only "changed".
+            let landed = match self.observe().await {
+                Ok(landed) => landed,
                 Err(Flow::Browser(BrowserError::PageUnresponsive(_))) if Self::may_reopen(state, decision, &action) => {
                     return self.reopen_hung_page(state, observation, decision, started, frame).await;
                 }
                 Err(error) => return Err(error),
             };
-            // A drawn surface's twin is the same surface, which pressed as one element would press its centre.
-            if result.outcome == StepOutcome::Stale
-                && let Some(target) = &decision.target
-                && let Some(retried) = self.act_on_twin(&action, observation, target).await?
-            {
-                result = retried;
+            let mut done = effect(observation, &landed, Some(target), false);
+            if done.changed {
+                uncover(&mut state.idle, observation, &landed, &mut done.summary);
             }
-            if let Some(before) = drawn_before.filter(|_| !result.page_changed) {
-                self.judge_by_pixels(state, before, &mut result).await?;
-            }
-            if result.outcome == StepOutcome::Covered
-                && action.operation == Operation::Click
-                && let Some(target) = &decision.target
-                && let Some(clicked) = self.click_where_seen(state, &raw, target).await?
-            {
-                result = clicked;
-            }
-            let executed = result.outcome == StepOutcome::Executed;
-            if decision.replayed
-                && let Some(replay) = state.replay.as_mut()
-            {
-                replay.settled(executed);
-            }
-            let source = state.text_source.take();
-            if executed
-                && super::replay::recorded(decision.operation)
-                && let Some(step) = recipe_step(decision, &raw, &action, source, |text| self.reveals_text(text))
-            {
-                state.recipe_log.push(step);
-            }
-            if action.operation == Operation::Navigate
-                && result.outcome == StepOutcome::Failed
-                && let (Some(url), Some(error)) = (&action.url, &result.detail)
-            {
-                // The browser retried the address before it gave up, and what it gave is the site failure stated to
-                // Jev: it may open the address again, or take another route.
-                let since = match &state.site_failure {
-                    Some(failure) if failure.url == *url => failure.since,
-                    _ => state.steps.len(),
-                };
-                let cause = FailureCause::Navigation(self.redact(error));
-                // A failed send stands over it, as over any later failure (`note_effect`).
-                if !state.site_failure.as_ref().is_some_and(|failure| failure.sent) {
-                    state.site_failure = Some(SiteFailure { url: url.clone(), cause, since, sent: false });
-                }
-            }
-            if executed && let Some(text) = &action.text {
-                typed = Some(if action.secret { "<secret>".to_string() } else { self.mask(text) });
-            }
-            if executed
-                && action.operation == Operation::Drag
-                && let Some(id) = &action.destination_id
-            {
-                // The resulting label or page text may change without naming the control the drag was sent to.
-                destination = observation.controls.iter().find(|control| &control.id == id).map(describe);
-            }
-            changed = result.page_changed;
-            // A read takes in the whole page, so scrolling leaves it as read.
-            // Showing another tab leaves the one it left as it was.
-            let stayed = matches!(decision.operation, Operation::Scroll | Operation::ScrollUp | Operation::SwitchTab);
-            state.changed_page = (executed && changed && !stayed).then(|| read_key(observation));
-            // A value edit answers "was this progress" itself, and its answer beats `changed`: the popup a fill draws
-            // IS a page change, so `changed` alone kept crediting the identical re-fill. `changed` decides every other
-            // operation, by the page state it lands on.
-            let written = state.written.entry(address(&observation.url)).or_default();
-            let edit = edit_progress(decision, &action, written);
-            // Every write is remembered, including one the page judged for itself: a second, different value on a
-            // control has to be recorded or the same text coming back later reads as new.
-            if executed
-                && let Some(target) = &decision.target
-                && let Some(held) = held_value(&action)
-            {
-                written.record(target, &held);
-            }
-            // A click placed by sight that changed no element was judged by the pixels it changed.
-            let drawn = state.drawn_changed.take();
-            let judged = match edit {
-                _ if !executed => Some(false),
-                _ if drawn.is_some() => drawn,
-                Some(edited) => Some(edited),
-                // The fingerprint reads neither field values nor focus, so a field left reported no change even when
-                // its change handler rewrote it. Nor does it read a control without text, so a hover that showed a
-                // card's icon-only buttons also reported no change. The page state each lands on judges it, as for a
-                // page change.
-                None if matches!(decision.operation, Operation::Blur | Operation::Hover) => None,
-                None => (!changed).then_some(false),
-            };
-            // The DOM diff of a surface whose picture changed as meant would add that nothing visible changed.
-            state.acted_from = (drawn != Some(true)).then(|| observation.clone());
-            // The address a click or navigation asked for, so reading where it landed also reads that address: a
-            // site that redirects `/page/2` to `/page/2/` left the asked one unread, and a whole-list answer unverified.
-            let asked = match action.operation {
-                Operation::Click => decision.target.as_ref().and_then(|target| target.href.as_deref()),
-                Operation::Navigate => decision.url.as_deref(),
-                _ => None,
-            };
-            state.followed = asked
-                .filter(|_| executed)
-                .and_then(|href| url::Url::parse(&observation.url).ok()?.join(href).ok())
-                .map(String::from);
-            if executed
-                && let Some(target) = &decision.target
-                && SETTING_ROLES.contains(&target.role.as_str())
-            {
-                // A menu that closed without the value changing still changes the page, so what the choice set is
-                // stated: Google Flights' "One way" was clicked to the step limit while the history said only "changed".
-                let landed = match self.observe().await {
-                    Ok(landed) => landed,
-                    Err(Flow::Browser(BrowserError::PageUnresponsive(_)))
-                        if Self::may_reopen(state, decision, &action) =>
-                    {
-                        return self.reopen_hung_page(state, observation, decision, started, frame).await;
-                    }
-                    Err(error) => return Err(error),
-                };
-                let mut done = effect(observation, &landed, Some(target), false);
-                if done.changed {
-                    uncover(&mut state.idle, observation, &landed, &mut done.summary);
-                }
-                state.acted_from = None;
-                state.settle_change(&landed);
-                setting = done.set_something;
-                set = done
-                    .set
-                    .iter()
-                    .filter_map(|(id, held)| {
-                        let field = landed.controls.iter().find(|c| c.id == *id)?;
-                        let left = match held {
-                            Setting::Value(Some(value)) => text::repr(value),
-                            Setting::Value(None) => "empty".to_string(),
-                            Setting::Checked(checked) => (if *checked { "checked" } else { "unchecked" }).to_string(),
-                            Setting::Selected(selected) => {
-                                (if *selected { "selected" } else { "not selected" }).to_string()
-                            }
-                        };
-                        Some(FieldChange {
-                            label: describe(field),
-                            value: left,
-                            form: Form::of(&landed, field),
-                            was_target: observation.document_key == landed.document_key
-                                && field.frame_id == target.frame_id
-                                && field.id == target.id,
-                        })
+            state.acted_from = None;
+            state.settle_change(&landed);
+            setting = done.set_something;
+            set = done
+                .set
+                .iter()
+                .filter_map(|(id, held)| {
+                    let field = landed.controls.iter().find(|c| c.id == *id)?;
+                    let left = match held {
+                        Setting::Value(Some(value)) => text::repr(value),
+                        Setting::Value(None) => "empty".to_string(),
+                        Setting::Checked(checked) => (if *checked { "checked" } else { "unchecked" }).to_string(),
+                        Setting::Selected(selected) => {
+                            (if *selected { "selected" } else { "not selected" }).to_string()
+                        }
+                    };
+                    Some(FieldChange {
+                        label: describe(field),
+                        value: left,
+                        form: Form::of(&landed, field),
+                        was_target: observation.document_key == landed.document_key
+                            && field.frame_id == target.frame_id
+                            && field.id == target.id,
                     })
-                    .collect();
-                // A page that shows a choice only in a label or in text holds it in no field it reports, so the run
-                // cannot say which field it set: it says what it clicked.
-                let stayed = observation.url == landed.url && observation.document_key == landed.document_key;
-                if set.is_empty() && done.set_something && stayed {
-                    set.push(FieldChange {
-                        label: describe(target),
-                        value: UNREPORTED.to_string(),
-                        form: None,
-                        was_target: false,
-                    });
-                }
-                put_now = (!done.put.is_empty()).then(|| (landed.url.clone(), done.put));
-                effect_now = Some(done.summary);
+                })
+                .collect();
+            // A page that shows a choice only in a label or in text holds it in no field it reports, so the run
+            // cannot say which field it set: it says what it clicked.
+            let stayed = observation.url == landed.url && observation.document_key == landed.document_key;
+            if set.is_empty() && done.set_something && stayed {
+                set.push(FieldChange {
+                    label: describe(target),
+                    value: UNREPORTED.to_string(),
+                    form: None,
+                    was_target: false,
+                });
             }
-            progressed = judged;
-            // What the browser saw the action do (a download, a new tab, why it failed) is stated to Jev beside the
-            // page change the next observation finds: a download leaves the page as it was.
-            if effect_now.is_none() {
-                effect_now = result.detail.as_deref().map(|detail| self.redact(detail));
-            }
-            act = result;
+            put_now = (!done.put.is_empty()).then(|| (landed.url.clone(), done.put));
+            effect_now = Some(done.summary);
         }
+        // None for a page change, which the next observation judges by the page state it lands on.
+        let progressed = judged;
+        // What the browser saw the action do (a download, a new tab, why it failed) is stated to Jev beside the
+        // page change the next observation finds: a download leaves the page as it was.
+        if effect_now.is_none() {
+            effect_now = result.detail.as_deref().map(|detail| self.redact(detail));
+        }
+        let act = result;
         let sent = state.committing && act.outcome == StepOutcome::Executed;
         let form = if decision.operation == Operation::Dialog && act.outcome == StepOutcome::Executed {
             state.dialog_form.take().filter(|_| sent)
@@ -711,7 +684,6 @@ impl Agent {
             look: state.look.take(),
             setting: setting.then_some(true),
             set,
-            read_progress: decision.operation == Operation::Read && progressed == Some(true),
             // A step that dispatched nothing submitted nothing.
             submitted: decision
                 .target
@@ -756,7 +728,7 @@ impl Agent {
             confidence: Some(decision.confidence()),
             note: (!note.is_empty()).then_some(note),
             facts,
-            page_changed: (decision.operation != Operation::Read).then_some(changed),
+            page_changed: Some(changed),
             duration_ms: started.elapsed().as_millis() as i64,
             choices: Vec::new(),
         };
@@ -1179,7 +1151,6 @@ impl Agent {
             if let Some(read) = state.read_documents.get_mut(&page) {
                 *read = true;
             }
-            state.read_tries.remove(&page);
         }
         // What the effect says the step put on this page, which a commit that stayed on its document names (a step that
         // went to another page added that page's text, not its own).

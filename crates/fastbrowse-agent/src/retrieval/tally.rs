@@ -2058,8 +2058,8 @@ mod tests {
         let whole = evidence(&page, block, block.start, block.end);
         let part = evidence(&page, block, block.start, block.start + 9);
         let mut notes = Notes::new([
-            Fact::read("product", whole.clone(), FactReader::JevChoice),
-            Fact::read("name", part.clone(), FactReader::JevChoice),
+            Fact::read("product", whole.clone(), FactReader::Code),
+            Fact::read("name", part.clone(), FactReader::Code),
         ]);
         notes.remember_capture(&captured, 0);
         let found = candidates(&notes);
@@ -2271,7 +2271,7 @@ mod tests {
                 "heading_path": ["Product", "Offer"],
             }))
             .unwrap();
-            Fact::read(quote, evidence, FactReader::JevChoice)
+            Fact::read(quote, evidence, FactReader::Code)
         };
         let mut old = fact("https://b.test", "Expired offer", 40);
         old.evidence.as_mut().unwrap().capture_sha256 = "before".into();
@@ -2352,7 +2352,7 @@ mod tests {
         let page = Page::new(&captured);
         let facts = captured.blocks.iter().map(|block| {
             let quote = evidence(&page, block, block.start, block.end);
-            Fact::read(&quote.quote.clone(), quote, FactReader::JevChoice)
+            Fact::read(&quote.quote.clone(), quote, FactReader::Code)
         });
         let mut notes = Notes::new(facts.collect::<Vec<_>>());
         notes.remember_capture(&captured, 0);
@@ -2441,7 +2441,7 @@ mod tests {
         let page = Page::new(&captured);
         let facts = captured.blocks.iter().map(|block| {
             let quote = evidence(&page, block, block.start, block.end);
-            Fact::read(&quote.quote.clone(), quote, FactReader::JevChoice)
+            Fact::read(&quote.quote.clone(), quote, FactReader::Code)
         });
         let mut notes = Notes::new(facts.collect::<Vec<_>>());
         notes.remember_capture(&captured, 0);
@@ -2707,7 +2707,7 @@ mod tests {
         let page = Page::new(&captured);
         let note = |index: usize| {
             let block = &captured.blocks[index];
-            Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::JevChoice)
+            Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::Code)
         };
         let mut notes = Notes::new([note(0), note(1)]);
         notes.remember_capture(&captured, 1);
@@ -2744,7 +2744,7 @@ mod tests {
         for (captured, index) in [(&draft, 0), (&draft, 1), (&published, 1)] {
             let page = Page::new(captured);
             let block = &captured.blocks[index];
-            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::JevChoice));
+            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::Code));
             notes.remember_capture(captured, 1);
         }
         notes.remember_typing(1, "doc-1", "main:7", "Price: $25");
@@ -2780,7 +2780,7 @@ mod tests {
             });
             let page = Page::new(&draft);
             let block = &draft.blocks[1];
-            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::JevChoice));
+            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::Code));
             notes.remember_capture(&draft, step);
             notes.remember_typing(step, "doc-1", "main:7", "Price: $25");
         }
@@ -2853,7 +2853,7 @@ mod tests {
                         "start": start, "end": start + quote.len(), "quote": quote
                     }))
                     .unwrap();
-                    Fact::read(quote, evidence, FactReader::JevChoice)
+                    Fact::read(quote, evidence, FactReader::Code)
                 })
                 .collect();
             let ids: Vec<_> = facts.iter().map(fact_id).collect();
@@ -2915,7 +2915,7 @@ mod tests {
     async fn winner_fields_use_only_computed_winners_and_preserve_ties() {
         let facts: Vec<_> = ["Wrong record £20", "Winner A £210", "Winner B £210"].iter().enumerate().map(|(index, quote)| {
             let evidence = serde_json::from_value(json!({"source_id":format!("s{index}"),"url":"https://example.test/records","frame_id":null,"captured_at":"2026-01-01T00:00:00Z","capture_sha256":format!("sha{index}"),"start":0,"end":quote.len(),"quote":quote})).unwrap();
-            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
         }).collect();
         let ids: Vec<_> = facts.iter().map(fact_id).collect();
         let notes = Notes::new(facts);
@@ -3032,7 +3032,7 @@ mod tests {
             .enumerate()
             .map(|(index, (heading, quote))| {
                 let evidence = serde_json::from_value(json!({"source_id":format!("s{index}"),"url":format!("https://example.test/supplier/{index}"),"frame_id":null,"captured_at":"2026-01-01T00:00:00Z","capture_sha256":format!("sha{index}"),"start":0,"end":quote.len(),"quote":quote,"heading_path":[heading]})).unwrap();
-                crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+                crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
             })
             .collect();
         let ids: Vec<_> = facts.iter().map(fact_id).collect();
@@ -3297,7 +3297,7 @@ mod tests {
             captured.blocks[1].whole_record = true;
             let page = Page::new(&captured);
             for block in &captured.blocks {
-                let fact = Fact::read(name, evidence(&page, block, block.start, block.end), FactReader::JevChoice);
+                let fact = Fact::read(name, evidence(&page, block, block.start, block.end), FactReader::Code);
                 ids.push(fact_id(&fact));
                 notes.add(fact);
             }
@@ -3485,7 +3485,7 @@ mod tests {
         let facts = values.iter().enumerate().map(|(index, value)| {
             let quote = format!("Record {} {value}", char::from(b'A' + index as u8));
             let evidence = serde_json::from_value(json!({"source_id": format!("s{index}"), "url": "https://example.test/records", "frame_id": null, "captured_at": "2026-01-01T00:00:00Z", "capture_sha256": format!("sha{index}"), "start": 0, "end": quote.chars().count(), "quote": quote})).unwrap();
-            crate::memory::Fact::read(&quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(&quote, evidence, fastbrowse_core::models::FactReader::Code)
         });
         Notes::new(facts)
     }
@@ -3662,7 +3662,7 @@ mod tests {
     async fn a_nested_comparison_works_through_the_actual_tally_path() {
         let facts: Vec<_> = ["Release A Dec 6, 2019", "Release A Dec 6, 2024", "Release B Nov 8, 2026"].iter().enumerate().map(|(index, quote)| {
             let evidence = serde_json::from_value(json!({"source_id": format!("s{index}"), "url": "https://example.test/releases", "frame_id": null, "captured_at": "2026-01-01T00:00:00Z", "capture_sha256": format!("sha{index}"), "start": 0, "end": quote.chars().count(), "quote": quote})).unwrap();
-            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
         }).collect();
         let expected = fact_id(&facts[1]);
         let basis: Vec<_> = facts.iter().map(fact_id).collect();
@@ -3752,7 +3752,7 @@ mod tests {
     async fn different_inner_fields_select_before_requiring_an_outer_value() {
         let facts: Vec<_> = ["Release A Dec 6, 2019", "Release A Dec 6, 2024 £9", "Release B Nov 8, 2026 £5"].iter().enumerate().map(|(index, quote)| {
             let evidence = serde_json::from_value(json!({"source_id": format!("s{index}"), "url": "https://example.test/releases", "frame_id": null, "captured_at": "2026-01-01T00:00:00Z", "capture_sha256": format!("sha{index}"), "start": 0, "end": quote.chars().count(), "quote": quote})).unwrap();
-            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
         }).collect();
         let expected = fact_id(&facts[1]);
         let notes = Notes::new(facts);

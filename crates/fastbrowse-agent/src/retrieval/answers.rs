@@ -2180,7 +2180,7 @@ mod tests {
         }))
         .unwrap();
         let quote = evidence.quote.clone();
-        Fact::read(&quote, evidence, FactReader::JevChoice)
+        Fact::read(&quote, evidence, FactReader::Code)
     }
 
     /// Cites `quote` where it first occurs in block `index` of `captured`, remembered by `notes`.
@@ -2205,7 +2205,7 @@ mod tests {
             links: Vec::new(),
         };
         let fact =
-            Fact::read(&format!("{} {quote}", captured.text.lines().next().unwrap()), evidence, FactReader::JevChoice);
+            Fact::read(&format!("{} {quote}", captured.text.lines().next().unwrap()), evidence, FactReader::Code);
         notes.remember_capture(captured, 0);
         fact
     }
@@ -3312,7 +3312,7 @@ mod tests {
         let whole = evidence(&page, block, block.start, block.end);
         let mut notes = Notes::new([
             page_fact(0, "https://shop.test/a", "Product A £12"),
-            Fact::read("Product B", whole, FactReader::JevChoice),
+            Fact::read("Product B", whole, FactReader::Code),
             page_fact(2, "https://shop.test/a", "Audited in 2026"),
         ]);
         notes.remember_capture(&captured, 0);
@@ -3662,16 +3662,13 @@ mod tests {
         let page = crate::retrieval::text::Page::new(&capture);
         let block = capture.blocks.last().unwrap();
         let evidence = crate::retrieval::chunks::evidence(&page, block, block.start, block.end);
-        let mut notes = Notes::new([Fact::read(&evidence.quote, evidence.clone(), FactReader::JevChoice)]);
+        let mut notes = Notes::new([Fact::read(&evidence.quote, evidence.clone(), FactReader::Code)]);
         notes.remember_capture(&capture, 0);
         let items = initial_items(&notes, false);
         let written = items[0].written();
         let (_, text) = written.split_once(": ").unwrap();
         let shown: Value = serde_json::from_str(text).unwrap();
         assert_eq!(shown["source_kind"], "document_title");
-        let field = crate::retrieval::fields::ScalarField::new(crate::retrieval::fields::Annotation::Str);
-        let candidates = crate::retrieval::fields::field_candidates_from_notes(&notes, &field, None).unwrap();
-        assert_eq!(candidates[0].context, "(document title) Service documentation");
     }
 
     /// The composer states a place only from a note that gives one: told to list items in order, it wrote places no
@@ -3710,7 +3707,7 @@ mod tests {
             let captured = Capture { url: url.into(), ..capture(&[(BlockKind::Paragraph, text)]) };
             let block = &captured.blocks[0];
             let span = evidence(&Page::new(&captured), block, block.start, block.end);
-            (captured, Fact::read(text, span, FactReader::JevChoice).answering())
+            (captured, Fact::read(text, span, FactReader::Code).answering())
         };
         let (form, before) = read("https://addons.test/settings", "Description: Old text. Save changes (disabled)");
         let (public, after) = read("https://addons.test/addon", "New text.");

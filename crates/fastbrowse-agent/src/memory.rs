@@ -506,14 +506,6 @@ impl Notes {
         }
     }
 
-    /// Whether code blanked a secret value inside `evidence`'s quote, so a `•` in it is a mask, not page text.
-    pub fn masks_secret(&self, evidence: &Evidence) -> bool {
-        let key = (evidence.capture_sha256.clone(), evidence.url.clone(), evidence.captured_at);
-        self.masked
-            .get(&key)
-            .is_some_and(|spans| spans.iter().any(|&(start, end)| start < evidence.end && evidence.start < end))
-    }
-
     /// Whether `evidence` quotes one whole record block of a remembered capture: every part of a card or comment the
     /// page rendered, so what it does not show, that record does not show on the page.
     pub fn whole_record(&self, evidence: &Evidence) -> bool {
@@ -647,29 +639,6 @@ impl Notes {
         self.facts
             .iter()
             .filter_map(|(key, fact)| fact.evidence.as_ref().map(|evidence| (key.clone(), evidence.clone())))
-            .collect()
-    }
-
-    /// The quotes anything may build on: the current ones.
-    pub fn usable_evidence(&self) -> IndexMap<String, Evidence> {
-        self.facts
-            .iter()
-            .filter(|(key, _)| self.current(key))
-            .filter_map(|(key, fact)| fact.evidence.as_ref().map(|evidence| (key.clone(), evidence.clone())))
-            .collect()
-    }
-
-    /// The usable evidence a later read has not superseded, and a quote the given capture still shows there.
-    ///
-    /// A superseded fact stays as context but is not a current value, so offering it would let the extraction copy a
-    /// price the final page corrected; a quote from another page still stands.
-    pub fn current_evidence(&self, capture: Option<&Capture>) -> IndexMap<String, Evidence> {
-        let current = self.usable_evidence();
-        let Some(capture) = capture else { return current };
-        let page = address(&capture.url);
-        current
-            .into_iter()
-            .filter(|(_, evidence)| address(&evidence.url) != page || shows(&capture.text, &evidence.quote))
             .collect()
     }
 
@@ -1068,7 +1037,7 @@ mod tests {
     fn quoted(quote: &str, sha: &str, url: &str) -> Fact {
         let evidence =
             Evidence { quote: quote.into(), url: url.into(), end: text::len(quote) as i64, ..span(sha, 0, 4) };
-        Fact::read(quote, evidence, FactReader::JevChoice).answering()
+        Fact::read(quote, evidence, FactReader::Code).answering()
     }
 
     /// A checkout run's 1,800 notes, over the budget, took over three minutes to cut each step: every count from
@@ -1237,10 +1206,10 @@ mod tests {
             let mut notes = Notes::new([old.clone(), fresh.clone()]);
             let shown = if still_shown { format!("{}\n{}", fresh.text, old.text) } else { fresh.text.clone() };
             notes.supersede("https://example.test", "after", &shown);
-            assert_eq!(notes.current_evidence(None).contains_key(&fact_id(&old)), still_shown);
-            assert!(notes.current_evidence(None).contains_key(&fact_id(&fresh)));
+            assert_eq!(notes.current(&fact_id(&old)), still_shown);
+            assert!(notes.current(&fact_id(&fresh)));
             notes.add(old.clone());
-            assert!(notes.current_evidence(None).contains_key(&fact_id(&old)));
+            assert!(notes.current(&fact_id(&old)));
         }
     }
 
@@ -1258,7 +1227,7 @@ mod tests {
                 captured_at: captured.captured_at,
                 ..span("", 0, 12)
             };
-            Fact::read("Drum Roaster", quote, FactReader::JevChoice)
+            Fact::read("Drum Roaster", quote, FactReader::Code)
         };
         let mut notes = Notes::default();
         notes.remember_capture(&first, 1);
@@ -1305,7 +1274,7 @@ mod tests {
                 quote: captured.text.chars().skip(start as usize).take((end - start) as usize).collect(),
                 ..span("", start, end)
             };
-            Fact::read(row, evidence, FactReader::JevChoice)
+            Fact::read(row, evidence, FactReader::Code)
         };
         let page = |captured: &Capture| {
             let block = &captured.blocks[0];
@@ -1316,7 +1285,7 @@ mod tests {
                 quote: "Odd lot rate".into(),
                 ..span("", block.start, block.start + 12)
             };
-            Fact::read("Odd lot rate", evidence, FactReader::JevChoice)
+            Fact::read("Odd lot rate", evidence, FactReader::Code)
         };
         let first = captured("Odd lot rate", 1);
         let again = captured("Odd lot rate, quartiles by price", 2);
@@ -1342,8 +1311,7 @@ mod tests {
 
     #[test]
     fn test_notes_deduplicate_spans_and_keep_each_answering_claim() {
-        let read =
-            |text: &str, sha: &str, start: i64| Fact::read(text, span(sha, start, start + 4), FactReader::JevChoice);
+        let read = |text: &str, sha: &str, start: i64| Fact::read(text, span(sha, start, start + 4), FactReader::Code);
         let mut notes = Notes::default();
         assert!(notes.add(read("First fact", "capture", 0).answering()));
         assert!(!notes.add(read("Same span, another claim", "capture", 0).answering()));
@@ -1358,8 +1326,8 @@ mod tests {
 
     #[test]
     fn test_render_reports_omissions_and_never_slices_a_citation() {
-        let first = Fact::read("A long cited fact", span("capture", 0, 4), FactReader::JevChoice);
-        let second = Fact::read("A second cited fact", span("second", 0, 4), FactReader::JevChoice);
+        let first = Fact::read("A long cited fact", span("capture", 0, 4), FactReader::Code);
+        let second = Fact::read("A second cited fact", span("second", 0, 4), FactReader::Code);
         let notes = Notes::new([first.clone(), second.clone()]);
         let complete = notes.render(1000, false, false).unwrap();
         assert!(complete.contains(&fact_id(&first)) && complete.contains(&fact_id(&second)));
@@ -1375,7 +1343,7 @@ mod tests {
     #[test]
     fn test_reused_span_keeps_the_answer_and_unions_its_basis_in_read_order() {
         let records: Vec<Fact> =
-            ["A", "B", "C"].iter().map(|n| Fact::read(n, span(n, 0, 4), FactReader::JevChoice)).collect();
+            ["A", "B", "C"].iter().map(|n| Fact::read(n, span(n, 0, 4), FactReader::Code)).collect();
         let mut notes = Notes::new(records.clone());
         let ids: Vec<String> = notes.evidence().keys().cloned().collect();
         let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
@@ -1399,7 +1367,7 @@ mod tests {
                 held: Vec::new(),
             };
             let evidence = Evidence { control_context: Some(control), ..span("capture", 0, 4) };
-            assert!(notes.add(Fact::read("fact", evidence, FactReader::JevChoice)));
+            assert!(notes.add(Fact::read("fact", evidence, FactReader::Code)));
         }
         assert_eq!(notes.facts().len(), 2);
     }

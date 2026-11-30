@@ -14,7 +14,7 @@ from fastbrowse.config import Config
 from fastbrowse.llm import Generation, Message
 from fastbrowse.models import LLMPurpose, RecordingError, Status
 from fastbrowse.telemetry import Ledger
-from tests.scripted import ScriptedJev, ScriptedLLM, steps
+from tests.scripted import ScriptedJev, ScriptedLLM, quoting, steps
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="recording needs ffmpeg")
 
@@ -33,7 +33,7 @@ async def test_a_recorded_run_reports_both_videos(
         cdp_url=cdp_url,
         record=record,
         jev=ScriptedJev(steps("")),
-        llm=ScriptedLLM(),
+        llm=ScriptedLLM(script=(quoting("One way"),)),
     )
     assert result.status is Status.COMPLETE, result.error
     assert sorted(path.name for path in result.recordings) == ["run.mp4", "run.plain.mp4"]
@@ -48,7 +48,7 @@ async def test_a_run_with_step_frames_returns_its_final_frame(cdp_url: str, main
         cdp_url=cdp_url,
         config=Config(step_frames=True),
         jev=ScriptedJev(steps("")),
-        llm=ScriptedLLM(),
+        llm=ScriptedLLM(script=(quoting("One way"),)),
     )
     assert result.status is Status.COMPLETE, result.error
     assert result.final_frame is not None and result.final_frame.startswith(b"\x89PNG")
@@ -77,7 +77,7 @@ async def test_a_run_that_draws_the_cursor_goes_on_as_without_it(cdp_url: str, m
         cdp_url=cdp_url,
         cursor=True,
         jev=ScriptedJev(steps("")),
-        llm=ScriptedLLM(),
+        llm=ScriptedLLM(script=(quoting("One way"),)),
     )
     assert result.status is Status.COMPLETE, result.error
 

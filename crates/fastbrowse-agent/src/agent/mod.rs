@@ -46,7 +46,7 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use finishing::outcome_notes;
+use finishing::{outcome_notes, states_nothing};
 use state::{Flow, RunState, Stop};
 
 use crate::error::AgentError;
@@ -55,7 +55,7 @@ use crate::policy::HistoryEntry;
 use crate::retrieval::{
     ComposedAnswer, cited_quote, compose_answer, draft_answer, marked_partial, noticed, partial_answer,
 };
-use crate::verification::RecordSchema;
+use fastbrowse_core::output_schema::OutputModel;
 
 /// A fresh observation can wait three seconds for loading, and a background capture needs time to activate.
 const ENDING_FRAME_SECONDS: f64 = 6.0;
@@ -75,7 +75,7 @@ pub struct RunOptions {
     pub context: Option<String>,
     pub inputs: IndexMap<String, String>,
     pub attachments: Vec<Attachment>,
-    pub output_schema: Option<Arc<RecordSchema>>,
+    pub output_schema: Option<Arc<OutputModel>>,
     pub limits: Option<Limits>,
     /// A ledger the caller reads after the run. It carries its own limits, so `limits` is not read beside it.
     pub ledger: Option<Arc<Ledger>>,
@@ -361,6 +361,7 @@ impl Agent {
         let mut requested_frame = false;
         let mut changed: Option<String> = None;
         let resume = options.resume.take();
+        self.admit(task, &options, resume.as_ref().map(|resume| &*resume.state))?;
         let spending = jev_spend(Lines::Ledger(ledger.clone()), Some(ledger.clone()), async {
             let running = Box::pin(async {
                 let body = Box::pin(self.body(task, &options, resume, &ledger, &mut slot));
@@ -497,6 +498,55 @@ impl Agent {
         }
     }
 
+    /// Refuse a caller's output schema (its `caller_text`) that holds a secret or an address's credential, by what the run knows now.
+    ///
+    /// The schema reaches the provider as the caller wrote it: masking a description, an enum value or a property name
+    /// would change what the schema means, and `cites.field` repeats each name. A resolver can reveal a value after
+    /// admission (`type_secret`), so the request that carries the schema asks again.
+    pub(super) fn refuse_secret_schema(&self, schema: &Value) -> Result<(), AgentError> {
+        if self.redactor().holds_typed(&fastbrowse_core::schema::Ty::JsonValue, schema) {
+            return Err(AgentError::Invalid(
+                "output_schema holds a secret or an address's credential; a schema is sent to the model as written, so only task, start, context, inputs and cdp_url may carry one".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Learn what the caller handed the run, and refuse a run whose output schema holds a credential.
+    ///
+    /// Registered before anything is asked or traced, from everything the caller handed the run: the runner does the
+    /// same before it builds the browser, and an embedder calling the agent directly reaches only this. A run resumed
+    /// in another agent is shown its first run's start, task and context. Names count as much as values: an input
+    /// named with an address reached Jev as a question key (#1381).
+    fn admit(&self, task: &str, options: &RunOptions, carried: Option<&RunState>) -> Result<(), AgentError> {
+        // A secret the resolver holds as it is is masked from here, before anything types it: only the runner
+        // declared one, and a token an embedder driving the agent directly put in the start reached Jev (#1381).
+        if let Some(secrets) = &self.secrets {
+            self.redactor().declare_held(secrets.as_ref());
+        }
+        let secrets: Vec<String> =
+            self.secrets.iter().flat_map(|secrets| secrets.available()).map(|secret| secret.name).collect();
+        // The whole schema the models are shown, descriptions and all: a field's description is written into the
+        // question that asks for it, and learnt by its key alone, one reached Jev unmasked (#1381).
+        let schema = options.output_schema.as_ref().map(|schema| schema.json_schema());
+        let caller_text = options.output_schema.as_ref().map(|schema| schema.caller_text());
+        self.learn_credentials_in(&json!({
+            "task": task,
+            "start": options.start,
+            "context": options.context,
+            "inputs": options.inputs,
+            "attachments": options.attachments.iter().map(|attachment| [&attachment.name, &attachment.mime_type]).collect::<Vec<_>>(),
+            "output_schema": schema,
+            "recipe": options.recipe,
+            "secrets": secrets,
+            "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
+        }));
+        if let Some(text) = &caller_text {
+            self.refuse_secret_schema(text)?;
+        }
+        Ok(())
+    }
+
     /// The run up to its loop's result: the opening page, the run state, then the loop.
     async fn body(
         &self,
@@ -506,31 +556,6 @@ impl Agent {
         ledger: &Arc<Ledger>,
         slot: &mut Option<RunState>,
     ) -> Result<RunResult, Flow> {
-        // Registered before anything is asked or traced, from everything the caller handed the run: the runner does
-        // the same before it builds the browser, and an embedder calling the agent directly reaches only this. A run
-        // resumed in another agent is shown its first run's start, task and context.
-        // Names count as much as values: an input named with an address reached Jev as a question key (#1381).
-        let carried = resume.as_ref().map(|resume| &resume.state);
-        // A secret the resolver holds as it is is masked from here, before anything types it: only the runner
-        // declared one, and a token an embedder driving the agent directly put in the start reached Jev (#1381).
-        if let Some(secrets) = &self.secrets {
-            self.redactor().declare_held(secrets.as_ref());
-        }
-        let secrets: Vec<String> =
-            self.secrets.iter().flat_map(|secrets| secrets.available()).map(|secret| secret.name).collect();
-        self.learn_credentials_in(&json!({
-            "task": task,
-            "start": options.start,
-            "context": options.context,
-            "inputs": options.inputs,
-            "attachments": options.attachments.iter().map(|attachment| [&attachment.name, &attachment.mime_type]).collect::<Vec<_>>(),
-            // The whole schema the models are shown, descriptions and all: a field's description is written into
-            // the question that asks for it, and learnt by its key alone, one reached Jev unmasked (#1381).
-            "output_schema": options.output_schema.as_ref().map(|schema| schema.model.json_schema()),
-            "recipe": options.recipe,
-            "secrets": secrets,
-            "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
-        }));
         // The start page's first paint can draw a declared secret its address carries before any reading can say
         // whether it shows, so frames are held from the open, as the runner holds them; an embedder driving the agent
         // directly reaches only this (#1381).
@@ -1002,14 +1027,13 @@ impl Agent {
 
     fn decision_notes(&self, state: &RunState) -> String {
         // Retained evidence can contain a requested value that the selected answer leaves out.
-        let selected = (!state.compose && !state.extraction_pending)
+        let selected = (!state.compose)
             .then(|| draft_answer(&Self::answer_notes(state)))
             .flatten()
             .map(|answer| self.public_answer(&answer).0);
         fastbrowse_core::py::json::dumps(&json!({
             "selected_answer": selected,
             "composition_pending": state.compose,
-            "structured_output_pending": state.extraction_pending,
             "retained_notes": state.notes.render_for_navigation(),
         }))
     }
@@ -1020,18 +1044,6 @@ impl Agent {
         let (destination, source) = state.navigation_from.as_ref()?;
         let action = state.navigated_by.as_deref().filter(|_| *destination == state::read_key(observation))?;
         Some(self.mask(&format!("{action} on {}", source.url)))
-    }
-
-    /// This page was read and no action has changed it since.
-    pub(super) fn page_read(state: &RunState, observation: &Observation) -> bool {
-        !observation.document_key.is_empty() && state.read_documents.get(&state::read_key(observation)) == Some(&false)
-    }
-
-    /// Whether the page is known to hold evidence for the task: the run is composing from records and this page is
-    /// unread. A read of such a page is not asked again whether it holds any: the run that read ten pages of quotes for
-    /// a count was told page 10 held none by its read, and its answer said page 10 was never read.
-    pub(super) fn page_shows(state: &RunState, observation: &Observation) -> bool {
-        state.compose && !Self::page_read(state, observation)
     }
 
     /// Stored secrets this origin may receive. With any, a sign-in wall is a step to take, not a stop.

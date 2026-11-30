@@ -20,7 +20,7 @@ fn selecting_a_siblings_latest_read_preserves_both_records_in_result_evidence() 
             "links": []
         }))
         .unwrap();
-        Fact::read(&format!("Report {record} is available"), evidence, FactReader::JevChoice)
+        Fact::read(&format!("Report {record} is available"), evidence, FactReader::Code)
     };
     let first = read("A", 0, 10, "before", "2026-11-21T20:29:37Z");
     let second = read("B", 1, 30, "before", "2026-11-21T20:29:37Z");

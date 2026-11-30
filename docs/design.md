@@ -3,7 +3,7 @@
 fastbrowse splits a browser agent into four owners:
 
 - **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
-- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, which quoted span answers a read, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
+- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, and which notes are a tally's records and which number in each is its field. It never picks a step of the run; the one choice it makes beyond a gate is the entry, where a run with no start page and an Exa key has it pick among the LLM's proposed addresses and queries.
 - **An LLM helps where nothing can be copied.** With no start page given, it proposes the first address from the task. It writes an answer that has to be composed from the notes.
 - **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out, or a requested step the page shows the site does not allow ends `unverified`. Once the run has acted, Jev's finish check answers whether every step the task asks for was carried out: `done`, `undone` (the driver is told and the run recovers), or `refused` (the run reads, answers and ends `unverified`). It judges from the current page and the run's actions, the first of which is the run's own opening of its start page, so a task that says to open a page and go on from it is not held undone for the opening.
 
@@ -70,7 +70,7 @@ another route. A run whose stall budget runs out on such a failure ends `unavail
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 
-Screenshot facts use the `llm_image` reader label; Jev-selected facts use `jev_choice`; lines code quotes from the page's reply to a sent commit use `code`; quotes the chat driver cites when it calls `done`, found verbatim in the capture by code, use `llm_quote`.
+Screenshot facts use the `llm_image` reader label; text code cuts from a capture, such as the page's reply to a sent commit or a page read whole, uses `code`; quotes the chat driver cites when it calls `done`, found verbatim in the capture by code, use `llm_quote`.
 The LLM screenshot reader records `image_read` calls separately from answer composition. Jev image limits apply
 to Jev questions; the LLM reader uses its own client, which must refuse unsupported image input explicitly.
 Screenshot readings are notes like any other, cited by the claims that rest on them.
@@ -270,15 +270,10 @@ without a target retains viewport scrolling.
 
 The passages a `done` quotes are the answer's evidence: code finds each word for word in the capture of the page the
 driver was shown, the page `done` was called on first and then the latest earlier page that holds it, and cuts the span
-as a fact. A quote no page holds is refused back to the driver. After a step that sent something (a click or Enter that submits a form), the text the page added in reply, such as "Changes saved successfully", is cut from the capture the same way and kept as a note, so a claim about the site's reply can cite it. When the driver quoted nothing and the notes hold nothing
-that answers, a finishing read offers Jev one bounded choice over the page's quoted spans, with two more answers: the
-page does not hold the answer, or the answer must be composed from more than one fact. A `done` on notes that answer
-nothing is a step short of the answer. On a page with more spans than one choice can offer, a
-relevance pass narrows them first. If no value choice fits, a page that fits Jev's input limit can still supply
-facts for synthesis. Jev's pick stands. Code cut the spans from the capture, so neither Jev nor the LLM
-writes page text. A span Jev picks becomes a fact, and identical values from the same page and frame share one choice
-with all their source contexts. When Jev says the answer must be composed, every nonempty source block is kept as a fact and the
-answer is composed when the run tries to finish.
+as a fact. A quote no page holds is refused back to the driver. After a step that sent something (a click or Enter that submits a form), the text the page added in reply, such as "Changes saved successfully", is cut from the capture the same way and kept as a note, so a claim about the site's reply can cite it. Nothing reads the page in the driver's place: a `done` that quotes
+nothing, on notes that hold nothing that answers, is refused as a step short of the answer, and the driver is told to
+quote the page text that answers. Code cut the spans from the capture, so the LLM never writes page text. A `done`
+that quotes more than one passage, or works something out across records, is composed when the run tries to finish.
 
 A fresh read, including source quotes kept for synthesis, retires earlier facts from the same address when their
 quotes are no longer shown. The facts stay as history. Quotes still shown and evidence from other addresses remain.
@@ -327,15 +322,17 @@ its record twice, or one whose records Jev left unjudged, is left out of the ans
 with the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
 writes them, and every draft receives the steps as the run's own record. A composer that returns no claims leaves the
 answer `unverified`. Code ends a run over a whole list, or the pages a task names, `unverified` while a page of it is
-unread, unless Jev's read found one passage that alone answers the task, such as a total the list states. Runs with a
-caller-supplied output schema choose each field after the answer is written, with its claims beside the candidates: a
-field choice alone cannot compare records, and chose the other package where the answer worked out which was newer.
-When a string value occupies part of a source passage, both the source choice and the word-boundary questions retain
-the record's other field names and the selected source's context. A whole table row carries its header rather than an
-unknown column label.
-A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts Jev picked, with
-the same words picked on more than one page stated once and citing each. A pick is a span code cut from the page, such
-as a table cell or a sentence, and is given as cut.
+unread. A run with a caller-supplied output schema has
+the driver write the record itself, as `done`'s `data`, from the pages it was shown: data the schema refuses is
+refused back to the driver with the schema's error. A required field the pages do not show has no value to write: the
+driver is told to read on or give up `stuck` naming it, never to invent one. Each top-level field of `data` that holds
+a value cites, in `done`'s `cites`, the passages it came from, found word for word as a claim's are and kept in the
+result's evidence; a top-level field that cites none is refused back to the driver. A cite is traceability: the result
+shows the passages each value came from, and code does not check that the value is in them. A record that states no
+value (an empty object, only nulls) cites nothing and is a complete answer. The accepted record is the result's `data`.
+A run that already stopped keeps its stop status. Otherwise the answer is drafted from the facts the driver
+quoted, with the same words quoted on more than one page stated once and citing each. A quote is a span code cut from
+the page, such as a table cell or a sentence, and is given as cut.
 JSON record fields retain their exact captured spans. The composer can select a field by its local identifier
 instead of retyping its contents, and code copies its whitespace unchanged. Selectors are unavailable for masked
 fields, partial field quotes and context fragments. Other source parts must still match their source text exactly.
@@ -361,8 +358,8 @@ cancellation and finish their cleanup. Returning while a paid request still runs
 Split batches collect provider receipts once. Custom decision clients that return partial answers without recording
 receipts retain those answers' costs through the error.
 
-Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`, `read`,
-`verify` or `locate` (receipts from older builds may also carry `relevance`). The owning call supplies it before dispatch, so retries, provider failover and
+Jev cost lines carry an optional `decision_purpose`: `action`, `authorization`,
+`verify` or `locate`. The owning call supplies it before dispatch, so retries, provider failover and
 cancellation keep the same attribution. LLM lines retain their separate `purpose` field. Calls made
 directly through a decision client without an agent purpose omit `decision_purpose`; older receipts
 remain readable. Purpose labels group calls without changing their charges.

@@ -1,16 +1,13 @@
-//! Reading and extraction grounded in immutable capture spans.
+//! Answers grounded in immutable capture spans.
 //!
-//! Scalar extraction accepts a field whose annotation it can copy by span; any other returns [`UnsupportedField`].
-//! The parts split by what each reads: `chunks` cuts spans from a capture, `choices` is Jev's read, `fields` scalar
-//! extraction and `answers` the answer built from what Jev read.
+//! The parts split by what each does: `chunks` cuts spans from a capture, and `answers` builds the answer from the
+//! quotes the driver cited.
 
 mod answers;
 #[cfg(test)]
 pub(crate) use answers::{SCREENSHOT_ATTACHED, SCREENSHOT_PICTURED, SCREENSHOT_UNTAKEN, SCREENSHOT_WITHHELD};
 pub(crate) use answers::{Screenshot, WrittenAnswer, WrittenClaim, compose_answer, noticed, written_answer};
-mod choices;
 mod chunks;
-mod fields;
 mod iso4217;
 mod reduction;
 mod screenshot;
@@ -19,15 +16,8 @@ pub(crate) mod text;
 
 pub use answers::{Claim, ComposedAnswer, assemble_answer, compose, draft_answer, marked_partial, partial_answer};
 pub(crate) use answers::{cited_quote, context_limit, latest_reads, noted_evidence, request_bytes};
-pub use choices::read_candidates;
-pub(crate) use choices::{PageRead, read_page, whole_page_facts};
-pub(crate) use chunks::line_quotes;
 pub use chunks::page_quotes;
-pub(crate) use chunks::quoted;
-pub use fields::{
-    Annotation, Candidate, ScalarField, UnsupportedField, choose_candidate, copy_field, field_candidates,
-    field_candidates_from_notes, field_question, merge_candidates,
-};
+pub(crate) use chunks::{line_quotes, quoted, whole_page_facts};
 pub(crate) use screenshot::read_image;
 
 #[cfg(test)]

@@ -310,23 +310,23 @@ async fn test_json_responses_keep_their_exact_values_in_citable_spans() {
 }
 
 #[tokio::test]
-async fn a_json_field_is_a_candidate_of_its_own_with_its_key_path() {
-    // #1069: `"name":"httpx"` sat inside one 899 character word of the response, so no choice could copy the name.
+async fn a_json_field_is_a_block_of_its_own_with_its_key_path() {
+    // #1069: `"name":"httpx"` sat inside one 899 character word of the response, so no quote could be the name alone.
     let raw = r#"{"info":{"description":"An HTTP client.","name":"httpx","version":"0.28.1"},"releases":{"0.1.0":[{"filename":"httpx-0.1.0.tar.gz"}]}}"#;
     let capture = fetched(&client(raw, 200, "application/json"), "https://pypi.org/pypi/httpx/json").await.unwrap();
-    let field = fastbrowse_agent::retrieval::ScalarField::new(fastbrowse_agent::retrieval::Annotation::Str);
-    let candidates = fastbrowse_agent::retrieval::field_candidates(&capture, &field).unwrap();
-    let name = candidates.iter().find(|candidate| candidate.evidence.quote == "httpx").expect("the name alone");
-    assert_eq!(quoted(&capture, name.evidence.start, name.evidence.end), "httpx");
-    assert_eq!(name.evidence.heading_path, ["info", "name"]);
-    assert!(name.context.contains("'info', 'name'"), "{}", name.context);
-    // A release file is one whole record under its path, its value a word of its own for a choice to narrow to.
+    let name =
+        capture.blocks.iter().find(|block| quoted(&capture, block.start, block.end) == "httpx").expect("the name");
+    assert_eq!(name.heading_path, ["info", "name"]);
+    // A release file is one whole record under its path, its value a field of its own.
     let file = capture.blocks.iter().find(|block| block.kind == BlockKind::Record).expect("the release file");
     assert!(file.whole_record);
-    let record = candidates.iter().find(|c| c.evidence.quote == "filename: httpx-0.1.0.tar.gz").expect("the record");
-    assert_eq!(quoted(&capture, record.evidence.start, record.evidence.end), record.evidence.quote);
-    assert_eq!(record.evidence.heading_path, ["releases", "0.1.0", "0"]);
-    assert!(record.evidence.quote.split_whitespace().any(|word| word == "httpx-0.1.0.tar.gz"));
+    assert_eq!(quoted(&capture, file.start, file.end), "filename: httpx-0.1.0.tar.gz");
+    assert_eq!(file.heading_path, ["releases", "0.1.0", "0"]);
+    let field = &file.fields[0];
+    assert_eq!(
+        (field.path.as_slice(), quoted(&capture, field.start, field.end).as_str()),
+        (&["filename".to_string()][..], "httpx-0.1.0.tar.gz")
+    );
 }
 
 #[tokio::test]

@@ -758,10 +758,10 @@ fn an_invalid_setting_is_named_without_its_value() {
 async fn test_a_failed_jev_call_names_its_source_purpose_and_status() {
     // The hosted worker logs the kind alone, and `Jev.Failed` said neither which provider failed nor how.
     for (status, body, kind) in [
-        (500, json!({"error": "stop"}), "RetriesExhausted/openrouter/read/http-500"),
-        (401, json!({"error": "stop"}), "Rejected/openrouter/read/http-401"),
-        (422, json!({"error": "stop"}), "Failed/openrouter/read/http-422"),
-        (200, json!({"nothing": "here"}), "Failed/openrouter/read/schema"),
+        (500, json!({"error": "stop"}), "RetriesExhausted/openrouter/locate/http-500"),
+        (401, json!({"error": "stop"}), "Rejected/openrouter/locate/http-401"),
+        (422, json!({"error": "stop"}), "Failed/openrouter/locate/http-422"),
+        (200, json!({"nothing": "here"}), "Failed/openrouter/locate/schema"),
     ] {
         let http = answering(move |_| {
             let body = body.clone();
@@ -770,7 +770,7 @@ async fn test_a_failed_jev_call_names_its_source_purpose_and_status() {
         let jev = settings(&[("OPENROUTER_API_KEY", "o")]).decision(&http).unwrap();
         let state = json!("page");
         let questions = one();
-        let error = jev_purpose(JevPurpose::Read, jev.evaluate(&state, &questions)).await.unwrap_err();
+        let error = jev_purpose(JevPurpose::Locate, jev.evaluate(&state, &questions)).await.unwrap_err();
         assert_eq!(error.failure_kind(), kind, "{status}: {error}");
     }
 }
