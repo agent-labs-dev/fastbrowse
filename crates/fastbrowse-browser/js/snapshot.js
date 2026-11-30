@@ -164,7 +164,13 @@
   const selectionPlaceOf = doc => selectedIn(doc).place;
   const nodePath = node => {
     const path = [];
-    for (; node?.parentNode; node = node.parentNode) path.push(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+    // A shadow root has no parent: the path goes on at its host, with -1 marking the crossing, so identical editors in
+    // separate shadow components get different places.
+    while (node) {
+      if (node.parentNode) path.push(Array.prototype.indexOf.call(node.parentNode.childNodes, node)), node = node.parentNode;
+      else if (node.host) path.push(-1), node = node.host;
+      else break;
+    }
     return path;
   };
   const selectedIn = doc => {
