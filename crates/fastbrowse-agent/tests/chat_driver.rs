@@ -619,13 +619,14 @@ impl fastbrowse_core::models::SecretResolver for LetterSecret {
 }
 
 /// A refused done's own words stay readable under a one-character secret: the schema's error is the caller's text and
-/// is masked, but "done was refused" and the instruction to rewrite are code's.
+/// is masked, but "done was refused" and the instruction to rewrite are code's. The schema holds no `e`: a secret
+/// the caller's own text holds refuses the run.
 #[tokio::test]
 async fn test_a_refused_done_keeps_its_rules_readable_under_a_one_character_secret() {
-    let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
+    let schema = json!({"type": "object", "properties": {"stamp": {"type": "string"}}, "required": ["stamp"]});
     let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
     let mut turn = done("The field asks for a date.", &["a date"]);
-    turn["data"] = json!({"label": 3});
+    turn["data"] = json!({"stamp": 3});
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}),
         json!({"next": "", "actions": [turn]}),

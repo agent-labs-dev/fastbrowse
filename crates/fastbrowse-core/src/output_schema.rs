@@ -702,6 +702,14 @@ impl OutputModel {
         self.root.validate(data, "")
     }
 
+    /// Every string the caller wrote into the schema: property names, descriptions and allowed values. The
+    /// schema's own keywords are code's, so a one-character secret is not found in `properties`.
+    pub fn caller_text(&self) -> Value {
+        let mut found = Vec::new();
+        self.root.collect_text(&mut found);
+        Value::Array(found)
+    }
+
     /// `model_json_schema()`.
     pub fn json_schema(&self) -> Value {
         schema::json_schema(&self.root.ty())
@@ -739,6 +747,16 @@ impl OutputType {
         }
     }
 
+    fn collect_text(&self, found: &mut Vec<Value>) {
+        match self {
+            OutputType::List(item) => item.collect_text(found),
+            OutputType::Object(object) => object.collect_text(found),
+            OutputType::Union(members) => members.iter().for_each(|member| member.collect_text(found)),
+            OutputType::OneOf { allowed, .. } => found.extend(allowed.iter().cloned()),
+            _ => {}
+        }
+    }
+
     fn without_unfilled(&self, value: &Value) -> Value {
         match (self, value) {
             (OutputType::List(item), Value::Array(items)) => {
@@ -759,6 +777,14 @@ impl OutputType {
 }
 
 impl ObjectType {
+    fn collect_text(&self, found: &mut Vec<Value>) {
+        for field in &self.fields {
+            found.push(Value::String(field.key.clone()));
+            found.extend(field.description.iter().cloned().map(Value::String));
+            field.ty.collect_text(found);
+        }
+    }
+
     fn nullable_optionals(&self) -> Arc<ObjectType> {
         let fields = self
             .fields

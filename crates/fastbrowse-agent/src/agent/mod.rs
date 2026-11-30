@@ -498,7 +498,7 @@ impl Agent {
         }
     }
 
-    /// Refuse a caller's output schema that holds a secret or an address's credential, by what the run knows now.
+    /// Refuse a caller's output schema (its `caller_text`) that holds a secret or an address's credential, by what the run knows now.
     ///
     /// The schema reaches the provider as the caller wrote it: masking a description, an enum value or a property name
     /// would change what the schema means, and `cites.field` repeats each name. A resolver can reveal a value after
@@ -529,6 +529,7 @@ impl Agent {
         // The whole schema the models are shown, descriptions and all: a field's description is written into the
         // question that asks for it, and learnt by its key alone, one reached Jev unmasked (#1381).
         let schema = options.output_schema.as_ref().map(|schema| schema.json_schema());
+        let caller_text = options.output_schema.as_ref().map(|schema| schema.caller_text());
         self.learn_credentials_in(&json!({
             "task": task,
             "start": options.start,
@@ -540,8 +541,8 @@ impl Agent {
             "secrets": secrets,
             "carried": carried.map(|state| [state.caller_start.as_deref(), Some(state.raw_task.as_str()), state.raw_context.as_deref()]),
         }));
-        if let Some(schema) = &schema {
-            self.refuse_secret_schema(schema)?;
+        if let Some(text) = &caller_text {
+            self.refuse_secret_schema(text)?;
         }
         Ok(())
     }
