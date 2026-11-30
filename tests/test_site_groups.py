@@ -64,6 +64,8 @@ def test_run_facts_from_before_the_group_recorded_its_harness_still_load() -> No
     old = '{"run_on":"2026-10-30","harness":"fastbrowse-evals at abc1234","judge":"j","groups":{}}'
     facts = RunFacts.model_validate_json(old)
     assert facts == RunFacts(run_on="2026-10-30", judge="j")
+    with pytest.raises(ValueError):
+        RunFacts.model_validate_json('{"run_on":"2026-10-30","judge":"j","groups":{},"unknown":"x"}')
     candidate = json.loads(STAGED.read_bytes())
     measured = json.loads(group_files(STAGED.read_bytes(), facts, CURRENT)["data/benchmarks/live-suite.json"])[
         "measured"
