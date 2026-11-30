@@ -401,7 +401,7 @@ a control line: quote a field's value alone, as its value, without the id, role,
 when the task asks to be told nothing, or to have the current page read for you. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
   across says whether the claim names a record's place among records by a value it compares, such as the cheapest, \
-the latest or the second highest, or states a count or total of several records. A claim naming such a place sets \
+the latest or the second highest, or which of two records is cheaper, or states a count or total of several records. A claim naming such a place sets \
 across true even when it quotes only that one record, and even when a page's order by that value or its own summary \
 of the list, such as a starting price, shows it. A claim that states a record's values and no place among records by \
 a value, an item's place in the order the page lists it, such as the first result, or a count or total one page \
@@ -1888,6 +1888,7 @@ mod tests {
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("A claim with across true always has a tally"));
         assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
         assert!(SYSTEM.contains("a claim with across true has no tally"));
