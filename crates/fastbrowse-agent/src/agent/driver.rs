@@ -1258,7 +1258,10 @@ impl Agent {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
                             state.chat.queue.clear();
-                            state.chat.notices.push(self.redact(&format!("done was refused: {error}.")));
+                            state
+                                .chat
+                                .notices
+                                .push(Notice::new().rule("done was refused: ").quoted(self, &error).rule("."));
                             self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }
