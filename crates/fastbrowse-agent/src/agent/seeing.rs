@@ -491,17 +491,22 @@ pub(super) fn numbered(viewport: &[u8], marks: &[(String, Edges)]) -> Option<Vec
                     && !tags.iter().any(|placed| overlaps(tag, placed))
             });
         let top = above.map_or(own[1].min(height.saturating_sub(tag_height)), |tag| tag[1]);
-        // Inside the top edge a tag can meet one already placed (adjacent small controls): slide it right past that
-        // tag so every number stays whole, up to the viewport's edge.
-        let mut left = left;
-        while let Some(placed) =
-            tags.iter().find(|placed| overlaps(&[left, top, left + tag_width, top + tag_height], placed))
-        {
-            if placed[2] + tag_width > width {
-                break;
-            }
-            left = placed[2];
-        }
+        // Inside the top edge a tag can meet one already placed (a toolbar of small adjacent controls), and a row of
+        // tags can be wider than the viewport. Keep every number whole: try the spot beside each placed tag, then the
+        // row below, until one is free. With no free spot left the tag keeps its place, covering the earliest.
+        let free = |left: u32, top: u32| {
+            left + tag_width <= width
+                && top + tag_height <= height
+                && !tags.iter().any(|placed| overlaps(&[left, top, left + tag_width, top + tag_height], placed))
+        };
+        let beside: Vec<u32> = std::iter::once(left)
+            .chain(tags.iter().flat_map(|placed| [placed[2], placed[0].saturating_sub(tag_width)]))
+            .collect();
+        let (left, top) = (0..)
+            .map(|row| top + row * tag_height)
+            .take_while(|&row_top| row_top + tag_height <= height)
+            .find_map(|row_top| beside.iter().find(|&&at| free(at, row_top)).map(|&at| (at, row_top)))
+            .unwrap_or((left, top));
         tags.push([left, top, left + tag_width, top + tag_height]);
         for y in top..(top + tag_height).min(height) {
             for x in left..(left + tag_width).min(width) {
@@ -551,21 +556,21 @@ mod tests {
         assert_eq!(marked.get_pixel(50, 50)[3], 0, "the control itself is not covered");
     }
 
-    /// Adjacent small buttons at the viewport's top each get a tag inside their top edge; the second slides right so the
-    /// first number stays whole.
+    /// A toolbar of small adjacent controls at the viewport's top, wider in tags than the viewport: every number stays
+    /// whole, the later tags moving beside or below the earlier ones.
     #[test]
-    fn test_adjacent_top_edge_controls_keep_every_number_whole() {
-        let marks = [
-            ("100".to_string(), Edges { left: 0.05, top: 0.08, right: 0.17, bottom: 0.32 }),
-            ("101".to_string(), Edges { left: 0.17, top: 0.08, right: 0.29, bottom: 0.32 }),
-        ];
+    fn test_a_toolbar_wider_than_the_viewport_keeps_every_number_whole() {
+        let marks: Vec<(String, Edges)> = (0..10)
+            .map(|i| {
+                let left = (60 + i * 14) as f64 / 200.0;
+                ((100 + i).to_string(), Edges { left, top: 0.0, right: left + 0.07, bottom: 0.24 })
+            })
+            .collect();
         let draw = |marks: &[(String, Edges)]| rgba(&numbered(&blank(200, 100), marks).unwrap()).unwrap();
         let painted = |image: &image::RgbaImage| image.pixels().filter(|p| p[3] != 0).count();
-        // Tags that do not overlap paint exactly the sum of what each paints alone, and the first stays where it was.
-        let first = draw(&marks[..1]);
-        let together = draw(&marks);
-        assert_eq!(painted(&together), painted(&first) + painted(&draw(&marks[1..])));
-        assert!(first.enumerate_pixels().filter(|(_, _, p)| p[3] != 0).all(|(x, y, p)| together.get_pixel(x, y) == p));
+        // Tags that do not overlap paint exactly the sum of what each paints alone.
+        let alone: usize = marks.iter().map(|mark| painted(&draw(std::slice::from_ref(mark)))).sum();
+        assert_eq!(painted(&draw(&marks)), alone);
     }
 
     /// A textbox just under a toolbar button has no free room above it: its tag goes inside its own top edge rather than
