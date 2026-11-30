@@ -1542,12 +1542,8 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
-/// A count over `pages`, written as the 3 code works out: this capture reads each page as one note, which `Counting`
-/// judges one whole quote, and a done whose count disagrees with code's is refused.
-fn count_all(pages: &[&str]) -> Value {
-    count_as(pages, "3")
-}
-
+/// A done counting the quotes over `pages`, written as `written`: this capture reads each page as one note, which
+/// `Counting` judges one whole quote, and a done whose count disagrees with code's is refused.
 fn count_as(pages: &[&str], written: &str) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
         "by": null, "group": null, "written": written});
@@ -1561,13 +1557,14 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
     let page = QuotesPage::new(0);
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
         count_as(&pages, "6"),
         count_as(&pages, "3"),
         give_up(),
     ]);
     let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
-    let told = driver.told(2);
+    let told = driver.told(3);
     assert!(
         told.contains(
             "done was refused: A claim's count, total or extreme is not the one code works out from every \
@@ -1585,7 +1582,8 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
 async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
     let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
         count_as(&pages, "6"),
         count_as(&pages, "5"),
         count_as(&pages, "3"),
@@ -1594,56 +1592,6 @@ async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_complet
     let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
-}
-
-#[tokio::test]
-async fn test_a_list_across_pages_is_counted_in_two_turns_with_read_pages() {
-    let page = QuotesPage::new(0);
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": null}]}),
-        count_all(&["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"]),
-        give_up(),
-    ]);
-    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
-    let told = driver.told(1);
-    let turns = driver.sent.lock().unwrap().len();
-    let third = if turns > 2 { driver.told(2) } else { String::new() };
-    assert_eq!(turns, 2, "{:?} {third}", result.error);
-    assert!(told.contains("read_pages read the page you were on and 2 more page(s) of the list"), "{told}");
-    assert!(told.contains("you have not seen the text of the other pages listed"), "{told}");
-    assert!(told.contains("is a tally: set tally and name these pages in `pages`"), "{told}");
-    assert!(told.contains("code checks the value or record you write against every record on them"), "{told}");
-    assert!(told.contains("the list ended there"), "{told}");
-    assert!(told.contains("https://quotes.test/page/1/"), "page 1, the page the read began on, is named: {told}");
-    assert!(told.contains("https://quotes.test/page/2/") && told.contains("https://quotes.test/page/3/"), "{told}");
-    assert!(told.contains("Page: \"Quotes\" https://quotes.test/page/3/"), "{told}");
-    // The three pages were never named by a refused done: every one was shown to the run.
-    assert!(!told.contains("done was refused"), "{told}");
-    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
-}
-
-#[tokio::test]
-async fn test_read_pages_stops_where_the_model_asked_and_says_the_list_goes_on() {
-    let driver =
-        Driver::new([json!({"next": "", "actions": [{"tool": "read_pages", "id": "2", "max_pages": 1}]}), give_up()]);
-    run_quotes(QuotesPage::new(0), driver.clone(), "Read the quotes.").await;
-    let told = driver.told(1);
-    assert!(
-        told.contains("read_pages read the page you were on and 1 more page(s)")
-            && told.contains("links to a further page"),
-        "{told}"
-    );
-    assert!(told.contains("quotes.test/page/2/") && !told.contains("quotes.test/page/3/"), "{told}");
-}
-
-#[tokio::test]
-async fn test_read_pages_refuses_a_link_the_page_does_not_mark_as_a_next_page() {
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "read_pages", "id": "1", "max_pages": null}]}),
-        give_up(),
-    ]);
-    run_quotes(QuotesPage::new(0), driver.clone(), "Read the quotes.").await;
-    assert!(driver.told(1).contains("read_pages was refused: [1] is not a link its page marks"), "{}", driver.told(1));
 }
 
 #[tokio::test]
@@ -1753,8 +1701,6 @@ async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     run(Arc::new(DatePage::default()), driver.clone()).await;
     let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     for told in [
-        "read_pages(id, max_pages) follows the next-page link `id`",
-        "Their text is held for done: cite them in `pages`",
         "read_text(page, from, lines, find) shows lines of a page's text",
         "read_controls(from, count) lists controls further than a screen from the viewport",
         "A long page is shown as its viewport and the screen above and below it",

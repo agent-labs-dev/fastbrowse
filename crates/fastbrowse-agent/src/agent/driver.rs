@@ -205,13 +205,6 @@ pub(super) enum Act {
         tab: String,
     },
     Back,
-    /// Follows a page's next-page link and the next page's own, reading each into the run's evidence in one turn, so a
-    /// list across ten pages is not ten turns. `max_pages` is the model's own stopping point, not a limit of ours.
-    ReadPages {
-        id: String,
-        #[serde(default)]
-        max_pages: Option<u64>,
-    },
     /// Shows `lines` lines of a page's text from line `from`: the page in front of the model when `page` is null, else a
     /// page shown earlier, by address. The page in front is windowed to its viewport, and this reads the rest.
     ReadText {
@@ -388,10 +381,6 @@ canvas, give to as null and the path is drawn from a screenshot.
 - switch_tab(tab) shows the open tab with that id from the Tabs list.
 - scroll(id, down) scrolls the control, or the page when id is null; goto(url) opens an address; \
 back() goes back; close() presses Escape to close the open modal.
-- read_pages(id, max_pages) follows the next-page link `id`, which its line marks \"leads to the next page of a list\", \
-and each next page's own, reading every page into your evidence in one turn; max_pages is how many pages after the one you are on to \
-read, null for the whole list. You are told the pages read and whether the list ended; the page you see next is the last. \
-Their text is held for done: cite them in `pages` for a count, total, minimum or maximum, and read_text reads them.
 - read_text(page, from, lines, find) shows lines of a page's text, as numbered in the line that names what a long page \
 left out; page is null for the page in front of you, else the address of a page shown to you before. With find, it \
 shows instead the lines holding that text, each under its line number, from the `from`th of them: a way to a section \
@@ -548,10 +537,6 @@ impl ResponseSchema for Actions {
             Actions::tool("scroll", &[("id", nullable.clone()), ("down", json!({"type": "boolean"}))]),
             Actions::tool("goto", &[("url", string.clone())]),
             Actions::tool(
-                "read_pages",
-                &[("id", string.clone()), ("max_pages", json!({"type": ["integer", "null"], "minimum": 1}))],
-            ),
-            Actions::tool(
                 "read_text",
                 &[
                     ("page", nullable.clone()),
@@ -613,16 +598,7 @@ pub(super) fn decision(
     url: Option<String>,
     given: Option<Given>,
 ) -> Decision {
-    Decision {
-        operation,
-        url,
-        target,
-        tab_id: None,
-        operation_confidence: 1.0,
-        destination: None,
-        by_code: false,
-        given,
-    }
+    Decision { operation, url, target, tab_id: None, operation_confidence: 1.0, destination: None, given }
 }
 
 /// What a page with no links or controls leaves out, given `unread`, what a browser would show that a page read over
@@ -766,7 +742,6 @@ fn target_of(act: &Act) -> Option<&str> {
         | Act::Upload { id, .. }
         | Act::Hover { id } => Some(id),
         Act::Scroll { id, .. } => id.as_deref(),
-        Act::ReadPages { id, .. } => Some(id),
         Act::ReadText { .. } | Act::ReadControls { .. } => None,
         Act::Goto { .. }
         | Act::SwitchTab { .. }
@@ -860,9 +835,6 @@ impl Agent {
         self.settle(state, observation).await?;
         self.take_commit(state, observation);
         self.record_page(state, observation);
-        // The pages of a list this page links to, so finishing opens one the run left unread: without them a count
-        // over every page ended on the pages the model chose to read, one short (quotes-rowling-count).
-        state.note_pager_pages(observation);
         Ok(())
     }
 
@@ -1406,21 +1378,12 @@ impl Agent {
                         }
                     }
                 }
-                let followed = state.pager_followed.len();
                 let finished = self.finish(state, observation, until).await?;
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
                     state.chat.answer = None;
                     state.chat.data = None;
-                }
-                if finished.is_none() && state.pager_followed.len() > followed {
-                    // Finishing opened a page of the list the run left unread; called a refusal, the model left it unread.
-                    state.chat.queue.clear();
-                    state.chat.notices.push(Notice::new().rule(
-                        "done was not accepted yet: the task covers every page of the list and a page of it was unread, \
-                         so it was opened below. Read it and the list's remaining pages, then call done.",
-                    ));
                 }
                 return Ok(finished);
             }
@@ -1499,10 +1462,6 @@ impl Agent {
                         );
                     }
                 }
-                return Ok(None);
-            }
-            Act::ReadPages { id, max_pages } => {
-                self.read_pages(state, observation, id, *max_pages).await?;
                 return Ok(None);
             }
             Act::ReadText { page, from, lines, find } => {

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::acting::{Carried, gate_questions};
 use super::helpers::{describe, unsent_fact};
-use super::state::{Edits, Extent, FailureCause, Flow, RunState, SiteFailure};
+use super::state::{Edits, FailureCause, Flow, RunState, SiteFailure};
 use super::{Agent, Outcome};
 use crate::memory::{Fact, Notes};
 use crate::policy::{Commit, Decision, HistoryEntry};
@@ -232,16 +232,7 @@ fn button(label: &str) -> Control {
 }
 
 pub(super) fn code_decision(operation: Operation, target: Option<Control>) -> Decision {
-    Decision {
-        by_code: false,
-        operation,
-        url: None,
-        target,
-        tab_id: None,
-        operation_confidence: 1.0,
-        destination: None,
-        given: None,
-    }
+    Decision { operation, url: None, target, tab_id: None, operation_confidence: 1.0, destination: None, given: None }
 }
 
 /// The decision the chat driver makes when it names `text` for `operation` on `target`: the text a fill types, the
@@ -3790,7 +3781,6 @@ async fn test_startup_batches_task_judgments_and_keeps_their_answers() {
     assert!(answers.contains_key("dates"));
     assert!(answers.contains_key("pick"));
     assert!(answers.contains_key("evidence"));
-    assert!(answers.contains_key("extent"));
     state.output_answers = Some(answers);
     assert_eq!(state.output_intent, super::state::OutputIntent::Unknown);
     assert!(!state.appearance, "startup keeps answers without changing when they apply");
@@ -4021,7 +4011,7 @@ async fn test_text_report_frames_stay_optional_and_step_frames_still_capture() {
                 .with_config(config);
         // A text task concludes on a passage that answers it; with none, its done is refused.
         let (mut state, page) = (run_state(), observation(&[]));
-        read_answer(&mut state, &page, Extent::Shown);
+        read_answer(&mut state, &page);
         let result = conclude(&agent, &mut state, &page).await.unwrap();
         assert_eq!(result.final_frame.is_some(), frames);
     }
@@ -5815,248 +5805,20 @@ fn review_http_403_with_a_password_form_does_not_claim_a_bot_check() {
     );
 }
 
-// -- A whole-list task and the pages its list names ----------------------------------------------------------------
-
-/// A list page whose pager names `next` as the list's next page.
-fn paged(url: &str, next: &str) -> Observation {
-    let pager = Control {
-        href: Some(next.into()),
-        next_page: Some(true),
-        ..Control::new("next", "link", "Next →", [Operation::Click])
-    };
-    let record =
-        Control { href: Some("/author/a/".into()), ..Control::new("about", "link", "(about)", [Operation::Click]) };
-    at(url, &[record, pager])
-}
-
-/// A run that read `page` as part of a list whose answer is still to be worked out, with the task's output already
-/// judged as text: its note is context, not a pick that alone answers the task, so it does not stand for the list's
-/// other pages.
-fn read_one(state: &mut RunState, page: &Observation, extent: Extent) {
-    read_note(state, page, extent, false);
-}
+// -- Notes read as a task's answer ---------------------------------------------------------------------------------
 
 /// A run that read `page` and holds Jev's pick of one passage from it that alone answers the task.
-fn read_answer(state: &mut RunState, page: &Observation, extent: Extent) {
-    read_note(state, page, extent, true);
+fn read_answer(state: &mut RunState, page: &Observation) {
+    read_note(state, page, true);
 }
 
-/// A run that read `page` and whose driver wrote its answer from the note, as a walk over a list's pages does: one
-/// passage Jev picked answers alone, so no unread page of the list is missed.
-fn read_written(state: &mut RunState, page: &Observation, extent: Extent) {
-    read_note(state, page, extent, false);
-    let note = crate::memory::fact_id(state.notes.facts()[0]);
-    let claim = serde_json::from_value(json!({"text": "A quote by the author.", "quotes": ["A quote by the author."]}))
-        .expect("a claim");
-    state.chat.answer = Some(crate::retrieval::WrittenAnswer::new(vec![(claim, vec![note])], false).unwrap());
-}
-
-fn read_note(state: &mut RunState, page: &Observation, extent: Extent, answers: bool) {
+fn read_note(state: &mut RunState, page: &Observation, answers: bool) {
     state.raw_task = "How many quotes on the whole site are by the author?".into();
     state.output_intent = super::state::OutputIntent::Text;
-    state.extent = extent;
     let captured = Capture { url: page.url.clone(), ..capture(&[(BlockKind::Paragraph, "A quote by the author.")]) };
     let note = Fact::read("A quote by the author.", block_evidence(&captured, "s0"), FactReader::Code);
     state.notes.add(if answers { note.answering() } else { note });
     state.mark_read(page);
-}
-
-fn pager_agent(page: Arc<HungPage>) -> Agent {
-    let jev = Arc::new(Gatekeeper {
-        irreversible: 0.0,
-        requested: 0.0,
-        lasting: 0.0,
-        edits: "allowed",
-        calls: Default::default(),
-        edits_asked: Default::default(),
-    });
-    Agent::new(page, jev, Arc::new(ScriptedLLM))
-}
-
-#[tokio::test]
-async fn test_done_on_page_one_of_a_whole_list_task_opens_the_next_page_instead() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser.clone());
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a whole-list task finished with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    assert_eq!(step.decided_by, Decider::Code);
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-/// A filtered list that states its own total answers a count from one passage; Jev's read picked it and Jev chose
-/// done, and code still opened the list's next pages (#1331).
-#[tokio::test]
-async fn test_done_on_a_list_whose_read_gave_the_answer_in_one_passage_finishes_there() {
-    let first = paged("https://list.test/", "/page/2/");
-    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
-    let agent = Agent::new(Arc::new(FinishPage(first.clone())), jev, Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.raw_task = "How many open issues carry the bug label?".into();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.extent = Extent::EveryPage;
-    let captured = Capture { url: first.url.clone(), ..capture(&[(BlockKind::Paragraph, "59 results")]) };
-    state.notes.add(Fact::read("59 results", block_evidence(&captured, "s0"), FactReader::Code).answering());
-    state.mark_read(&first);
-    state.note_pager_pages(&first);
-
-    assert_eq!(state.unread_pager_page(), None);
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run ends");
-    assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate), "{:?}", state.steps);
-    let result = finished.expect("the run ends on page 1");
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-}
-
-/// A screenshot reading answers only what one viewport shows: it judged nothing about the list's other pages, so a
-/// whole-list task read from page 1's pixels still opens page 2.
-#[tokio::test]
-async fn test_done_on_a_list_page_read_from_its_screenshot_opens_the_next_page() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.notes.add(Fact::read_from_image("Cheapest: GBP 4.60", &first.url, first.captured_at, b"page-one-png"));
-    state.compose = true;
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a whole-list task finished from page 1's screenshot with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_done_on_a_record_page_after_leaving_the_list_returns_to_its_unread_next_page() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser.clone());
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    let record = at("https://list.test/author/a/", &[]);
-    state.mark_read(&record);
-
-    let finished = agent.finish(&mut state, &record, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a whole-list task finished on one record's page");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.outcome), (Operation::Navigate, StepOutcome::Executed));
-    // The same next page is opened once at most: a run that cannot read it does not loop on it.
-    assert_eq!(state.unread_pager_page(), None);
-}
-
-#[tokio::test]
-async fn test_done_on_a_task_about_what_one_page_shows_concludes_with_a_next_page_unread() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser.clone());
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Shown);
-    state.note_pager_pages(&first);
-    assert_eq!(state.unread_pager_page(), None, "a task about one page has no next page to read");
-    // The run ends on an answer, which a task that wants to be told something needs.
-    read_answer(&mut state, &first, Extent::Shown);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("finished");
-    assert!(finished.is_some(), "a task about one page went on to the next");
-    assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate));
-}
-
-#[tokio::test]
-async fn test_a_whole_list_answer_with_a_next_page_still_unread_is_not_complete() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_written(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    // The run opened page 2 already and could not read it, so it concludes.
-    state.pager_followed.insert("https://list.test/page/2/".into());
-
-    let refused = conclude(&agent, &mut state, &first).await.expect_err("done is refused");
-    assert!(refused.contains("https://list.test/page/2/"), "{refused}");
-}
-
-#[tokio::test]
-async fn test_a_next_page_that_redirects_is_read_once_its_landing_page_is() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_written(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    assert!(agent.finish(&mut state, &first, None).await.expect("the run goes on").is_none());
-
-    // The site sends `/page/2/` on to `/page/2`; reading where it landed reads the page the list named.
-    let landed = at("https://list.test/page/2", &[]);
-    agent.note_effect(&mut state, &landed);
-    state.mark_read(&landed);
-    conclude(&agent, &mut state, &landed).await.expect("the page it landed on is the next page, read");
-}
-
-#[test]
-fn test_a_next_link_to_another_site_is_not_this_lists_next_page() {
-    // The browser marks only same-origin pagers; a reader that hands over an absolute address to another site is
-    // refused here too.
-    let mut state = run_state();
-    let absolute = paged("https://list.test/", "https://other.test/page/2/");
-    state.note_pager_pages(&absolute);
-    assert_eq!(state.unread_pager_page(), None, "{:?}", state.pager_pages);
-}
-
-#[test]
-fn test_a_list_opened_from_another_lists_page_replaces_its_next_pages() {
-    // A shop's front page lists every book with its own next page; a category opened from it is another list, and the
-    // front page's next page is no more of it (#816 smoke, books-mystery-cheapest).
-    let mut state = run_state();
-    let home = paged("https://shop.test/", "catalogue/page-2.html");
-    state.note_pager_pages(&home);
-    let category = paged("https://shop.test/catalogue/category/mystery/index.html", "page-2.html");
-    state.note_pager_pages(&category);
-    assert_eq!(state.pager_pages, ["https://shop.test/catalogue/category/mystery/page-2.html"]);
-    // The category's own next pages carry on its list, and a record page with no pager leaves it as it was.
-    let second = paged("https://shop.test/catalogue/category/mystery/page-2.html", "page-3.html");
-    state.note_pager_pages(&second);
-    state.note_pager_pages(&at("https://shop.test/catalogue/a-book/index.html", &[]));
-    assert_eq!(state.pager_pages.len(), 2, "{:?}", state.pager_pages);
-}
-
-#[test]
-fn test_a_list_that_gave_the_task_no_note_is_not_the_one_it_reads() {
-    // A one-page category opened from a shop's front page has no pager, so the front page's list stays noted; its
-    // pages hold no note, and the run read the category, not every book (#816 dev run, books-travel-priciest).
-    let mut state = run_state();
-    let home = paged("https://shop.test/", "catalogue/page-2.html");
-    state.note_pager_pages(&home);
-    state.mark_read(&home);
-    let category = at("https://shop.test/catalogue/category/travel/index.html", &[]);
-    read_one(&mut state, &category, Extent::EveryPage);
-    state.note_pager_pages(&category);
-    assert_eq!(state.unread_pager_page(), None, "{:?}", state.pager_pages);
-    // Once the front page gave a note, its list is the one the task reads.
-    read_one(&mut state, &home, Extent::EveryPage);
-    assert_eq!(state.unread_pager_page().map(String::as_str), Some("https://shop.test/catalogue/page-2.html"));
-}
-
-#[test]
-fn test_returning_to_a_lists_first_page_keeps_its_later_pages() {
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    let second = paged("https://list.test/page/2/", "/page/3/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    read_one(&mut state, &second, Extent::EveryPage);
-    state.note_pager_pages(&second);
-    // Back on page 1 from a record page, the list is the same one, and page 3 is still unread.
-    state.note_pager_pages(&first);
-    assert_eq!(state.unread_pager_page().map(String::as_str), Some("https://list.test/page/3/"));
 }
 
 #[tokio::test]
@@ -6081,204 +5843,6 @@ async fn review_a_screenshot_value_from_another_record_is_not_a_repeated_fact() 
         state.notes.facts().iter().any(|fact| fact.reader == FactReader::LlmImage && fact.text == "Basic plan $10.00"),
         "the screenshot's price for Basic is not the text block's price for Basic and must reach verification"
     );
-}
-
-#[tokio::test]
-async fn review_a_redirected_next_page_preserves_the_list_without_matching_records() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::EveryPage);
-    state.note_pager_pages(&first);
-    assert!(agent.finish(&mut state, &first, None).await.expect("follow next page").is_none());
-
-    // The server removes a trailing slash. This page has no quotes by the requested author, but page 3 may.
-    let second = paged("https://list.test/page/2", "/page/3/");
-    agent.note_effect(&mut state, &second);
-    state.note_pager_pages(&second);
-    state.mark_read(&second);
-
-    assert_eq!(
-        state.unread_pager_page().map(String::as_str),
-        Some("https://list.test/page/3/"),
-        "a redirect must not disconnect later pages from the list's existing evidence"
-    );
-}
-
-#[test]
-fn test_a_note_read_where_a_next_page_landed_keeps_the_list_open() {
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    state.note_pager_pages(&first);
-    // Page 1 holds nothing the task asks for, so its read adds no note.
-    state.mark_read(&first);
-    // `/page/2/` lands at `/page/2`, as note_effect records after following page 1's link.
-    let second = paged("https://list.test/page/2", "/page/3/");
-    state.arrived_by = Some((super::state::read_key(&second), "https://list.test/page/2/".into()));
-    state.note_pager_pages(&second);
-    read_one(&mut state, &second, Extent::EveryPage);
-    assert_eq!(state.unread_pager_page().map(String::as_str), Some("https://list.test/page/3/"));
-}
-
-#[tokio::test]
-async fn test_done_after_the_last_page_a_task_names_finishes() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    let second = paged("https://list.test/page/2/", "/page/3/");
-    read_one(&mut state, &first, Extent::Pages(Some((1, 2))));
-    state.note_pager_pages(&first);
-    read_one(&mut state, &second, Extent::Pages(Some((1, 2))));
-    state.note_pager_pages(&second);
-    assert_eq!(state.unread_pager_page(), None, "page 3 is past the pages the task names");
-    // The run ends on an answer, which a task that wants to be told something needs.
-    read_answer(&mut state, &second, Extent::Pages(Some((1, 2))));
-
-    let finished = agent.finish(&mut state, &second, None).await.expect("finished");
-    assert!(finished.is_some(), "a task over the first two pages went on to page 3");
-    assert!(state.steps.iter().all(|step| step.operation != Operation::Navigate));
-}
-
-#[tokio::test]
-async fn test_done_inside_a_named_page_range_opens_the_next_page() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Pages(Some((1, 3))));
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a task over the first three pages finished with page 2 unread");
-    let step = state.steps.last().expect("a step opened the next page");
-    assert_eq!((step.operation, step.decided_by), (Operation::Navigate, Decider::Code));
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_a_named_page_range_past_page_one_walks_the_pages_before_it() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Pages(Some((3, 5))));
-    state.note_pager_pages(&first);
-
-    let finished = agent.finish(&mut state, &first, None).await.expect("the run goes on");
-    assert!(finished.is_none(), "a task over pages 3 to 5 finished on page 1");
-    assert!(state.pager_followed.contains("https://list.test/page/2/"));
-}
-
-#[tokio::test]
-async fn test_a_done_on_a_named_page_range_with_an_unread_page_is_refused() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_written(&mut state, &first, Extent::Pages(Some((1, 3))));
-    state.note_pager_pages(&first);
-    // The run opened page 2 already and could not read it.
-    state.pager_followed.insert("https://list.test/page/2/".into());
-
-    let refused = conclude(&agent, &mut state, &first).await.expect_err("done is refused");
-    assert!(refused.contains("https://list.test/page/2/") && refused.contains("pages 1 to 3"), "{refused}");
-}
-
-/// A note read on `url`, with its own text so each page's note is its own fact.
-fn note_on(state: &mut RunState, url: &str, text: &str) {
-    let captured = Capture { url: url.into(), ..capture(&[(BlockKind::Paragraph, text)]) };
-    state.notes.add(Fact::read(text, block_evidence(&captured, "s0"), FactReader::Code));
-}
-
-#[test]
-fn test_notes_from_pages_past_the_named_range_are_not_composed() {
-    let mut state = run_state();
-    state.extent = Extent::Pages(Some((1, 2)));
-    for (url, next) in [
-        ("https://list.test/", "/page/2/"),
-        ("https://list.test/page/2/", "/page/3/"),
-        ("https://list.test/page/3/", "/page/4/"),
-    ] {
-        state.note_pager_pages(&paged(url, next));
-    }
-    note_on(&mut state, "https://list.test/", "Story one.");
-    note_on(&mut state, "https://list.test/page/2/", "Story two.");
-    note_on(&mut state, "https://list.test/page/3/", "Story three.");
-    note_on(&mut state, "https://list.test/author/a/", "An author's page.");
-
-    let composed = state.notes_to_compose();
-    let texts: Vec<&str> = composed.facts().iter().map(|fact| fact.text.as_str()).collect();
-    assert_eq!(texts, ["Story one.", "Story two.", "An author's page."]);
-}
-
-#[test]
-fn test_a_redirected_next_page_keeps_its_ordinal() {
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    state.note_pager_pages(&first);
-    // `/page/2/` lands at `/page/2`, which names `/page/3/`.
-    let second = paged("https://list.test/page/2", "/page/3/");
-    state.arrived_by = Some((super::state::read_key(&second), "https://list.test/page/2/".into()));
-    state.note_pager_pages(&second);
-
-    let ordinal = |url: &str| state.pager_ordinals.get(&crate::memory::address(url)).copied();
-    assert_eq!(ordinal("https://list.test/page/2"), Some(2));
-    assert_eq!(ordinal("https://list.test/page/3/"), Some(3), "{:?}", state.pager_ordinals);
-}
-
-#[tokio::test]
-async fn test_a_named_page_range_without_numbers_never_walks() {
-    let browser = Arc::new(HungPage::new(0));
-    let agent = pager_agent(browser);
-    let mut state = run_state();
-    let first = paged("https://list.test/", "/page/2/");
-    read_one(&mut state, &first, Extent::Pages(None));
-    state.note_pager_pages(&first);
-    assert_eq!(state.unread_pager_page(), None);
-    // The run ends on an answer, which a task that wants to be told something needs.
-    read_answer(&mut state, &first, Extent::Pages(None));
-
-    let result = conclude(&agent, &mut state, &first).await.expect("done is accepted");
-    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
-}
-
-/// Reads the task's page range as its pages one to `last`, or fails as a provider does.
-struct PageRangeLLM(Option<u32>);
-
-impl LLMClient for PageRangeLLM {
-    fn generate_value<'a>(
-        &'a self,
-        purpose: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
-        Box::pin(async move {
-            assert_eq!(purpose, LLMPurpose::Pages);
-            let Some(last) = self.0 else {
-                return Err(LLMError::failed(fastbrowse_core::llm::FaultClass::Client, "no reply"));
-            };
-            let data =
-                schema.validate_json(&json!({"first": null, "last": last}).to_string()).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
-    }
-}
-
-#[tokio::test]
-async fn test_a_task_over_named_pages_reads_its_range_from_the_task() {
-    let extent = |llm: PageRangeLLM| async move {
-        let jev = Arc::new(IntentJev { evidence: "pages", ..IntentJev::new("text") });
-        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(llm));
-        let mut state = run_state();
-        state.raw_task = "List every story on the first 5 pages.".into();
-        agent.output_intent(&mut state).await.expect("asked");
-        state.extent
-    };
-    assert_eq!(extent(PageRangeLLM(Some(5))).await, Extent::Pages(Some((1, 5))));
-    assert_eq!(extent(PageRangeLLM(None)).await, Extent::Pages(None));
 }
 
 #[test]
@@ -7826,85 +7390,6 @@ fn test_a_tallied_claim_keeps_every_record_on_the_page_it_quotes() {
     }
 }
 
-/// One quote a count ranges over, from the second page of a list, was taken as the whole answer: the first page the
-/// driver was shown dropped out of the tally and the unread third page was never opened. It is composed with every list
-/// page the driver was shown, and the list's unread pages stay to be read.
-#[test]
-fn test_one_tallied_quote_on_a_list_page_keeps_the_list_and_its_unread_pages() {
-    let agent = agent();
-    let mut state = run_state();
-    state.extent = Extent::EveryPage;
-    let (first, second) = ("https://example.test/list/", "https://example.test/list/2/");
-    state.note_pager_pages(&paged(first, "/list/2/"));
-    state.note_pager_pages(&paged(second, "/list/3/"));
-    state.read_urls.extend([first.to_string(), second.to_string()]);
-    let page = |url: &str, rows: &[&str]| Capture {
-        url: url.into(),
-        ..capture(&rows.iter().map(|row| (BlockKind::Paragraph, *row)).collect::<Vec<_>>())
-    };
-    let earlier = [page(first, &["Invoice A due 100", "Invoice B due 51"])];
-    let quotes = vec!["Invoice C due 60".to_string()];
-    let current = page(second, &["Invoice C due 60", "Invoice D due 40"]);
-    agent
-        .read_quoted(
-            &mut state,
-            current,
-            &earlier,
-            &at(second, &[]),
-            super::reading::Cited { quotes: &quotes, ranging: &quotes, pages: &[], pictured: None },
-        )
-        .unwrap();
-    let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
-    assert_eq!(texts.len(), 4, "{texts:?}");
-    assert!(state.compose);
-    assert_eq!(state.unread_list_pages().collect::<Vec<_>>(), ["https://example.test/list/3/"]);
-}
-
-/// The priciest book in a one-page category, opened from a shop's paginated front page, was answered citing the
-/// category page alone. The front page was kept whole beside it as a page of "the list", its books joined the
-/// category's, and the run was sent through the front list's next pages. A claim citing no page of a list leaves it out.
-#[test]
-fn test_a_claim_citing_no_page_of_a_list_leaves_that_list_out() {
-    let agent = agent();
-    let mut state = run_state();
-    state.extent = Extent::EveryPage;
-    let (front, category) = ("https://shop.test/", "https://shop.test/category/travel/");
-    state.note_pager_pages(&paged(front, "/page-2.html"));
-    state.read_urls.extend([front.to_string(), category.to_string()]);
-    let page = |url: &str, rows: &[&str]| Capture {
-        url: url.into(),
-        ..capture(&rows.iter().map(|row| (BlockKind::Paragraph, *row)).collect::<Vec<_>>())
-    };
-    let earlier = [page(front, &["Front book £57.82", "Front book B £10.00"])];
-    let current = page(category, &["Travel book A £56.88", "Travel book B £20.00"]);
-    let pages = vec![category.to_string()];
-    agent
-        .read_quoted(
-            &mut state,
-            current.clone(),
-            &earlier,
-            &at(category, &[]),
-            super::reading::Cited { quotes: &[], ranging: &[], pages: &pages, pictured: None },
-        )
-        .unwrap();
-    let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
-    assert_eq!(texts, ["Travel book A £56.88", "Travel book B £20.00"].map(String::from).into(), "{texts:?}");
-    assert_eq!(state.unread_list_pages().count(), 0);
-    // A second claim quoting the front list without ranging over it reads that quote alone, not the list's other records.
-    let quotes = vec!["Front book £57.82".to_string()];
-    agent
-        .read_quoted(
-            &mut state,
-            current,
-            &earlier,
-            &at(category, &[]),
-            super::reading::Cited { quotes: &quotes, ranging: &[], pages: &pages, pictured: None },
-        )
-        .unwrap();
-    let texts: std::collections::BTreeSet<_> = state.notes.facts().iter().map(|fact| fact.text.clone()).collect();
-    assert!(texts.contains("Front book £57.82") && !texts.contains("Front book B £10.00"), "{texts:?}");
-}
-
 /// Quoting every record a count ranges over had the provider's content filter stop the driver's answer. A ranging claim
 /// names its pages instead: each is kept whole, and an address the run was never shown is refused by name.
 #[test]
@@ -8696,73 +8181,6 @@ async fn test_the_prohibition_question_is_answered_at_startup_and_never_asked_at
     let keys: Vec<Vec<&str>> = requests.iter().map(|(_, q)| q.keys().map(String::as_str).collect()).collect();
     assert!(keys[0].contains(&"prohibits") && keys[0].contains(&"dates"), "asked with the other task judgments");
     assert_eq!(keys.iter().filter(|keys| keys.contains(&"prohibits")).count(), 1, "asked once for the run: {keys:?}");
-}
-
-/// A next page code chose from the list's own pager is opened to be read, and no model wrote its address: it makes no
-/// authorization request. The driver's goto of the same address still asks.
-#[tokio::test]
-async fn test_a_page_opened_by_code_makes_no_authorization_request() {
-    let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("irreversible", 0.1)]),
-        chosen: IndexMap::new(),
-        asked: Default::default(),
-    });
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let page = observation(&[]);
-    let next = "https://list.test/page/2/".to_string();
-    let by_code = Decision { url: Some(next.clone()), by_code: true, ..code_decision(Operation::Navigate, None) };
-    state.pager_followed.insert(next.clone());
-    agent.action(&mut state, &page, &by_code).await.expect("opened");
-    assert!(jev.asked.lock().unwrap().is_empty());
-    let asked = Decision { by_code: false, ..by_code };
-    agent.action(&mut state, &page, &asked).await.expect("opened");
-    assert_eq!(jev.asked.lock().unwrap().len(), 1, "the driver's own goto is classified");
-}
-
-/// The task's own prohibition still stops a page code chose from the pager, and the pager's own link is what says it
-/// downloads: Jev is asked only what the task forbids, never whether the click is irreversible.
-#[tokio::test]
-async fn test_a_page_opened_by_code_is_still_refused_when_the_task_forbids_it() {
-    let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("prohibits", 0.99), ("forbidden", 0.99), ("irreversible", 0.0)]),
-        chosen: IndexMap::new(),
-        asked: Default::default(),
-    });
-    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    let page = observation(&[]);
-    let next = "https://list.test/page/2/".to_string();
-    state.prohibits = None;
-    state.pager_followed.insert(next.clone());
-    let by_code = Decision { url: Some(next.clone()), by_code: true, ..code_decision(Operation::Navigate, None) };
-    assert!(agent.action(&mut state, &page, &by_code).await.is_err(), "what the task forbids is refused");
-    let asked: Vec<String> =
-        jev.asked.lock().unwrap().iter().flat_map(|(_, q)| q.keys().cloned().collect::<Vec<_>>()).collect();
-    assert!(asked.contains(&"forbidden".to_string()) && !asked.contains(&"irreversible".to_string()), "{asked:?}");
-}
-
-#[tokio::test]
-async fn test_a_page_opened_by_code_is_gated_on_its_pager_links_download_metadata() {
-    let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("downloads", 0.99), ("prohibits", 0.0)]),
-        chosen: IndexMap::new(),
-        asked: Default::default(),
-    });
-    let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
-    let mut state = run_state();
-    state.pager_followed.insert("https://list.test/page/2/".into());
-    let mut next = Control::new("n", "link", "Next", [Operation::Click]);
-    next.href = Some("/page/2/".into());
-    next.next_page = Some(true);
-    next.download = Some(true);
-    let page = at("https://list.test/page/1/", &[next]);
-    let by_code = Decision {
-        url: Some("https://list.test/page/2/".into()),
-        by_code: true,
-        ..code_decision(Operation::Navigate, None)
-    };
-    assert!(agent.action(&mut state, &page, &by_code).await.is_err(), "a pager link that downloads is refused");
 }
 
 /// Two addresses that serve the same text are two pages: a result names each by its address.

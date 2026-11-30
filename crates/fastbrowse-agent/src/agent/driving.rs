@@ -609,7 +609,7 @@ impl Agent {
         let step = StepResult {
             index: state.steps.len() as i64,
             operation: decision.operation,
-            decided_by: decision.decider(),
+            decided_by: Decider::Llm,
             outcome: act.outcome,
             failure: act.failure,
             url: observation.url.clone(),
@@ -660,7 +660,7 @@ impl Agent {
         let step = StepResult {
             index: state.steps.len() as i64,
             operation: decision.operation,
-            decided_by: decision.decider(),
+            decided_by: Decider::Llm,
             outcome: StepOutcome::Failed,
             failure: Some(StepFailure::BrowserError),
             page_changed: Some(url != observation.url),
@@ -1110,7 +1110,7 @@ impl Agent {
         reason: &str,
         label: &str,
     ) -> Step {
-        let decided_by = decision.decider();
+        let decided_by = Decider::Llm;
         let step = (
             decision.operation,
             reason,

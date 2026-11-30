@@ -227,11 +227,6 @@ when it is focusable and has visible text, including a label wrapped in child el
 exclude the trigger that reveals them. An element already inside a control, or holding visible controls, leaves
 actions to those controls.
 
-`read_pages(id, max_pages)` follows a link the page marks as the next page of a list, and each next page's own, in one turn:
-code opens each page as a step it chose (no authorization question, as for any code-selected pagination), takes its capture
-into the evidence a `done` is checked against, and tells the driver the pages read and whether the list ended. `max_pages`
-is the model's own stopping point. A page the pager already reached ends it. The pages count as read for finishing.
-
 A page with text outside the viewport goes to the driver as a window: the controls and the page text from one screen
 above the viewport to one screen below it (a scroll moves one viewport). Each control reports the viewport-height band
 its centre is in (`screen`). A line names the lines and the count of controls

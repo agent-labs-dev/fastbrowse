@@ -24,7 +24,7 @@ use super::helpers::{
     unsent_fact,
 };
 use super::seeing::cards;
-use super::state::{Edits, Extent, Flow, OutputIntent, RunState, Step, Stop, Unsure};
+use super::state::{Edits, Flow, OutputIntent, RunState, Step, Stop, Unsure};
 use crate::memory::Notes;
 use crate::policy::{Decision, Given, HistoryEntry, screenshot_reference};
 use crate::retrieval::text::{SpanKind, spans};
@@ -239,19 +239,6 @@ fn choice_picks(
     Ok(picks)
 }
 
-/// The page's own next-page link that leads to `url`, which carries the download metadata an address alone lacks.
-fn pager_link_to(observation: &Observation, base: &str, url: &str) -> Option<Control> {
-    let here = url::Url::parse(base).ok()?;
-    observation
-        .controls
-        .iter()
-        .filter(|control| fastbrowse_core::page::pager_link(control))
-        .find(|control| {
-            control.href.as_deref().and_then(|href| here.join(href).ok()).is_some_and(|to| to.as_str() == url)
-        })
-        .cloned()
-}
-
 /// The choice that names no clause of the task as an undone step.
 const NO_UNDONE_STEP: &str = "none";
 
@@ -286,7 +273,6 @@ impl Agent {
                     crate::start::accept_start(Some(url)).is_some()
                         || task_urls(&state.raw_task, state.caller_start.as_deref(), true).contains(url)
                         || state.reload_target(&observation.url).as_ref() == Some(url)
-                        || state.pager_followed.contains(url)
                 }) else {
                     // An address the driver model wrote wrong is its to correct; ended as stuck, one mistyped goto
                     // ended the run.
@@ -304,20 +290,9 @@ impl Agent {
                 // Jev classifies the address as the task shows it, credentials masked (#1381).
                 let shown = self.mask(&url);
                 let action = format!("open the address {shown}.\n");
-                if decision.by_code {
-                    // An address code chose is the next page of a list the task reads, taken from the page's own pager
-                    // (`open_unread_page`): no model proposed it, and the run opens it only to read, so Jev has no
-                    // task-to-address judgment to make. What the task forbids still applies, and the pager's own link
-                    // is what says whether it downloads.
-                    let base = self.raw().map_or_else(|| observation.url.clone(), |raw| raw.url);
-                    let link = pager_link_to(observation, &base, &url).unwrap_or_else(|| caller_link(&shown));
-                    self.gate_download(state, observation, decision, &link).await?;
-                    self.gate_forbidden(state, observation, decision, &shown, &action).await?;
-                } else {
-                    self.gate_download(state, observation, decision, &caller_link(&shown)).await?;
-                    let irreversible = navigation_question(&shown);
-                    self.gate_question(state, observation, decision, &shown, Some(irreversible), &action, None).await?;
-                }
+                self.gate_download(state, observation, decision, &caller_link(&shown)).await?;
+                let irreversible = navigation_question(&shown);
+                self.gate_question(state, observation, decision, &shown, Some(irreversible), &action, None).await?;
                 Ok(Action { url: Some(url), ..Action::new(Operation::Navigate) })
             }
             Operation::Click | Operation::Enter => {
@@ -593,45 +568,6 @@ impl Agent {
         }
         let why = "downloads a file, and the task rules out downloading";
         self.refuse_once(state, observation, decision, &describe(control), why).await
-    }
-
-    /// Refuses an action the task forbids, without asking whether it is irreversible: the check for a step code took
-    /// that only reads. Nothing is asked of a task that forbids nothing.
-    async fn gate_forbidden(
-        &self,
-        state: &mut RunState,
-        observation: &Observation,
-        decision: &Decision,
-        label: &str,
-        action: &str,
-    ) -> Step {
-        if !self.prohibits(state).await? {
-            return Ok(());
-        }
-        state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
-        let questions = IndexMap::from([
-            ("forbidden".to_string(), Question::Noul(forbidden_question(action))),
-            ("conditional".to_string(), Question::Noul(conditional_question(action))),
-        ]);
-        let page = json!({"task": self.caller_task(state), "page": {"origin": origin_of(&observation.url)}});
-        let evaluation = jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&page, &questions)).await?;
-        state.ledger.record([evaluation.cost.clone()])?;
-        let noul = |key: &str| match evaluation.answers.get(key) {
-            Some(Answer::Noul(answer)) => Some(answer.probability),
-            _ => None,
-        };
-        // Unanswered refuses, as in `gate_question`.
-        if noul("forbidden").is_none_or(|p| p > EVEN_ODDS) {
-            self.trace_authorization(state, decision, GateReason::Forbidden);
-            return self.refuse_once(state, observation, decision, label, "is what the task says not to do").await;
-        }
-        if noul("conditional").is_none_or(|p| p > EVEN_ODDS)
-            && let Some(why) = self.prohibition_refusal(state, observation, action).await?
-        {
-            self.trace_authorization(state, decision, GateReason::Forbidden);
-            return self.refuse_once(state, observation, decision, label, why).await;
-        }
-        Ok(())
     }
 
     /// Refuse an action that changes a value on the page when the task does not allow it: every edit when the task rules
@@ -1273,35 +1209,11 @@ impl Agent {
                 ),
             ),
         ]);
-        // Also asked of the task alone: a count over a whole site read only the pages it reached and called that the
-        // whole list, from page 1 or from one record's own page (#750, #798). A task over some pages of a list had no
-        // choice but the whole list, and paged on past the pages it named (#824).
-        let extent = IndexMap::from([
-            (
-                "shown".to_string(),
-                JsonValue::from(
-                    "What the task asks about can be answered from the records one page shows, or concerns a single item.",
-                ),
-            ),
-            (
-                "every_page".to_string(),
-                JsonValue::from(
-                    "The task covers everything a list holds across all of its pages, such as a count or total over a whole site or list.",
-                ),
-            ),
-            (
-                "pages".to_string(),
-                JsonValue::from(
-                    "The task names how many or which pages of a list to cover, such as its first few pages, rather than the whole list.",
-                ),
-            ),
-        ]);
         let mut asked: Vec<Asked<'static>> = vec![
             // Asked what output the task wants, Jev named the page a task to open ends on as its output, and
             // "Open the httpx repository." was answered with composed text it never asked for (#910).
             ("pick", "Does `task` ask to be told something, and in what form?".into(), criteria),
             ("evidence", "Where can what `task` asks about be seen?".into(), evidence),
-            ("extent", "How much of a list does `task` cover?".into(), extent),
         ];
         // Also asked of the task alone: whether it asks for any step besides reading. The output does not say so: a
         // task to post a reply and report whether the page confirms it wants text, and its read found a success message
@@ -1350,11 +1262,6 @@ impl Agent {
         let picks = choice_picks(&questions, &answers)?;
         state.asks_steps = picks.get("steps").is_some_and(|steps| steps == "acts");
         state.appearance = picks["evidence"] == "appearance";
-        state.extent = match picks["extent"].as_str() {
-            "every_page" => Extent::EveryPage,
-            "pages" => Extent::Pages(self.page_range(state).await?),
-            _ => Extent::Shown,
-        };
         let intent = match picks["pick"].as_str() {
             "text" => OutputIntent::Text,
             "image" => OutputIntent::Image,
@@ -1364,21 +1271,6 @@ impl Agent {
         };
         state.output_intent = intent;
         Ok(intent)
-    }
-
-    /// The first and last page of the list the task names, read from the task. `None` when it names no last page, or
-    /// the reading failed, so the run neither walks the list nor leaves any page of it out.
-    async fn page_range(&self, state: &RunState) -> Step<Option<(usize, usize)>> {
-        let Ok(range) = crate::start::page_range(&*self.llm, &self.model_task(state), Some(&state.ledger)).await else {
-            return Ok(None);
-        };
-        state.ledger.record([range.cost])?;
-        let bounds = |range: crate::start::PageRange| {
-            let first = usize::try_from(range.first.unwrap_or(1)).ok()?;
-            let last = usize::try_from(range.last?).ok()?;
-            (first >= 1 && last >= first).then_some((first, last))
-        };
-        Ok(bounds(range.data))
     }
 
     pub(super) async fn stops_to_confirm(&self, state: &mut RunState, observation: &Observation) -> Step<bool> {

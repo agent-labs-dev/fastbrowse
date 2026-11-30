@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use super::acting::Carried;
 use super::helpers::unsent_fact;
 use super::notice::Notice;
-use super::state::{Extent, FailureCause, OutputIntent, RunState, SiteFailure, Step, Stop};
+use super::state::{FailureCause, OutputIntent, RunState, SiteFailure, Step, Stop};
 use super::{Agent, Outcome};
 use std::collections::HashSet;
 
@@ -163,15 +163,6 @@ impl Agent {
         if intent != OutputIntent::Image {
             self.read_drawn_page(state, observation).await?;
         }
-        // A task over a whole list, or over pages of it the task names, is not done while a next page it covers is
-        // unread: Jev judged the extent from the task, and finishing from the pages reached called part of the list the
-        // whole (#750), or ended on one record's own page after leaving the list (#798). A page past the ones the task
-        // names is not opened (#824). Each such page is opened once at most.
-        if state.extent.walks()
-            && let Some(next) = state.unread_pager_page().cloned()
-        {
-            return self.open_unread_page(state, observation, next).await;
-        }
         // DONE on nothing that answers, when the task wants to be told something, is a step short of the answer. Notes
         // can hold facts that answer nothing, such as the link a page offered the steps, and no answer is drafted from
         // them: DONE there ended a run complete with no answer (#1174).
@@ -203,50 +194,6 @@ impl Agent {
         });
         self.record_failure(state, observation, Operation::Done, reason, None, None, None, Decider::Code).await?;
         Ok(None)
-    }
-
-    /// Open a next page of the list that a task over the whole list, or over pages of it it names, left unread, as a
-    /// step the run's code chose.
-    async fn open_unread_page(
-        &self,
-        state: &mut RunState,
-        observation: &Observation,
-        next: String,
-    ) -> Step<Option<RunResult>> {
-        state.pager_followed.insert(next.clone());
-        self.event("unread_next_page", || serde_json::Map::from_iter([("url".into(), next.clone().into())]));
-        let _ = self.open_by_code(state, observation, next).await?;
-        Ok(None)
-    }
-
-    /// Open `url` as a step the run's code chose. False when the step did not open it: refused by a gate, or the page
-    /// changed under it, which the history shows as no executed navigation.
-    pub(super) async fn open_by_code(
-        &self,
-        state: &mut RunState,
-        observation: &Observation,
-        next: String,
-    ) -> Step<bool> {
-        let before = state.history.len();
-        let decision = crate::policy::Decision {
-            operation: Operation::Navigate,
-            url: Some(next),
-            target: None,
-            tab_id: None,
-            operation_confidence: 1.0,
-            destination: None,
-            by_code: true,
-            given: None,
-        };
-        match Box::pin(self.step(state, observation, &decision)).await {
-            Err(super::state::Flow::Unsure(unsure)) => {
-                self.refuse(state, Notice::new().quoted(self, &unsure.reason));
-            }
-            other => other?,
-        }
-        Ok(state.history[before..]
-            .iter()
-            .any(|entry| entry.operation == Some(Operation::Navigate) && entry.outcome == StepOutcome::Executed))
     }
 
     /// Read a drawn page's screenshot into the notes when nothing read answers the task.
@@ -359,27 +306,6 @@ impl Agent {
         // A tally code cannot work out, or works out as another value, goes back with what code found.
         if let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone()) {
             self.refuse(state, Notice::new().quoted(self, &problem).rule(" Rewrite the answer."));
-            return Ok(None);
-        }
-        // A whole-list answer from part of the list is not the whole: a limit or a refused page left one unread. The same
-        // holds for the pages a task names.
-        let unread = state.extent.walks().then(|| state.unread_list_pages().next().cloned()).flatten();
-        if let Some(unread) = unread {
-            let reason = match state.extent {
-                Extent::Pages(Some((first, last))) => Notice::new()
-                    .rule("The task covers pages ")
-                    .count(first)
-                    .rule(" to ")
-                    .count(last)
-                    .rule(" of the list, and ")
-                    .quoted(self, &unread)
-                    .rule(" was not read: read it before done."),
-                _ => Notice::new()
-                    .rule("The list continues at ")
-                    .quoted(self, &unread)
-                    .rule(", which this run did not read: read it before done."),
-            };
-            self.refuse(state, reason);
             return Ok(None);
         }
         if state.refused {

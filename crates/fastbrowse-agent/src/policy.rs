@@ -352,9 +352,6 @@ pub struct Decision {
     /// Drop target of a drag: the control the element the driver chose to drag is released onto.
     #[serde(default)]
     pub destination: Option<Control>,
-    /// A step the run's own code chose rather than the driver, such as opening an unread next page of a whole-list task.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub by_code: bool,
     /// The value the chat driver gave for a fill, select, key press or wait, which the action uses instead of asking for
     /// one.
     #[serde(skip)]
@@ -371,12 +368,6 @@ pub enum Given {
 }
 
 impl Decision {
-    /// Who chose this step: the run's own code, or the driver.
-    pub fn decider(&self) -> fastbrowse_core::models::Decider {
-        use fastbrowse_core::models::Decider;
-        if self.by_code { Decider::Code } else { Decider::Llm }
-    }
-
     pub fn confidence(&self) -> f64 {
         self.operation_confidence
     }
