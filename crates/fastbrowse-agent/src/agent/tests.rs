@@ -2484,6 +2484,66 @@ impl fastbrowse_core::decision::DecisionClient for RequestedRecorder {
     }
 }
 
+/// Asked only about a fill's result, Jev could not tell a requested removal from a wipe of a long field (#1432): a fill
+/// and a select state what the field holds now and would hold then, a masked field only the latter, and a multiple
+/// select, which toggles one option and keeps the others, neither.
+#[tokio::test]
+async fn test_a_requested_edit_states_what_the_field_holds_and_would_hold() {
+    use crate::policy::Given;
+    let notes = Control {
+        value: Some("Intro.\nUpdated for 1.15.".into()),
+        ..Control::new("n", "textbox", "Notes", [Operation::Fill])
+    };
+    let secret = Control {
+        value: Some("\u{2022}\u{2022}".into()),
+        sensitive: true,
+        ..Control::new("p", "textbox", "Key", [Operation::Fill])
+    };
+    let size = Control {
+        value: Some("S".into()),
+        options: vec!["S".into(), "M".into()],
+        ..Control::new("s", "combobox", "Size", [Operation::Select])
+    };
+    let topics = Control {
+        value: Some("Chat".into()),
+        options: vec!["Chat".into(), "Quests".into()],
+        input_type: Some("select-multiple".into()),
+        ..Control::new("t", "listbox", "Topics", [Operation::Select])
+    };
+    let page = observation(&[notes.clone(), secret.clone(), size.clone(), topics.clone()]);
+    let jev = Arc::new(RequestedRecorder::default());
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.raw_task = "Remove the line 'Updated for 1.15.' from the notes. Change nothing else.".into();
+    let fill = |control: &Control, given: Given| Decision {
+        given: Some(given),
+        ..code_decision(Operation::Fill, Some(control.clone()))
+    };
+    let select = |control: &Control, option: &str| Decision {
+        given: Some(Given::Text(option.into())),
+        ..code_decision(Operation::Select, Some(control.clone()))
+    };
+    for (decision, control) in [
+        (fill(&notes, Given::Text("Intro.".into())), &notes),
+        (fill(&secret, Given::Secret("api_key".into())), &secret),
+        (select(&size, "M"), &size),
+        (select(&topics, "Quests"), &topics),
+    ] {
+        let gated = agent.gate_edit(&mut state, &page, &decision, control).await;
+        assert!(gated.is_ok(), "{gated:?}");
+    }
+    let asked: Vec<String> = jev.0.lock().unwrap().iter().map(|(_, question)| question.clone()).collect();
+    assert!(
+        asked[0].contains("The field holds 'Intro.\\nUpdated for 1.15.' now.\nThe field would then hold 'Intro.'."),
+        "{}",
+        asked[0]
+    );
+    assert!(!asked[1].contains("The field holds"), "{}", asked[1]);
+    assert!(asked[1].contains("The field would then hold the secret named 'api_key'."), "{}", asked[1]);
+    assert!(asked[2].contains("The field holds 'S' now.\nThe field would then hold 'M'."), "{}", asked[2]);
+    assert!(!asked[3].contains("The field"), "{}", asked[3]);
+}
+
 /// ArrowRight can select a tab where Delete closes it, so a task that asks for one press and rules out the rest is
 /// asked about the exact chord, not a press on the control.
 #[tokio::test]
@@ -2883,6 +2943,54 @@ async fn test_a_done_with_no_step_taken_on_a_task_that_asks_for_one_checks_the_t
             .any(|q| q.contains("asks for a step, other than finding, reading or reporting something, that has not")),
         "{asked:?}"
     );
+    // A reload the task lists is a step, however the task words its purpose.
+    assert!(asked.iter().any(|q| q.contains(super::acting::RELOADING_ACTS)), "{asked:?}");
+}
+
+/// "Open it again and tell me the displayed value" asks for a step, but the initial classifier listed opening pages as
+/// reading, so a run that never reopened the page was never asked whether its steps were done. The classifier is
+/// asked the distinction itself, and a run it marks as asking for a step is judged on its history: read-only history
+/// is undone, a recorded reopening is done.
+#[tokio::test]
+async fn test_a_task_to_open_a_page_again_is_classified_as_asking_for_a_step() {
+    let task = "Open the page again and tell me the displayed value.";
+    let mut state = run_state();
+    state.raw_task = task.into();
+    let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "acts"));
+    let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev.clone(), Arc::new(ScriptedLLM));
+    agent.output_intent(&mut state).await.expect("classified");
+    assert!(state.asks_steps);
+    let offered = jev.6.lock().unwrap().iter().flatten().cloned().collect::<Vec<_>>();
+    assert!(offered.iter().any(|c| c.contains("opening it again")), "{offered:?}");
+    assert!(!offered.iter().any(|c| c.contains("asks only to open pages")), "{offered:?}");
+
+    let verdict = |history: Vec<crate::policy::HistoryEntry>, pick: &'static str| async move {
+        let page = capture(&[(BlockKind::Paragraph, "42")]);
+        let fact = Fact::read("42", block_evidence(&page, "s0"), FactReader::Code);
+        let mut state = run_state();
+        state.output_intent = super::state::OutputIntent::Text;
+        state.asks_steps = true;
+        state.raw_task = task.into();
+        state.notes = Notes::new([fact.answering()]);
+        state.history = history;
+        let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, pick));
+        let agent = Agent::new(Arc::new(FinishPage(observation(&[]))), jev, Arc::new(ScriptedLLM));
+        state.recoveries = agent.config.stall.max_recoveries;
+        agent.finish(&mut state, &observation(&[]), None).await
+    };
+    let read_only = vec![crate::policy::HistoryEntry::new(Some(Operation::Read), None, StepOutcome::Executed, true)];
+    let result = verdict(read_only, "undone").await;
+    assert!(
+        matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::Stuck && stop.error.as_deref().is_some_and(|error| error.contains("task step"))),
+        "{result:?}"
+    );
+    let reopened =
+        vec![crate::policy::HistoryEntry::new(Some(Operation::Navigate), Some("page"), StepOutcome::Executed, true)];
+    let result = verdict(reopened, "done").await;
+    assert!(
+        !matches!(&result, Err(Flow::Stop(stop)) if stop.error.as_deref().is_some_and(|error| error.contains("task step"))),
+        "{result:?}"
+    );
 }
 
 /// Asked to start a demo and report the text it loads, a run's click on Start was covered, and it read the page's
@@ -3080,7 +3188,7 @@ async fn test_the_done_check_is_told_the_run_attaches_its_screenshot() {
         let asked = jev.5.lock().unwrap();
         let carried = asked.iter().find(|instructions| instructions.contains("been carried out?")).unwrap();
         assert_eq!(
-            carried.contains(&format!("been carried out? {}", crate::retrieval::SCREENSHOT_PICTURED)),
+            carried.contains(&format!("{} {}", super::acting::RELOADING_ACTS, crate::retrieval::SCREENSHOT_PICTURED)),
             told,
             "{intent:?}: {carried}"
         );
