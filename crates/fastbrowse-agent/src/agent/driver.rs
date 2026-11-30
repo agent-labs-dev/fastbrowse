@@ -845,14 +845,19 @@ impl Chat {
             != Some((&observation.url, &observation.document_key))
             || unseen
             // A modal, or a control drawn over the page that was not in that layer before, covers what the plan names. A
-            // modal's name may be empty, so any control it shows that the plan did not see counts as another modal.
+            // modal's name may be empty, so any control it shows that the plan did not see counts as another modal. A
+            // layered control that went is a popup that closed: a date chosen and then Submit clicked ran Submit before
+            // the driver saw the popup close and what the page became.
             || observation.modal != self.planned_modal
             || (observation.modal.is_some()
                 && observation.controls.iter().any(|control| !self.planned_ids.contains_key(&control.id)))
             || observation
                 .controls
                 .iter()
-                .any(|control| control.layer.is_some() && self.planned_ids.get(&control.id).map(|was| was.layer) != Some(control.layer));
+                .any(|control| control.layer.is_some() && self.planned_ids.get(&control.id).map(|was| was.layer) != Some(control.layer))
+            || self.planned_ids.iter().any(|(id, was)| {
+                was.layer.is_some() && !observation.controls.iter().any(|control| &control.id == id)
+            });
         // The control the next action names must be exactly as it was planned; each later action is checked the same
         // way when its turn comes. Other controls may relabel, appear or go (an Add to cart button swapped for a Remove
         // button): the plan never reaches them. The trade: a control that appears in the page's own flow, such as an
@@ -1825,6 +1830,12 @@ mod tests {
         popup.layer = Some(1);
         let mut chat = planned(&before, vec![click("main:2")]);
         assert_eq!(chat.queued(&Redactor::new(), &page(&[add.clone(), bike.clone(), next.clone(), popup])), None);
+        // A popup that closes takes its layered controls with it, and the page under it is not what the plan saw.
+        let mut day = Control::new("main:9", "button", "14", [Operation::Click]);
+        day.layer = Some(1);
+        let mut chat = planned(&page(&[add.clone(), bike.clone(), next.clone(), day]), vec![click("main:3")]);
+        assert_eq!(chat.queued(&Redactor::new(), &page(&[add.clone(), bike.clone(), next.clone()])), None);
+        assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
         let mut modal = before.clone();
         modal.modal = Some("Sign in".into());
         let mut chat = planned(&before, vec![click("main:2")]);
