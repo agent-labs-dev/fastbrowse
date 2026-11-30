@@ -632,12 +632,21 @@
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
   function repeated(el) {
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
-    const siblings = [...(el.parentNode?.children ?? [])].filter(
-        sibling =>
-          sibling.tagName === el.tagName &&
-          sibling.classList.length === el.classList.length &&
-          [...el.classList].every(token => sibling.classList.contains(token)),
+    // Siblings of the same tag and class set, or of the one class set the card adds state classes to (the current
+    // release among the rest): its own set, unless exactly one sibling of its tag has a smaller non-empty set inside it.
+    const sameTag = [...(el.parentNode?.children ?? [])].filter(sibling => sibling.tagName === el.tagName);
+    const runKey = card => {
+      const classes = [...card.classList];
+      const bases = new Set(
+        sameTag
+          .map(other => [...other.classList])
+          .filter(other => other.length && other.length < classes.length && other.every(token => classes.includes(token)))
+          .map(other => other.sort().join(' ')),
       );
+      return bases.size === 1 ? [...bases][0] : classes.sort().join(' ');
+    };
+    const key = runKey(el);
+    const siblings = sameTag.filter(sibling => runKey(sibling) === key);
     if (siblings.length >= 3) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {

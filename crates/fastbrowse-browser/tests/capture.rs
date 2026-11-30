@@ -1124,6 +1124,30 @@ async fn test_non_records_fall_back_to_the_walk() {
 
 /// A product card states its price and its name each under a heading, and read as separate blocks the price was in
 /// neither the record's text nor its name's block, so a maximum over prices found no price on any laptop.
+/// A card a state class marks, such as the current release among the rest, is still one of its run.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_card_a_state_class_marks_is_still_one_of_its_run() {
+    let row = |version: &str, classes: &str| {
+        format!("<div class='{classes}'><h3><a href='/p/{version}/'>{version}</a></h3><p>Released {version}</p></div>")
+    };
+    let cards = [
+        ("1.0.dev6", "release release--pre"),
+        ("0.29.0", "release release--current"),
+        ("0.28.1", "release"),
+        ("0.28.0", "release"),
+    ]
+    .iter()
+    .map(|(version, classes)| row(version, classes))
+    .collect::<String>();
+    let Some(h) = icons_with(&cards).await else { return };
+    let capture = content_capture(&h.page).await;
+    let records: Vec<_> =
+        capture.blocks.iter().filter(|b| b.kind == BlockKind::Record).map(|b| text_of(&capture, b)).collect();
+    assert_eq!(records.len(), 4, "{records:?}");
+    assert!(records.iter().any(|text| text.starts_with("0.29.0")), "{records:?}");
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_repeated_card_with_two_headings_is_one_whole_record() {
     let cards: String = (0..3)
@@ -1204,8 +1228,8 @@ async fn test_sibling_records_do_not_inherit_an_earlier_records_heading() {
         };
         let capture = content_capture(&h.page).await;
         let records: Vec<_> = capture.blocks.iter().filter(|block| block.whole_record).collect();
-        assert_eq!(records.len(), 3);
-        for (record, version) in records.iter().zip(["3.0", "2.0", "1.0"]) {
+        assert_eq!(records.len(), 4);
+        for (record, version) in records.iter().zip(["4.0", "3.0", "2.0", "1.0"]) {
             assert!(text_of(&capture, record).contains(&format!("Version {version}")));
             assert_eq!(path(record), ["Package", "Release history"]);
         }
