@@ -1189,7 +1189,8 @@ async fn test_the_driver_is_told_to_name_the_pages_a_count_ranges_over() {
     let system = driver.sent.lock().unwrap()[0][0].content.to_string();
     assert!(
         system.contains(
-            "Set pages to the address of every page shown to you that its records are on, and quote no record"
+            "Set pages to the address of every page shown to you that its records are on, including the page of each \
+             record a comparison rules out, since code compares only the records of the pages named, and quote no record"
         ),
         "{system}"
     );
