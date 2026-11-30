@@ -630,9 +630,9 @@
   const wholeItem = el => el.tagName === 'LI' && leaf(el) && !holdsPlaced(el);
 
   // The runs of a parent's children, keyed once per parent: a card's run is its tag and the one class set it adds
-  // state classes to (the current release among the rest). That is the smallest class set of a sibling of its tag that
-  // lies inside its own, when no other set of that size does; otherwise its own set. Only a set two or more siblings
-  // carry counts: a set one card carries is not a run to add state to, and a card type that contains it is not a state
+  // state classes to (the current release among the rest). A set two or more siblings carry is its own
+  // run. A card whose set is carried once joins the largest such set of its tag inside its own, when no other set of
+  // that size does; otherwise it keeps its own set. Only a set two or more siblings carry counts: a set one card carries is not a run to add state to, and a card type that contains it is not a state
   // of it. A classless set counts only for an LI or ARTICLE, the tags `repeated` accepts without classes.
   const runsOfParent = new WeakMap();
   function runsOf(parent) {
@@ -651,9 +651,10 @@
       const inside = established.filter(
         other => other.tag === tag && (other.classes.length || tag === 'LI' || tag === 'ARTICLE') && other.classes.length < classes.length && other.classes.every(token => classes.includes(token)),
       );
-      const fewest = Math.min(...inside.map(other => other.classes.length));
-      const smallest = inside.filter(other => other.classes.length === fewest);
-      const key = `${tag} ${(smallest.length === 1 ? smallest[0].classes : classes).join(' ')}`;
+      const most = Math.max(...inside.map(other => other.classes.length));
+      const largest = inside.filter(other => other.classes.length === most);
+      const own = held.get(`${tag} ${classes.join(' ')}`).count >= 2;
+      const key = `${tag} ${(!own && largest.length === 1 ? largest[0].classes : classes).join(' ')}`;
       runs.keyOf.set(card, key);
       if (!runs.cardsOf.has(key)) runs.cardsOf.set(key, []);
       runs.cardsOf.get(key).push(card);

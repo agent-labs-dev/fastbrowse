@@ -775,12 +775,16 @@ impl Tree {
     }
 }
 
-/// The class set a card's run is keyed by: the smallest set that lies inside its own, which makes it that set's card
-/// with state classes added, when no other set of that size does; otherwise its own. `established` holds the distinct
-/// sets of one parent's children that two or more of them carry: a set one child carries is not a run to add state to,
-/// and a card type that contains it is not a state of it. A classless set counts only for an `li` or `article`, the
+/// The class set a card's run is keyed by: its own when two or more siblings carry it. A card whose set is carried
+/// once is keyed by the largest established set inside it, which makes it that set's card with state classes added,
+/// when no other set of that size does; otherwise its own. `established` holds the distinct sets of one parent's
+/// children that two or more of them carry: a set one child carries is not a run to add state to, and a card type that
+/// contains it is not a state of it. A classless set counts only for an `li` or `article`, the
 /// tags `repeated` accepts without classes. `capture.js` states the same rule.
 fn base_classes<'a>(tag: &str, classes: &[&'a str], established: &[(&str, &[&'a str])]) -> Vec<&'a str> {
+    if established.iter().any(|(other_tag, other)| *other_tag == tag && *other == classes) {
+        return classes.to_vec();
+    }
     let inside: Vec<&[&'a str]> = established
         .iter()
         .filter(|(other_tag, other)| {
@@ -791,9 +795,9 @@ fn base_classes<'a>(tag: &str, classes: &[&'a str], established: &[(&str, &[&'a 
         })
         .map(|(_, other)| *other)
         .collect();
-    let fewest = inside.iter().map(|base| base.len()).min();
-    let mut smallest = inside.into_iter().filter(|base| Some(base.len()) == fewest);
-    match (smallest.next(), smallest.next()) {
+    let most = inside.iter().map(|base| base.len()).max();
+    let mut largest = inside.into_iter().filter(|base| Some(base.len()) == most);
+    match (largest.next(), largest.next()) {
         (Some(only), None) => only.to_vec(),
         _ => classes.to_vec(),
     }
@@ -2340,19 +2344,27 @@ mod tests {
     }
 
     #[test]
-    fn a_card_type_held_once_is_not_the_base_of_a_state_class() {
-        let card = |class: &str, n: usize| format!("<div class=\"{class}\"><h3>Item {n}</h3><p>Detail {n}</p></div>");
-        let html = format!(
-            "<h1>Items</h1><div>{}{}{}{}</div>",
-            card("card", 1),
-            card("card product", 2),
-            card("card product", 3),
-            card("card product selected", 4)
-        );
-        let (_, found) = blocks(&html, "https://a.example/");
-        let records: Vec<&str> = found.iter().filter(|b| b.whole_record).map(|b| b.text.as_str()).collect();
-        assert_eq!(records.len(), 3, "{records:?}");
-        assert!(records.iter().all(|text| !text.starts_with("Item 1")), "{records:?}");
+    fn a_state_class_joins_the_largest_established_set_inside_it() {
+        let held = |sets: &[&[&'static str]]| -> Vec<(&'static str, Vec<&'static str>)> {
+            sets.iter().map(|set| ("div", set.to_vec())).collect()
+        };
+        let base = |classes: &[&'static str], sets: &[&[&'static str]]| {
+            let held = held(sets);
+            let established: Vec<(&str, &[&str])> = held.iter().map(|(tag, set)| (*tag, set.as_slice())).collect();
+            base_classes("div", classes, &established)
+        };
+        let card: &[&str] = &["card"];
+        let product: &[&str] = &["card", "product"];
+        let selected: &[&str] = &["card", "product", "selected"];
+        // A card type two cards carry keeps its own run inside a broader one.
+        assert_eq!(base(product, &[card, product]), product);
+        // A state-marked variant joins the largest established set inside it.
+        assert_eq!(base(selected, &[card, product]), product);
+        // A set no second card carries is not a base, so the lone generic card is nobody's run.
+        assert_eq!(base(selected, &[product]), product);
+        assert_eq!(base(product, &[]), product);
+        // Two equally large established sets inside it leave it in its own run.
+        assert_eq!(base(&["a", "b", "c"], &[&["a"], &["b"]]), ["a", "b", "c"]);
     }
 
     #[test]

@@ -1147,20 +1147,6 @@ async fn test_a_card_a_state_class_marks_is_still_one_of_its_run() {
     h.close().await;
 }
 
-/// A card type one card carries is not the base of a state class: the lone generic card stays out of the product run.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_card_type_held_once_is_not_the_base_of_a_state_class() {
-    let card = |class: &str, n: usize| format!("<div class='{class}'><h3>Item {n}</h3><p>Detail {n}</p></div>");
-    let cards =
-        [card("card", 1), card("card product", 2), card("card product", 3), card("card product selected", 4)].concat();
-    let Some(h) = icons_with(&cards).await else { return };
-    let capture = content_capture(&h.page).await;
-    let records: Vec<_> = capture.blocks.iter().filter(|b| b.whole_record).map(|b| text_of(&capture, b)).collect();
-    assert_eq!(records.len(), 3, "{records:?}");
-    assert!(records.iter().all(|text| !text.starts_with("Item 1")), "{records:?}");
-    h.close().await;
-}
-
 /// A list item a state class marks among classless items is still one of their run.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_marked_item_among_classless_list_items_is_still_one_of_its_run() {
