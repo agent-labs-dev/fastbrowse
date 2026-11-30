@@ -403,11 +403,16 @@
    },
    "actions": []
   },
-  "llm": {},
+  "llm": {
+   "AnswerDraft": [
+    {
+     "claims": []
+    }
+   ]
+  },
   "jev": {
    "noul": 0.1,
    "nouls": {
-    "carried": 0.0,
     "coverage": 0.0
    }
   },

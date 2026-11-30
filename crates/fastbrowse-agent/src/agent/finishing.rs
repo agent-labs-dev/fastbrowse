@@ -6,7 +6,6 @@ use fastbrowse_core::py::text;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-use super::acting::Carried;
 use super::helpers::unsent_fact;
 use super::notice::Notice;
 use super::recovery::{DONE, Idle};
@@ -17,7 +16,25 @@ use std::collections::HashSet;
 use crate::memory::{Fact, Notes};
 use crate::retrieval::{Screenshot, compose_answer, draft_answer, written_answer};
 
+/// The stop of a run that finished on a page asking to sign in before it shows what the task asks for (#1582).
+fn sign_in_wall() -> Stop {
+    Stop::new(
+        Status::NeedsLogin,
+        "Finish/sign-in-wall",
+        "The page asks to sign in before it shows what the task asks for.",
+    )
+}
+
 impl Agent {
+    /// A done refused on a sign-in wall ends the run there: no answer is to be rewritten, and the page the run stands
+    /// on is what the caller has to act on (#1582).
+    pub(super) async fn stop_at_wall(&self, state: &mut RunState, observation: &Observation) -> Step {
+        match self.signin_required(state, observation).await? {
+            true => Err(sign_in_wall().into()),
+            false => Ok(()),
+        }
+    }
+
     /// Refuse a done for `reason`: spend a recovery on it and tell the driver why, in those words.
     async fn refuse(
         &self,
@@ -90,32 +107,21 @@ impl Agent {
         if !acted && state.chat.data.is_none() && matches!(intent, OutputIntent::CarriedOut) {
             // What was read did not do it, so it answers nothing yet.
             state.notes = Notes::default();
-            state.to_carry_out = true;
             self.refuse(state, observation, Notice::new().rule(reason), Status::Stuck).await?;
             return Ok(None);
         }
-        // Acting is not having done everything asked: a read that answers can come before the steps the task put first.
-        // A step the site refuses is no step left to take: the run reads and answers, and ends unverified (#779).
-        // A step tried and not carried out, such as a click on a covered button, is asked about too: a task that wants
-        // text after a step is not one whose only step is reading. So is a task that asks for a step when none has been
-        // taken: a page can already show what it asks to be made (#1186).
+        // Whether the task's steps were carried out is the driver's call: it sees each page and what its actions did.
         // A page served as a 5xx reply to what the run sent is not its outcome, whatever it says: code knows the status,
         // and Jev, asked whether a "Thank you, your message has been sent" page served with 503 reports a failure,
         // answered 0.50, so the run completed on it. A page found elsewhere showing the result is still judged.
         let failed_reply = state.site_failure.as_ref().is_some_and(|failure| failure.sent)
             && observation.response_status.is_some_and(|status| status >= 500);
-        let carried = if failed_reply {
-            Some(Carried::SiteFailed)
-        } else if state.history.iter().any(crate::policy::HistoryEntry::acts) || state.asks_steps {
-            Some(self.actions_done(state, observation).await?)
-        } else {
-            self.site_failed(state, observation).await?.then_some(Carried::SiteFailed)
-        };
+        let site_failed = failed_reply || self.site_failed(state, observation).await?;
         // A page reporting that the site failed is not where the task ends: the failure can clear, so the run is sent
         // back to retry it, and past the stall budget it ends as that failure (unavailable) rather than complete on an
         // error panel.
         let here = state.site_failure.as_ref().filter(|failure| failure.url == observation.url);
-        if carried == Some(Carried::SiteFailed) {
+        if site_failed {
             // A failed send stands wherever the run is now: looking for its result elsewhere and finding another failure
             // does not make sending it again safe.
             let sent = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
@@ -143,22 +149,6 @@ impl Agent {
         }
         if here.is_some_and(|failure| failure.cause == FailureCause::Reported) {
             state.site_failure = None;
-        }
-        if let Some(carried) = carried {
-            state.refused = carried == Carried::Refused;
-            state.undone = match carried {
-                Carried::Undone(step) => Some(step),
-                Carried::Done | Carried::Refused | Carried::SiteFailed => None,
-            };
-            if let Some(step) = state.undone.as_deref() {
-                // The step is the task's own wording, which a caller can write a secret into.
-                let reason = Notice::new()
-                    .rule("The task step ")
-                    .quoted(self, &format!("{step:?}"))
-                    .rule(" has not been carried out, so it is not done.");
-                self.refuse(state, observation, reason, Status::Stuck).await?;
-                return Ok(None);
-            }
         }
         // Ending on a failed page with nothing read is that failure, not a finished task.
         if state.notes.facts().is_empty()
@@ -190,6 +180,7 @@ impl Agent {
             && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage)
         {
+            self.stop_at_wall(state, observation).await?;
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
@@ -337,9 +328,9 @@ impl Agent {
         let reports = intent != OutputIntent::CarriedOut;
         let answered = if intent == OutputIntent::Image {
             None
-        } else if intent == OutputIntent::CarriedOut && !state.refused {
+        } else if intent == OutputIntent::CarriedOut {
             // A task that asks to be told nothing is answered by what was read: writing it up cost a task to open a
-            // page 1 to 4.5 seconds of composing (#910). A step the site refused is reported, as REFUSED says.
+            // page 1 to 4.5 seconds of composing (#910).
             draft_answer(&outcome_notes(state))
         } else if let Some(written) = state.chat.answer.clone() {
             // The driver wrote the answer from the pages it walked, so it stands as written, with no composer. Its
@@ -366,6 +357,7 @@ impl Agent {
             && !state.chat.data.as_ref().is_some_and(states_nothing)
             && matches!(intent, OutputIntent::Text | OutputIntent::TextAndImage);
         if unanswered && refuse_unanswered {
+            self.stop_at_wall(state, observation).await?;
             self.refuse(state, observation, Notice::new().rule(UNANSWERED), Status::Unverified).await?;
             return Ok(None);
         }
@@ -377,6 +369,7 @@ impl Agent {
             && state.chat.answer.is_some()
             && let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone())
         {
+            self.stop_at_wall(state, observation).await?;
             state.chat.queue.clear();
             state
                 .chat
@@ -388,10 +381,20 @@ impl Agent {
         let mut answer_text = None;
         let mut citations = Vec::new();
         let answer_problem = answered.as_ref().and_then(|answer| answer.problem.clone());
+        if answer_problem.is_some() && refuse_unanswered {
+            self.stop_at_wall(state, observation).await?;
+        }
         if let Some(composed) = answered {
             let (text, cited) = self.public_answer(&composed);
             answer_text = (!text.is_empty()).then_some(text);
             citations = cited;
+        }
+        // An answer that fails its checks on the page the site failed is that failure: a DONE on a 404 that read only
+        // "Not Found" ended unverified with "no supported claims", naming nothing of the 404.
+        if answer_problem.is_some()
+            && let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url)
+        {
+            return Err(failure.stop().into());
         }
         // The driver's record, checked against the caller's schema when its done was accepted.
         let data = state.chat.data.clone().unwrap_or(Value::Null);
@@ -421,11 +424,6 @@ impl Agent {
             status = Status::Unverified;
             error.get_or_insert_with(|| UNANSWERED.to_string());
             kind.get_or_insert("Done/unanswered");
-        }
-        if state.refused {
-            status = Status::Unverified;
-            error.get_or_insert_with(|| self.redact(REFUSED));
-            kind.get_or_insert("Done/refused");
         }
         let outcome = Outcome {
             error,
@@ -564,18 +562,6 @@ pub(super) fn changed_fields(history: &[crate::policy::HistoryEntry]) -> Option<
         (committed, changed) => committed.or(changed),
     }
 }
-
-/// What the answer of a run that stopped with a step of its task undone says first: what it read can show what was
-/// asked for, and without this a run that never pressed the keys its task named answered that the saved description
-/// matched, as if the task were done (#937).
-pub(super) fn undone_notice(step: &str) -> String {
-    format!(
-        "The task step {step:?} was not carried out, so this answer reports what was read, not that the task was done."
-    )
-}
-
-/// The error of a run whose finish check found a step the site does not allow; the answer names the step.
-pub(super) const REFUSED: &str = "A step the task asks for was not carried out because the site does not allow it, as the page or the recent actions show. The answer reports what was and was not done.";
 
 /// What a task carried out read once its last step that changes the site was taken: the outcome it reports. What was
 /// read before it was kept for those steps, such as a value read on one page and entered on another, and answering with

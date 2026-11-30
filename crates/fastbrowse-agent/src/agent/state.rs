@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use super::recovery::{Idle, Withheld};
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes, address};
-use crate::policy::{Form, HistoryEntry, Look};
+use crate::policy::{Form, HistoryEntry};
 use crate::retrieval::whole_page_facts;
 
 /// How much of a list the task covers, by Jev's reading of the task.
@@ -305,10 +305,6 @@ pub(crate) struct RunState {
     pub recoveries: i64,
     /// The one renderer hang this run may recover without risking a replay of the action.
     pub hung_page_reopened: bool,
-    /// The source of the latest navigation, scoped to the destination that followed it.
-    pub navigation_from: Option<((String, String), Observation)>,
-    /// The action that made the latest navigation, as "click 'Learn more'".
-    pub navigated_by: Option<String>,
     /// Each page state reached, with `evidence_reads` when it was last on screen: going back to one with nothing read
     /// since is going round, not forward.
     pub reached: HashMap<String, usize>,
@@ -344,8 +340,8 @@ pub(crate) struct RunState {
     /// The task step a click Jev placed inside a drawn surface, or an action on a pictured control, was for, until the
     /// next observation says what it did.
     pub sighted: Option<String>,
-    /// The card of the pictured control the decision chose, for its history entry.
-    pub look: Option<Look>,
+    /// The decision chose a pictured control, for its history entry.
+    pub pictured: bool,
     /// The gate let the step go as a change the site keeps, such as a save, so the text the page adds in reply is what
     /// records it: an editor's "Saved." read as "only the page text changed", and the save was judged never made.
     pub keeping: bool,
@@ -377,14 +373,8 @@ pub(crate) struct RunState {
     /// Pages read for one fact, whole: Jev can pick one fact from a list's first page and only see on the next that
     /// the answer is composed. They join the notes for the composer alone, since steps deciding on them stopped early.
     pub read_whole: Vec<Capture>,
-    /// A DONE was refused because the task is something to carry out, not to be told.
-    pub to_carry_out: bool,
     /// The task asks for a step besides opening and reading pages, whatever it wants reported.
     pub asks_steps: bool,
-    /// The latest finish check found a step the task asks for that the site does not allow.
-    pub refused: bool,
-    /// The latest finish check found this step the task asks to be carried out not yet done.
-    pub undone: Option<String>,
     pub output_intent: OutputIntent,
     /// Startup judgments are applied when first needed. Kept behind a pointer because growing the run state
     /// overflowed a debug worker stack during a fill.
@@ -693,8 +683,6 @@ impl RunState {
             dialog_form: None,
             commits: 0,
             redecided: false,
-            navigation_from: None,
-            navigated_by: None,
             ..self
         }
     }
@@ -729,8 +717,6 @@ impl RunState {
             written: HashMap::new(),
             recoveries: 0,
             hung_page_reopened: false,
-            navigation_from: None,
-            navigated_by: None,
             reached: HashMap::new(),
             shown: HashMap::new(),
             viewed: HashSet::new(),
@@ -743,7 +729,7 @@ impl RunState {
             drawn_changed: None,
             sighted: None,
             keeping: false,
-            look: None,
+            pictured: false,
             replied: false,
             sent_text: Vec::new(),
             downloads_forbidden: None,
@@ -754,10 +740,7 @@ impl RunState {
             changed_page: None,
             compose: false,
             read_whole: Vec::new(),
-            to_carry_out: false,
             asks_steps: false,
-            refused: false,
-            undone: None,
             output_intent: OutputIntent::Unknown,
             output_answers: None,
             dates: Vec::new(),

@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::Agent;
 use super::state::{RunState, Step, Stop};
-use crate::policy::{Look, chosen_step, element, keys, screenshot_reference, step_question};
+use crate::policy::{chosen_step, element, keys, screenshot_reference, step_question};
 use crate::support::generate;
 
 const SHOWN: &str = "Is the control described in `control` shown in `viewport_screenshot` with nothing drawn over it, \
@@ -239,18 +239,15 @@ impl Agent {
                 format!("what the step needs is shown outside {}, so nothing was clicked", text::repr(&target.label));
             return Ok(Some(ActResult { outcome: StepOutcome::Failed, detail: Some(outside), ..result }));
         }
-        // The history entry shows what the box held, before the click and after it: told only that the canvas was
-        // clicked and its picture changed, the step after the Library pin's click could not see which pin it was, and
-        // clicked the map again.
-        let before = place_card(&png, &found.edges);
+        let pictured = place_card(&png, &found.edges).is_some();
         state.sighted = chosen_step(&evaluation, &steps);
         // A click inside a drawn surface is judged by its pixels even when the page also added text: a map's
         // "Directions ready." is no control, so a page state keyed by its controls read the right pin as no progress,
         // and the map was withheld from the steps after it.
-        let after =
-            if on_target || !result.page_changed { self.judge_by_pixels(state, png, &mut result).await? } else { None };
-        state.look =
-            before.map(|before| Look { before, after: after.and_then(|after| place_card(&after, &found.edges)) });
+        if on_target || !result.page_changed {
+            self.judge_by_pixels(state, png, &mut result).await?;
+        }
+        state.pictured = pictured;
         Ok(Some(result))
     }
 
@@ -321,19 +318,19 @@ impl Agent {
 
     /// Judges an executed click by the frames before and after it, for a click whose effect is in pixels: one that
     /// changed no element is reported as a page change when the picture changed as it meant, and one that also added
-    /// text says so, since the text alone does not show which pin a map selected. Returns the frame after the click.
+    /// text says so, since the text alone does not show which pin a map selected.
     pub(super) async fn judge_by_pixels(
         &self,
         state: &mut RunState,
         before: Vec<u8>,
         result: &mut ActResult,
-    ) -> Step<Option<Vec<u8>>> {
+    ) -> Step<()> {
         if result.outcome != StepOutcome::Executed {
-            return Ok(None);
+            return Ok(());
         }
         let Some(after) = self.viewport().await? else {
             state.drawn_changed = None;
-            return Ok(None);
+            return Ok(());
         };
         state.drawn_changed = self.changed_as_meant(state, before, &after).await?;
         if state.drawn_changed == Some(true) {
@@ -344,7 +341,7 @@ impl Agent {
                 None => MEANT.to_string(),
             });
         }
-        Ok(Some(after))
+        Ok(())
     }
 
     /// Whether a click that changed no element changed the pixels as it meant to. A frame byte for byte the same as
