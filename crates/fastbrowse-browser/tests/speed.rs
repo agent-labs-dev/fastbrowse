@@ -13,7 +13,9 @@ use std::net::TcpListener;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use common::{Harness, chrome, eval_active, eval_value, find, harness, harness_on, sites, turn, wait_until};
+use common::{
+    Harness, chrome, eval_active, eval_value, find, harness, harness_on, harness_with, sites, turn, wait_until,
+};
 use data_encoding::HEXLOWER;
 use fastbrowse_browser::adapters::local_chrome::LocalChromeProcess;
 use fastbrowse_browser::page::scripts::PRESENTED_JS;
@@ -22,6 +24,7 @@ use fastbrowse_browser::testing::safety as seams;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{BrowserConnection, LocalChrome, Operation, StepOutcome};
 use fastbrowse_core::page::{Action, Observation};
+use fastbrowse_core::telemetry::Trace;
 use safety_support::{CdpProxy, Reply, cdp_proxy, has, observe_until, serve_on};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -907,6 +910,32 @@ async fn test_a_settle_of_an_idle_page_pays_no_quiet_window() {
     assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
     assert!(!result.page_changed, "{result:?}");
     assert_eq!(settle_ends_since(&proxy, start), ["idle"], "an idle page paid a quiet window, or was read again");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_settle_traces_how_it_ended() {
+    let _turn = turn().await;
+    // The settle a slow action paid for is named in the trace, so a run that waited can say which condition held it
+    // rather than leave that to a guess from the seconds (#1390).
+    let trace = Trace::collecting();
+    let Some(h) =
+        harness_with(Config::default(), SessionOptions { trace: trace.clone(), ..SessionOptions::default() }).await
+    else {
+        return;
+    };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    eval_active(&h.session, "document.body.innerHTML = '<button onclick=\"this.textContent = 1\">Change</button>'")
+        .await;
+    let obs = h.observe().await;
+    let result = h.page.act(&targeted(Operation::Click, &find(&obs, "Change").id), &obs).await.expect("act");
+    assert!(result.page_changed, "{result:?}");
+    let settles: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "settle").collect();
+    let last = settles.last().unwrap_or_else(|| panic!("no settle event in {:?}", trace.events()));
+    assert_eq!(last["ended"], "settled", "{last}");
+    assert_eq!(last["page_end"], "quiet", "{last}");
+    assert!(last["seconds"].is_f64(), "{last}");
+    assert!(last["reads"].as_u64().is_some_and(|reads| reads >= 1), "{last}");
     h.close().await;
 }
 
