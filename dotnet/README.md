@@ -2,7 +2,7 @@
 
 A browser agent that picks from the controls a page has. Every page is indexed into the controls it has, and
 one LLM conversation names the actions to take. Code owns authorization gates, secret resolution and cost limits, and
-reports an answer it cannot verify as unverified.
+sends a done whose answer it cannot back with page quotes back to the LLM.
 
 ```sh
 dotnet add package Fastbrowse
@@ -28,7 +28,7 @@ command reads them: `TYPESAFE_API_KEY` for Jev and `OPENROUTER_API_KEY` for the 
 browser with `BROWSER_USE_API_KEY`, or your own Chrome through the fastbrowse extension with
 `new BrowserOptions { Local = true }`; `Launch = true` starts a separate Chrome instead. .NET 10 or newer.
 
-A run ends in a `Status`; a run that needs a login or got stuck is read from the result, not thrown. Cancelling the
+A run ends in a `Status`; a run that needs a login or ran out of steps is read from the result, not thrown. Cancelling the
 `CancellationToken` stops a run, and `RunAsync` throws `OperationCanceledException` once its browser has closed. One
 client runs one task at a time: a second `RunAsync` while one is active throws an `RpcException` whose `Code` is
 `ProtocolConstants.ErrorBusy`. Start one client per concurrent run.

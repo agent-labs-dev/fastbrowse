@@ -15,6 +15,8 @@ class Ending(StrEnum):
     STALLED = "stalled"
     """The arm stopped itself in a decision loop: it kept choosing and no choice became an action."""
     UNAVAILABLE = "unavailable"
+    """An environment interruption the arm did not cause, which no arm is scored on. fastbrowse reports it as an
+    `error` with `retryable` true; Parallax and the other arms name it `unavailable`."""
 
 
 def normalize(status: str | None, *, hosted: bool = False, answered: bool = False) -> Ending:
@@ -34,6 +36,8 @@ def normalize(status: str | None, *, hosted: bool = False, answered: bool = Fals
         return Ending.BUDGET
     if value in {"timeout", "timed_out"}:
         return Ending.TIMEOUT
+    # The raw names include statuses fastbrowse no longer reports (`unverified`, `stuck`, `observation_limit`,
+    # `needs_confirmation`, `unavailable`): rows from earlier builds still publish, and they are graded by this.
     if value in {"blocked", "stalled", "unavailable"}:
         return Ending(value)
     if value in {

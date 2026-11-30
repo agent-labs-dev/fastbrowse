@@ -296,7 +296,7 @@ fn read_attachments(attachments: &mut [RunAttachment], paths: &[PathBuf]) -> Res
             .map_err(|error| ConfigurationError(format!("--file cannot read {}: {error}", path.display())))?;
         attachment.content = Base64Bytes(content);
     }
-    // Every upload past the limit fails, so a run given more would only end stuck after spending its steps.
+    // Every upload past the limit fails, so a run given more would only spend its steps on uploads that cannot land.
     let total: usize = attachments.iter().map(|attachment| attachment.content.0.len()).sum();
     let limit = Config::default().max_upload_bytes;
     if total as i64 > limit {

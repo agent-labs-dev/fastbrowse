@@ -1,6 +1,6 @@
 // Package fastbrowse runs browser tasks with fastbrowse, a browser agent that picks from the controls a page actually
 // has: every page is indexed into the controls it has, one LLM conversation names the actions to take, and code owns
-// authorization, secrets and cost limits, and reports an answer it cannot verify as unverified.
+// authorization, secrets and cost limits, and sends a done whose answer it cannot back with page quotes back to the LLM.
 //
 // A Client starts the fastbrowse binary as `fastbrowse serve --stdio` and speaks its JSON-RPC protocol. The binary is
 // the one the module's release pins, downloaded once and checked against its SHA-256, unless Options.BinaryPath or
@@ -17,7 +17,7 @@
 //		Limits: &fastbrowse.Limits{MaxDollars: ptr(0.25)},
 //	})
 //
-// A run ends in a Status: a run that needs a login or got stuck is read from the result, not returned as an error.
+// A run ends in a Status: a run that needs a login or ran out of steps is read from the result, not returned as an error.
 // One Client runs one task at a time; start several for runs in parallel.
 package fastbrowse
 

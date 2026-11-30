@@ -33,7 +33,7 @@ beside `status` and `cost_complete` false when a call reported no cost.
 | `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
 | `--secret NAME=ENV_VAR[@ORIGIN]` | let the agent type `$ENV_VAR` on `ORIGIN` (`https://*.site.com` covers its hosts), or on the `--start` origin; models see `NAME` only |
 | `--bitwarden ITEM` | use a vault login on the origin its saved URIs match, including its one-time code |
-| `--max-steps N`, `--max-dollars N` | bound steps and model and web-search spend; unlimited by default |
+| `--max-steps N`, `--max-dollars N` | bound steps and model and web-search spend; steps default to 100, spend to unlimited |
 | `--downloads DIR` | keep downloaded files |
 | `--json` | print the full result |
 | `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. The requests carry page text, so treat a trace as you would the pages. Without either, a run that ends short of `complete` keeps its trace anyway (see [Results](#results)) |
@@ -270,7 +270,7 @@ The JSON result says why a run stopped where a caller can act on it:
 - `budget` names the limit a `budget_exceeded` run hit (`steps`, `seconds`, `dollars`, `jev_calls`, `llm_calls`
   or `context`) and its value. `steps` counts every action, a read or a refused done included, and defaults to 100.
 - `retryable` is true on an `error` that is an outage the run did not cause: a provider that stayed down through
-  every retry, a browser that could not be started, or a site answering 408, 429 or 5xx. The same run later may pass.
+  every retry, a browser that could not be started, or a site answering 408, 419, 429 or 5xx. The same run later may pass.
 - `failure_kind` names why a run ended short of `complete`, in parts joined by `/`, and holds no page text,
   address, prompt or secret, so it can be logged where `error` cannot. A model failure names the error, provider,
   purpose and HTTP status or error class (`Llm.Rejected/openrouter/action/http-401`,

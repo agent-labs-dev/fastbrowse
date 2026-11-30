@@ -56,7 +56,7 @@ Cloud browser charges are added when the browser stops, separately from any mode
 
 For a form, include its URL and the values to fill. State whether the agent should stop before submission or
 submit the specified content. The skill does not authorize writes on its own. A result of `complete` means
-the task was verified; other statuses describe the missing input, authorization, evidence, or access.
+the task was verified; other statuses describe the missing input or confirmation, sign-in, access, or budget.
 
 ## Skill design and testing
 

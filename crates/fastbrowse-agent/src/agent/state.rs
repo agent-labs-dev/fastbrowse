@@ -260,10 +260,6 @@ pub(crate) struct RunState {
     /// the run can sit in either address, and masked at the opening it would not yet have been known.
     pub opened: Option<HistoryEntry>,
     pub site_failure: Option<SiteFailure>,
-    /// A failure on the address the run started at, kept after the run leaves it until that address loads. A run
-    /// whose start page answered 404 searched the site, stalled on the results and ended `no_progress`, since leaving
-    /// the address forgot its failure (#931).
-    pub start_failure: Option<SiteFailure>,
     /// The conversation the chat driver holds with the LLM, when it picks the run's actions.
     pub(super) chat: super::driver::Chat,
     /// The one renderer hang this run may recover without risking a replay of the action.
@@ -363,8 +359,6 @@ pub(crate) struct RunState {
     pub started_url: Option<String>,
     pub caller_start: Option<String>,
     pub start_landing_url: Option<String>,
-    /// The first page the run looked at, which is what a task's "this page" means once the run has moved on.
-    pub first_url: Option<String>,
     /// A decision was dropped because the page redrew under it, so nothing is watched until an action is taken.
     pub redecided: bool,
 }
@@ -650,7 +644,6 @@ impl RunState {
             history: Vec::new(),
             opened: None,
             site_failure: None,
-            start_failure: None,
             chat: Default::default(),
             hung_page_reopened: false,
             navigation_from: None,
@@ -695,7 +688,6 @@ impl RunState {
             started_url: None,
             caller_start: None,
             start_landing_url: None,
-            first_url: None,
             redecided: false,
         }
     }

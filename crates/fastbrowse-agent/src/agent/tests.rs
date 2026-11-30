@@ -602,55 +602,6 @@ async fn test_a_failed_reply_to_a_commit_stands_until_a_later_commit_succeeds() 
     assert!(state.site_failure.is_none(), "a later commit's reply, wherever it lands, clears it");
 }
 
-/// The start address keeps the failure its own page answered with, and loses a failed send once a later commit is
-/// answered: copied from the run's failure, it took a failed send made elsewhere, and kept a first failed send after a
-/// second one elsewhere replaced the run's, so recovery ended a run whose later commit succeeded. A reload of the
-/// failed page is no reply, so it leaves the send marked.
-#[tokio::test]
-async fn test_the_start_address_keeps_only_its_own_failure() {
-    let agent = agent();
-    let mut state = run_state();
-    let start = "https://example.test/message";
-    state.first_url = Some(start.into());
-    let page = |key: &str, url: &str, status: i64| Observation {
-        url: url.into(),
-        document_key: key.into(),
-        response_status: Some(status),
-        ..observation(&[button("Send")])
-    };
-    let send = |state: &mut RunState, from: &Observation| {
-        state.history.push(HistoryEntry::new(Some(Operation::Click), Some("Send"), StepOutcome::Executed, true));
-        state.acted_from = Some(from.clone());
-        state.committing = true;
-    };
-    let form = page("form", start, 200);
-    send(&mut state, &form);
-    agent.note_effect(&mut state, &page("first", start, 503));
-    assert!(state.start_failure.as_ref().is_some_and(|failure| failure.sent));
-    state.committing = false;
-    agent.note_effect(&mut state, &page("reloaded", start, 503));
-    agent.note_effect(&mut state, &page("reloaded-clear", start, 200));
-    assert!(state.start_failure.as_ref().is_some_and(|failure| failure.sent), "a reload unmarked the failed send");
-    send(&mut state, &form);
-    agent.note_effect(&mut state, &page("second", "https://example.test/retry", 503));
-    send(&mut state, &form);
-    agent.note_effect(&mut state, &page("done", "https://example.test/done", 200));
-    assert!(state.site_failure.is_none());
-    assert!(state.start_failure.is_none(), "the start kept a failed send after a later commit succeeded");
-
-    state.committing = false;
-    agent.note_effect(&mut state, &page("missing", start, 404));
-    send(&mut state, &form);
-    agent.note_effect(&mut state, &page("sent", "https://example.test/sent", 503));
-    state.committing = false;
-    agent.note_effect(&mut state, &page("missing-again", start, 404));
-    let held = state.start_failure.clone().unwrap();
-    assert!(held.url == start && !held.sent, "the start took a failed send made elsewhere: {held:?}");
-    send(&mut state, &form);
-    agent.note_effect(&mut state, &page("confirmed", "https://example.test/confirmed", 200));
-    assert!(state.start_failure.is_some(), "a commit's reply elsewhere cleared the start address's own 404");
-}
-
 fn capacities() -> (Fact, Fact) {
     let page = capture(&[(BlockKind::Paragraph, "Pine capacity 10"), (BlockKind::Paragraph, "Oak capacity 7")]);
     let pine = Fact::read("Pine capacity 10", block_evidence(&page, "s0"), FactReader::Code);
@@ -6091,47 +6042,37 @@ fn test_a_404_or_410_says_the_page_does_not_exist() {
     }
 }
 
-/// A run whose start address answered 404 searched the site and stalled on the results, and ended `stuck` with
-/// `no_progress` once it had left the address (#931). Giving up, it ends as the start address's failure until that
-/// address loads.
+/// A give-up on a page the run reached after its start address failed is the driver's own: a run whose start answered
+/// 503 and that then met a sign-in ended `error`, retryable, so its caller retried instead of signing in. A give-up on
+/// the page the site failed still ends as that failure.
 #[tokio::test]
-async fn a_run_that_gives_up_after_leaving_a_failed_start_address_ends_as_that_failure() {
+async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     let start = "https://mods.test/project/skyward";
-    let missing = Observation { response_status: Some(404), ..at(start, &[]) };
-    let search = Observation { response_status: Some(200), ..at("https://mods.test/search?q=skyward", &[]) };
+    let failed = Observation { response_status: Some(503), ..at(start, &[]) };
+    let login = Observation { response_status: Some(200), ..at("https://mods.test/login", &[]) };
     let agent =
         Agent::new(Arc::new(Screenshots::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
-    let stalled = async |state: &mut RunState| {
-        let give_up = super::driver::Act::GiveUp { status: super::driver::GiveUp::Refused, reason: "no way on".into() };
-        match agent.dispatch(state, &search, give_up, None, None).await {
-            Err(Flow::Stop(stop)) => stop,
-            ended => panic!("{ended:?}"),
-        }
-    };
+    let give_up = |status| super::driver::Act::GiveUp { status, reason: "sign in first".into() };
     let mut state = run_state();
-    state.first_url = Some(start.into());
-    agent.note_effect(&mut state, &missing);
-    agent.note_effect(&mut state, &search);
-    agent.settle(&mut state, &search).await.unwrap();
-    assert_eq!(state.site_failure, None, "the results page loaded");
-    let stop = stalled(&mut state).await;
-    assert_eq!((stop.status, stop.retryable), (Status::Error, false));
+    agent.note_effect(&mut state, &failed);
+    let stop = match agent.dispatch(&mut state, &failed, give_up(super::driver::GiveUp::Refused), None, None).await {
+        Err(Flow::Stop(stop)) => stop,
+        ended => panic!("{ended:?}"),
+    };
+    assert_eq!((stop.status, stop.retryable), (Status::Error, true), "a give-up on the failed page is its failure");
+
+    let mut state = run_state();
+    agent.note_effect(&mut state, &failed);
+    agent.note_effect(&mut state, &login);
+    agent.settle(&mut state, &login).await.unwrap();
+    let stop = match agent.dispatch(&mut state, &login, give_up(super::driver::GiveUp::NeedsLogin), None, None).await {
+        Err(Flow::Stop(stop)) => stop,
+        ended => panic!("{ended:?}"),
+    };
     assert_eq!(
-        stop.error.as_deref(),
-        Some(format!("Could not complete the task after HTTP 404 at {start}: the page does not exist.").as_str())
+        (stop.status, stop.retryable, stop.error.as_deref()),
+        (Status::NeedsLogin, false, Some("sign in first"))
     );
-    // A dead link reached mid-run is not the start address, and the start address loading clears its failure.
-    for (first, reached) in [(start, "https://mods.test/project/other"), (start, start)] {
-        let mut state = run_state();
-        state.first_url = Some(first.into());
-        agent.note_effect(&mut state, &Observation { response_status: Some(404), ..at(reached, &[]) });
-        if reached == start {
-            agent.note_effect(&mut state, &Observation { response_status: Some(200), ..at(start, &[]) });
-        }
-        state.site_failure = None;
-        let stop = stalled(&mut state).await;
-        assert_eq!((stop.status, stop.error.as_deref()), (Status::Blocked, Some("no way on")));
-    }
 }
 
 #[test]
@@ -7799,7 +7740,7 @@ async fn test_an_authorized_click_that_left_the_page_unchanged_is_told_so_and_th
     });
     let script = crate::scripted::steps("click Place order; click Place order; click Place order").unwrap();
     let llm = Arc::new(Heard(driven(script.clone()), Mutex::default()));
-    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(script)), llm.clone());
+    let agent = Agent::new(page.clone(), Arc::new(Commits(ScriptedJev::new(script), 0.99)), llm.clone());
     let options = super::RunOptions {
         start: Some("https://shop.test/basket".into()),
         authorization: Some(Authorization { irreversible_actions: true }),
@@ -7811,6 +7752,11 @@ async fn test_an_authorized_click_that_left_the_page_unchanged_is_told_so_and_th
     let heard = llm.1.lock().unwrap().clone();
     let told = heard.get(1).expect("a turn after the first click");
     assert!(told.contains("click \"Place order\": executed, the page did not change"), "{told}");
+    // The driver is told the order may have been placed, so it checks before it sends it again.
+    assert!(
+        told.contains("it may already have gone through, so check the site for it before sending it again"),
+        "{told}"
+    );
     let sent = page.sent.lock().unwrap().clone();
     assert!(sent.len() <= 3, "{sent:?}");
 }

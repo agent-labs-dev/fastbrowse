@@ -404,7 +404,8 @@ An empty observation waits on loading events before action history and progress 
 The same blank state is waited out once until a readable page appears, so a later navigation gets its own wait.
 Reloading remains restricted to an untouched opening page, since retrying a later page could repeat a submission.
 No rule ends a run for making no progress. Each action's result line tells the driver what it did and whether the
-page changed, and a refusal states its rule, so the driver plans another way. The run ends when the driver declares
+page changed. A send whose page did not change adds that it may already have gone through, so the driver checks the
+site before sending it again. A refusal states its rule, so the driver plans another way. The run ends when the driver declares
 its own ending (`done`, or `give_up` as `needs_input`, `needs_login` or `blocked`), or on a budget: the step limit
 (100 by default) counts every action, a read or a refused done included. A driver that gives up on a page the site
 failed ends with that failure's status. An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes

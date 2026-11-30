@@ -1008,7 +1008,7 @@ async fn compose_packed(
             numbered |= part_numbered;
             claims.extend(part_claims);
         }
-        // An answer that never reduced to one request is unverified for that already.
+        // An answer that never reduced to one request is returned `false` for that already: no request saw it whole.
         if parts.len() == 1 {
             return Ok(((columns, numbered, claims), true));
         }
@@ -1446,7 +1446,7 @@ async fn worked_claims(
 
     worked.extend(named_twice.into_iter().map(|(index, reason)| (index, Err(Unworked::Draft(reason)))));
     let empty = HashMap::new();
-    // Each claim left out is named with why, where the result says it is unverified: a caller told only that a claim
+    // Each claim left out is named with why, in the problems sent back to the driver: a caller told only that a claim
     // was left out read a gallery's 4 of 14 rows as all the page held (#929).
     let mut untallied = Vec::new();
     let mut disagreed = Vec::new();

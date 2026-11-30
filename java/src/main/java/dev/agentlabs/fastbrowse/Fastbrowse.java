@@ -179,8 +179,8 @@ public final class Fastbrowse implements AutoCloseable {
     }
 
     /**
-     * Runs a task. The future completes with its result whatever status it ended in: a run that needs a login or got
-     * stuck is read from {@code status()}, and is not an exception.
+     * Runs a task. The future completes with its result whatever status it ended in: a run that needs a login or ran
+     * out of steps is read from {@code status()}, and is not an exception.
      *
      * <p>It completes exceptionally with an {@link RpcException} when the server refuses the request, which it does
      * before a browser opens: for a bad option, for a missing key, and with {@link Protocol#ERROR_BUSY} while another

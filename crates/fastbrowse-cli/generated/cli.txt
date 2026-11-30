@@ -61,7 +61,7 @@ options:
   --file PATH           a local file the run may attach to a file input on the
                         page (repeatable)
   --max-steps MAX_STEPS
-                        optional step limit (default: no step limit)
+                        step limit (default: 100)
   --max-dollars MAX_DOLLARS
                         optional model-spend limit in USD, excluding browser
                         charges

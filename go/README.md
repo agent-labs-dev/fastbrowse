@@ -2,7 +2,7 @@
 
 A browser agent that picks from the controls a page has. Every page is indexed into the controls it has, and
 one LLM conversation names the actions to take. Code owns authorization gates, secret resolution and cost limits, and
-reports an answer it cannot verify as unverified.
+sends a done whose answer it cannot back with page quotes back to the LLM.
 
 ```sh
 go get github.com/agent-labs-dev/fastbrowse/go

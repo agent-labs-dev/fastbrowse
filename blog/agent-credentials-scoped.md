@@ -3,9 +3,9 @@ title: Browser agent logins without sharing passwords
 description: "Three ways to let a fastbrowse run act in your account: your own signed-in Chrome, a cloud profile, or a login typed from a Bitwarden vault."
 topic: Browsers and logins
 published: 2026-11-01
-updated: 2026-11-29
+updated: 2026-11-30
 verifiedAgainst: v0.12.0
-verifiedOn: 2026-11-29
+verifiedOn: 2026-11-30
 ---
 
 fastbrowse offers three ways to let a run act in your account. In order of how much you hand over:
@@ -22,7 +22,7 @@ The command line runs a browser task in your own Chrome through the [fastbrowse 
 fastbrowse "Add a UGREEN USB-A to USB-C cable, 2m, to my cart." --start https://www.amazon.com/
 ```
 
-The agent never receives a password, because the session is already in your Chrome. With no extension connected, the run ends `unavailable` before it spends anything.
+The agent never receives a password, because the session is already in your Chrome. With no extension connected, the run ends `error`, with `retryable` true, before it spends anything.
 
 To keep a signed-in profile apart from your everyday Chrome, use an SDK. The command line refuses `--profile` and `--headed`, and the Python SDK takes them in `LocalChrome`. Sign in on the first run, then reuse the directory:
 

@@ -876,9 +876,6 @@ impl Agent {
 impl Agent {
     /// Takes in the page the last step reached: what the step changed, the commit it sent, and the page's place in the run.
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
-        if state.first_url.is_none() {
-            state.first_url = Some(observation.url.clone());
-        }
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
         if shown.iter().any(|piece| piece.added) {
@@ -1266,6 +1263,11 @@ impl Agent {
             }
             out += &format!(": {}", entry.outcome);
             out += if entry.page_changed { ", the page changed" } else { ", the page did not change" };
+            // A send whose reply never showed may still have reached the site: a driver that saw nothing change sent a
+            // submission again each time it picked it (#516), and nothing in code stops an authorized repeat.
+            if entry.commit.is_some() && !entry.page_changed {
+                out += "; it may already have gone through, so check the site for it before sending it again";
+            }
             if let Some(effect) = &entry.effect {
                 out += &format!("; {effect}");
             }
@@ -1462,17 +1464,12 @@ impl Agent {
             Act::GiveUp { .. } if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.sent) => {
                 return Err(failure.stop().into());
             }
-            // A run that gives up on a page the site failed ends as that failure, which code knows from the response:
+            // A run that gives up on the page the site failed ends as that failure, which code knows from the response:
             // BU Bench bu2-196 gave up needs_input on a field labelled "undefined" on a page whose own data requests
-            // failed, as if a person could supply it. A start address that failed ends a run that left it as that
-            // failure too, unless a value only the caller has is what the run lacks.
-            Act::GiveUp { status, .. }
-                if let Some(failure) =
-                    state.site_failure.as_ref().filter(|failure| failure.url == observation.url).or(state
-                        .start_failure
-                        .as_ref()
-                        .or(state.site_failure.as_ref())
-                        .filter(|_| *status != GiveUp::NeedsInput)) =>
+            // failed, as if a person could supply it. A failure on a page the run has left does not overrule the
+            // driver: it may have met a sign-in or a bot check since, and a caller told to retry would never pass it.
+            Act::GiveUp { .. }
+                if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url) =>
             {
                 return Err(failure.stop().into());
             }

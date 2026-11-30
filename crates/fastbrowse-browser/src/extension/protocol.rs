@@ -233,7 +233,7 @@ pub fn names_host(record: &HostRecord, wanted: &str) -> bool {
 }
 
 /// The connected browser a run uses: the one named `wanted` (its label, browser id or product, any case), or the
-/// only one connected. Nothing connected is an outage, so the run ends `unavailable` before any spend.
+/// only one connected. Nothing connected is an outage, so the run ends `error`, with `retryable` true, before any spend.
 pub fn pick_host(dir: &Path, wanted: Option<&str>) -> Result<(PathBuf, HostRecord), BrowserError> {
     let HostScan { connected: mut hosts, unreachable } = connected_hosts(dir);
     let names = |hosts: &[(PathBuf, HostRecord)]| {
