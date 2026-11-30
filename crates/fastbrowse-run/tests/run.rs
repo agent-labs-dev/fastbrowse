@@ -95,7 +95,7 @@ impl LLMClient for Shown {
         if purpose == LLMPurpose::Action {
             let taken = {
                 let mut prompts = self.prompts.lock().unwrap();
-                prompts.push(messages.last().map(|message| message.content.clone()).unwrap_or_default());
+                prompts.push(messages.last().map(|message| message.content.to_string()).unwrap_or_default());
                 prompts.len() > self.turns
             };
             if taken {
@@ -789,12 +789,13 @@ async fn test_a_fetch_only_answer_survives_optional_step_frames() {
                 Ok(Response::new(200, "<p>The documented value is 34.</p>").with_header("content-type", "text/html"))
             })
         })));
-        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(vec![fastbrowse_agent::scripted::Step {
-            operation: fastbrowse_core::models::Operation::Read,
-            label: String::new(),
-            pick: None,
-        }])));
-        h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedLLM));
+        // The driver answers by quoting the page, as nothing reads it in the driver's place.
+        let script = fastbrowse_agent::scripted::steps(
+            r#"done=[{"text": "The documented value is 34.", "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
+        )
+        .unwrap();
+        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(script.clone())));
+        h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedDriver::new(script)));
         h.config = Some(fastbrowse_core::config::Config { step_frames: true, ..Default::default() });
         h.on_event = Some(Arc::new(|_| Box::pin(async {})));
     });
@@ -937,12 +938,13 @@ fn priced(script: Vec<fastbrowse_agent::scripted::Step>) -> Arc<dyn DecisionClie
     Arc::new(Priced(fastbrowse_agent::scripted::ScriptedJev::new(script)))
 }
 
-fn read_step() -> fastbrowse_agent::scripted::Step {
-    fastbrowse_agent::scripted::Step {
-        operation: fastbrowse_core::models::Operation::Read,
-        label: String::new(),
-        pick: None,
-    }
+/// The driver's script on [`documented`]'s pages: one step to another of them, then an answer quoted from it. A done
+/// is no step, so the step gives the run one to report.
+fn goto_and_answer() -> Vec<fastbrowse_agent::scripted::Step> {
+    fastbrowse_agent::scripted::steps(
+        r#"navigate https://docs.example.test/other; done=[{"text": "The documented value is 34.", "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
+    )
+    .unwrap()
 }
 
 /// A fetched page whose text answers the task.
@@ -975,8 +977,8 @@ async fn a_run_cancelled_inside_its_event_handler_keeps_the_step_and_what_it_spe
         o.fetch = true;
         o.start = Some("https://docs.example.test/value".into());
         h.http = Some(documented());
-        h.jev = Some(priced(vec![read_step()]));
-        h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedLLM));
+        h.jev = Some(priced(goto_and_answer()));
+        h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedDriver::new(goto_and_answer())));
         h.cancel = cancel.clone();
         h.on_event = Some(Arc::new(move |event| {
             let told = told.clone();
@@ -993,7 +995,7 @@ async fn a_run_cancelled_inside_its_event_handler_keeps_the_step_and_what_it_spe
     cancel.trip();
     let receipt = cancelled(running.await.unwrap());
     assert_eq!(receipt.steps.len(), 1, "{:?}", receipt.steps);
-    assert_eq!(receipt.steps[0].operation, fastbrowse_core::models::Operation::Read);
+    assert_eq!(receipt.steps[0].operation, fastbrowse_core::models::Operation::Navigate);
     assert!(billed(&receipt) > 0, "{:?}", receipt.cost);
     assert!(receipt.recordings.is_empty());
 }
@@ -1042,13 +1044,13 @@ async fn a_request_dropped_by_cancellation_keeps_its_unknown_charge() {
     let stepped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(tokio::sync::Notify::new());
     let cancel = Cancel::default();
-    let jev = HangsAfterAStep { inner: priced(vec![read_step()]), stepped: stepped.clone(), asked: asked.clone() };
+    let jev = HangsAfterAStep { inner: priced(goto_and_answer()), stepped: stepped.clone(), asked: asked.clone() };
     let options = task(|o, h| {
         o.fetch = true;
         o.start = Some("https://docs.example.test/value".into());
         h.http = Some(documented());
         h.jev = Some(Arc::new(jev));
-        h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedLLM));
+        h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedDriver::new(goto_and_answer())));
         h.cancel = cancel.clone();
         h.on_event = Some(Arc::new(move |event| {
             if matches!(event, Event::Step(_)) {
@@ -1605,7 +1607,7 @@ impl LLMClient for Recorded<dyn LLMClient> {
         schema: &'a dyn ResponseSchema,
         ledger: Option<&'a Ledger>,
     ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
-        self.1.lock().unwrap().extend(messages.iter().map(|message| message.content.clone()));
+        self.1.lock().unwrap().extend(messages.iter().map(|message| message.content.to_string()));
         // The response schema is sent with the request, and its keys are written by code, never from a caller's name.
         self.1.lock().unwrap().push(format!("{}{}", schema.name(), schema.json_schema()));
         self.2.fetch_add(messages.iter().map(|message| message.images.len()).sum(), Ordering::SeqCst);
@@ -1819,7 +1821,10 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
             browser: true,
             ..RunTask::default()
         },
-        handed.host("", &trace),
+        handed.host(
+            r#"done=[{"text": "The page is headed Canvas.", "quotes": ["Canvas"], "pages": [], "tally": null, "within": null}]"#,
+            &trace,
+        ),
     )
     .await
     .unwrap();

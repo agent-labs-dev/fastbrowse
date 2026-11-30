@@ -36,9 +36,6 @@ pub struct HistoryEntry {
     /// What the action visibly did: the address, controls shown or removed, and values before and after.
     #[serde(default)]
     pub effect: Option<String>,
-    /// The read added facts, rather than just visiting the content.
-    #[serde(default, deserialize_with = "lax::boolean")]
-    pub read_progress: bool,
     /// True for a click that chose an option or ticked a box, a value set and kept in the record as a typed one is;
     /// unset otherwise, so the actions a model is shown do not each carry it.
     #[serde(default, deserialize_with = "lax::opt_boolean")]
@@ -74,11 +71,6 @@ pub struct HistoryEntry {
     /// own form, and no others.
     #[serde(skip)]
     pub form: Option<Form>,
-    /// The step was sent and made a change the site keeps: an irreversible commit by the authorization classification,
-    /// or a reversible change such as a saved setting. Kept out of what models are shown, and the only steps the
-    /// coverage check is told of.
-    #[serde(skip)]
-    pub committed: bool,
     /// The document that supplied the action, kept private so form changes cannot cross document instances.
     #[serde(skip)]
     pub document_key: Option<String>,
@@ -178,6 +170,22 @@ impl Submitted {
         })
     }
 
+    /// Whether the document this step submitted from is still the one observed: the top-level document and, for a
+    /// form in an iframe, that frame's own document, which can navigate under an unchanged top-level key. An identity
+    /// that is unknown is not a match.
+    pub fn stayed_in(&self, observation: &Observation) -> bool {
+        !self.document.1.is_empty()
+            && self.document.1 == observation.document_key
+            && self.frame_id.as_ref().is_none_or(|frame| {
+                self.frame_document_key.as_ref().is_some_and(|key| {
+                    observation
+                        .controls
+                        .iter()
+                        .any(|c| c.frame_id.as_ref() == Some(frame) && c.frame_document_key.as_ref() == Some(key))
+                })
+            })
+    }
+
     /// Which form this was beside the one `target` submits, and what it held.
     fn told(&self, target: Option<&Control>, observation: &Observation) -> String {
         // Back can reload the same form with fresh ids. Calling it different led to a duplicate submission.
@@ -238,7 +246,6 @@ impl HistoryEntry {
             note: None,
             text: None,
             effect: None,
-            read_progress: false,
             setting: None,
             added: false,
             set: Vec::new(),
@@ -248,7 +255,6 @@ impl HistoryEntry {
             submitted: None,
             commit: None,
             form: None,
-            committed: false,
             document_key: None,
             control_id: None,
             form_id: None,
@@ -279,19 +285,6 @@ impl HistoryEntry {
             shown["form"] = submitted.told(target, observation).into();
         }
         shown
-    }
-
-    /// The entry as the coverage check is told of a step the site keeps: what was done, not what it showed. An
-    /// effect names controls and counts the answer does not state, and a count there read as a missing fact (#1467).
-    pub fn kept(&self) -> Value {
-        let shown = self.shown();
-        let mut kept = serde_json::Map::new();
-        for field in ["operation", "target", "outcome"] {
-            if let Some(value) = shown.get(field) {
-                kept.insert(field.into(), value.clone());
-            }
-        }
-        Value::Object(kept)
     }
 
     /// The entry as shown with its control's card, for a question that sends the card among its images.

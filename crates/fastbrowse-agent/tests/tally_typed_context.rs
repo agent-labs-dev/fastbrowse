@@ -80,7 +80,7 @@ async fn check_context(op: &'static str) {
         held: vec![Held { element: "main:7".into(), value: "Published products".into() }],
     });
     let mut notes = Notes::new(
-        page_quotes(&capture).into_iter().map(|quote| Fact::read(&quote.quote.clone(), quote, FactReader::JevChoice)),
+        page_quotes(&capture).into_iter().map(|quote| Fact::read(&quote.quote.clone(), quote, FactReader::Code)),
     );
     notes.remember_capture(&capture, 1);
     notes.remember_typing(1, "doc", "main:7", "Published products");

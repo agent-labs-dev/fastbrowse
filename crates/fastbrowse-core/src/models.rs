@@ -385,7 +385,7 @@ impl Schema for Citation {
 
 str_enum! {
     pub enum FactReader {
-        JevChoice = "jev_choice",
+        Code = "code",
         LlmImage = "llm_image",
         LlmQuote = "llm_quote",
     }
@@ -549,8 +549,6 @@ str_enum! {
     pub enum JevPurpose {
         Action = "action",
         Authorization = "authorization",
-        Relevance = "relevance",
-        Read = "read",
         Verify = "verify",
         Locate = "locate",
     }

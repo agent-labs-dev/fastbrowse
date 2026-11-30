@@ -34,9 +34,6 @@ use crate::support::generate;
 use crate::support::try_join_reserving;
 use fastbrowse_core::py::text::is_word;
 
-/// What the support check is shown in place of the value, which it is not asked to judge.
-pub const COMPUTED: &str = "[computed]";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Op {
@@ -143,20 +140,20 @@ pub struct Worked {
     pub evidence_ids: Vec<String>,
     pub winner_ids: Option<Vec<String>>,
     pub winner_records: Vec<Vec<String>>,
-    /// A fault in the draft that leaves the value computable, shown to the composer. The claim is still judged, so a
-    /// rejection names every fault at once: refused only for writing "59" for "GBP 59", a draft's next rewrite was
-    /// refused for the clause beside it the first had also held, and the run spent its rejected drafts one fault each.
+    /// A fault in the draft that leaves the value computable. The claim is still worked out, so the problem names every
+    /// fault at once: refused only for writing "59" for "GBP 59", a draft's next rewrite was refused for the clause
+    /// beside it the first had also held, one fault each.
     pub draft: Option<String>,
 }
 
 /// Why a tally has no value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unworked {
-    /// The draft is at fault and a corrected one can fix it: the reason is shown to the composer.
+    /// The draft is at fault and a corrected one can fix it: the reason is stated in the answer's problem, and to the
+    /// driver when it wrote the claim.
     Draft(String),
-    /// The draft is at fault over the notes named by fact id: the reason speaks of "these notes", and the composer is
-    /// shown them by the labels it cites notes by. Written into the reason, the ids named no note it was shown, and a
-    /// ranked tally left 100 records unnamed was rejected the same way until the run gave up.
+    /// The draft is at fault over the notes named by fact id: the reason speaks of "this note" or "these notes", and
+    /// those notes' text is quoted beside it, since a fact id names no note the reader was shown.
     Notes { reason: String, notes: Vec<String> },
     /// Jev left a question unanswered, so no value can be stated.
     Unjudged,
@@ -231,7 +228,7 @@ fn repeat_questions(index: usize, records: &[usize], found: &[Candidate], most: 
 /// is one block and the maintainers card another, Jev judged the card one whole package with no release date, and a
 /// correct comparison of two packages was rejected for a record whose date another note gives (#977). Offered are the
 /// records of its page whose field Jev chose: one it repeats has that value, and one it repeats none of still has no
-/// value, so the claim is still rejected for it.
+/// value, so the claim is still left out for it.
 fn unvalued_questions(
     index: usize,
     tally: &Tally,
@@ -1638,8 +1635,8 @@ pub(super) async fn work_selected_with_slots(
         let result = match grouping.get(&leader) {
             Some(Some(groups)) => per_group(tally, by, group, groups, &found),
             Some(None) => Err(Unworked::Unjudged),
-            // The claim leading its kind was sent back, so no record of it was grouped.
-            None => Err(Unworked::Draft(format!("Claim {leader} counts the same records and was rejected."))),
+            // The claim leading its kind was left out, so no record of it was grouped.
+            None => Err(Unworked::Draft(format!("Claim {leader} counts the same records and was left out."))),
         };
         worked.insert(*index, result);
     }
@@ -1935,13 +1932,12 @@ pub(super) async fn winner_fields(
                 notes: ids.clone(),
             }));
         };
-        // A record's name alone need not answer the whole task. This checks its requested field;
-        // review_claims checks the assembled claim against the task with asks_check and coverage_question (#1268).
+        // A record's name alone need not answer the whole task, so each requested field is checked as well (#1268).
         let mut questions = IndexMap::new();
         for (group, (written, members)) in groups.values().enumerate() {
             for record in members {
                 questions.insert(format!("field{group}/r{record}"), Question::Noul(NoulQuestion::new(
-                    format!("{UNTRUSTED} Code selected this record by comparing {} across {}. Judge only whether the copied text states this record's requested field; whether that field alone answers task is checked separately. Does this copied text give the complete, unambiguous {} of exactly this record, without another record's value or an unrelated field? The record includes its captured headings as well as its text. A heading that names the record can state its requested field even when the quote states only a different field. Copied text: {}. Record: {}", text::repr(tally.field.as_deref().expect("a worked numeric extreme has a field")), text::repr(&tally.records()), text::repr(field), text::repr(written), dumps(&found[*record].note)),
+                    format!("{UNTRUSTED} Code selected this record by comparing {} across {}. Judge only whether the copied text states this record's requested field, not whether that field alone answers the task. Does this copied text give the complete, unambiguous {} of exactly this record, without another record's value or an unrelated field? The record includes its captured headings as well as its text. A heading that names the record can state its requested field even when the quote states only a different field. Copied text: {}. Record: {}", text::repr(tally.field.as_deref().expect("a worked numeric extreme has a field")), text::repr(&tally.records()), text::repr(field), text::repr(written), dumps(&found[*record].note)),
                     Some("The copied text is exactly this record's requested field."),
                     Some("It is missing, ambiguous, incomplete, another field, or another record's value."),
                 )));
@@ -2062,8 +2058,8 @@ mod tests {
         let whole = evidence(&page, block, block.start, block.end);
         let part = evidence(&page, block, block.start, block.start + 9);
         let mut notes = Notes::new([
-            Fact::read("product", whole.clone(), FactReader::JevChoice),
-            Fact::read("name", part.clone(), FactReader::JevChoice),
+            Fact::read("product", whole.clone(), FactReader::Code),
+            Fact::read("name", part.clone(), FactReader::Code),
         ]);
         notes.remember_capture(&captured, 0);
         let found = candidates(&notes);
@@ -2275,7 +2271,7 @@ mod tests {
                 "heading_path": ["Product", "Offer"],
             }))
             .unwrap();
-            Fact::read(quote, evidence, FactReader::JevChoice)
+            Fact::read(quote, evidence, FactReader::Code)
         };
         let mut old = fact("https://b.test", "Expired offer", 40);
         old.evidence.as_mut().unwrap().capture_sha256 = "before".into();
@@ -2356,7 +2352,7 @@ mod tests {
         let page = Page::new(&captured);
         let facts = captured.blocks.iter().map(|block| {
             let quote = evidence(&page, block, block.start, block.end);
-            Fact::read(&quote.quote.clone(), quote, FactReader::JevChoice)
+            Fact::read(&quote.quote.clone(), quote, FactReader::Code)
         });
         let mut notes = Notes::new(facts.collect::<Vec<_>>());
         notes.remember_capture(&captured, 0);
@@ -2445,7 +2441,7 @@ mod tests {
         let page = Page::new(&captured);
         let facts = captured.blocks.iter().map(|block| {
             let quote = evidence(&page, block, block.start, block.end);
-            Fact::read(&quote.quote.clone(), quote, FactReader::JevChoice)
+            Fact::read(&quote.quote.clone(), quote, FactReader::Code)
         });
         let mut notes = Notes::new(facts.collect::<Vec<_>>());
         notes.remember_capture(&captured, 0);
@@ -2576,7 +2572,7 @@ mod tests {
                     assert!(question.instructions.contains("Code selected this record by comparing"));
                     assert!(question.instructions.contains(state["record_kind"].as_str().unwrap()));
                     assert!(question.instructions.contains(state["compared_field"].as_str().unwrap()));
-                    assert!(question.instructions.contains("whether that field alone answers task is checked separately"));
+                    assert!(question.instructions.contains("not whether that field alone answers the task"));
                     assert!(question.instructions.contains("exactly this record"));
                     assert!(question.instructions.contains("The record includes its captured headings as well as its text"));
                     assert!(question.instructions.contains("A heading that names the record can state its requested field even when the quote states only a different field"));
@@ -2711,7 +2707,7 @@ mod tests {
         let page = Page::new(&captured);
         let note = |index: usize| {
             let block = &captured.blocks[index];
-            Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::JevChoice)
+            Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::Code)
         };
         let mut notes = Notes::new([note(0), note(1)]);
         notes.remember_capture(&captured, 1);
@@ -2748,7 +2744,7 @@ mod tests {
         for (captured, index) in [(&draft, 0), (&draft, 1), (&published, 1)] {
             let page = Page::new(captured);
             let block = &captured.blocks[index];
-            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::JevChoice));
+            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::Code));
             notes.remember_capture(captured, 1);
         }
         notes.remember_typing(1, "doc-1", "main:7", "Price: $25");
@@ -2784,7 +2780,7 @@ mod tests {
             });
             let page = Page::new(&draft);
             let block = &draft.blocks[1];
-            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::JevChoice));
+            notes.add(Fact::read("note", evidence(&page, block, block.start, block.end), FactReader::Code));
             notes.remember_capture(&draft, step);
             notes.remember_typing(step, "doc-1", "main:7", "Price: $25");
         }
@@ -2857,7 +2853,7 @@ mod tests {
                         "start": start, "end": start + quote.len(), "quote": quote
                     }))
                     .unwrap();
-                    Fact::read(quote, evidence, FactReader::JevChoice)
+                    Fact::read(quote, evidence, FactReader::Code)
                 })
                 .collect();
             let ids: Vec<_> = facts.iter().map(fact_id).collect();
@@ -2919,7 +2915,7 @@ mod tests {
     async fn winner_fields_use_only_computed_winners_and_preserve_ties() {
         let facts: Vec<_> = ["Wrong record £20", "Winner A £210", "Winner B £210"].iter().enumerate().map(|(index, quote)| {
             let evidence = serde_json::from_value(json!({"source_id":format!("s{index}"),"url":"https://example.test/records","frame_id":null,"captured_at":"2026-01-01T00:00:00Z","capture_sha256":format!("sha{index}"),"start":0,"end":quote.len(),"quote":quote})).unwrap();
-            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
         }).collect();
         let ids: Vec<_> = facts.iter().map(fact_id).collect();
         let notes = Notes::new(facts);
@@ -3036,7 +3032,7 @@ mod tests {
             .enumerate()
             .map(|(index, (heading, quote))| {
                 let evidence = serde_json::from_value(json!({"source_id":format!("s{index}"),"url":format!("https://example.test/supplier/{index}"),"frame_id":null,"captured_at":"2026-01-01T00:00:00Z","capture_sha256":format!("sha{index}"),"start":0,"end":quote.len(),"quote":quote,"heading_path":[heading]})).unwrap();
-                crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+                crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
             })
             .collect();
         let ids: Vec<_> = facts.iter().map(fact_id).collect();
@@ -3301,7 +3297,7 @@ mod tests {
             captured.blocks[1].whole_record = true;
             let page = Page::new(&captured);
             for block in &captured.blocks {
-                let fact = Fact::read(name, evidence(&page, block, block.start, block.end), FactReader::JevChoice);
+                let fact = Fact::read(name, evidence(&page, block, block.start, block.end), FactReader::Code);
                 ids.push(fact_id(&fact));
                 notes.add(fact);
             }
@@ -3489,7 +3485,7 @@ mod tests {
         let facts = values.iter().enumerate().map(|(index, value)| {
             let quote = format!("Record {} {value}", char::from(b'A' + index as u8));
             let evidence = serde_json::from_value(json!({"source_id": format!("s{index}"), "url": "https://example.test/records", "frame_id": null, "captured_at": "2026-01-01T00:00:00Z", "capture_sha256": format!("sha{index}"), "start": 0, "end": quote.chars().count(), "quote": quote})).unwrap();
-            crate::memory::Fact::read(&quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(&quote, evidence, fastbrowse_core::models::FactReader::Code)
         });
         Notes::new(facts)
     }
@@ -3588,7 +3584,7 @@ mod tests {
         }
         let result = amount_tally(&["GBP -23", "GBP -986"], Op::Sum, "GBP -23").await.unwrap();
         assert_eq!(result.value, "GBP -1009");
-        // The prose around the computed part is the composer's wording, judged by Jev and never parsed: "GBP" written
+        // The prose around the computed part is the composer's wording and never parsed: "GBP" written
         // beside a computed "GBP 59" was rejected with a message about tally.written, and the run ended unverified.
         let result = amount_tally_in_claim(&["GBP 23", "GBP 986"], Op::Sum, "GBP 23", "GBP GBP 23").await.unwrap();
         assert_eq!(result.value, "GBP 1009");
@@ -3666,7 +3662,7 @@ mod tests {
     async fn a_nested_comparison_works_through_the_actual_tally_path() {
         let facts: Vec<_> = ["Release A Dec 6, 2019", "Release A Dec 6, 2024", "Release B Nov 8, 2026"].iter().enumerate().map(|(index, quote)| {
             let evidence = serde_json::from_value(json!({"source_id": format!("s{index}"), "url": "https://example.test/releases", "frame_id": null, "captured_at": "2026-01-01T00:00:00Z", "capture_sha256": format!("sha{index}"), "start": 0, "end": quote.chars().count(), "quote": quote})).unwrap();
-            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
         }).collect();
         let expected = fact_id(&facts[1]);
         let basis: Vec<_> = facts.iter().map(fact_id).collect();
@@ -3756,7 +3752,7 @@ mod tests {
     async fn different_inner_fields_select_before_requiring_an_outer_value() {
         let facts: Vec<_> = ["Release A Dec 6, 2019", "Release A Dec 6, 2024 £9", "Release B Nov 8, 2026 £5"].iter().enumerate().map(|(index, quote)| {
             let evidence = serde_json::from_value(json!({"source_id": format!("s{index}"), "url": "https://example.test/releases", "frame_id": null, "captured_at": "2026-01-01T00:00:00Z", "capture_sha256": format!("sha{index}"), "start": 0, "end": quote.chars().count(), "quote": quote})).unwrap();
-            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::JevChoice)
+            crate::memory::Fact::read(quote, evidence, fastbrowse_core::models::FactReader::Code)
         }).collect();
         let expected = fact_id(&facts[1]);
         let notes = Notes::new(facts);

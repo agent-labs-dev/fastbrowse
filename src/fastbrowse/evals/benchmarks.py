@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from fastbrowse.evals.catalog import CatalogTask, eligible
+from fastbrowse.evals.catalog import CatalogTask, ExclusionKind, eligible
 from fastbrowse.evals.publication import moves
 from fastbrowse.models import Status
 
@@ -184,13 +184,21 @@ class UnjudgedSlot(PublicModel):
 
 
 class ExcludedTask(PublicModel):
-    """A task of the group's task set the catalog says this arm cannot run, with the catalog's reason. It stands for
-    `repeats` failed attempts in every pass rate: a comparison across browser agents counts a capability one lacks
-    against it. It ran nothing, so it has no time or cost, and those are averaged over the rows."""
+    """A task of the group's task set the catalog says this arm cannot run, with the catalog's kind and reason. It
+    stands for `repeats` failed attempts in every pass rate: a comparison across browser agents counts a capability one
+    lacks against it. It ran nothing, so it has no time or cost, and those are averaged over the rows. `kind` is what
+    a reader groups exclusions by and `reason` only the detail; `kind` is recorded from `EXCLUSION_KIND_SCHEMA`."""
 
     arm: Arm
     task: Identifier
     reason: ExclusionReason
+    kind: ExclusionKind | None = None
+
+    @model_serializer(mode="wrap")
+    def without_unrecorded_kind(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """An exclusion before `EXCLUSION_KIND_SCHEMA` is written without `kind`, so it reads back: the key is refused
+        there even as null."""
+        return _without_empty(handler(self), ("kind",))
 
 
 class Source(PublicModel):
@@ -489,7 +497,7 @@ class ExportReceipt(PublicModel):
     trace_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,64}$")]
 
 
-SCHEMA = 9
+SCHEMA = 10
 """The schema a new or changed record is written under. Older schemas still read: Parallax writes schema 2 for a
 candidate of official suites alone, and the approved published figures and the staged candidate were written under
 earlier ones, where an approval binds the bytes it approved."""
@@ -499,6 +507,9 @@ CATALOG_COMMIT_SCHEMA = 9
 """From this schema a candidate names `catalog_sha`, the fastbrowse commit its catalog was read at. The catalog is the
 harness's, which can be newer than the measured build (an arm the harness gained after a release), so the site reads it
 there, not at `agent_sha`."""
+EXCLUSION_KIND_SCHEMA = 10
+"""From this schema every excluded task records its `kind`, which the site groups by instead of reading the reason's
+words."""
 
 
 class CompetitorReference(PublicModel):
@@ -524,7 +535,7 @@ REFERENCE_PATH = "docs/results/competitor-reference.json"
 
 
 class Candidate(PublicModel):
-    schema_version: Literal[2, 3, 4, 5, 6, 7, 8, 9]
+    schema_version: Literal[2, 3, 4, 5, 6, 7, 8, 9, 10]
     campaign_id: Identifier
     agent_sha: Sha
     runner_sha: Sha
@@ -552,6 +563,10 @@ class Candidate(PublicModel):
             raise ValueError(f"a candidate names its catalog commit from schema {CATALOG_COMMIT_SCHEMA}, and only then")
         for group in self.groups:
             group.check_slots(group_arms(group.id, self.schema_version))
+            if any((e.kind is not None) != (self.schema_version >= EXCLUSION_KIND_SCHEMA) for e in group.excluded):
+                raise ValueError(
+                    f"an excluded task records its kind from schema {EXCLUSION_KIND_SCHEMA}, and only then"
+                )
             if self.schema_version >= TIMED_SCHEMA and any(r.timing_basis is None for r in group.rows):
                 raise ValueError(f"{group.id}: every row must record its timing basis")
             # A group with sources names its newest run's build, which may predate the candidate's: the publisher
@@ -658,10 +673,12 @@ def check_catalog(candidate: Candidate, path: Path) -> None:
             if {r.task for r in (*group.rows, *group.blocked, *group.unjudged) if r.arm == arm} != own:
                 raise ValueError(f"{group.id}/{arm} must run exactly the tasks of its set the catalog lists it for")
             excluded += [
-                (arm, task.id, task.excluded.get(arm)) for task in tasks if task.id in required and task.id not in own
+                (arm, task.id, task.excluded[arm].kind, task.excluded[arm].reason)
+                for task in tasks
+                if task.id in required and task.id not in own
             ]
-        if [(e.arm, e.task, e.reason) for e in group.excluded] != sorted(excluded, key=lambda e: (e[0], e[1])):
-            raise ValueError(f"{group.id}: excluded tasks must be the catalog's, with its reasons")
+        if [(e.arm, e.task, e.kind, e.reason) for e in group.excluded] != sorted(excluded, key=lambda e: (e[0], e[1])):
+            raise ValueError(f"{group.id}: excluded tasks must be the catalog's, with its kinds and reasons")
 
 
 CATALOG_PATH = "src/fastbrowse/evals/benchmark-catalog.json"

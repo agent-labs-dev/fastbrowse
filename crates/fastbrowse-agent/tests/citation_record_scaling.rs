@@ -41,7 +41,7 @@ fn unrelated_quotes_in_large_captures_are_cited_quickly() {
                 "start": block.start, "end": block.end, "quote": quote,
             }))
             .unwrap();
-            let fact = Fact::read(quote, evidence, FactReader::JevChoice);
+            let fact = Fact::read(quote, evidence, FactReader::Code);
             ids.push(fact_id(&fact));
             notes.add(fact);
         }

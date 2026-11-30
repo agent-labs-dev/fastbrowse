@@ -47,6 +47,14 @@ uv run --project evals --no-sync ruff check evals/src evals/tests
   src/fastbrowse_evals/task_specs.py)
 ```
 
+A run that selects login tasks needs each site's demo login in its environment, or Parallax marks those tasks
+invalid and `parallax compare` refuses the pair. The logins are public, so `evals/demo-logins.env` holds them and the campaign workflows load the same file. Load the file first:
+
+```sh
+set -a; . evals/demo-logins.env; set +a
+keys run fastbrowse-dev -- uv run --project evals --no-sync parallax run source=fastbrowse <suite args> --harness fastbrowse
+```
+
 Do not run the full repository suite or a paid browser campaign locally.
 
 ## Campaign protocol
@@ -96,8 +104,8 @@ The mapping preserves these public arm names:
 - `browser-use-oss` to `browser-use-oss`;
 - `browser-use-1-luna` on `openai/gpt-6-luna` to `browser-use-1-luna`.
 
-`fastbrowse-hosted`, `cua-codex` and `browser-harness-claude-code` remain diagnostic. Candidate schema 8
-carries `agent-browser` and `browser-use-1-luna` as partial arms of `internal-hosted`; `GROUPS`, site groups and
+`fastbrowse-hosted`, `cua-codex` and `browser-harness-claude-code` remain diagnostic. Candidate schema 10
+(schema 8 introduced them) carries `agent-browser` and `browser-use-1-luna` as partial arms of `internal-hosted`; `GROUPS`, site groups and
 all files under `docs/results` stay as recorded.
 
 The official benchmark workflow uses the pinned Parallax's `bu-bench` and

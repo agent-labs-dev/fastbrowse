@@ -1335,6 +1335,89 @@ async fn test_a_key_chord_dispatches_its_modifier_and_dom_key() {
     h.close().await;
 }
 
+/// An editor's select-all changes no control or text, but it is a change the next press acts on, so the step reports
+/// the page changed and the observation names the selected text (#1574).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_select_all_in_an_editor_is_a_page_change() {
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<div contenteditable role=textbox aria-label=Document>Plain words</div>'; true",
+    )
+    .await;
+    let before = h.observe().await;
+    assert_eq!(before.selection, None);
+    let press = Action {
+        target_id: Some(find(&before, "Document").id.clone()),
+        text: Some("ctrl+a".into()),
+        ..Action::new(Operation::Press)
+    };
+    let result = h.page.act(&press, &before).await.expect("press");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert!(result.page_changed, "{result:?}");
+    assert_eq!(h.observe().await.selection.as_deref(), Some("Plain words"));
+    h.close().await;
+}
+
+/// The same words selected at another occurrence are another target for the next key: the page's identity changes
+/// though the told selection reads the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_moving_a_selection_to_the_same_words_elsewhere_changes_the_page_key() {
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<div contenteditable role=textbox aria-label=Document><p>same</p><p>same</p></div>'; true",
+    )
+    .await;
+    let select = |occurrence: usize| {
+        format!(
+            "{{ const words = document.querySelectorAll('p')[{occurrence}].firstChild; \
+             getSelection().setBaseAndExtent(words, 0, words, 4); }} true"
+        )
+    };
+    eval_active(&h.page, &select(0)).await;
+    let first = h.observe().await;
+    eval_active(&h.page, &select(1)).await;
+    let second = h.observe().await;
+    assert_eq!(first.selection.as_deref(), Some("same"));
+    assert_eq!(second.selection, first.selection);
+    assert_ne!(first.page_key, second.page_key);
+    // The observation tells the move too, which is what the step effect and the page state read.
+    assert!(first.selection_place.is_some());
+    assert_ne!(first.selection_place, second.selection_place);
+    h.close().await;
+}
+
+/// A selection in a password field or a frame's editor is a change too; the password's is told only as its length.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_select_all_in_a_password_or_a_framed_editor_is_a_page_change() {
+    let pages = [
+        ("<input type=password aria-label=Secret value=hunter2>", "Secret", "\u{2022}".repeat(7)),
+        (
+            "<iframe srcdoc='<div contenteditable role=textbox aria-label=Framed>Inner words</div>'></iframe>",
+            "Framed",
+            "Inner words".into(),
+        ),
+    ];
+    for (markup, label, selected) in pages {
+        let Some(h) = harness().await else { return };
+        h.goto("").await;
+        eval_active(&h.page, &format!("document.body.innerHTML = {}; true", json!(markup))).await;
+        let before = observe_until(&h.page, label).await;
+        let press = Action {
+            target_id: Some(find(&before, label).id.clone()),
+            text: Some("ctrl+a".into()),
+            ..Action::new(Operation::Press)
+        };
+        let result = h.page.act(&press, &before).await.expect("press");
+        assert!(result.page_changed, "{label}: {result:?}");
+        assert_eq!(h.observe().await.selection, Some(selected), "{label}");
+        h.close().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_fixed_cover_the_page_means_to_be_answered_is_still_reported() {
     // Only a band floating over the page is routed around. A dialog asks its question first, an open menu or
@@ -1646,30 +1729,32 @@ async fn test_a_full_window_frame_over_the_control_is_reported_with_the_frames_o
     // cross-origin document, so the report named no controls, and recovery closed another ad while this one stayed.
     // Nothing is pressed through a cover the size of the window; the frame's controls are named so it can be closed.
     let Some(h) = harness().await else { return };
-    h.goto("").await;
-    eval_active(&h.page, &anchored_form(false, "div")).await;
-    let script = format!(
-        "{{ const shown = document.querySelector('ins'); shown.style.cssText += ';top:0;height:auto'; \
-         shown.innerHTML = '<iframe aria-label=Advertisement src=\"{}/interstitial.html\" \
-         style=\"width:100%;height:100%;border:0\"></iframe>'; \
-         window.adLoaded = false; \
-         shown.querySelector('iframe').addEventListener('load', () => {{ window.adLoaded = true; }}); }} true",
-        sites().iframe
-    );
-    assert_eq!(eval_active(&h.page, &script).await, json!(true));
-    // The frame's document is reached only once it has loaded: a look before that meets an interim document whose page
-    // world is not registered yet. The frame's own load event says it is there.
-    wait_until(|| async { eval_active(&h.page, "window.adLoaded === true").await == json!(true) }, 10.0).await;
-    let obs = observe_until(&h.page, "Close ad").await;
-    let result = h.page.act(&action(Operation::Click, find(&obs, "Login")), &obs).await.expect("act");
-    assert_eq!(result.outcome, StepOutcome::Covered);
-    let detail = result.detail.unwrap_or_default();
-    assert!(
-        detail.contains("Advertisement") && detail.contains("Close ad") && detail.contains("spring offer"),
-        "{detail}"
-    );
-    assert_eq!(eval_active(&h.page, "[window.pressed, window.submitted]").await, json!([null, null]));
-    h.close().await;
+    h.closing(async {
+        h.goto("").await;
+        eval_active(&h.page, &anchored_form(false, "div")).await;
+        let script = format!(
+            "{{ const shown = document.querySelector('ins'); shown.style.cssText += ';top:0;height:auto'; \
+             shown.innerHTML = '<iframe aria-label=Advertisement src=\"{}/interstitial.html\" \
+             style=\"width:100%;height:100%;border:0\"></iframe>'; \
+             window.adLoaded = false; \
+             shown.querySelector('iframe').addEventListener('load', () => {{ window.adLoaded = true; }}); }} true",
+            sites().iframe
+        );
+        assert_eq!(eval_active(&h.page, &script).await, json!(true));
+        // The frame's document is reached only once it has loaded: a look before that meets an interim document whose page
+        // world is not registered yet. The frame's own load event says it is there.
+        wait_until(|| async { eval_active(&h.page, "window.adLoaded === true").await == json!(true) }, 10.0).await;
+        let obs = observe_until(&h.page, "Close ad").await;
+        let result = h.page.act(&action(Operation::Click, find(&obs, "Login")), &obs).await.expect("act");
+        assert_eq!(result.outcome, StepOutcome::Covered);
+        let detail = result.detail.unwrap_or_default();
+        assert!(
+            detail.contains("Advertisement") && detail.contains("Close ad") && detail.contains("spring offer"),
+            "{detail}"
+        );
+        assert_eq!(eval_active(&h.page, "[window.pressed, window.submitted]").await, json!([null, null]));
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2383,6 +2468,18 @@ async fn scroll_area_names_exclude_contents_and_identify_their_frame() {
     let areas: Vec<_> = observed.controls.iter().filter(|c| c.label.starts_with("Vertical scroll area:")).collect();
     assert!(areas.iter().all(|c| !c.label.contains("Feed body")), "{areas:?}");
     assert!(areas.iter().any(|c| c.context.as_deref().is_some_and(|c| c.contains("Activity log"))), "{areas:?}");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_with_no_height_reads_without_a_scroll_area() {
+    // A scroll area inside a zero-height frame placed itself by dividing by the frame's height of 0, so its screen
+    // band was Infinity, sent as null, and the whole read failed: "invalid type: null, expected i32".
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(&h.page, r#"document.body.innerHTML = `<iframe title="Hidden feed" style="height:0;border:0" srcdoc="<div style='height:100px;overflow:auto'><p style='height:900px'>Feed</p></div>"></iframe><p>Main page</p>`"#).await;
+    let observed = h.observe().await;
+    assert!(observed.controls.iter().all(|c| !c.context.as_deref().is_some_and(|c| c.contains("Hidden feed"))));
     h.close().await;
 }
 

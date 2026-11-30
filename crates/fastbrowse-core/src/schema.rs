@@ -710,6 +710,7 @@ fn nest(
             )
         }
         Value::Object(map) => {
+            let node = tagged_variant(node, &map, defs);
             let properties = object_schema(node, defs)
                 .or_else(|| optional_object(node, defs))
                 .and_then(|object| object.get("properties"))
@@ -748,6 +749,32 @@ fn nest(
         }
         other => other,
     }
+}
+
+/// The variant of a tagged union (`anyOf` of objects, each with a one-value `tool` enum or const) that `map` is, by its
+/// `tool`: a reply holds one variant's fields, and only that variant says which are flattened. Any other node is
+/// returned as it is, so a nullable object keeps its own handling.
+fn tagged_variant<'a>(node: &'a Value, map: &Map<String, Value>, defs: &'a Value) -> &'a Value {
+    let Some(tag) = map.get("tool") else { return node };
+    let node = match node.get("$ref").and_then(Value::as_str).and_then(|path| path.strip_prefix("#/$defs/")) {
+        Some(name) => defs.get(name).unwrap_or(node),
+        None => node,
+    };
+    let Some(branches) = node.get("anyOf").or_else(|| node.get("oneOf")).and_then(Value::as_array) else { return node };
+    branches
+        .iter()
+        .find(|branch| {
+            let branch = match branch.get("$ref").and_then(Value::as_str).and_then(|path| path.strip_prefix("#/$defs/"))
+            {
+                Some(name) => defs.get(name).unwrap_or(branch),
+                None => branch,
+            };
+            branch.get("properties").and_then(|properties| properties.get("tool")).is_some_and(|declared| {
+                declared.get("const") == Some(tag)
+                    || declared.get("enum").and_then(Value::as_array).is_some_and(|values| values.contains(tag))
+            })
+        })
+        .unwrap_or(node)
 }
 
 /// The schema of an array's items, through a `$ref` and an `anyOf [array, null]`.
@@ -834,7 +861,9 @@ pub struct FreeKeys;
 ///
 /// Strict mode refuses an optional property, so validation fills a default instead. Every constraint validation
 /// enforces stays in the schema, so the model is told each rule its reply is held to. A map with free keys is
-/// refused: Gemini through the Vercel AI Gateway returned one empty where OpenRouter filled it.
+/// refused: Gemini through the Vercel AI Gateway returned one empty where OpenRouter filled it. Every object is closed
+/// with `additionalProperties: false`, which OpenAI's strict mode requires of each one; an object the caller left
+/// open is closed because extra properties are ignored when a record is validated.
 pub fn strict_schema(schema: &Value) -> Result<Value, FreeKeys> {
     match schema {
         Value::Array(items) => items.iter().map(strict_schema).collect::<Result<Vec<_>, _>>().map(Value::Array),
@@ -858,6 +887,9 @@ pub fn strict_schema(schema: &Value) -> Result<Value, FreeKeys> {
                     other => strict_schema(other)?,
                 };
                 result.insert(key.clone(), strict);
+            }
+            if map.get("type").and_then(Value::as_str) == Some("object") && !map.contains_key("additionalProperties") {
+                result.insert("additionalProperties".into(), Value::Bool(false));
             }
             if let Some(Value::Object(properties)) = map.get("properties") {
                 result.insert("required".into(), properties.keys().cloned().map(Value::from).collect());

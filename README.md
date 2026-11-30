@@ -188,7 +188,7 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
   <img src="assets/architecture.svg" alt="The run opens its start page; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, Jev judges whether the task was carried out, and the answer cites every claim.">
 </picture>
 
-One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible, whether the task's steps were carried out, and whether an answer holds against its quotes. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
+One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible, whether the task's steps were carried out, and which records a count, total or extreme takes in. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
 `--authorize`, secrets reach models by name only, and supported cookie banners are refused through autoconsent.
 More in [docs/design.md](docs/design.md).
 
@@ -408,7 +408,7 @@ try {
   `OutputValidationError` when the data fails your schema.
 - The result is Python's `RunResult`, with Python field names. `output` is `data` validated by your Zod (4.2+),
   ArkType or Valibot schema, or a plain JSON Schema; data the schema refuses rejects with `OutputValidationError`.
-  A run fills a flat object of required string, number, integer and boolean fields.
+  The driver writes the data itself when it finishes, and data the schema refuses is sent back to it to rewrite.
 
 Secrets and the final check stay in your code:
 

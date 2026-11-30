@@ -8,8 +8,6 @@
 //!
 //! Offsets are code points into a `&[char]`, as Python indexes a `str`.
 
-use fastbrowse_core::py::text::is_word;
-
 /// The first code point of each run of ten Unicode decimal digits (category Nd) in Unicode 15.1, CPython 3.13's
 /// tables, so `\d` and `Decimal` read the digits Python reads, Arabic-Indic and Devanagari as well as ASCII.
 const DIGIT_ZEROS: [u32; 68] = [
@@ -66,8 +64,6 @@ pub(crate) enum Pat {
         class: fn(char) -> bool,
         negate: bool,
     },
-    /// `\b`, by Python's `\w`.
-    Boundary,
 }
 
 impl Pat {
@@ -149,13 +145,6 @@ impl Pat {
                     out.push(at);
                 }
             }
-            Pat::Boundary => {
-                let before = at > 0 && is_word(text[at - 1]);
-                let after = text.get(at).is_some_and(|c| is_word(*c));
-                if before != after {
-                    out.push(at);
-                }
-            }
         }
     }
 
@@ -185,13 +174,6 @@ impl Pat {
             }
         }
         found
-    }
-
-    /// `re.fullmatch`.
-    pub(crate) fn full_match(&self, text: &[char]) -> bool {
-        let mut ends = Vec::new();
-        self.ends(text, 0, &mut ends);
-        ends.contains(&text.len())
     }
 }
 
@@ -251,21 +233,6 @@ pub(crate) fn byte_offsets(text: &str) -> Vec<usize> {
 mod tests {
     use super::*;
 
-    fn digits() -> Pat {
-        Pat::class(is_digit)
-    }
-
-    #[test]
-    fn a_count_backtracks_off_a_trailing_comma_as_sre_does() {
-        // r"\b\d[\d,]*\b"
-        let pattern =
-            Pat::Seq(vec![Pat::Boundary, digits(), Pat::star(Pat::class(|c| is_digit(c) || c == ',')), Pat::Boundary]);
-        let text = chars("x 1,234, 5 a12 \u{661}\u{662}");
-        let found: Vec<String> =
-            pattern.find_iter(&text).into_iter().map(|(s, e)| text[s..e].iter().collect()).collect();
-        assert_eq!(found, ["1,234", "5", "\u{661}\u{662}"]);
-    }
-
     #[test]
     fn a_lazy_repeat_stops_at_the_first_end_that_lets_the_rest_match() {
         // r"a.*?b"
@@ -279,8 +246,8 @@ mod tests {
 
     #[test]
     fn ignoring_case_folds_the_letters_sre_folds() {
-        assert!(Pat::ilit("yes").full_match(&chars("YE\u{17f}")));
-        assert!(Pat::ilit("first").full_match(&chars("f\u{130}rst")));
-        assert!(!Pat::ilit("ss").full_match(&chars("\u{df}")));
+        assert_eq!(Pat::ilit("yes").search(&chars("YE\u{17f}"), 0), Some((0, 3)));
+        assert_eq!(Pat::ilit("first").search(&chars("f\u{130}rst"), 0), Some((0, 5)));
+        assert_eq!(Pat::ilit("ss").search(&chars("\u{df}"), 0), None);
     }
 }
