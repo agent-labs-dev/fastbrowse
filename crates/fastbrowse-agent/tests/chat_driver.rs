@@ -871,15 +871,26 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
 }
 
 #[tokio::test]
-async fn test_a_fetched_page_the_driver_waits_on_or_gives_up_on_goes_to_a_browser() {
-    for act in
-        [json!({"tool": "wait", "seconds": 5}), json!({"tool": "give_up", "status": "refused", "reason": "Loading..."})]
-    {
+async fn test_a_fetched_page_the_driver_waits_on_or_names_a_bot_check_on_goes_to_a_browser() {
+    for act in [
+        json!({"tool": "wait", "seconds": 5}),
+        json!({"tool": "give_up", "status": "bot_check", "reason": "Checking your browser..."}),
+    ] {
         let page = Arc::new(DatePage { http: true, ..Default::default() });
         let driver = Driver::new([json!({"next": "", "actions": [act]})]);
         let result = run(page, driver).await;
         assert_eq!(result.failure_kind.as_deref(), Some("NeedsBrowser"), "{:?}", result);
     }
+}
+
+/// A refusal is the driver's own judgement of the task, not a page that needs its scripts, so no browser run is opened
+/// to resume it (BU Bench bu2-008).
+#[tokio::test]
+async fn test_a_refusal_over_a_fetched_page_ends_the_run_without_a_browser() {
+    let page = Arc::new(DatePage { http: true, ..Default::default() });
+    let result = run(page, Driver::new([give_up()])).await;
+    assert_eq!((result.status, result.failure_kind.as_deref()), (Status::Blocked, Some("Chat/give-up")), "{result:?}");
+    assert!(result.wall.is_none(), "{result:?}");
 }
 
 #[tokio::test]
