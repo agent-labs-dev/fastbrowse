@@ -769,15 +769,16 @@ impl Tree {
     }
 }
 
-/// The class set a card's run is keyed by: the smallest non-empty set of a sibling of its tag that lies inside its own,
-/// which makes it that sibling's card with state classes added, when no other set of that size does; otherwise its
-/// own. `capture.js` states the same rule.
+/// The class set a card's run is keyed by: the smallest set of a sibling of its tag that lies inside its own, which
+/// makes it that sibling's card with state classes added, when no other set of that size does; otherwise its own. A
+/// classless sibling counts only for an `li` or `article`, the tags `repeated` accepts without classes.
+/// `capture.js` states the same rule.
 fn base_classes<'a>(tag: &str, classes: &[&'a str], siblings: &[(&str, Vec<&'a str>)]) -> Vec<&'a str> {
     let mut bases: Vec<&Vec<&'a str>> = siblings
         .iter()
         .filter(|(other_tag, other)| {
             *other_tag == tag
-                && !other.is_empty()
+                && (!other.is_empty() || matches!(tag, "article" | "li"))
                 && other.len() < classes.len()
                 && other.iter().all(|c| classes.contains(c))
         })
@@ -2321,6 +2322,16 @@ mod tests {
             found.iter().filter(|b| b.kind == BlockKind::Record).map(|b| b.text.as_str()).collect();
         assert_eq!(records.len(), 5, "{records:?}");
         assert!(records.iter().any(|text| text.starts_with("0.29.0")), "{records:?}");
+    }
+
+    #[test]
+    fn a_marked_item_among_classless_list_items_is_still_one_of_its_run() {
+        let html = "<h1>Steps</h1><ul><li><h3>One</h3><p>First step</p></li><li><h3>Two</h3><p>Second step</p></li>\
+                    <li><h3>Three</h3><p>Third step</p></li><li class=\"current\"><h3>Four</h3><p>Fourth step</p></li></ul>";
+        let (_, found) = blocks(html, "https://a.example/");
+        let records: Vec<&str> = found.iter().filter(|b| b.whole_record).map(|b| b.text.as_str()).collect();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert!(records.iter().any(|text| text.starts_with("Four")), "{records:?}");
     }
 
     #[test]

@@ -630,8 +630,9 @@
   const wholeItem = el => el.tagName === 'LI' && leaf(el) && !holdsPlaced(el);
 
   // The runs of a parent's children, keyed once per parent: a card's run is its tag and the one class set it adds
-  // state classes to (the current release among the rest). That is the smallest non-empty class set of a sibling of its
-  // tag that lies inside its own, when no other set of that size does; otherwise its own set.
+  // state classes to (the current release among the rest). That is the smallest class set of a sibling of its tag that
+  // lies inside its own, when no other set of that size does; otherwise its own set. A classless sibling counts only
+  // for an LI or ARTICLE, the tags `repeated` accepts without classes.
   const runsOfParent = new WeakMap();
   function runsOf(parent) {
     let runs = runsOfParent.get(parent);
@@ -641,7 +642,7 @@
     runs = { keyOf: new Map(), cardsOf: new Map() };
     for (const { card, tag, classes } of sets) {
       const inside = [...distinct.values()].filter(
-        other => other.tag === tag && other.classes.length && other.classes.length < classes.length && other.classes.every(token => classes.includes(token)),
+        other => other.tag === tag && (other.classes.length || tag === 'LI' || tag === 'ARTICLE') && other.classes.length < classes.length && other.classes.every(token => classes.includes(token)),
       );
       const fewest = Math.min(...inside.map(other => other.classes.length));
       const smallest = inside.filter(other => other.classes.length === fewest);

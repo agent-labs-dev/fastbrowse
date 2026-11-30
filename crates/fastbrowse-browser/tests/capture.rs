@@ -1147,6 +1147,19 @@ async fn test_a_card_a_state_class_marks_is_still_one_of_its_run() {
     h.close().await;
 }
 
+/// A list item a state class marks among classless items is still one of their run.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_marked_item_among_classless_list_items_is_still_one_of_its_run() {
+    let item = |name: &str, class: &str| format!("<li{class}><h3>{name}</h3><p>{name} step</p></li>");
+    let items = [item("One", ""), item("Two", ""), item("Three", ""), item("Four", " class='current'")].concat();
+    let Some(h) = icons_with(&format!("<ul>{items}</ul>")).await else { return };
+    let capture = content_capture(&h.page).await;
+    let records: Vec<_> = capture.blocks.iter().filter(|b| b.whole_record).map(|b| text_of(&capture, b)).collect();
+    assert_eq!(records.len(), 4, "{records:?}");
+    assert!(records.iter().any(|text| text.starts_with("Four")), "{records:?}");
+    h.close().await;
+}
+
 /// A product card states its price and its name each under a heading, and read as separate blocks the price was in
 /// neither the record's text nor its name's block, so a maximum over prices found no price on any laptop.
 #[tokio::test(flavor = "multi_thread")]
