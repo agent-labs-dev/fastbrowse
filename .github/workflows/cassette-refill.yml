@@ -2,7 +2,10 @@ name: Cassette refill
 
 # When the `replay` check of a pull request finds missed model requests, this fills only those tasks' bench
 # cassettes under a small cap, commits them to the pull request's branch as a GitHub-signed commit, and reports the
-# result on the pull request. The commit starts CI again, which then replays them.
+# result on the pull request. The commit starts CI again, but the heavy jobs, `replay` included, run only while the
+# pull request carries `mergepatrol` (a `mergeloop/batch-*` pull request always runs them). MergeLoop removes that
+# label when it ejects an ordinary pull request for the failed check, so its author adds it again to replay the new
+# cassettes.
 #
 # Trigger: `workflow_run` on CI, not a label. It reacts to the result of the check itself, so there is no step for the
 # author to remember and no label to fall out of date; the label route still needs a person to notice the failure

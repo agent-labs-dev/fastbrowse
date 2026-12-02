@@ -418,7 +418,8 @@ jobs:
   # Every bench cassette replayed at zero latency, failing on any model request a cassette did not record. The proxy
   # has no upstream and the job no secrets, so a miss is an error, never a paid call. A change to model requests
   # makes it report the tasks to refresh, which `cassette-refill.yml` fills and commits on a pull request from this
-  # repository; a fork's author, or a maintainer, runs `bench fill --only TASK` instead.
+  # repository, to be replayed once the author queues the pull request again (MergeLoop removes `mergepatrol` when it
+  # ejects); a fork's author, or a maintainer, runs `bench fill --only TASK` instead.
   replay:
     needs: [plan, carry]
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
