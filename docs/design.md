@@ -52,6 +52,8 @@ Pick the layer that fits how stable the site and workflow are:
 
 You do not have to choose permanently between flexibility and repeatability. Prototype a workflow with fastbrowse in agent mode, then save it as a [recipe](#recipes) (`--save-recipe`) so repeat runs replay verified steps deterministically and hand off to the LLM if the page changes.
 
+**Bot checks and rate limits:** An AI model does not bypass website rate limits or CAPTCHAs on its own; access depends on the browser environment and network identity. Driving your signed-in Chrome (`--extension`) uses your residential IP and existing session, while cloud browsers (`--cloud`) rely on residential proxies. If a hard bot wall still blocks a page, fastbrowse stops cleanly with `blocked` or `unavailable` rather than hammering the site.
+
 ## How fastbrowse interacts with your agent or app
 
 fastbrowse runs as a **single-task sub-agent** rather than a turn-by-turn browser remote. Your calling process defines the goal, budget, origin scope, and authorization policy, while fastbrowse runs the inner page loop and returns a structured result.
