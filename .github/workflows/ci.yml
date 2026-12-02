@@ -1,8 +1,10 @@
 name: CI
 on:
   pull_request:
-    # `labeled` so adding `build-binaries` starts a run that builds them; see `changes`.
-    types: [opened, synchronize, reopened, labeled]
+    # A draft runs nothing. A ready pull request runs the cheap checks; the heavy ones run once it carries the
+    # MergeLoop queue label (`mergepatrol`, set by MergeLoop after it rebases), so they test the tree that merges.
+    # `labeled` so the queue label, and `build-binaries`, start a run; see `plan`.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
   # Manual dispatch lets a head without an automatic pull-request run receive the required checks.
@@ -16,13 +18,51 @@ on:
       max_dollars: {description: "Spend ceiling for the run", required: false, default: "2"}
       max_steps: {description: "Step ceiling for the run", required: false, default: "60"}
 permissions: {}
-# A push to a pull request makes the run on its previous commit moot. Runs on `main` each finish.
+# A push to a pull request makes the run on its previous commit moot. Runs on `main` each finish. A label other
+# than the queue label gets its own group, so adding one never cancels a queued run in progress.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}${{ github.event.action == 'labeled' && github.event.label.name != 'mergepatrol' && '-label' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Decides what this run does, once, so no job repeats the rules.
+  #   cheap: lint, types, prose, secret scan, project rules, blog drift. Every ready pull request.
+  #   heavy: the test suites, SDK, Rust, replay, evals, binaries and the required `check`. A push to `main`, a
+  #     dispatch, a fork's pull request (a fork cannot be queued) and a pull request carrying the queue label.
+  #   binaries_only: the `build-binaries` label alone builds the binaries.
+  # A real-site dispatch (`task`) and a draft run none of them.
+  plan:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    outputs:
+      cheap: ${{ steps.plan.outputs.cheap }}
+      heavy: ${{ steps.plan.outputs.heavy }}
+      binaries_only: ${{ steps.plan.outputs.binaries_only }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          TASK: ${{ inputs.task }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          QUEUED: ${{ contains(github.event.pull_request.labels.*.name, 'mergepatrol') }}
+        run: |
+          cheap=false heavy=false binaries_only=false
+          if [ -n "$TASK" ]; then :
+          elif [ "$EVENT" != pull_request ]; then cheap=true heavy=true
+          elif [ "$ACTION" = labeled ]; then
+            case "$LABEL" in
+              mergepatrol) cheap=true heavy=true ;;
+              build-binaries) binaries_only=true ;;
+            esac
+          else
+            cheap=true
+            if [ "$FORK" = true ] || [ "$QUEUED" = true ]; then heavy=true; fi
+          fi
+          printf '%s\n' "cheap=$cheap" "heavy=$heavy" "binaries_only=$binaries_only" >> "$GITHUB_OUTPUT"
   secrets:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
     steps:
@@ -37,23 +77,18 @@ jobs:
       - name: Scan for secrets
         # Checkout fetches other branches too; scan this build's complete ancestry, not unrelated branch content.
         run: gitleaks detect --source . --no-banner --redact --log-opts=HEAD
-  gate:
-    if: ${{ !inputs.task }}
+  lint:
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' }}
     permissions: {contents: read, actions: read}
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # The floor and the latest. An embedder pinned to 3.13 (Nebula is) cannot install a package that
-        # only builds on 3.14, and a floor no job runs stops being true within a release.
-        python: ["3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Full history so the publication check can read docs/results as they stand on the base branch.
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          python-version: "${{ matrix.python }}"
+          python-version: "3.13"
       - run: rustup show
       # `uv sync` compiles the Rust core (dev profile) into `target/`; restore the dependency build the other jobs share.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -76,7 +111,6 @@ jobs:
       - run: uv run vale README.md CHANGELOG.md AGENTS.md CONTRIBUTING.md docs skills src scripts tests
       - name: Check stored eval manifest
         run: uv run python -m fastbrowse.evals.storage --manifest docs/results/evidence.manifest.json --check
-      - run: uv run pytest -q
       # A published row cannot be hand-edited past `--publish`: the added or changed docs/results files are
       # gated against the trusted rows at the base branch, and a new results file with no ledger is refused.
       # This is deterministic, so it needs no model key and runs on a pull request.
@@ -89,9 +123,34 @@ jobs:
         env: {BASE: "${{ github.base_ref || github.event.repository.default_branch }}"}
         run: uv run python -m fastbrowse.evals.publication --check-diff "origin/$BASE"
 
+  # The suite on the floor and the latest Python. An embedder pinned to 3.13 (Nebula is) cannot install a package
+  # that only builds on 3.14, and a floor no job runs stops being true within a release.
+  gate:
+    needs: plan
+    if: ${{ needs.plan.outputs.heavy == 'true' }}
+    permissions: {contents: read}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Full history: the tests read git state.
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "${{ matrix.python }}"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {shared-key: python-core}
+      - run: uv sync --locked --all-extras
+      - run: uv run pytest -q
+
   # evals/ is its own project (fastbrowse_evals, the benchmark harness as a Parallax plugin) with its own lock.
   evals:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.heavy == 'true' }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
     defaults: {run: {working-directory: evals}}
@@ -114,7 +173,8 @@ jobs:
   # browser and no charge. Forks and Dependabot pull requests get no Actions secrets, so it runs only on this
   # repository's own branches and skips pull requests Dependabot opened. `check` does not need this job.
   hosted-simulator:
-    if: ${{ !inputs.task && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    needs: plan
+    if: ${{ needs.plan.outputs.heavy == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
     defaults: {run: {working-directory: evals}}
@@ -131,7 +191,8 @@ jobs:
         run: uv run pytest -q -m hosted_simulator tests/test_hosted_api.py
 
   project-rules:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' }}
     runs-on: ubuntu-24.04
     permissions: {contents: read}
     steps:
@@ -152,7 +213,8 @@ jobs:
         run: uvx zizmor==1.32.0 --offline .github/workflows
 
   sdk:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.heavy == 'true' }}
     runs-on: ubuntu-24.04
     permissions: {contents: read}
     steps:
@@ -182,7 +244,8 @@ jobs:
   # The Rust core (docs/adr/0001): its own checks, then the Node addon against cases taken from its suites. The
   # Python suites, which reach the core through the package, run in `gate`.
   rust:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.heavy == 'true' }}
     runs-on: ubuntu-24.04
     permissions: {contents: read}
     env:
@@ -274,7 +337,8 @@ jobs:
   # makes it report the tasks to refresh, which `cassette-refill.yml` fills and commits on a pull request from this
   # repository; a fork's author, or a maintainer, runs `bench fill --only TASK` instead.
   replay:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.heavy == 'true' }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -311,7 +375,8 @@ jobs:
   # alone is built on the push to `main`, which always builds, so a break still shows before a release. CI builds the
   # Linux and Windows targets; the two macOS ones, the costliest runners and the slowest to start, run in the release.
   changes:
-    if: ${{ !inputs.task }}
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' || needs.plan.outputs.binaries_only == 'true' }}
     runs-on: ubuntu-24.04
     permissions: {contents: read}
     outputs:
@@ -347,27 +412,35 @@ jobs:
           fi
 
   binaries:
-    needs: changes
-    if: needs.changes.outputs.binaries == 'true'
+    needs: [plan, changes]
+    if: ${{ needs.changes.outputs.binaries == 'true' && (needs.plan.outputs.heavy == 'true' || needs.plan.outputs.binaries_only == 'true') }}
     permissions: {contents: read}
     uses: ./.github/workflows/binaries.yml
     with: {macos: false}
 
   aur:
-    needs: changes
-    if: needs.changes.outputs.aur == 'true'
+    needs: [plan, changes]
+    if: ${{ needs.changes.outputs.aur == 'true' && needs.plan.outputs.heavy == 'true' }}
     permissions: {contents: read}
     uses: ./.github/workflows/aur.yml
 
   # `check` is the required status check, so its name must not move when the matrix gains a version.
-  # It passes only when the Python matrix, secret scan, project rules, SDK, Rust and blog checks pass, and the binaries and the
+  # It passes only when lint, the Python matrix, secret scan, project rules, SDK, Rust, replay and blog checks pass, and the binaries and the
   # Arch package each either passed or were left unbuilt by a change that could not alter them.
+  # On a pull request from this repository the job is named `check gate` and reports `check` as a commit status,
+  # and only when the run tested the change (the queue label). An unqueued pull request has no status of that
+  # name, so it stays "expected" and cannot merge on a skipped check. A fork cannot write statuses, so its job is
+  # `check` itself.
   check:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'check gate' || 'check' }}
     runs-on: ubuntu-24.04
-    needs: [gate, evals, project-rules, sdk, rust, secrets, changes, replay, binaries, aur, blog]
-    if: ${{ always() && !inputs.task }}
+    needs: [plan, lint, gate, evals, project-rules, sdk, rust, secrets, changes, replay, binaries, aur, blog]
+    if: ${{ always() && needs.plan.outputs.heavy == 'true' }}
+    permissions: {statuses: write}
     steps:
-      - env:
+      - id: verdict
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
           GATE_RESULT: ${{ needs.gate.result }}
           EVALS_RESULT: ${{ needs.evals.result }}
           PROJECT_RULES_RESULT: ${{ needs.project-rules.result }}
@@ -380,17 +453,26 @@ jobs:
           AUR_RESULT: ${{ needs.aur.result }}
           BLOG_RESULT: ${{ needs.blog.result }}
         run: |
-          test "$GATE_RESULT" = success
-          test "$EVALS_RESULT" = success
-          test "$PROJECT_RULES_RESULT" = success
-          test "$SDK_RESULT" = success
-          test "$RUST_RESULT" = success
-          test "$SECRETS_RESULT" = success
-          test "$CHANGES_RESULT" = success
-          test "$REPLAY_RESULT" = success
-          test "$BINARIES_RESULT" = success || test "$BINARIES_RESULT" = skipped
-          test "$AUR_RESULT" = success || test "$AUR_RESULT" = skipped
-          test "$BLOG_RESULT" = success
+          ok=ok
+          for result in "$LINT_RESULT" "$GATE_RESULT" "$EVALS_RESULT" "$PROJECT_RULES_RESULT" "$SDK_RESULT" \
+            "$RUST_RESULT" "$SECRETS_RESULT" "$CHANGES_RESULT" "$REPLAY_RESULT" "$BLOG_RESULT"; do
+            test "$result" = success || ok=fail
+          done
+          for result in "$BINARIES_RESULT" "$AUR_RESULT"; do
+            test "$result" = success || test "$result" = skipped || ok=fail
+          done
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          test "$ok" = ok
+      - name: Report check as a commit status
+        if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OK: ${{ steps.verdict.outputs.ok }}
+        run: |
+          state=failure; [ "$OK" = ok ] && state=success
+          gh api "repos/$GITHUB_REPOSITORY/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state="$state" -f context=check -f description="Tested in run $GITHUB_RUN_ID" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   realsite:
     if: ${{ inputs.task }}
@@ -431,6 +513,8 @@ jobs:
   # the source that carries its claims. A change to a bound file that nobody re-verified turns this red, which is
   # the point: a post that reads as current while describing last release's behaviour is worse than no post.
   blog:
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' }}
     permissions: {contents: read}
     runs-on: ubuntu-latest
     timeout-minutes: 10

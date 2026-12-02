@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 RESULTS = (
+    "LINT_RESULT",
     "GATE_RESULT",
     "EVALS_RESULT",
     "PROJECT_RULES_RESULT",
@@ -29,7 +30,7 @@ OPTIONAL = ("BINARIES_RESULT", "AUR_RESULT")
 def run_check(**results: str) -> subprocess.CompletedProcess[str]:
     workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
     script = workflow["jobs"]["check"]["steps"][0]["run"]
-    env = {**os.environ, **dict.fromkeys((*RESULTS, *OPTIONAL), "success"), **results}
+    env = {**os.environ, **dict.fromkeys((*RESULTS, *OPTIONAL), "success"), "GITHUB_OUTPUT": os.devnull, **results}
     return subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
 
 
@@ -54,13 +55,14 @@ def _jobs() -> dict[str, Any]:
     return yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
 
 
-def test_the_rust_job_runs_on_every_pull_request() -> None:
+def test_the_rust_job_is_not_path_filtered() -> None:
     """The Rust crates read fixtures from outside crates/, so a change elsewhere can break them.
-    A path filter on the job would let that change merge without the Rust checks seeing it. Only a
-    real-site dispatch, which checks no change, skips it."""
+    A path filter on the job would let that change merge without the Rust checks seeing it. It runs
+    whenever the heavy checks do (a queued pull request, a fork's, `main`); only a draft and a real-site
+    dispatch, which check no change, skip it."""
     rust = _jobs()["rust"]
-    assert rust["if"] == "${{ !inputs.task }}"
-    assert "needs" not in rust
+    assert rust["if"] == "${{ needs.plan.outputs.heavy == 'true' }}"
+    assert rust["needs"] == "plan"
 
 
 def _binaries_pathspecs() -> list[str]:
