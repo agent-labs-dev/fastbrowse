@@ -15,6 +15,50 @@ fastbrowse separates **deciding what to do** from **enforcing safety and verifyi
 | **Jev (classifier)** | Closed gate questions: Is an action irreversible? Did the task ask for or forbid it? Which captured notes match a tally? | Picking browser steps or refusing `done` |
 | **Rust core (code)** | Page indexing, hit-tests, authorization enforcement, secret redaction, verbatim quote matching, math/tallies, budgets | Open-ended navigation planning |
 
+## How a browser agent works
+
+A browser agent turns a plain-language goal into a loop across three parts: a **model** that chooses what to do next, a **harness** that drives the loop and enforces rules, and a **browser** that holds the live web session.
+
+```text
+Your task (goal + optional --start, --schema, limits, --authorize)
+   |
+   v
++-------------------------------------------------------------------+
+|  HARNESS (fastbrowse Rust core + Jev)                             |
+|                                                                   |
+|  1. Observe  --->  [ MODEL (LLM) ]  <--- page text + numbered     |
+|     (page)           picks actions       controls (or screenshot) |
+|                         |                                         |
+|  2. Gate     <----------+  checks freshness, secrets,             |
+|     (code + Jev)           irreversible actions, budgets          |
+|        |                                                          |
+|  3. Act & settle  <===================>  [ BROWSER (or HTTP) ]    |
+|     (CDP / HTTP)    clicks, types,       tabs, cookies, logins,   |
+|                     navigates, waits     DOM & rendered pixels    |
+|        |                                                          |
+|  4. Verify (code) ---> matches quotes verbatim & computes math    |
++-------------------------------------------------------------------+
+   |
+   v
+Verified result (cited answer, schema-validated data, or typed stop)
+```
+
+### How the pieces connect to your task
+
+- **Your task:** You describe the outcome you want rather than writing brittle CSS selectors or fixed scripts. Optional guardrails (`--start`, `--schema`, `--max-dollars`, `--authorize`) bound what the run can spend, access, and return.
+- **The model (LLM):** Sees your task, what its previous actions did, and the current page, then proposes the next actions or calls `done` with supporting quotes. Because the model reasons from the live page, it adapts when layouts shift, dialogs open, or forms vary.
+- **The harness (fastbrowse core + Jev):** Bridges the model and the browser. It indexes each page into numbered controls, asks Jev closed gate questions before risky inputs, resolves secrets on their declared origin, enforces budgets, and verifies quotes and calculations before returning.
+- **The browser (or HTTP):** Loads sites and maintains tabs, cookies, and signed-in sessions over Chrome DevTools Protocol (CDP). fastbrowse starts with plain HTTP fetch when possible and boots a real browser (your signed-in Chrome via extension, local Chrome, or an isolated cloud browser) when scripts or interaction are needed.
+
+### How the agent reads a page
+
+Before choosing an action, the harness turns the live page into a representation the model can act on:
+
+- **Structured page data (default):** fastbrowse reads the DOM and accessibility structure into numbered controls (`[id] role "name" = value`) alongside visible text in reading order. The model acts on exact control IDs rather than guessing pixel coordinates.
+- **Screenshots (on demand):** When a task asks how a page looks (colors, layout, artwork) or targets a drawn/canvas control without DOM labels, fastbrowse captures a screenshot and combines visual reading with the structured snapshot.
+
+After every action that changes the page (opening a menu, triggering a dialog, loading new results), the harness captures a fresh view before the model decides again.
+
 ## How fastbrowse interacts with your agent or app
 
 fastbrowse runs as a **single-task sub-agent** rather than a turn-by-turn browser remote. Your calling process defines the goal, budget, origin scope, and authorization policy, while fastbrowse runs the inner page loop and returns a structured result.

@@ -55,33 +55,46 @@ excludes.
 
 ## Try it
 
-You need [uv](https://docs.astral.sh/uv/), which fetches Python 3.13 or newer itself, an
-[OpenRouter](https://openrouter.ai/) key and the
-[fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop) in
-Chrome. Run `uvx fastbrowse extension install` once to register it:
+### Run it yourself vs. fastbrowse Cloud
 
-```sh
-export OPENROUTER_API_KEY=...   # the LLM that drives the run, and Jev, which judges what code gates on
-uvx fastbrowse "What is the title of the top story right now?" --start https://news.ycombinator.com/
-```
+fastbrowse is MIT-licensed open source software. Choose whether to run the agent yourself or call the managed API:
 
-A browser task runs in your own Chrome, signed in as you are, through the extension; with no extension connected the
-command stops before it spends anything. Pass `--cloud` with a `BROWSER_USE_API_KEY` for a Browser Use Cloud browser,
-which passes bot checks and prints a URL to watch the run live.
-`AI_GATEWAY_API_KEY` (Vercel AI Gateway) serves the LLM when `OPENROUTER_API_KEY` is unset. With both keys,
-the automatically selected OpenRouter LLM moves to the gateway for the rest of the run if OpenRouter refuses its key.
-Jev can also run through the gateway as a last resort, or another decision host with `FASTBROWSE_DECISION_SOURCE`.
-OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
-[Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
+| | Run it yourself (local / self-hosted) | fastbrowse Cloud (hosted API) |
+| :--- | :--- | :--- |
+| **Where it runs** | Your machine via the CLI, MCP server, or Python/JS/Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai` |
+| **Browser** | Your signed-in Chrome (via extension), local Chrome, or Browser Use Cloud (`--cloud`) | Operated by Agent Labs; sealed sessions persist logins across runs |
+| **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`); billed by your provider | One console account; pay per run (free tier includes $2.00/month in run credit) |
+| **Extra features** | Direct access to desktop sessions, local files, and custom SDK callbacks | Schedules, webhooks, stored vaults, multi-user isolation, and run history |
+| **Best for** | Local development, coding agents, and tasks using your own signed-in Chrome | Production apps, parallel jobs, and tasks that run while your laptop is closed |
 
-Set `EXA_API_KEY` to let a run with no start page begin with a web search, without opening a browser. The LLM proposes queries,
-and Exa returns result links and metadata that the run can cite or open. Each request has a `search` cost receipt;
-the run checks its dollar budget before sending it. A browser already in use stays open behind the results.
+To start on **fastbrowse Cloud**, create an account in the [console](https://console.fastbrowse.ai), review [fastbrowse Cloud](https://www.fastbrowse.ai/cloud/), or browse the [API reference](https://api.fastbrowse.ai/docs).
 
-Keys can live in a `.env` file in the working directory ([`.env.example`](.env.example) lists every setting), but
-values named by `--secret` must be in the process environment. `uv tool install fastbrowse` keeps the command on
-your PATH, `uv add fastbrowse` adds it to a project, and `npm install fastbrowse` gives Node.js the same agent with
-no Python. `fastbrowse self-update` names how a copy was installed and prints the command that upgrades it.
+To **run it yourself**, follow the quickstart below.
+
+### Quickstart (run locally)
+
+You need [uv](https://docs.astral.sh/uv/) (which fetches Python 3.13 or newer), an [OpenRouter](https://openrouter.ai/) API key, and the [fastbrowse Chrome extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop).
+
+1. Register the extension host once and set your key:
+
+   ```sh
+   export OPENROUTER_API_KEY=...   # drives the LLM and Jev safety gates
+   uvx fastbrowse extension install
+   ```
+
+2. Run your first task:
+
+   ```sh
+   uvx fastbrowse "What is the title of the top story right now?" --start https://news.ycombinator.com/
+   ```
+
+### Install options and keys
+
+- **Keep it installed:** Run `uv tool install fastbrowse` to put `fastbrowse` on your `PATH`, `uv add fastbrowse` for a Python project, or `npm install fastbrowse` for Node.js (no Python needed). Run `fastbrowse self-update` to print the upgrade command for your install method.
+- **Browser choice:** By default, the CLI drives your own signed-in Chrome through the extension and stops before spending if no extension is connected. Pass `--cloud` with `BROWSER_USE_API_KEY` to run in a Browser Use Cloud browser (passes bot checks and prints a live-view URL).
+- **Model provider fallbacks:** `AI_GATEWAY_API_KEY` (Vercel AI Gateway) serves the LLM when `OPENROUTER_API_KEY` is unset, or as a mid-run failover when both keys are set. Jev can also fall back to the gateway or use another host via `FASTBROWSE_DECISION_SOURCE` ([Jev routing](docs/jev.md#provider-failover), [other hosts](docs/jev.md#other-decision-hosts)). OpenRouter decision pins read context, price, and image support from the provider catalog, including aliases.
+- **Optional web search:** Set `EXA_API_KEY` so tasks with no `--start` URL can begin with a citable web search before opening a browser. Each search records a `search` cost receipt against your dollar budget while keeping any active browser open.
+- **Config files:** Store API keys in a `.env` file in your working directory ([`.env.example`](.env.example) lists every variable). Values referenced by `--secret` must stay in the process environment.
 
 To work on fastbrowse itself:
 
@@ -92,14 +105,14 @@ cp .env.example .env   # then fill in the keys
 uv run fastbrowse "What is the title of the top story right now?" --start https://news.ycombinator.com/
 ```
 
-Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
-prints the full result: every step, the quotes behind the answer, cost by component, and the build that ran it. The
-exit code is the status, and only `complete` exits 0. A run that ends short of `complete` keeps its trace (every model request
-and reply, with the pages it read) in a file only you can read, names it as `trace:`, and removes it after 14 days;
-`FASTBROWSE_TRACE=0` in the environment keeps none ([docs/cli.md](docs/cli.md#results)).
+Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout.
 
-The starting address stays with the task in subsequent model decisions and reads, so references such as "the whole
-site" retain their starting context after navigation. Tasks can still ask to visit other sites.
+### Output, traces, and authorized tasks
+
+- **Structured output and exit codes:** Pass `--json` for the full result (every step, supporting quotes, cost breakdown, and build info). The exit code matches the status, and `complete` is the single status that exits `0`.
+- **Automatic failure traces:** Any run that ends short of `complete` saves a private trace (model requests, replies, and read pages), prints `trace:` on stderr, and deletes it after 14 days. Set `FASTBROWSE_TRACE=0` to disable traces ([Results](docs/cli.md#results)).
+- **Start context:** The `--start` URL stays attached to the task across navigation so instructions referencing "the whole site" keep their starting context, while still allowing navigation to other sites when requested.
+- **Secrets and irreversible actions:** Pass credentials by name with `--secret` and unlock commits (submit, pay, delete, send) with `--authorize`:
 
 ```sh
 export SAUCE_PASSWORD=secret_sauce
@@ -107,21 +120,13 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins, driving open
-windows, model and provider settings, and every status with its exit code.
-
-Run `fastbrowse doctor` to check the local setup. Set `FASTBROWSE_STATS` to a local log path
-and use `fastbrowse stats` to summarise recorded runs.
+- **Diagnostics and next steps:** Run `fastbrowse doctor` to verify keys, Chrome, and extension setup. Set `FASTBROWSE_STATS` to a local log path and run `fastbrowse stats` for run summaries. See the [command-line reference](docs/cli.md#flags) for every flag, profile, model setting, and exit code.
 
 ## Use your own Chrome
 
-Run fastbrowse in the Chrome you already use, where you are already signed in. You need
-[uv](https://docs.astral.sh/uv/), Chrome and an [OpenRouter](https://openrouter.ai/) API key. Model calls are
-billed by your provider; this mode needs no Browser Use Cloud key.
+Run fastbrowse inside the Chrome window where you are already signed in. You need [uv](https://docs.astral.sh/uv/), Chrome, and an [OpenRouter](https://openrouter.ai/) API key. Model calls bill through your provider; no Browser Use Cloud key is needed.
 
-Install extension **0.1.2 or later** for the full command set. Extension **0.1.1** can still run tasks. It releases request interception when the run closes. A run that finds an extension missing a required command stops before it spends anything and names the version to install. If the Store does not list the version you need yet, run `fastbrowse extension path`, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the printed folder.
-
-1. Install the CLI and register it with your browser:
+1. Install the CLI and register the native host:
 
    ```sh
    uv tool install fastbrowse
@@ -129,21 +134,18 @@ Install extension **0.1.2 or later** for the full command set. Extension **0.1.1
    fastbrowse extension install
    ```
 
-2. [Add fastbrowse to Chrome](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop).
-   Open it from Chrome's Extensions menu to see runs and their **Stop** buttons.
-3. Start a task from your terminal:
+2. [Add fastbrowse to Chrome](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop) (version **0.1.2 or later** for the full command set; **0.1.1** works with reduced request interception). Open it from Chrome's Extensions menu to watch runs or click **Stop**.
+   If the Store has not published the version you need, run `fastbrowse extension path`, open `chrome://extensions`, turn on **Developer mode**, and click **Load unpacked** on the printed folder.
+
+3. Confirm the connection with a browser task:
 
    ```sh
    fastbrowse "What is the title of the top story?" --start https://news.ycombinator.com/ --extension --browser
    ```
 
-A run that reaches the page confirms the connection. If it ends `unavailable` with no browser connected,
-[follow the setup checks](docs/troubleshooting.md#the-extension-is-not-connected). From inside an agent's sandbox,
-the run must be able to read the extension's host directory and connect to its sockets; when the sandbox refuses
-them, the run ends `unavailable` with `no browser's fastbrowse extension can be reached from this process` and names
-the refusal. Chrome shows a debugging bar while fastbrowse works.
-The [setup and usage guide](docs/cli.md#your-own-chrome) covers signed-in tasks, browser selection,
-permissions and stopping a run.
+Chrome displays a debugging bar while fastbrowse runs. If a run ends `unavailable` with no browser connected, follow [the extension setup checks](docs/troubleshooting.md#the-extension-is-not-connected). Inside a sandboxed agent, the process must be able to read the extension host directory and connect to its sockets; otherwise fastbrowse stops with `no browser's fastbrowse extension can be reached from this process`.
+
+See [Signed-in sites](docs/cli.md#your-own-chrome) for browser selection, permissions, and stopping runs.
 
 ## How it compares
 
