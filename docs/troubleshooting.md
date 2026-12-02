@@ -1,8 +1,8 @@
 # Troubleshooting
 
-A run that does not end `complete` says why in three places: its status, its exit code and its `error` text.
-This page covers each status you are likely to meet, in exit-code order: what it means, the common causes and
-what to do next. The full table is in [Results](cli.md#results).
+Use this page when a `fastbrowse` run ends with anything but `complete`. A run says why in three places: its status,
+its exit code and its `error` text. Find the status below, in exit-code order, to see what it means, the common causes
+and what to do next. The full table is in [Results](cli.md#results).
 
 | Status | Exit | In short |
 |:--|:--|:--|
@@ -23,21 +23,24 @@ what to do next. The full table is in [Results](cli.md#results).
 The CLI prints the status, cost and step count, then the error and anything the run read before it stopped.
 `--json` prints the whole result, including every step and the quotes behind the answer.
 
-A run that stops `stuck`, `unverified`, `budget_exceeded`, `observation_limit`, `unavailable` or `error` after
-reading something still returns those cited quotes, so check `evidence` before you browse again. A `stuck` or
-`unverified` run can also write an answer from them when the task asks for one. Other stops can retain an already
-checked partial answer while its source evidence remains unchanged, including a sign-in wall or pending
-authorization. Preserve any returned answer as partial. Some partial answers start with `Partial evidence only.`;
-use the status to determine whether the task completed.
+**Partial results.**
 
-`failure_kind` names the cause without quoting the page or the provider: for example
+- A run that stops `stuck`, `unverified`, `budget_exceeded`, `observation_limit`, `unavailable` or `error` after
+  reading something still returns those cited quotes, so check `evidence` before you browse again.
+- A `stuck` or `unverified` run can also write an answer from them when the task asks for one.
+- Other stops can retain an already checked partial answer while its source evidence remains unchanged, including a
+  sign-in wall or pending authorization.
+- Treat any returned answer as partial. Some start with `Partial evidence only.`; use the status to determine whether
+  the task completed.
+
+**Failure kind.** `failure_kind` names the cause without quoting the page or the provider: for example
 `Jev.Failed/openrouter/verify/http-500` for a decision call the provider refused, `Budget/dollars` for the spend
-limit, or `Chat/give-up` for a run the driver ended itself, such as at a sign-in page. Group failures by it,
-and read `error` for the detail. See
-[Results](cli.md#results) for its parts.
+limit, or `Chat/give-up` for a run the driver ended itself, such as at a sign-in page. Group failures by it, and read
+`error` for the detail. See [Results](cli.md#results) for its parts.
 
-The causes below name Jev, the model that judges what code gates on, such as authorization; the LLM
-drives the run, reports sign-in and bot walls through `give_up`, reads and writes. See [Models](cli.md#models).
+**Who decides what.** The causes below name Jev, the model that judges what code gates on, such as authorization. The
+LLM drives the run, reports sign-in and bot walls through `give_up`, and reads and writes. See
+[Models](cli.md#models).
 
 ## error (exit 1)
 
@@ -71,10 +74,12 @@ send, because the run was not authorized to take it, or was authorized but Jev j
 for it. That action was not taken. A run that has already carried out a commit the task asked for does not stop
 here: it refuses the extra action as a `refused` step and goes on.
 
-**Common causes.** The task leads to an irreversible action, and the run had no authorization. The error
-names the step and why it waits, such as `click 'Post' needs confirmation: this run is not authorized to take
-actions that cannot be undone`, and the refusal appears as a `refused` step. The answer ends with the pending
-step and what lets the run take it.
+**Common causes.** The task leads to an irreversible action, and the run had no authorization.
+
+- The error names the step and why it waits, such as `click 'Post' needs confirmation: this run is not authorized to
+  take actions that cannot be undone`.
+- The refusal appears as a `refused` step.
+- The answer ends with the pending step and what lets the run take it.
 
 **Next step.** Read the step the run stopped on, since the irreversible check can be wrong. If the action is
 what you want, run again with authorization:
@@ -167,6 +172,8 @@ A bot check can block a cloud browser before any task step runs. Credentials do 
 - Give `--start` a URL past the check.
 - Solve the check by hand in the Chrome profile with the extension installed, then retry.
 
+With `--fetch`, which starts no browser, a step that needs one also ends `blocked`.
+
 ## budget_exceeded (exit 7)
 
 **What it means.** The run reached a limit you set, or it cannot enforce its dollar cap.
@@ -220,8 +227,8 @@ the task again.
   `Could not complete the task after the page at <url> reported that the site failed to deliver what was asked.`
 - A browser command went unanswered while the browser still answered health checks. A command to a page that
   goes unanswered for 10 seconds has the page asked whether it still answers, and one that does not answer in 10
-  more is hung; an input event gets 15 seconds and any other command 120 seconds. The first page that stops
-  answering an action is reopened once at the address the tab shows; a second hang, or one outside an action, ends
+  more is hung. An input event gets 15 seconds and any other command 120 seconds. The first page that stops
+  answering an action is reopened once at the address the tab shows. A second hang, or one outside an action, ends
   the run, and the error says the page did not answer or the browser stopped answering.
 - The run's tab closed and no tab it owns remains.
 - With `--extension`, Chrome took the run's tab away because the page loaded another extension's frame; see
@@ -233,10 +240,10 @@ the task again.
 **Next step.**
 
 - Read `error` for the provider or address, then run the task again later.
-- For a deadline, set `Limits(max_seconds=...)` in the embedding API, or `--max-seconds` on the MCP server.
-  Step and dollar limits do not bound elapsed time. Each Wait lasts at most the seconds the driver asked for, but
-  without `max_seconds` nothing bounds the run itself, so a run nobody watches, such as a benchmark or a scheduled
-  job, should set one.
+- For a deadline, set `Limits(max_seconds=...)` in the embedding API, or `--max-seconds` on the MCP server; the CLI
+  has no time limit. Step and dollar limits do not bound elapsed time. Each Wait lasts at most the seconds the driver
+  asked for, but without `max_seconds` nothing bounds the run itself, so a run nobody watches, such as a benchmark or
+  a scheduled job, should set one.
 - For a stalled run, read the trace its result names in `trace` (kept for any CLI or MCP run that ends short of
   `complete`), or write one with `--trace FILE` or `FASTBROWSE_TRACE=FILE`, and keep the last event with the
   result. Each `driver_turn` event holds one driver turn: the model's account of what changed and the actions it named.
@@ -300,13 +307,16 @@ the page loaded a frame from another extension (chrome-extension://<id>)`.
 
 **Next step.** When the address in the error is an extension id (32 letters from a to p), open
 `chrome://extensions/?id=<id>` from the error, set **Site access** to **On click**, and run again. The extension
-then adds its frame only on pages where you click it. Some extensions, password managers among them, load their
-frames from an address that changes each session and does not name the extension: `chrome-extension://` followed
-by a UUID such as `f4a2011c-a215-4438-99a1-3acaa81a2208`. The error then says so instead of linking to an
-extension: open `chrome://extensions` and set **Site access** to **On click** for each extension that adds frames to
-pages. With `--trace FILE`, every message between the run and the extension is in the trace as an `extension`
-event, with screenshots and screencast frames replaced by their length, and an `extension_tab_lost` event names
-the frame that took the tab.
+then adds its frame only on pages where you click it.
+
+Some extensions, password managers among them, load their frames from an address that changes each session and does
+not name the extension: `chrome-extension://` followed by a UUID such as `f4a2011c-a215-4438-99a1-3acaa81a2208`. The
+error then says so instead of linking to an extension: open `chrome://extensions` and set **Site access** to **On
+click** for each extension that adds frames to pages.
+
+With `--trace FILE`, every message between the run and the extension is in the trace as an `extension` event, with
+screenshots and screencast frames replaced by their length, and an `extension_tab_lost` event names the frame that
+took the tab.
 
 ### DevToolsActivePort and finding the DevTools address
 
@@ -343,19 +353,19 @@ Both messages end with Chrome's complete diagnostic output, which names the caus
 **Next step.**
 
 - Try a `--start` URL closer to the goal, or a narrower task.
-- On a drawn page, fastbrowse reads the DOM first, so it has two limits: a control that exists only in the
-  pixels has no element to act on, and text that exists only in the pixels is not in the page text it quotes.
-  The screenshot is the fallback for reading. When Jev's route accepts images, a click on a drawn control
-  sends Jev the viewport, and before the run answers or gives up, the LLM reads the screenshot for text that answers
-  the task, cited as read from the image. A drawn control still cannot be clicked, so start from a page of the
-  site that offers the same action as an HTML control.
+- On a drawn page (a canvas, picture or video), fastbrowse reads the DOM first, so it has two limits:
+  - A control that exists only in the pixels has no element to act on, so it cannot be clicked. Start from a page of
+    the site that offers the same action as an HTML control.
+  - Text that exists only in the pixels is not in the page text it quotes. The screenshot is the fallback for
+    reading: before the run answers or gives up, the LLM reads it for text that answers the task, cited as read from
+    the image. When Jev's route accepts images, a click on a drawn control also sends Jev the viewport.
 - Open an issue with the task, the start page, the status and the `--json` step trace, as
   [CONTRIBUTING.md](../CONTRIBUTING.md) describes.
 
 ## unverified (exit 10)
 
-**What it means.** The run ended with done, but the data the run was asked for could not be filled from the page, or nothing read
-answers what the task asks. Treat the result as unconfirmed.
+**What it means.** The driver ended the run, but the data it was asked for could not be filled from the page, or
+nothing read answers what the task asks. Treat the result as unconfirmed.
 
 **Common causes.**
 
