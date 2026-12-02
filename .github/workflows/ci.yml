@@ -67,8 +67,9 @@ jobs:
   # verdict still holds and, when it does, posts `check` for the new head; the suites then skip. It carries only
   # when all hold, otherwise the suites run as normal:
   #   - `check` concluded `success` on the previous head (a carried one counts: the chain ends at a real run),
-  #   - the PR's own change, against its merge base, is byte for byte the same on both heads, and
-  #   - what the trunk changed between the two merge bases touches none of the files the PR changes.
+  #   - the PR's own change, against its merge base, is the same on both heads: the same paths, modes and blob ids
+  #     (a moved line or a changed binary differs), and
+  #   - the trunk changed none of the files the PR changes, which would move their base blob ids.
   # Never carried: a first run (the `labeled` event), a batch, a fork's PR, a draft.
   carry:
     name: Carry the heavy verdict
@@ -115,20 +116,15 @@ jobs:
           old_base=$(git merge-base "$BEFORE" "origin/$BASE_REF") || no "no merge base for the previous head"
           new_base=$(git merge-base "$AFTER" "origin/$BASE_REF") || no "no merge base for the new head"
 
-          # The PR's own change as added and removed lines with their paths, whitespace included, and none of the
-          # context around them.
-          change() { git diff --no-color --no-renames --unified=0 "$1" "$2" | grep -vE '^(index |@@ )'; }
+          # The PR's own change as its paths, modes and the blob ids on both sides, so a moved line, a binary file
+          # and a trunk edit to a file the PR changes (which moves the base blob) all read as different.
+          change() { git diff --raw --no-abbrev --no-renames "$1" "$2"; }
           change "$old_base" "$BEFORE" > "$RUNNER_TEMP/old.change" || no "the previous change could not be read"
           change "$new_base" "$AFTER" > "$RUNNER_TEMP/new.change" || no "the new change could not be read"
           [ -s "$RUNNER_TEMP/new.change" ] || no "the PR changes nothing"
-          cmp -s "$RUNNER_TEMP/old.change" "$RUNNER_TEMP/new.change" || no "the PR's own change differs from the tested one"
+          cmp -s "$RUNNER_TEMP/old.change" "$RUNNER_TEMP/new.change" || no "the PR's change, or the trunk under it, differs from the tested one"
 
-          git diff --name-only "$old_base" "$new_base" | sort > "$RUNNER_TEMP/trunk.files"
-          git diff --name-only "$new_base" "$AFTER" | sort > "$RUNNER_TEMP/pr.files"
-          overlap=$(comm -12 "$RUNNER_TEMP/trunk.files" "$RUNNER_TEMP/pr.files")
-          [ -z "$overlap" ] || no "the trunk moved in files the PR changes: $(echo "$overlap" | head -5 | tr '\n' ' ')"
-
-          summary="Carried from $BEFORE: the PR's change is identical and the trunk moved only in files it does not touch."
+          summary="Carried from $BEFORE: the PR's files are identical to the tested ones, on an unchanged base."
           gh api -X POST "repos/$REPO/check-runs" \
             -f name=check -f head_sha="$AFTER" -f status=completed -f conclusion=success \
             -f "output[title]=Carried forward" -f "output[summary]=$summary" > /dev/null \
