@@ -80,7 +80,7 @@ A reviewer rejects a change that breaks one.
   text check sees it, and Jev and the LLM are told no screenshot is taken and why. A cloud `live_url` is withheld
   whenever images are held from the start (a credential, or a declared secret in the start); one learnt later cannot recall a view already given, a headed window shows the
   page, and an embedder holding the browser (`connect_cdp`, `Page.screenshot`, `FrameTap`) is outside the gate.
-  Masking covers an address with a scheme, read to its last `@`, in each form [docs/design.md](docs/design.md) lists;
+  Masking covers an address with a scheme, read to its last `@`, in each form [docs/internals.md](docs/internals.md) lists;
   its limits are listed there.
 - **Code owns authorization.** Jev classifies clicks, form-submitting Enter and dialog acceptance; code refuses an
   irreversible one unless the run is authorized and Jev judges the task asked for it, and tells the driver why. Only
@@ -134,7 +134,7 @@ the candidate schema that `evals/` and the site share.
 |---|---|
 | What a PR needs | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Changing a crate, entry point, client SDK or a Rust-to-Python type | [docs/agents/architecture.md](docs/agents/architecture.md) |
-| The browser layer; Jev assumptions | [docs/design.md](docs/design.md), [docs/jev.md](docs/jev.md) |
+| The browser layer; Jev assumptions | [docs/design.md](docs/design.md), [docs/internals.md](docs/internals.md), [docs/jev.md](docs/jev.md) |
 | Issues, triage labels, glossary and ADRs | [issue-tracker](docs/agents/issue-tracker.md), [triage-labels](docs/agents/triage-labels.md), [domain](docs/agents/domain.md) |
 | Fixing a reported bug, building a requested feature or landing someone's code (credit them) | [docs/agents/credits.md](docs/agents/credits.md) |
 | Writing a post in `blog/`, or a change that fails `drift check` | [docs/agents/blog.md](docs/agents/blog.md) |
