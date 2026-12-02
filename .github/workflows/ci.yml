@@ -67,16 +67,17 @@ jobs:
   # verdict still holds and, when it does, posts `check` for the new head; the suites then skip. It carries only
   # when all hold, otherwise the suites run as normal:
   #   - `check` concluded `success` on the previous head (a carried one counts: the chain ends at a real run),
-  #   - the PR's own change (its diff against its merge base, blob ids and modes) is identical on both heads,
-  #   - the trunk's change between the two merge bases touches none of the files the PR changes (both sides of a
-  #     rename count), so the PR meets the same code it was tested against in every file it edits,
-  #   - `lint` passed on the new head. It type-checks the whole repository and compiles the Rust core, which catches
-  #     what the file rule cannot: trunk renaming or removing an API the PR calls from a file the PR never edits.
+  #   - the PR's own change is identical on both heads. The comparison is of raw diffs against each merge base, with
+  #     blob ids and modes, so it also fails when the trunk changed any file the PR changes (that file's base blob
+  #     differs, a rename counts on both sides): the PR meets the same code in every file it edits,
+  #   - `quick` and `lint` passed on the new head. `lint` type-checks `src`, `tests` and `benchmarks` and builds the
+  #     Python extension's Rust core, which catches trunk renaming or removing an API the PR calls from a file the PR
+  #     never edits. It does not compile the Rust tests or the other SDKs; a carried verdict accepts that risk.
   # Never carried: a first run (the `labeled` event), a batch, a fork's PR, a draft.
   carry:
     name: Carry the heavy verdict
-    needs: [plan, lint]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'mergepatrol') && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergeloop/batch-') }}
+    needs: [plan, quick, lint]
+    if: ${{ !cancelled() && needs.quick.result == 'success' && needs.lint.result == 'success' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'mergepatrol') && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergeloop/batch-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {contents: read, checks: write}
@@ -119,22 +120,16 @@ jobs:
           old_base=$(git merge-base "$BEFORE" "origin/$BASE_REF") || no "no merge base for the previous head"
           new_base=$(git merge-base "$AFTER" "origin/$BASE_REF") || no "no merge base for the new head"
 
-          # The suites test the PR merged into its base. The verdict holds when the PR's own change is identical and
-          # the trunk's change since the old merge base left every file the PR edits alone; `lint` (a needed job)
-          # type-checks the rest on the new head. Raw diffs carry blob ids and modes; --no-renames lists both sides
-          # of a rename; -z keeps odd file names intact. Any read error is a refusal.
+          # The suites test the PR merged into its base. The verdict holds when the PR's own change is identical: raw
+          # diffs carry blob ids and modes, so a trunk edit to a file the PR changes shows up here too (--no-renames
+          # lists both sides of a rename; -z keeps odd file names intact). `quick` and `lint` (needed jobs) check the
+          # rest on the new head. Any read error is a refusal.
           scratch=$(mktemp -d) || no "no scratch directory"
           git diff --raw --no-abbrev --no-renames -z "$old_base" "$BEFORE" > "$scratch/old" || no "the tested change could not be read"
           git diff --raw --no-abbrev --no-renames -z "$new_base" "$AFTER" > "$scratch/new" || no "the new change could not be read"
           cmp -s "$scratch/old" "$scratch/new" || no "the PR's own change differs from the tested one"
-          git diff --name-only --no-renames -z "$old_base" "$BEFORE" | sort -z -u > "$scratch/pr" \
-            || no "the PR's files could not be listed"
-          git diff --name-only --no-renames -z "$old_base" "$new_base" | sort -z -u > "$scratch/trunk" \
-            || no "the trunk's change could not be listed"
-          touched=$(comm -z -12 "$scratch/pr" "$scratch/trunk" | tr '\0' '\n' | head -n 5) || no "the file lists could not be compared"
-          [ -z "$touched" ] || no "the trunk changed files the PR edits: $(echo "$touched" | tr '\n' ' ')"
 
-          summary="Carried from $BEFORE: the PR change is identical, the trunk left its files alone, and lint passed on the new head."
+          summary="Carried from $BEFORE: the PR change is identical, the trunk left its files alone, and quick and lint passed on the new head."
           gh api -X POST "repos/$REPO/check-runs" \
             -f name=check -f head_sha="$AFTER" -f status=completed -f conclusion=success \
             -f "output[title]=Carried forward" -f "output[summary]=$summary" > /dev/null \
