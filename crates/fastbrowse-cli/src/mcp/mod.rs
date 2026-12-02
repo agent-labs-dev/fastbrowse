@@ -324,8 +324,8 @@ pub fn description(config: &ServerConfig) -> String {
             .into(),
         String::new(),
         "Statuses: complete (task verified, answer claims supported by quotes), unverified, needs_confirmation, \
-         needs_login, blocked, needs_input, stuck, budget_exceeded, observation_limit, unavailable, cancelled, error. \
-         A result other than complete carries next_step."
+         needs_login, blocked, needs_input, stuck, budget_exceeded, observation_limit, unavailable, error. A result \
+         other than complete carries next_step."
             .into(),
     ];
     lines.push(String::new());

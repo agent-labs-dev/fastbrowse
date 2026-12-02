@@ -58,10 +58,10 @@ plus `allowed_origins` to restrict which sites a run may open.
 - `until` checks the final address in your code before the run counts as complete.
 - `check_access`, in Python, is awaited before the browser starts and before every read and action.
 
-**Every run ends with a status your code can act on.** See [Run statuses and exits](cli.md#results) for the full
-list.
+**Every run ends with a status your code can act on.** The CLI also exits with the code in brackets. See
+[Run statuses and exits](cli.md#results) for the full list.
 
-| Status (exit code) | What to do next |
+| Status (CLI exit code) | What to do next |
 |:--|:--|
 | `complete` (0) | use `answer` and its citations, or the validated `data` and its evidence |
 | `needs_confirmation` (3) | the run stopped before an irreversible action; ask the user, then re-run with `--authorize` |
@@ -69,7 +69,13 @@ list.
 | `needs_input` (5) | a required value or file was missing; pass it with `--input` or `--file` |
 | `blocked` (6) | a bot check did not clear; try your own Chrome or another route |
 | `budget_exceeded` (7) | `budget` names the limit hit; any answer gathered so far is kept, with its citations |
-| `stuck` (9), `unverified` (10) | read `failure_kind` and any partial answer before retrying or rewording the task |
+| `unavailable` (8) | a model, browser provider or the site was down; the same run later may pass |
+| `stuck` (9), `unverified` (10), `observation_limit` (11) | read `failure_kind` and any partial answer before retrying or rewording the task |
+| `error` (1) | a model or browser failure; read `error` and the trace |
+
+A run you cancel ends `cancelled` (12) in the CLI. In Python, `run_task` raises `RunCancelled` instead, with a
+`receipt` of the steps and charges. In JavaScript, `fb.run` rejects with an `AbortError`. In MCP, the `browse` call
+returns a tool error.
 
 ## Who decides what
 
@@ -81,8 +87,9 @@ list.
 
 ## Why you can trust the answer
 
-- **Quotes are copied, not written.** Code cuts each quoted passage from the page capture. The LLM never types page
-  text into the answer, and every claim links to the passage behind it.
+- **Quotes are checked, then copied.** The LLM writes each claim and names the passages behind it. Code finds each
+  passage word for word in a page capture, and the citation carries the text cut from that capture, not the model's
+  copy. Every claim links to the passage behind it.
 - **Numbers are computed.** For "how many", "the total" or "the cheapest", Jev says which records on the pages
   qualify. Code then counts, adds or compares them, checks the currencies match, and cites every record used.
 - **Structured data cites its source.** With an output schema, data the schema refuses goes back to the driver to

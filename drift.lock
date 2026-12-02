@@ -13,7 +13,7 @@ sig = "529f4974cc915607"
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-cli/src/mcp/mod.rs"
-sig = "175a6a5b730acc59"
+sig = "578642a0134c385d"
 
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
@@ -78,7 +78,7 @@ sig = "d373750b83916849"
 [[bindings]]
 doc = "blog/mcp-browser-tool.md"
 target = "crates/fastbrowse-cli/src/mcp/mod.rs"
-sig = "175a6a5b730acc59"
+sig = "578642a0134c385d"
 
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"
