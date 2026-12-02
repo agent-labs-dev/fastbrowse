@@ -1,0 +1,10 @@
+name: Allow unprivileged user namespaces
+description: >-
+  GitHub's Ubuntu 24.04 runners block unprivileged user namespaces through AppArmor, which Chrome's sandbox and
+  `unshare --net` (the offline install smoke) need. Lift the restriction for the job; other runners need nothing.
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
