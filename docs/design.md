@@ -19,29 +19,7 @@ fastbrowse separates **deciding what to do** from **enforcing safety and verifyi
 
 A browser agent turns a plain-language goal into a loop across three parts: a **model** that chooses what to do next, a **harness** that drives the loop and enforces rules, and a **browser** that holds the live web session.
 
-```text
-Your task (goal + optional --start, --schema, limits, --authorize)
-   |
-   v
-+-------------------------------------------------------------------+
-|  HARNESS (fastbrowse Rust core + Jev)                             |
-|                                                                   |
-|  1. Observe  --->  [ MODEL (LLM) ]  <--- page text + numbered     |
-|     (page)           picks actions       controls (or screenshot) |
-|                         |                                         |
-|  2. Gate     <----------+  checks freshness, secrets,             |
-|     (code + Jev)           irreversible actions, budgets          |
-|        |                                                          |
-|  3. Act & settle  <===================>  [ BROWSER (or HTTP) ]    |
-|     (CDP / HTTP)    clicks, types,       tabs, cookies, logins,   |
-|                     navigates, waits     DOM & rendered pixels    |
-|        |                                                          |
-|  4. Verify (code) ---> matches quotes verbatim & computes math    |
-+-------------------------------------------------------------------+
-   |
-   v
-Verified result (cited answer, schema-validated data, or typed stop)
-```
+![How a fastbrowse browser agent works](assets/browser-agent-loop.svg)
 
 ### How the pieces connect to your task
 

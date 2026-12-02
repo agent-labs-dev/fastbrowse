@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 432" width="980" height="432" role="img" aria-label="How a fastbrowse browser agent connects your task to the model, harness, and browser" font-family="Archivo, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>How a fastbrowse browser agent works</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M0 1.2 L8.5 5 L0 8.8 z" fill="#696253"/>
+    </marker>
+    <marker id="arrow-moss" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M0 1.2 L8.5 5 L0 8.8 z" fill="#4c6b2f"/>
+    </marker>
+  </defs>
+
+  <!-- Outer card frame -->
+  <rect x="1" y="1" width="978" height="430" rx="12" fill="#fbf9f5" stroke="#d9d2c5" stroke-width="1.25"/>
+
+  <!-- Left top: Your task -->
+  <rect x="24" y="54" width="176" height="90" rx="8" fill="#f6f3ed" stroke="#bfb6a4" stroke-width="1.25"/>
+  <rect x="24" y="68" width="4" height="62" rx="2" fill="#17150f"/>
+  <text x="42" y="84" font-size="14.5" font-weight="700" fill="#17150f">Your task</text>
+  <text x="42" y="104" font-size="11.5" fill="#4a453a">Plain-language goal</text>
+  <text x="42" y="121" font-size="11" fill="#696253" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">--start --schema</text>
+  <text x="42" y="135" font-size="11" fill="#696253" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">--max-dollars</text>
+
+  <!-- Left bottom: Verified result -->
+  <rect x="24" y="238" width="176" height="96" rx="8" fill="#f6f3ed" stroke="#4c6b2f" stroke-width="1.25"/>
+  <rect x="24" y="252" width="4" height="68" rx="2" fill="#4c6b2f"/>
+  <text x="42" y="267" font-size="14.5" font-weight="700" fill="#17150f">Verified result</text>
+  <text x="42" y="287" font-size="11.5" fill="#4a453a">Cited answer, schema</text>
+  <text x="42" y="303" font-size="11.5" fill="#4a453a">data, or typed stop</text>
+  <text x="42" y="320" font-size="10.5" fill="#696253" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">complete / needs_*</text>
+
+  <!-- Center container: HARNESS -->
+  <rect x="240" y="26" width="484" height="316" rx="12" fill="#ede8df" stroke="#bfb6a4" stroke-width="1.25"/>
+  <text x="260" y="50" font-size="10.5" font-weight="700" letter-spacing="0.08em" fill="#696253" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">HARNESS · FASTBROWSE RUST CORE + JEV</text>
+
+  <!-- Step 1: Observe -->
+  <rect x="260" y="68" width="188" height="80" rx="8" fill="#fbf9f5" stroke="#d9d2c5" stroke-width="1.25"/>
+  <rect x="260" y="80" width="4" height="56" rx="2" fill="#4c6b2f"/>
+  <text x="276" y="96" font-size="14" font-weight="700" fill="#17150f">1. Observe</text>
+  <text x="276" y="116" font-size="11.5" fill="#4a453a">Index page into numbered</text>
+  <text x="276" y="132" font-size="11.5" fill="#4a453a">controls + visible text</text>
+
+  <!-- Step 2: Model (LLM) -->
+  <rect x="488" y="68" width="188" height="80" rx="8" fill="#fbf9f5" stroke="#d9d2c5" stroke-width="1.25"/>
+  <rect x="488" y="80" width="4" height="56" rx="2" fill="#c4451b"/>
+  <text x="504" y="96" font-size="14" font-weight="700" fill="#17150f">2. Model (LLM)</text>
+  <text x="504" y="116" font-size="11.5" fill="#4a453a">Picks action chain, or</text>
+  <text x="504" y="132" font-size="11.5" fill="#4a453a">calls done with quotes</text>
+
+  <!-- Step 3: Gate (Code + Jev) -->
+  <rect x="488" y="182" width="188" height="80" rx="8" fill="#fbf9f5" stroke="#d9d2c5" stroke-width="1.25"/>
+  <rect x="488" y="194" width="4" height="56" rx="2" fill="#3f5fa8"/>
+  <text x="504" y="210" font-size="14" font-weight="700" fill="#17150f">3. Gate (Code + Jev)</text>
+  <text x="504" y="230" font-size="11.5" fill="#4a453a">Irreversible? Authorized?</text>
+  <text x="504" y="246" font-size="11.5" fill="#4a453a">Secrets &amp; budget limits</text>
+
+  <!-- Step 4: Act & settle -->
+  <rect x="260" y="182" width="188" height="80" rx="8" fill="#fbf9f5" stroke="#d9d2c5" stroke-width="1.25"/>
+  <rect x="260" y="194" width="4" height="56" rx="2" fill="#4c6b2f"/>
+  <text x="276" y="210" font-size="14" font-weight="700" fill="#17150f">4. Act &amp; settle</text>
+  <text x="276" y="230" font-size="11.5" fill="#4a453a">Run via CDP or HTTP;</text>
+  <text x="276" y="246" font-size="11.5" fill="#4a453a">wait for quiet DOM</text>
+
+  <!-- Verify bar -->
+  <rect x="260" y="284" width="416" height="40" rx="8" fill="#fbf9f5" stroke="#4c6b2f" stroke-width="1.25"/>
+  <rect x="260" y="292" width="4" height="24" rx="2" fill="#4c6b2f"/>
+  <text x="276" y="308" font-size="11.5" font-weight="600" fill="#17150f">On done: code matches quotes verbatim &amp; computes tallies</text>
+
+  <!-- Right side: Browser / HTTP -->
+  <rect x="780" y="96" width="176" height="156" rx="8" fill="#f6f3ed" stroke="#bfb6a4" stroke-width="1.25"/>
+  <rect x="780" y="110" width="4" height="128" rx="2" fill="#4c6b2f"/>
+  <text x="798" y="128" font-size="14.5" font-weight="700" fill="#17150f">Browser / HTTP</text>
+  <text x="798" y="149" font-size="11.5" fill="#4a453a">Tabs, cookies, logins,</text>
+  <text x="798" y="165" font-size="11.5" fill="#4a453a">DOM &amp; rendered pixels</text>
+  <line x1="798" y1="181" x2="938" y2="181" stroke="#d9d2c5" stroke-width="1"/>
+  <text x="798" y="200" font-size="11" fill="#696253">HTTP fetch first, then</text>
+  <text x="798" y="216" font-size="11" fill="#696253">Chrome extension, local</text>
+  <text x="798" y="232" font-size="11" fill="#696253">CDP, or cloud browser</text>
+
+  <!-- External arrows -->
+  <!-- Task -> Harness -->
+  <path d="M200 99 L236 99" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <!-- Harness Verify -> Verified result -->
+  <path d="M260 304 L204 304" fill="none" stroke="#4c6b2f" stroke-width="1.6" marker-end="url(#arrow-moss)"/>
+
+  <!-- Harness <-> Browser -->
+  <path d="M780 144 L728 144" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="752" y="135" font-size="10.5" font-weight="600" fill="#696253" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">page</text>
+  <path d="M724 214 L776 214" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="752" y="205" font-size="10.5" font-weight="600" fill="#696253" text-anchor="middle" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">actions</text>
+
+  <!-- Internal Harness loop arrows -->
+  <!-- 1 -> 2 -->
+  <path d="M448 108 L484 108" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <!-- 2 -> 3 -->
+  <path d="M582 148 L582 178" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <!-- 3 -> 4 -->
+  <path d="M488 222 L452 222" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <!-- 4 -> 1 (loop back) -->
+  <path d="M354 182 L354 152" fill="none" stroke="#696253" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="364" y="170" font-size="10.5" font-weight="600" fill="#696253" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">next turn</text>
+
+  <!-- 2 (done) -> Verify (routed along right gutter inside harness) -->
+  <path d="M676 118 L698 118 Q704 118 704 124 L704 298 Q704 304 698 304 L680 304" fill="none" stroke="#4c6b2f" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-moss)"/>
+  <text x="682" y="109" font-size="10" font-weight="600" fill="#4c6b2f" font-family="'IBM Plex Mono', ui-monospace, Menlo, monospace">done</text>
+
+  <!-- Bottom legend -->
+  <line x1="24" y1="364" x2="956" y2="364" stroke="#d9d2c5" stroke-width="1"/>
+  <rect x="24" y="384" width="12" height="12" rx="3" fill="#4c6b2f"/>
+  <text x="44" y="394" font-size="11.5"><tspan font-weight="700" fill="#17150f">Rust core (Code)</tspan><tspan fill="#4a453a">  loop, indexing, secrets, quotes, math</tspan></text>
+
+  <rect x="424" y="384" width="12" height="12" rx="3" fill="#c4451b"/>
+  <text x="444" y="394" font-size="11.5"><tspan font-weight="700" fill="#17150f">Model (LLM)</tspan><tspan fill="#4a453a">  chooses actions, quotes page</tspan></text>
+
+  <rect x="726" y="384" width="12" height="12" rx="3" fill="#3f5fa8"/>
+  <text x="746" y="394" font-size="11.5"><tspan font-weight="700" fill="#17150f">Jev</tspan><tspan fill="#4a453a">  closed safety &amp; tally gates</tspan></text>
+</svg>

@@ -16,6 +16,10 @@
       "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
       "shows": "The fastbrowse wordmark."
     },
+    "docs/assets/browser-agent-loop.svg": {
+      "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
+      "shows": "How a fastbrowse browser agent connects a task to the model, harness (Rust core and Jev), and browser."
+    },
     "docs/assets/demo.gif": {
       "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
       "shows": "A run on Sauce Demo, a public practice store: it signs in, adds the backpack and the bike light to the cart, checks out as Ada Lovelace, and answers with the order total, cited.",

@@ -9,6 +9,7 @@ from scripts.docs_sync import (
     check_links,
     check_media,
     check_statuses,
+    surface,
 )
 
 
@@ -160,3 +161,18 @@ def test_a_recording_of_a_surface_we_no_longer_ship_is_reported(tmp_path: Path) 
     copy = {"README.md": "![a demo](docs/assets/demo.gif)\n"}
     problems = check_media(tmp_path, copy)
     assert any("Re-record it" in problem for problem in problems)
+
+
+def test_a_relative_media_link_resolves_from_its_doc_directory(tmp_path: Path) -> None:
+    (tmp_path / "docs/assets").mkdir(parents=True)
+    (tmp_path / "docs/assets/loop.svg").write_text("<svg/>", encoding="utf-8")
+    (tmp_path / "src/fastbrowse").mkdir(parents=True)
+    (tmp_path / "src/fastbrowse/models.py").write_text('class Status(StrEnum):\n    COMPLETE = "complete"\n')
+    (tmp_path / "crates/fastbrowse-cli/src").mkdir(parents=True)
+    (tmp_path / "crates/fastbrowse-cli/src/cli.rs").write_text("pub fn exit_code(status: Status) -> i32 {\n}\n")
+    (tmp_path / "docs/assets/media.json").write_text(
+        f'{{"assets": {{"docs/assets/loop.svg": {{"surface": "{surface(tmp_path)}"}}}}}}\n',
+        encoding="utf-8",
+    )
+    copy = {"docs/design.md": "![loop](assets/loop.svg)\n"}
+    assert check_media(tmp_path, copy) == []
