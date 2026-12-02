@@ -58,6 +58,25 @@ excludes.
 This page takes you from install to a first answer, then to a task that signs in. A run drives a real browser to
 finish a task you describe in a sentence, and returns a cited answer, a status and a cost.
 
+### Run it yourself vs. fastbrowse Cloud
+
+fastbrowse is MIT-licensed open source software. Choose whether to run the agent yourself or call the managed API:
+
+| | Run it yourself (local / self-hosted) | fastbrowse Cloud (hosted API) |
+|:--|:--|:--|
+| **Where it runs** | Your machine via the CLI, MCP server or Python, JS or Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai` |
+| **Browser** | Your signed-in Chrome (via extension), local Chrome or Browser Use Cloud (`--cloud`) | Operated by Agent Labs; sealed sessions persist logins across runs |
+| **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`), or point both models at local endpoints with no API key | One console account; pay per run (free tier includes $2.00/month in run credit) |
+| **Extra features** | Direct access to desktop sessions, local files and custom SDK callbacks | Schedules, webhooks, stored vaults, multi-user isolation and run history |
+| **Best for** | Local development, coding agents and tasks using your own signed-in Chrome | Production apps, parallel jobs and tasks that run while your laptop is closed |
+
+To start on **fastbrowse Cloud**, create an account in the [console](https://console.fastbrowse.ai), review
+[fastbrowse Cloud](https://www.fastbrowse.ai/cloud/), or browse the [API reference](https://api.fastbrowse.ai/docs).
+
+To **run it yourself**, follow the quickstart below.
+
+### Quickstart (run locally)
+
 You need:
 
 - [uv](https://docs.astral.sh/uv/), which fetches Python 3.13 or newer itself.
@@ -102,6 +121,33 @@ Ways to install the command:
 - `uv add fastbrowse` adds it to a project.
 - `npm install fastbrowse` gives Node.js the same agent with no Python.
 - `fastbrowse self-update` names how a copy was installed and prints the command that upgrades it.
+
+### Run with local models (no cloud API keys)
+
+fastbrowse needs both an **LLM driver** (to pick actions and compose answers) and a **decision model** (Jev or
+another System One classifier for safety gates). Both can run locally or on your internal network so prompts and page
+data stay on your network:
+
+```sh
+# LLM driver (Ollama, LM Studio, vLLM or any OpenAI-compatible endpoint)
+export FASTBROWSE_LLM_PROVIDER=ollama          # or lmstudio, vllm, custom
+export FASTBROWSE_LLM_MODEL=qwen3:32b          # the model your server serves
+
+# Decision model (self-hosted Jev or another System One host)
+export FASTBROWSE_DECISION_SOURCE=custom       # or ollama (defaults to http://localhost:11434)
+export FASTBROWSE_DECISION_BASE_URL=http://localhost:8080
+export FASTBROWSE_DECISION_MODEL=jev-1.14
+```
+
+- **No API keys required:** Leave `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` unset if your servers
+  take no bearer token. Cloud keys such as `OPENROUTER_API_KEY` are never sent to local or custom endpoints.
+- **Keep browser traffic local:** Pair local models with your own Chrome (`--extension`, the CLI default) or SDK
+  `LocalChrome`, and omit `--cloud` and `EXA_API_KEY`.
+- **Use step or time limits instead of dollar caps:** Local endpoints report tokens rather than dollars, so
+  `--max-dollars` stops after the first unpriced call. Bound local runs with `--max-steps` or `--max-seconds` instead.
+
+See [Local and self-hosted models](docs/cli.md#local-and-self-hosted-models) for endpoint overrides, strict JSON
+settings and provider details.
 
 To work on fastbrowse itself:
 

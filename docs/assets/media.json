@@ -16,6 +16,10 @@
       "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "The fastbrowse wordmark."
     },
+    "docs/assets/browser-agent-loop.svg": {
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
+      "shows": "How a fastbrowse browser agent connects a task to the Rust core, LLM driver, Jev safety gates, and browser."
+    },
     "docs/assets/demo.gif": {
       "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "A run on Sauce Demo, a public practice store: it signs in, adds the backpack and the bike light to the cart, checks out as Ada Lovelace, and answers with the order total, cited.",

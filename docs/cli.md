@@ -318,9 +318,9 @@ reasoning.
 | `FASTBROWSE_LLM_BASE_URL`, `FASTBROWSE_LLM_API_KEY` | any OpenAI-compatible endpoint, such as a local vLLM at `http://127.0.0.1:8000/v1`; it needs `FASTBROWSE_LLM_MODEL` unless the provider is `openrouter`, and never receives the OpenRouter or gateway key. With `FASTBROWSE_LLM_PROVIDER=openrouter`, the address is a proxy in front of OpenRouter and gets OpenRouter's requests |
 | `FASTBROWSE_LLM_STRICT=0`, `FASTBROWSE_LLM_EXTRA_BODY` | for that endpoint: send schemas in non-strict form, and add a JSON object to every request |
 
-[LLM providers](llm-providers.md) lists what each preset sends and its default models. Jev still needs its
-own key. An endpoint that reports no price leaves those calls' cost unknown, so `--max-dollars` stops the run
-after the first one.
+[LLM providers](llm-providers.md) lists what each preset sends and its default models. The decision model (Jev) is
+configured separately below: hosted routes need a key, while local `ollama` and `custom` routes do not. An endpoint
+that reports no price leaves those calls' cost unknown, so `--max-dollars` stops the run after the first one.
 
 Jev has settings of its own:
 
@@ -333,6 +333,48 @@ Jev has settings of its own:
 
 [Jev routing](jev.md#provider-failover) gives the provider order and failover, and
 [other decision hosts](jev.md#other-decision-hosts) lists each host with its key and models.
+
+### Local and self-hosted models
+
+fastbrowse always uses two models: an **LLM driver** for planning and answers, and a **decision model** (Jev or
+another System One classifier) for safety gates and tallies. You can run both locally or on your internal network
+with no cloud API keys.
+
+1. **Point the LLM driver at a local OpenAI-compatible server:** Set `FASTBROWSE_LLM_PROVIDER` to `ollama`
+   (`http://localhost:11434/v1`), `lmstudio` (`http://localhost:1234/v1`), `vllm` (`http://localhost:8000/v1`) or
+   `custom` (requires `FASTBROWSE_LLM_BASE_URL`), and name the served model in `FASTBROWSE_LLM_MODEL`.
+   `FASTBROWSE_LLM_BASE_URL` also overrides the default localhost address for `ollama`, `lmstudio` and `vllm`.
+2. **Point the decision model at a local System One host (`POST /v1/systemone`):**
+   - **Self-hosted Jev or another custom System One server:** Set `FASTBROWSE_DECISION_SOURCE=custom`,
+     `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.14`).
+   - **Ollama decision model:** Set `FASTBROWSE_DECISION_SOURCE=ollama` (defaults to `http://localhost:11434`;
+     override with `FASTBROWSE_DECISION_BASE_URL`) and `FASTBROWSE_DECISION_MODEL`.
+
+```sh
+# Example: local vLLM for the driver + self-hosted Jev on your network
+export FASTBROWSE_LLM_PROVIDER=vllm
+export FASTBROWSE_LLM_BASE_URL=http://127.0.0.1:8000/v1
+export FASTBROWSE_LLM_MODEL=Qwen/Qwen3-32B
+
+export FASTBROWSE_DECISION_SOURCE=custom
+export FASTBROWSE_DECISION_BASE_URL=http://127.0.0.1:8080
+export FASTBROWSE_DECISION_MODEL=jev-1.14
+```
+
+Key details for local and private-network runs:
+
+- **No API keys required:** `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` are optional. Leave them unset
+  or empty when your servers take no bearer token; fastbrowse sends no `Authorization` header and never forwards
+  `OPENROUTER_API_KEY`, `TYPESAFE_API_KEY` or `AI_GATEWAY_API_KEY` to local or custom hosts.
+- **All page data stays on-network:** Pair local models with your local Chrome (`--extension` on the CLI, or
+  `LocalChrome` in the SDKs) and omit `--cloud` and `EXA_API_KEY`. Run `fastbrowse doctor` to verify settings without
+  making network calls.
+- **Bound runs with steps or time, not dollars:** Local endpoints report tokens rather than dollars, so calls have
+  unknown cost and `--max-dollars` ends the run with `budget_exceeded` after the first unpriced call. Use
+  `--max-steps` or `--max-seconds` on the CLI (or `Limits(max_steps=..., max_seconds=...)` in the SDKs).
+- **Schema and reasoning tweaks:** Set `FASTBROWSE_LLM_STRICT=0` if a local vLLM build mangles strict structured
+  output, and use `FASTBROWSE_LLM_EXTRA_BODY` to pass endpoint-specific JSON options (for example disabling thinking
+  tokens when they break JSON replies).
 
 ## Results
 

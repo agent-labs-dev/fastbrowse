@@ -13,20 +13,14 @@ the page text it came from, or a status saying exactly why it stopped.
 
 ## One run, step by step
 
-```text
-open the start page (or let the LLM propose one)
-loop:
-    code indexes the page: numbered controls and visible text
-    the LLM names the next actions, or calls done with quotes
-    code checks each action, runs it, and waits for the page to settle
-on done: code matches every quote to the page and computes any counts
-return the answer with citations, or a status saying why it stopped
-```
+![How a fastbrowse browser agent works](assets/browser-agent-loop.svg)
 
 1. **Open.** With no `--start`, the LLM proposes a first address from the task. With `EXA_API_KEY` set it can
    also propose web searches, and the results become citable pages of their own.
 2. **Observe.** Code turns the page into numbered lines such as `[12] button "Add to cart"`, with its headings and
-   text in page order. Controls that are new since the last turn are marked.
+   text in page order. Controls that are new since the last turn are marked. The model reads that structured index
+   first instead of guessing click coordinates from a screenshot; screenshots are taken only when a task asks a
+   visual question.
 3. **Act.** The LLM returns a chain of actions: click, type, select, key, scroll, drag, go to, wait and others.
    They run in order until one opens, closes or loads something. Then the rest are dropped and the LLM looks again.
 4. **Gate.** Before each input, code checks the control is still there and not covered. It asks whether the
@@ -126,6 +120,11 @@ You do not have to choose up front.
 
 Reading the page and checking the answer always run live, so a replayed recipe is never taken as proof of success.
 
+**Bot checks and rate limits.** An AI model does not bypass website rate limits or CAPTCHAs on its own; access
+depends on the browser environment and network identity. Driving your signed-in Chrome (`--extension`) uses your
+residential IP and existing session, while cloud browsers (`--cloud`) rely on residential proxies. If a hard bot wall
+still blocks a page, fastbrowse stops cleanly with `blocked` or `unavailable` rather than hammering the site.
+
 ## What it can handle
 
 - **Long pages.** The LLM sees the page around the viewport and can ask for any other part. Quotes and counts are
@@ -140,6 +139,9 @@ Reading the page and checking the answer always run live, so a replayed recipe i
   and ZIP archives are read so their text can be quoted.
 - **Your own browser.** Local runs work in a background tab without taking your window focus. A cursor drawn in the
   page shows where the agent acts; it never moves your mouse.
+- **Local and self-hosted models.** Both the LLM driver (Ollama, LM Studio, vLLM or any OpenAI-compatible endpoint)
+  and the decision model (self-hosted Jev or Ollama over System One) can run on your own machine or network with no
+  cloud API keys. See [Local and self-hosted models](cli.md#local-and-self-hosted-models).
 
 ## Limits
 
