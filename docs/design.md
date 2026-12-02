@@ -59,6 +59,19 @@ Before choosing an action, the harness turns the live page into a representation
 
 After every action that changes the page (opening a menu, triggering a dialog, loading new results), the harness captures a fresh view before the model decides again.
 
+### Browser agent vs. script vs. API
+
+Pick the layer that fits how stable the site and workflow are:
+
+| | API | Browser script (Playwright, Puppeteer, Selenium) | fastbrowse agent |
+| :--- | :--- | :--- | :--- |
+| **How it runs** | Direct HTTP calls to documented endpoints | Fixed step-by-step code tied to CSS or XPath selectors | Goal-driven loop over live page controls |
+| **When pages change** | Versioned contract | Breaks until you update selectors and flow logic | Adapts to layout changes, dialogs, and unfamiliar sites |
+| **Predictability and cost** | Deterministic, lowest cost | Deterministic, no model cost | Bounded by dollar and step limits; claims verified by quotes |
+| **Best for** | Services that expose an API for your task | Stable, unchanging workflows on one known site | Varying forms, multi-site research, and sites without APIs |
+
+You do not have to choose permanently between flexibility and repeatability. Prototype a workflow with fastbrowse in agent mode, then save it as a [recipe](#recipes) (`--save-recipe`) so repeat runs replay verified steps deterministically and hand off to the LLM if the page changes.
+
 ## How fastbrowse interacts with your agent or app
 
 fastbrowse runs as a **single-task sub-agent** rather than a turn-by-turn browser remote. Your calling process defines the goal, budget, origin scope, and authorization policy, while fastbrowse runs the inner page loop and returns a structured result.
