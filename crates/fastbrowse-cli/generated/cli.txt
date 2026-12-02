@@ -115,4 +115,4 @@ command that upgrades it.
 
 Exit codes: 2 usage error; 0 complete; 1 error; 3 needs_confirmation; 4
 needs_login; 5 needs_input; 6 blocked; 7 budget_exceeded; 8 unavailable; 9
-stuck; 10 unverified; 11 observation_limit
+stuck; 10 unverified; 11 observation_limit; 12 cancelled
