@@ -96,7 +96,7 @@ def test_probe_preserves_schema_trace_cost_and_budget_on_failure(tmp_path, monke
 def test_workflow_diagnostics_cannot_replace_full_fixture_gate():
     workflow = yaml.safe_load((Path(__file__).parents[1] / ".github/workflows/evals.yml").read_text())
     job = workflow["jobs"]["fixtures"]
-    assert job["runs-on"].startswith("blacksmith-")
+    assert job["runs-on"] == "ubuntu-24.04"
     steps = job["steps"]
     fixture = next(s for s in steps if s.get("id") == "fixtures")
     assert "if" not in fixture

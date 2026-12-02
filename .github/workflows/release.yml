@@ -31,7 +31,7 @@ defaults:
     shell: bash
 jobs:
   build:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -96,7 +96,7 @@ jobs:
   # Package publication waits for the extension version shipped by this tag to reach every Store user.
   extension-store:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_npm)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: chrome-web-store
     permissions:
@@ -348,7 +348,7 @@ jobs:
   # and the required `check` could never report on it; with none set the release says so and leaves it to a human.
   aur-sync:
     needs: [build, pypi]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write
