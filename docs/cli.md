@@ -66,7 +66,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--max-seconds N` | bound elapsed time; step and dollar limits do not. Set one for a run nobody watches |
 | `--max-llm-calls N`, `--max-jev-calls N` | bound the driver LLM's and Jev's calls |
 | `--output-schema FILE` | a JSON Schema file; a `complete` run returns `data` that fills it, printed after the answer and in `--json` |
-| `--allowed-origin ORIGIN` | the only origins the run may open (repeatable). Needs `--cloud`, `--fetch` or `--cdp-url`, and cannot be combined with `--record` |
+| `--allowed-origin ORIGIN` | the only origins the run may open (repeatable). Needs `--cloud` or `--fetch`, and cannot be combined with `--record` |
 | `--downloads DIR` | keep downloaded files |
 | `--json` | print the full result |
 | `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. See [Traces](#traces) |
@@ -393,7 +393,7 @@ With `--json`, the result says why a run stopped in fields a caller can act on:
   cannot be bounded is unknown, and a run with a dollar cap then stops with `budget_exceeded`.
 - A page that stops answering (15 seconds for an input event, 120 for any other command) is reopened once during an
   action; a second hang returns `unavailable`.
-- Step and dollar limits do not bound elapsed time: `Limits(max_seconds=...)` does.
+- Step and dollar limits do not bound elapsed time: `--max-seconds` does.
 
 A run's `proxy` cost line on a Browser Use Cloud browser has the basis `unsettled`: the service meters proxy data
 about 30 seconds after a browser stops, and a run returns without waiting, so the figure can read low. An unsettled

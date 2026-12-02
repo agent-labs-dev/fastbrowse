@@ -530,6 +530,7 @@ fn test_configure_refuses_a_setup_that_cannot_work() {
         ),
         (&["--max-steps", "0"], |_| {}, "--max-steps"),
         (&["--max-dollars", "-1"], |_| {}, "--max-dollars"),
+        (&["--max-seconds", "nan"], |_| {}, "--max-seconds"),
     ];
     for (arguments, change, message) in cases {
         let args = parse(&argv(arguments)).unwrap();

@@ -77,8 +77,8 @@ options:
                         with each top-level field cited
   --allowed-origin ORIGIN
                         the only origin the run may open, e.g.
-                        https://example.com (repeatable); needs --cloud,
-                        --fetch or --cdp-url, and refuses --record
+                        https://example.com (repeatable); needs --cloud or
+                        --fetch, and refuses --record
   --downloads DOWNLOADS
                         directory for downloaded files
   --json                print the full result as JSON

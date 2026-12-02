@@ -464,7 +464,12 @@ fn limits(args: &Args) -> Result<Limits, ConfigurationError> {
         .iter()
         .filter(|(_, value)| value.is_some_and(|value| value <= 0))
         .map(|(flag, _)| *flag)
-        .chain(amounts.iter().filter(|(_, value)| value.is_some_and(|value| value <= 0.0)).map(|(flag, _)| *flag))
+        .chain(
+            amounts
+                .iter()
+                .filter(|(_, value)| value.is_some_and(|value| value.is_nan() || value <= 0.0))
+                .map(|(flag, _)| *flag),
+        )
         .collect();
     if !bad.is_empty() {
         return Err(ConfigurationError(format!("{} must be greater than zero", bad.join(", "))));

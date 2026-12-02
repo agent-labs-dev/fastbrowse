@@ -137,6 +137,8 @@ async fn test_a_limit_argparse_accepts_but_the_run_cannot_use_is_refused_as_a_co
         ("--max-steps", "0"),
         ("--max-dollars", "-1"),
         ("--max-seconds", "0"),
+        ("--max-seconds", "nan"),
+        ("--max-dollars", "nan"),
         ("--max-llm-calls", "0"),
         ("--max-jev-calls", "-2"),
     ] {
