@@ -80,7 +80,7 @@ env:
 jobs:
   resolve:
     name: Resolve the pins and credentials
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     outputs:
       fastbrowse_sha: ${{ steps.pins.outputs.fastbrowse_sha }}
@@ -196,7 +196,7 @@ jobs:
   official:
     name: ${{ matrix.suite }}
     needs: resolve
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read, statuses: write}
     timeout-minutes: 350
     strategy:
@@ -409,7 +409,7 @@ jobs:
     name: Dispatch the campaign with these runs
     needs: [resolve, official]
     if: ${{ inputs.campaign_id != '' && !inputs.smoke && inputs.task_ids == '' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {actions: write}
     steps:
       - name: Dispatch the benchmark campaign

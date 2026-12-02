@@ -68,7 +68,7 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.head_repository.full_name == github.repository))
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
@@ -120,7 +120,7 @@ jobs:
   fill:
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # This job runs the pull request's code with the model key, so it holds nothing else.
     permissions: {contents: read}
     timeout-minutes: 45
@@ -130,6 +130,8 @@ jobs:
           # The head the replay check missed on, from this repository (`plan` refused any other).
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      # Inline: this job checks out a PR head that may predate `.github/actions/allow-userns`.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: {python-version: "3.13"}
       - run: rustup show
@@ -156,7 +158,7 @@ jobs:
   publish:
     needs: [plan, fill]
     if: always() && needs.plan.outputs.run == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: write
