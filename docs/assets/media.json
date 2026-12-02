@@ -1,23 +1,27 @@
 {
   "assets": {
     "assets/architecture-dark.svg": {
-      "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "The step loop and the gates, as the code runs them."
     },
     "assets/architecture.svg": {
-      "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "The step loop and the gates, as the code runs them."
     },
     "assets/wordmark-dark.svg": {
-      "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "The fastbrowse wordmark."
     },
     "assets/wordmark.svg": {
-      "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "The fastbrowse wordmark."
     },
+    "docs/assets/browser-agent-loop.svg": {
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
+      "shows": "How a fastbrowse browser agent connects a task to the Rust core, LLM driver, Jev safety gates, and browser."
+    },
     "docs/assets/demo.gif": {
-      "surface": "06b415843a6c1ee1ec3e00314c126ee82315297c4367b45a2766cb3c7a80558a",
+      "surface": "ebf53fd44a3701d8eaf8656a147ab505209d434903aaf28f77e3819b071fedab",
       "shows": "A run on Sauce Demo, a public practice store: it signs in, adds the backpack and the bike light to the cart, checks out as Ada Lovelace, and answers with the order total, cited.",
       "command": "uvx fastbrowse==0.10.0 \"...\" --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --local --authorize --record demo.mp4",
       "recorded_at": "2026-11-10"

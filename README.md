@@ -55,33 +55,99 @@ excludes.
 
 ## Try it
 
-You need [uv](https://docs.astral.sh/uv/), which fetches Python 3.13 or newer itself, an
-[OpenRouter](https://openrouter.ai/) key and the
-[fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop) in
-Chrome. Run `uvx fastbrowse extension install` once to register it:
+This page takes you from install to a first answer, then to a task that signs in. A run drives a real browser to
+finish a task you describe in a sentence, and returns a cited answer, a status and a cost.
+
+### Run it yourself vs. fastbrowse Cloud
+
+fastbrowse is MIT-licensed open source software. Choose whether to run the agent yourself or call the managed API:
+
+| | Run it yourself (local / self-hosted) | fastbrowse Cloud (hosted API) |
+|:--|:--|:--|
+| **Where it runs** | Your machine via the CLI, MCP server or Python, JS or Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai` |
+| **Browser** | Your signed-in Chrome (via extension), local Chrome or Browser Use Cloud (`--cloud`) | Operated by Agent Labs; sealed sessions persist logins across runs |
+| **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`), or point both models at local endpoints with no API key | One console account; pay per run (free tier includes $2.00/month in run credit) |
+| **Extra features** | Direct access to desktop sessions, local files and custom SDK callbacks | Schedules, webhooks, stored vaults, multi-user isolation and run history |
+| **Best for** | Local development, coding agents and tasks using your own signed-in Chrome | Production apps, parallel jobs and tasks that run while your laptop is closed |
+
+To start on **fastbrowse Cloud**, create an account in the [console](https://console.fastbrowse.ai), review
+[fastbrowse Cloud](https://www.fastbrowse.ai/cloud/), or browse the [API reference](https://api.fastbrowse.ai/docs).
+
+To **run it yourself**, follow the quickstart below.
+
+### Quickstart (run locally)
+
+You need:
+
+- [uv](https://docs.astral.sh/uv/), which fetches Python 3.13 or newer itself.
+- An [OpenRouter](https://openrouter.ai/) key, which pays for the LLM that drives the run and for Jev, the model
+  that judges what code gates on.
+- The [fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop)
+  in Chrome. Register it once with `uvx fastbrowse extension install`.
 
 ```sh
-export OPENROUTER_API_KEY=...   # the LLM that drives the run, and Jev, which judges what code gates on
+export OPENROUTER_API_KEY=...
 uvx fastbrowse "What is the title of the top story right now?" --start https://news.ycombinator.com/
 ```
 
-A browser task runs in your own Chrome, signed in as you are, through the extension; with no extension connected the
-command stops before it spends anything. Pass `--cloud` with a `BROWSER_USE_API_KEY` for a Browser Use Cloud browser,
-which passes bot checks and prints a URL to watch the run live.
-`AI_GATEWAY_API_KEY` (Vercel AI Gateway) serves the LLM when `OPENROUTER_API_KEY` is unset. With both keys,
-the automatically selected OpenRouter LLM moves to the gateway for the rest of the run if OpenRouter refuses its key.
-Jev can also run through the gateway as a last resort, or another decision host with `FASTBROWSE_DECISION_SOURCE`.
-OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
-[Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
+A browser task runs in your own Chrome, signed in as you are, through the extension. With no extension connected the
+command stops before it spends anything.
 
-Set `EXA_API_KEY` to let a run with no start page begin with a web search, without opening a browser. The LLM proposes queries,
-and Exa returns result links and metadata that the run can cite or open. Each request has a `search` cost receipt;
-the run checks its dollar budget before sending it. A browser already in use stays open behind the results.
+The starting address stays with the task in later model decisions and reads, so a phrase such as "the whole site"
+keeps its starting context after navigation. A task can still ask to visit other sites.
+
+Other keys and what they do:
+
+| Variable | What it does |
+|:--|:--|
+| `BROWSER_USE_API_KEY` | with `--cloud`, runs in a Browser Use Cloud browser, which passes bot checks and prints a URL to watch the run live |
+| `AI_GATEWAY_API_KEY` | serves the LLM through Vercel AI Gateway when `OPENROUTER_API_KEY` is unset; with both set, the automatically selected OpenRouter LLM moves to the gateway for the rest of the run if OpenRouter refuses its key |
+| `FASTBROWSE_DECISION_SOURCE` | picks another decision host for Jev; the gateway also serves Jev as a last resort |
+| `EXA_API_KEY` | lets a run with no start page begin with a web search, without opening a browser |
+
+[Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
+OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
+
+With `EXA_API_KEY`, the LLM proposes queries and Exa returns result links and metadata that the run can cite or open.
+Each request has a `search` cost receipt, and the run checks its dollar budget before sending it. A browser already in
+use stays open behind the results.
 
 Keys can live in a `.env` file in the working directory ([`.env.example`](.env.example) lists every setting), but
-values named by `--secret` must be in the process environment. `uv tool install fastbrowse` keeps the command on
-your PATH, `uv add fastbrowse` adds it to a project, and `npm install fastbrowse` gives Node.js the same agent with
-no Python. `fastbrowse self-update` names how a copy was installed and prints the command that upgrades it.
+values named by `--secret` must be in the process environment.
+
+Ways to install the command:
+
+- `uv tool install fastbrowse` keeps the command on your PATH.
+- `uv add fastbrowse` adds it to a project.
+- `npm install fastbrowse` gives Node.js the same agent with no Python.
+- `fastbrowse self-update` names how a copy was installed and prints the command that upgrades it.
+
+### Run with local models (no cloud API keys)
+
+fastbrowse needs both an **LLM driver** (to pick actions and compose answers) and a **decision model** (Jev or
+another System One classifier for safety gates). Both can run locally or on your internal network so prompts and page
+data stay on your network:
+
+```sh
+# LLM driver (Ollama, LM Studio, vLLM or any OpenAI-compatible endpoint)
+export FASTBROWSE_LLM_PROVIDER=ollama          # or lmstudio, vllm, custom
+export FASTBROWSE_LLM_MODEL=qwen3:32b          # the model your server serves
+
+# Decision model (self-hosted Jev or another System One host)
+export FASTBROWSE_DECISION_SOURCE=custom       # or ollama (defaults to http://localhost:11434)
+export FASTBROWSE_DECISION_BASE_URL=http://localhost:8080
+export FASTBROWSE_DECISION_MODEL=jev-1.14
+```
+
+- **No API keys required:** Leave `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` unset if your servers
+  take no bearer token. Cloud keys such as `OPENROUTER_API_KEY` are never sent to local or custom endpoints.
+- **Keep browser traffic local:** Pair local models with your own Chrome (`--extension`, the CLI default) or SDK
+  `LocalChrome`, and omit `--cloud` and `EXA_API_KEY`.
+- **Use step or time limits instead of dollar caps:** Local endpoints report tokens rather than dollars, so
+  `--max-dollars` stops after the first unpriced call. Bound local runs with `--max-steps` or `--max-seconds` instead.
+
+See [Local and self-hosted models](docs/cli.md#local-and-self-hosted-models) for endpoint overrides, strict JSON
+settings and provider details.
 
 To work on fastbrowse itself:
 
@@ -93,13 +159,13 @@ uv run fastbrowse "What is the title of the top story right now?" --start https:
 ```
 
 Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
-prints the full result: every step, the quotes behind the answer, cost by component, and the build that ran it. The
-exit code is the status, and only `complete` exits 0. A run that ends short of `complete` keeps its trace (every model request
-and reply, with the pages it read) in a file only you can read, names it as `trace:`, and removes it after 14 days;
-`FASTBROWSE_TRACE=0` in the environment keeps none ([docs/cli.md](docs/cli.md#results)).
+prints the full result: every step, the quotes behind the answer, cost by component, and the build that ran it.
 
-The starting address stays with the task in subsequent model decisions and reads, so references such as "the whole
-site" retain their starting context after navigation. Tasks can still ask to visit other sites.
+The exit code is the status, and only `complete` exits 0. A run that ends short of `complete` keeps its trace (every
+model request and reply, with the pages it read) in a file only you can read, names it as `trace:`, and removes it
+after 14 days; `FASTBROWSE_TRACE=0` in the environment keeps none ([docs/cli.md](docs/cli.md#results)).
+
+To sign in, give the run a secret by name. Models see the name only, and the value is typed on the page's origin:
 
 ```sh
 export SAUCE_PASSWORD=secret_sauce
@@ -107,11 +173,14 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins, driving open
-windows, model and provider settings, and every status with its exit code.
+`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting or sending; without it the
+run stops at `needs_confirmation` before one.
 
-Run `fastbrowse doctor` to check the local setup. Set `FASTBROWSE_STATS` to a local log path
-and use `fastbrowse stats` to summarise recorded runs.
+The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins,
+driving open windows, model and provider settings, and every status with its exit code.
+
+Run `fastbrowse doctor` to check the local setup. Set `FASTBROWSE_STATS` to a local log path and use
+`fastbrowse stats` to summarise recorded runs.
 
 ## Use your own Chrome
 
@@ -119,7 +188,15 @@ Run fastbrowse in the Chrome you already use, where you are already signed in. Y
 [uv](https://docs.astral.sh/uv/), Chrome and an [OpenRouter](https://openrouter.ai/) API key. Model calls are
 billed by your provider; this mode needs no Browser Use Cloud key.
 
-Install extension **0.1.2 or later** for the full command set. Extension **0.1.1** can still run tasks. It releases request interception when the run closes. A run that finds an extension missing a required command stops before it spends anything and names the version to install. If the Store does not list the version you need yet, run `fastbrowse extension path`, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the printed folder.
+Extension versions:
+
+- **0.1.2 or later** has the full command set.
+- **0.1.1** can still run tasks, and releases request interception when the run closes.
+- A run that finds an extension missing a required command stops before it spends anything and names the version to
+  install.
+
+If the Store does not list the version you need yet, run `fastbrowse extension path`, open `chrome://extensions`,
+enable **Developer mode**, choose **Load unpacked** and select the printed folder.
 
 1. Install the CLI and register it with your browser:
 
@@ -190,7 +267,7 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
 
 One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
 `--authorize`, secrets reach models by name only, and supported cookie banners are refused through autoconsent.
-More in [docs/design.md](docs/design.md).
+More in [How it works](docs/how-it-works.md).
 
 The core is Rust, in [crates/](crates), and every interface hands its work to it; the wheel carries it as
 `fastbrowse._native` ([ADR 0004](docs/adr/0004-rust-core-by-default.md)). Against the Python core it replaced, it
@@ -199,7 +276,8 @@ memory ([measurements](bench/results/rust-vs-python.md)).
 
 ## Embed it
 
-`uv add fastbrowse` first, then:
+`run_task` runs one browser task from Python and returns a `RunResult`: the status, the answer, the quotes behind it
+and what it cost. `uv add fastbrowse` first, then:
 
 ```python
 import asyncio
@@ -230,23 +308,36 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-**Choosing the browser.** With no browser argument, `run_task` starts a Browser Use Cloud browser with
-`BROWSER_USE_API_KEY`, or the key in `browser_api_key=`. The CLI defaults to your own Chrome through the extension.
-`chrome=LocalChrome()` runs local Chrome instead, and
-`cloud_extensions=[...]` loads up to three of your account's Browser Use Cloud extensions into a cloud browser. `cdp_url=` or `cdp_port=` drives a browser already running: the run opens and closes its own tab and leaves
-the rest, though cookies the task sets can persist. `attach=True`, `target_match=` and `foreground=True` work as
-the matching flags do. Passing a cloud key and a CDP address together is an error.
+### Choosing the browser
 
-**Recipes and recordings.** `save_recipe=Path("recipe.json")` stores the actions of a completed run. A write failure is logged without changing the task status; check the file before replay.
-Pass `recipe=Path("recipe.json")` with the same task to reuse its steps while each is certain: the same page and exactly one live control it names.
-A changed page or control hands the run to the agent from that step. Reading and completion are always checked live.
-Naming the same file for both arguments saves the healed sequence after another completed run.
-Recipes can contain personal information from ordinary fields; stored secrets are kept only by name.
-`fastbrowse.recipes.validate_recipe()` checks recipe JSON with the same Rust parser as the file loader;
-`recipe_schema()` exports its JSON Schema for client validation.
-`record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which the page draws.
+With no browser argument, `run_task` starts a Browser Use Cloud browser with `BROWSER_USE_API_KEY`, or the key in
+`browser_api_key=`. The CLI defaults to your own Chrome through the extension instead.
 
-**A cloud browser that outlives a run.** `open_cloud_browser(browser_api_key=...)` starts a Browser Use Cloud
+- `chrome=LocalChrome()` runs local Chrome instead.
+- `cloud_extensions=[...]` loads up to three of your account's Browser Use Cloud extensions into a cloud browser.
+- `cdp_url=` or `cdp_port=` drives a browser already running: the run opens and closes its own tab and leaves the
+  rest, though cookies the task sets can persist.
+- `attach=True`, `target_match=` and `foreground=True` work as the matching flags do.
+
+Passing a cloud key and a CDP address together is an error.
+
+### Recipes and recordings
+
+- `save_recipe=Path("recipe.json")` stores the actions of a completed run. A write failure is logged without changing
+  the task status, so check the file before replay.
+- `recipe=Path("recipe.json")` with the same task reuses its steps while each is certain: the same page and exactly
+  one live control it names. A changed page or control hands the run to the agent from that step. Reading and
+  completion are always checked live.
+- Naming the same file for both arguments saves the healed sequence after another completed run.
+- Recipes can contain personal information from ordinary fields; stored secrets are kept only by name.
+- `fastbrowse.recipes.validate_recipe()` checks recipe JSON with the same Rust parser as the file loader, and
+  `recipe_schema()` exports its JSON Schema for client validation.
+- `record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which
+  the page draws.
+
+### A cloud browser that outlives a run
+
+`open_cloud_browser(browser_api_key=...)` starts a Browser Use Cloud
 browser no run owns and returns a `CloudBrowser` with its `id`, `cdp_url` and `live_url`. It takes `run_task`'s
 cloud options without the `cloud_` prefix (`profile=`, `extensions=`, `timeout_minutes=` and the rest). Runs given
 its `cdp_url` with `attach=True` leave it running, and `stop_cloud_browser(browser, browser_api_key=...)` stops
@@ -265,7 +356,9 @@ async def main() -> None:
         await stop_cloud_browser(browser, browser_api_key=KEY)
 ```
 
-**Your own script on the page.** `connect_cdp()` hands you the attached page without the agent:
+### Your own script on the page
+
+`connect_cdp()` hands you the attached page without the agent:
 
 ```python
 from fastbrowse import connect_cdp
@@ -276,16 +369,7 @@ async def main() -> None:
         print(await page.observe())
 ```
 
-**Moving from 0.8.** The Python modules that 0.9 removed with the Python core have these replacements:
-
-| 0.8 import | Now |
-|---|---|
-| `fastbrowse.adapters.browser_use_cloud.BrowserUseCloudBrowser` | `open_cloud_browser` to start one and `stop_cloud_browser` to stop it, without the `http=` and `allow_resizing=` arguments |
-| `fastbrowse.models.BrowserConnection` | `fastbrowse.CloudBrowser`, holding `id`, `cdp_url` and `live_url` |
-| `fastbrowse.clients.environment.Settings` | `run_task(settings={...})`, keyed by the environment variable names |
-| `fastbrowse.adapters.totp` (`TotpError`, `one_time_code`) | `fastbrowse.totp` |
-
-**Access controls:**
+### Access controls
 
 - `allowed_origins=["https://app.example.com"]` limits the documents a run may read and control to those exact
   origins. Navigations, redirects, frames and popups elsewhere are refused before they are sent, so a sign-in
@@ -296,21 +380,32 @@ async def main() -> None:
   before every read, navigation and action. If it raises, the run ends with status `error` (`connect_cdp` raises `BrowserError`), naming only the
   exception's type.
 
-**Citations.** `result.citations` holds a `Citation` per numbered link in `result.answer`: `id`, `text`,
-`url`, `quote` and `deep_link`. Each claim cites the notes it states. A count, total, cheapest or largest
-value is worked out in code from every note read and cites each record it rests on. The text a site shows in reply to a step the run sent, such as a save confirmation, is a note too, and a claim about it cites it. A `quote` is the page's text, a table row as its cells separated by spaces. A `deep_link` is a [text fragment](https://wicg.github.io/scroll-to-text-fragment/#syntax) URL that
-scrolls to the quote; it may not resolve on a page that changes or needs a session. Each page a quote was read from
-is kept as a `capture` artifact in `result.artifacts`, holding the masked page text, and the quote's `Evidence`
-names it in `capture_artifact`; `start` and `end` index into that text. Its `links` lists each link inside the
-quote: the link's `text`, where that text sits as `start` and `end`, and the `href` it leads to. Captures go where downloads go, so pass
-`downloads` or `artifact_sink` to keep them past the run. A page fetched over HTTP keeps none.
+### Citations
+
+`result.citations` holds a `Citation` per numbered link in `result.answer`: `id`, `text`, `url`, `quote` and
+`deep_link`.
+
+- Each claim cites the notes it states. A count, total, cheapest or largest value is worked out in code from every
+  note read and cites each record it rests on.
+- The text a site shows in reply to a step the run sent, such as a save confirmation, is a note too, and a claim
+  about it cites it.
+- A `quote` is the page's text, a table row as its cells separated by spaces.
+- A `deep_link` is a [text fragment](https://wicg.github.io/scroll-to-text-fragment/#syntax) URL that scrolls to the
+  quote; it may not resolve on a page that changes or needs a session.
+
+Each page a quote was read from is kept as a `capture` artifact in `result.artifacts`, holding the masked page text.
+The quote's `Evidence` names it in `capture_artifact`, and `start` and `end` index into that text. Its `links` lists
+each link inside the quote: the link's `text`, where that text sits as `start` and `end`, and the `href` it leads to.
+
+Captures go where downloads go, so pass `downloads` or `artifact_sink` to keep them past the run. A page fetched over
+HTTP keeps none.
 
 Secret-safe screenshots used for image reads use the same storage as other browser artifacts: pass `downloads` or
 `artifact_sink` to retain them beyond the run. The default scratch storage is removed on exit, and a sink failure or
 deadline can leave an image unavailable; a result reference is not a durability guarantee. This applies to browser
 pages with screenshot storage, not HTTP-only or other pages whose artifact sink does not support screenshots.
 
-**Watching a run.**
+### Watching a run
 
 - `on_event=` gets a `BrowserEvent` with a cloud browser's live-view URL, then a `StepEvent` per step, carrying the
   facts that step added. It also receives `BrowserWarningEvent` objects with closed `operation` and `failure` codes,
@@ -324,53 +419,78 @@ pages with screenshot storage, not HTTP-only or other pages whose artifact sink 
   used was there to pick. Off, a step has no `choices` key.
 - `on_frame=` gets JPEG frames of the active tab as they render. The handler runs on your event loop, so it
   must honour cancellation: one that swallows `CancelledError` keeps `asyncio.run` waiting at shutdown.
-
-  A cancelled `run_task` raises `fastbrowse.models.RunCancelled`, an `asyncio.CancelledError` with a `receipt`
-  of reported steps, known cost lines and finished recordings once the browser closes. A cancellation before
-  the core starts may have no receipt. The receipt has no status or answer; unpriced charges stay `unknown`.
-  `ConfigurationError` and `RecordingError` also carry a `receipt` when they stop a run after work or charges
-  have accrued; otherwise their `receipt` is `None`. JSON-RPC preserves this receipt in error data, or in the
-  error result for recording failures. MCP keeps it in `_meta["fastbrowse.ai/receipt"]` beside the tool error.
-  A callback failure raises the original exception with a `receipt` attribute when the core retains one,
-  including when the callback fails as the run completes.
 - `with traced() as events:` collects the run's trace in-process, as `--trace` writes it.
 
 No frame or screenshot is sent while a resolved secret may show on the page.
 
+### Cancellation and receipts
+
+A cancelled `run_task` raises `fastbrowse.models.RunCancelled`, an `asyncio.CancelledError` with a `receipt` of
+reported steps, known cost lines and finished recordings once the browser closes. A cancellation before the core
+starts may have no receipt. The receipt has no status or answer; unpriced charges stay `unknown`.
+
+- `ConfigurationError` and `RecordingError` also carry a `receipt` when they stop a run after work or charges have
+  accrued; otherwise their `receipt` is `None`.
+- JSON-RPC preserves this receipt in error data, or in the error result for recording failures.
+- MCP keeps it in `_meta["fastbrowse.ai/receipt"]` beside the tool error.
+- A callback failure raises the original exception with a `receipt` attribute when the core retains one, including
+  when the callback fails as the run completes.
+
+### Your own models and HTTP client
+
 `run_task(jev=...)` and `run_task(llm=...)` take your own decision model or LLM client; a `jev` client is asked at
 Jev's limits and thresholds. See [Jev routing](docs/jev.md#provider-failover) and `fastbrowse.llm`.
 
-`run_task(http=...)` sends the run's requests through your own `httpx.AsyncClient`. Runs on one client keep no more
-of them in flight than its `max_connections`, on HTTP/2 as on HTTP/1.1, and the rest wait in fastbrowse, each no
-longer than its timeout. A request dropped while it waits was never sent, so it costs nothing. When a run stops
-waiting for a request the client already has, because it was cancelled or a batch beside it failed, the request
-stops at the next chunk of its answer, which goes unread: cancelling a request inside httpx's pool can leave the
-connection stuck, until every later request on the client fails with `PoolTimeout`. fastbrowse counts its own
-requests and no others, so give the runs a client of their own: requests your code sends on it at the same time can
-still queue fastbrowse's inside httpx.
+`run_task(http=...)` sends the run's requests through your own `httpx.AsyncClient`.
 
-**Choosing the model backend without the environment.** New in 0.9.1.
-`run_task(settings={...})` takes the same names as the
-environment variables (`OPENROUTER_API_KEY`, `AI_GATEWAY_API_KEY`, `TYPESAFE_API_KEY`, `FASTBROWSE_DECISION_SOURCE`,
-`FASTBROWSE_LLM_PROVIDER`, `FASTBROWSE_LLM_MODEL` and the rest) and reads them instead of the environment and
-`.env`, so a service that keeps its credentials elsewhere hands the run exactly the keys it means to:
+- Runs on one client keep no more of them in flight than its `max_connections`, on HTTP/2 as on HTTP/1.1. The rest
+  wait in fastbrowse, each no longer than its timeout. A request dropped while it waits was never sent, so it costs
+  nothing.
+- When a run stops waiting for a request the client already has, because it was cancelled or a batch beside it
+  failed, the request stops at the next chunk of its answer, which goes unread. Cancelling a request inside httpx's
+  pool can leave the connection stuck, until every later request on the client fails with `PoolTimeout`.
+- fastbrowse counts its own requests and no others, so give the runs a client of their own: requests your code sends
+  on it at the same time can still queue fastbrowse's inside httpx.
+
+### Choosing the model backend without the environment
+
+`run_task(settings={...})` takes the same names as the environment variables (`OPENROUTER_API_KEY`,
+`AI_GATEWAY_API_KEY`, `TYPESAFE_API_KEY`, `FASTBROWSE_DECISION_SOURCE`, `FASTBROWSE_LLM_PROVIDER`,
+`FASTBROWSE_LLM_MODEL` and the rest) and reads them instead of the environment and `.env`, so a service that keeps
+its credentials elsewhere hands the run exactly the keys it means to:
 
 ```python
 result = await run_task("Find the latest httpx release", settings={"OPENROUTER_API_KEY": my_key})
 ```
 
-**The same rules outside a run.** New in 0.9.1. `fastbrowse.origins` (`origin_of`, `parse_origin`) parses `allowed_origins` as the
-run does; `fastbrowse.safety` (`secret_allowed`, `origin_of`, `ScopedSecrets`) answers where a secret may be typed,
-`*.` patterns included; `fastbrowse.totp.one_time_code(key)` makes the codes an authenticator key gives. Each wraps
-the core's own rule, so the answer before a run is the one the run gives.
+### The same rules outside a run
+
+- `fastbrowse.origins` (`origin_of`, `parse_origin`) parses `allowed_origins` as the run does.
+- `fastbrowse.safety` (`secret_allowed`, `origin_of`, `ScopedSecrets`) answers where a secret may be typed, `*.`
+  patterns included.
+- `fastbrowse.totp.one_time_code(key)` makes the codes an authenticator key gives.
+
+Each wraps the core's own rule, so the answer before a run is the one the run gives.
+
+### Moving from 0.8
+
+The Python modules that 0.9 removed with the Python core have these replacements:
+
+| 0.8 import | Now |
+|---|---|
+| `fastbrowse.adapters.browser_use_cloud.BrowserUseCloudBrowser` | `open_cloud_browser` to start one and `stop_cloud_browser` to stop it, without the `http=` and `allow_resizing=` arguments |
+| `fastbrowse.models.BrowserConnection` | `fastbrowse.CloudBrowser`, holding `id`, `cdp_url` and `live_url` |
+| `fastbrowse.clients.environment.Settings` | `run_task(settings={...})`, keyed by the environment variable names |
+| `fastbrowse.adapters.totp` (`TotpError`, `one_time_code`) | `fastbrowse.totp` |
 
 ## Use it from JavaScript
 
 `npm install fastbrowse` gives a Node.js 20+ program the same agent with no Python on the machine. The SDK has no
-dependencies; npm also installs a native binary for your platform (`@fastbrowse/darwin-arm64`, `darwin-x64`,
-`linux-arm64`, `linux-x64` or `win32-x64`). No install script runs and nothing downloads on first use. It reads
-the same keys from your environment, and finds local Chrome, starts a cloud browser or drives one already running,
-as the CLI does.
+dependencies. npm also installs a native binary for your platform (`@fastbrowse/darwin-arm64`, `darwin-x64`,
+`linux-arm64`, `linux-x64` or `win32-x64`); no install script runs and nothing downloads on first use.
+
+It reads the same keys from your environment, and finds local Chrome, starts a cloud browser or drives one already
+running, as the CLI does.
 
 ```sh
 npm install fastbrowse zod
@@ -406,9 +526,10 @@ try {
 - `run` resolves with the result whatever the status. It rejects when no run finished (`RpcError` for a refused
   request, `AbortError` when `signal` stopped it, `ProcessExitedError` when the process is gone), and with
   `OutputValidationError` when the data fails your schema.
-- The result is Python's `RunResult`, with Python field names. `output` is `data` validated by your Zod (4.2+),
-  ArkType or Valibot schema, or a plain JSON Schema; data the schema refuses rejects with `OutputValidationError`.
-  The driver writes the data itself when it finishes, and data the schema refuses is sent back to it to rewrite.
+- The result is Python's `RunResult`, with Python field names.
+- `output` is `data` validated by your Zod (4.2+), ArkType or Valibot schema, or a plain JSON Schema. The driver
+  writes the data itself when it finishes, and data the schema refuses is sent back to it to rewrite; if it still
+  fails, `run` rejects with `OutputValidationError`.
 
 Secrets and the final check stay in your code:
 
@@ -472,9 +593,16 @@ harness, with Bitwarden or 1Password logins scoped to authorized websites.
 ## Use it from an MCP client
 
 `fastbrowse-mcp` serves one `browse` tool over [MCP](https://modelcontextprotocol.io) to Claude Code, Claude
-Desktop, Cursor or any MCP client. It returns the answer with numbered citation links, typed `fields` if asked
-for, the quotes behind them, the status and what to do next, its cost and the browser it ran in, and reports
-progress every step.
+Desktop, Cursor or any MCP client, so the model in that client can delegate a website task. It reports progress every
+step and returns:
+
+- the answer, with numbered citation links, and typed `fields` if asked for;
+- the quotes behind the answer;
+- the status and what to do next;
+- its cost and the browser it ran in.
+
+By default the server runs each call in a Browser Use Cloud browser, which needs `BROWSER_USE_API_KEY`; the flags
+below choose your own Chrome instead.
 
 ```sh
 claude mcp add fastbrowse -e OPENROUTER_API_KEY=... -e BROWSER_USE_API_KEY=... \
@@ -511,25 +639,31 @@ The server's flags set what a calling model may do; a call can ask for less, nev
 | `--transport http`, `--host`, `--port` | streamable HTTP at `/mcp` instead of stdio |
 
 Over HTTP, set `FASTBROWSE_MCP_TOKEN` and every request but `/healthz` needs `Authorization: Bearer <token>`; the
-server refuses to bind beyond loopback without one. A run takes seconds to minutes, so raise the client's tool
-timeout if it has one (`MCP_TOOL_TIMEOUT` in Claude Code).
+server refuses to bind beyond loopback without one.
+
+A run takes seconds to minutes, so raise the client's tool timeout if it has one (`MCP_TOOL_TIMEOUT` in Claude
+Code).
 
 ## Safety model
 
+Three rules keep a run from doing harm or leaking a credential.
+
 - **Irreversible actions.** Jev judges each click, key chord, file attached to an input and dialog acceptance,
-  including Enter presses. Without authorization, an irreversible action stops at `needs_confirmation`. An action the
-  task says not to take ("do not click Upload") is refused, authorized or not. This is a
-  classifier, not a guarantee: a page can word a harmful control to look harmless. The questions about a save state
-  which fields the run replaced and the values before and after, so an edit of an item the task never named is judged
-  as it is.
-- **Secrets.** Models see names only. A value is resolved at the moment it is typed, only on its declared origin,
-  and redacted from everything the run returns. A password field is typed only from a stored secret. The user name
-  and password of every address (`https://user:pass@host/`), in the start, the task, the context, the inputs or a
-  page the run reaches, are blanked from everything models are shown and everything the run writes out, however the
-  address is encoded, while the browser opens the address as written. Elsewhere in text only the credential is
-  blanked: the password, or the user name when there is no password, wherever its letters appear, so a short one also
-  blanks them inside other words. Live frames and recordings are held for the rest of the run once an address with
-  credentials is seen. A token in an address's path or query is shown as written.
+  including Enter presses.
+  - Without authorization, an irreversible action stops at `needs_confirmation`.
+  - An action the task says not to take ("do not click Upload") is refused, authorized or not.
+  - This is a classifier, not a guarantee: a page can word a harmful control to look harmless.
+  - Each question about a save names the fields the run replaced, with their values before and after, so an edit of
+    an item the task never named is judged as it is.
+- **Secrets.** Models see names only. A value is resolved at the moment it is typed, only on its declared origin, and
+  redacted from everything the run returns. A password field is typed only from a stored secret.
+  - The user name and password of every address (`https://user:pass@host/`), in the start, the task, the context,
+    the inputs or a page the run reaches, are blanked from everything models are shown and everything the run writes
+    out, however the address is encoded, while the browser opens the address as written.
+  - Elsewhere in text only the credential is blanked: the password, or the user name when there is no password,
+    wherever its letters appear, so a short one also blanks them inside other words.
+  - Live frames and recordings are held for the rest of the run once an address with credentials is seen.
+  - A token in an address's path or query is shown as written.
 - **Page content is data.** Every prompt says so, and what a run reports is copied from quotes on the page.
 
 ## Evals and development

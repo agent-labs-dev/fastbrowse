@@ -133,12 +133,57 @@ async fn test_a_preflight_error_without_json_writes_nothing_to_stdout() {
 
 #[tokio::test]
 async fn test_a_limit_argparse_accepts_but_the_run_cannot_use_is_refused_as_a_configuration_error() {
-    for (flag, value) in [("--max-steps", "0"), ("--max-dollars", "-1")] {
+    for (flag, value) in [
+        ("--max-steps", "0"),
+        ("--max-dollars", "-1"),
+        ("--max-seconds", "0"),
+        ("--max-seconds", "nan"),
+        ("--max-dollars", "nan"),
+        ("--max-llm-calls", "0"),
+        ("--max-jev-calls", "-2"),
+    ] {
         let ran = cli(&["t", "--start", "https://example.com", "--json", flag, value]).await;
         let result = ran.json();
         assert_eq!(result["status"], "error");
         assert!(result["error"].as_str().unwrap().contains(flag) && ran.err.contains(flag));
     }
+}
+
+/// Every limit, the output schema and the allowed origins an SDK caller can set reach the run from the CLI too.
+#[tokio::test]
+async fn test_the_sdk_run_options_reach_the_run_from_the_cli() {
+    let dir = std::env::temp_dir().join(format!("fastbrowse-output-schema-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = dir.join("schema.json");
+    std::fs::write(&schema, r#"{"type": "object", "properties": {"price": {"type": "string"}}}"#).unwrap();
+    let mut answer = result(Status::Complete);
+    answer.data = serde_json::json!({"price": "$3"});
+    #[rustfmt::skip]
+    let argv = [
+        "t", "--fetch", "--start", "https://example.com",
+        "--max-seconds", "30", "--max-llm-calls", "5", "--max-jev-calls", "7",
+        "--output-schema", schema.to_str().unwrap(),
+        "--allowed-origin", "https://example.com", "--allowed-origin", "https://cdn.example.com",
+    ];
+    let ran = cli_with(&argv, model_settings(), &[], answer).await;
+    std::fs::remove_file(&schema).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let task = ran.call.expect("a run").task;
+    let limits = task.limits.unwrap();
+    assert_eq!((limits.max_seconds, limits.max_llm_calls, limits.max_jev_calls), (Some(30.0), Some(5), Some(7)));
+    assert_eq!(task.output_schema.unwrap()["properties"]["price"]["type"], "string");
+    assert_eq!(task.allowed_origins.unwrap(), ["https://example.com", "https://cdn.example.com"]);
+    // Without --json the data is printed after the status line, as JSON.
+    assert!(ran.out.contains("\"price\": \"$3\""), "{}", ran.out);
+}
+
+#[tokio::test]
+async fn test_an_output_schema_file_that_is_not_a_schema_object_is_refused_before_the_run() {
+    let ran = cli(&["t", "--fetch", "--output-schema", "/no/such/schema.json"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("--output-schema /no/such/schema.json"), "{}", ran.err);
+    assert!(ran.call.is_none());
 }
 
 #[tokio::test]
@@ -513,7 +558,10 @@ async fn test_usage_errors_match_argparse() {
         (&["t", "--secret", "abc"], "argument --secret: expected NAME=ENV_VAR, got 'abc'"),
         (&["t", "--input", "abc"], "argument --input: expected NAME=VALUE, got 'abc'"),
         (&["t", "--bogus"], "unrecognized arguments: --bogus"),
-        (&["t", "--max"], "ambiguous option: --max could match --max-steps, --max-dollars"),
+        (
+            &["t", "--max"],
+            "ambiguous option: --max could match --max-steps, --max-dollars, --max-seconds, --max-llm-calls, --max-jev-calls",
+        ),
         (&["t", "--start"], "argument --start: expected one argument"),
     ] {
         let ran = cli(argv).await;
