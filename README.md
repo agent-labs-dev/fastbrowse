@@ -63,7 +63,7 @@ fastbrowse is MIT-licensed open source software. Choose whether to run the agent
 | :--- | :--- | :--- |
 | **Where it runs** | Your machine via the CLI, MCP server, or Python/JS/Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai` |
 | **Browser** | Your signed-in Chrome (via extension), local Chrome, or Browser Use Cloud (`--cloud`) | Operated by Agent Labs; sealed sessions persist logins across runs |
-| **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`); billed by your provider | One console account; pay per run (free tier includes $2.00/month in run credit) |
+| **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`), or point both models at local endpoints with no API key | One console account; pay per run (free tier includes $2.00/month in run credit) |
 | **Extra features** | Direct access to desktop sessions, local files, and custom SDK callbacks | Schedules, webhooks, stored vaults, multi-user isolation, and run history |
 | **Best for** | Local development, coding agents, and tasks using your own signed-in Chrome | Production apps, parallel jobs, and tasks that run while your laptop is closed |
 
@@ -95,6 +95,27 @@ You need [uv](https://docs.astral.sh/uv/) (which fetches Python 3.13 or newer), 
 - **Model provider fallbacks:** `AI_GATEWAY_API_KEY` (Vercel AI Gateway) serves the LLM when `OPENROUTER_API_KEY` is unset, or as a mid-run failover when both keys are set. Jev can also fall back to the gateway or use another host via `FASTBROWSE_DECISION_SOURCE` ([Jev routing](docs/jev.md#provider-failover), [other hosts](docs/jev.md#other-decision-hosts)). OpenRouter decision pins read context, price, and image support from the provider catalog, including aliases.
 - **Optional web search:** Set `EXA_API_KEY` so tasks with no `--start` URL can begin with a citable web search before opening a browser. Each search records a `search` cost receipt against your dollar budget while keeping any active browser open.
 - **Config files:** Store API keys in a `.env` file in your working directory ([`.env.example`](.env.example) lists every variable). Values referenced by `--secret` must stay in the process environment.
+
+### Run with local models (no cloud API keys)
+
+fastbrowse needs both an **LLM driver** (to pick actions and compose answers) and a **decision model** (Jev or another System One classifier for safety gates). Both can run locally or on your internal network so prompts and page data stay on your network:
+
+```sh
+# LLM driver (Ollama, LM Studio, vLLM, or any OpenAI-compatible endpoint)
+export FASTBROWSE_LLM_PROVIDER=ollama          # or lmstudio, vllm, custom
+export FASTBROWSE_LLM_MODEL=qwen3:32b          # the model your server serves
+
+# Decision model (self-hosted Jev or another System One host)
+export FASTBROWSE_DECISION_SOURCE=custom       # or ollama (defaults to http://localhost:11434)
+export FASTBROWSE_DECISION_BASE_URL=http://localhost:8080
+export FASTBROWSE_DECISION_MODEL=jev-1.14
+```
+
+- **No API keys required:** Leave `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` unset if your servers take no bearer token. Cloud keys such as `OPENROUTER_API_KEY` are never sent to local or custom endpoints.
+- **Keep browser traffic local:** Pair local models with your own Chrome (`--extension`, the CLI default) or SDK `LocalChrome`, and omit `--cloud` and `EXA_API_KEY`.
+- **Use step limits instead of dollar caps:** Local endpoints report tokens rather than dollars, so `--max-dollars` stops after the first unpriced call. Bound local runs with `--max-steps` instead.
+
+See [Local and self-hosted models](docs/cli.md#local-and-self-hosted-models) for endpoint overrides, strict JSON settings, and provider details.
 
 To work on fastbrowse itself:
 

@@ -15,6 +15,8 @@ fastbrowse separates **deciding what to do** from **enforcing safety and verifyi
 | **Jev (classifier)** | Closed gate questions: Is an action irreversible? Did the task ask for or forbid it? Which captured notes match a tally? | Picking browser steps or refusing `done` |
 | **Rust core (code)** | Page indexing, hit-tests, authorization enforcement, secret redaction, verbatim quote matching, math/tallies, budgets | Open-ended navigation planning |
 
+Both models can run through hosted APIs or locally on your own network (Ollama, LM Studio, vLLM, or a self-hosted Jev / System One endpoint) with no cloud API keys required. See [Local and self-hosted models](cli.md#local-and-self-hosted-models).
+
 ## How a browser agent works
 
 A browser agent turns a plain-language goal into a loop across three parts: a **model** that chooses what to do next, a **harness** that drives the loop and enforces rules, and a **browser** that holds the live web session.
@@ -23,7 +25,7 @@ A browser agent turns a plain-language goal into a loop across three parts: a **
 
 ### How the pieces connect to your task
 
-- **Your task:** You describe the outcome you want rather than writing brittle CSS selectors or fixed scripts. Optional guardrails (`--start`, `--schema`, `--max-dollars`, `--authorize`) bound what the run can spend, access, and return.
+- **Your task:** You describe the outcome you want rather than writing brittle CSS selectors or fixed scripts. Optional guardrails (`--start`, `--max-dollars`, `--max-steps`, `--authorize`, or an SDK output schema) bound what the run can spend, access, and return.
 - **The model (LLM):** Sees your task, what its previous actions did, and the current page, then proposes the next actions or calls `done` with supporting quotes. Because the model reasons from the live page, it adapts when layouts shift, dialogs open, or forms vary.
 - **The harness (fastbrowse core + Jev):** Bridges the model and the browser. It indexes each page into numbered controls, asks Jev closed gate questions before risky inputs, resolves secrets on their declared origin, enforces budgets, and verifies quotes and calculations before returning.
 - **The browser (or HTTP):** Loads sites and maintains tabs, cookies, and signed-in sessions over Chrome DevTools Protocol (CDP). fastbrowse starts with plain HTTP fetch when possible and boots a real browser (your signed-in Chrome via extension, local Chrome, or an isolated cloud browser) when scripts or interaction are needed.
@@ -116,7 +118,7 @@ Browser agents share five recurring failure modes. fastbrowse handles each in co
 | **Hallucinated extraction or unverified JSON** | Every `done` quote and non-null top-level `data` field must cite verbatim text from a captured page (`cites`). Counts, totals, and rankings are computed in code; unsupported answers end `unverified`. |
 | **Duplicate submissions on retry** | Code never auto-retries a mutation. After a commit the task asked for, extra commit attempts are refused as failed steps rather than re-submitted. |
 | **Prompt injection from page content** | Irreversibility and authorization questions see the task and page origin, never page text. Unauthorized commits stop at `needs_confirmation`, and `allowed_origins` blocks unapproved navigations. |
-| **Runaway cost on open-ended loops** | `--max-dollars`, `--max-steps`, and `--max-seconds` stop runs mid-flight while keeping collected citations. HTTP-first reads avoid booting Chrome unnecessarily, and JSON recipes replay repeated workflows without LLM steps. |
+| **Runaway cost on open-ended loops** | `--max-dollars` and `--max-steps` on the CLI (plus `max_seconds` on `fastbrowse-mcp` and in SDK `Limits`) stop runs mid-flight while keeping collected citations. HTTP-first reads avoid booting Chrome unnecessarily, and JSON recipes replay repeated workflows without LLM steps. |
 | **Login and MFA walls** | Runs stop with typed `needs_login` / `blocked` metadata (`wall`), keep secrets out of models and screenshots, and support `--extension` to run in your signed-in Chrome. |
 
 ## How fastbrowse reads and interacts with pages
@@ -132,7 +134,7 @@ Browser agents share five recurring failure modes. fastbrowse handles each in co
 
 - **Verbatim quotes:** When the driver calls `done`, code locates every quoted passage word-for-word in a page shown during the run. Missing quotes are rejected back to the driver; `RunResult.citations` exposes matched quotes and text-fragment deep links.
 - **Code-computed tallies:** Models never write or judge counts, totals, minimums, maximums, or rankings directly. Jev identifies qualifying records and numeric fields, and code performs the math while checking that currencies and units match.
-- **Structured output (`--schema`):** With an output schema, the driver writes `data` and cites supporting passages (`cites`) for each non-null top-level field. Schema errors or missing citations go back to the driver, and missing required fields cannot be invented.
+- **Structured output (`output_schema` in Python, `output` in JS):** With an output schema, the driver writes `data` and cites supporting passages (`cites`) for each non-null top-level field. Schema errors or missing citations go back to the driver, and missing required fields cannot be invented.
 - **`unverified` over guessing:** If a required field is absent from the page, a tally cannot be computed, or a paginated list has unread pages, the run ends `unverified` with the reason.
 
 ## Safety, authorization, and secrets
@@ -143,6 +145,7 @@ For the full policy and redaction scope, see [Safety model](../README.md#safety-
 - **Conditional and forbidden actions:** Conditional instructions ("reply if nobody has answered", "if rejected, use fallback X") trigger a second check against the masked page state and can refuse the step. Task prohibitions ("do not click Upload", read-only tasks) apply even with `--authorize`.
 - **Classifier caveat:** Irreversibility detection is a classifier, not a guarantee. A hostile page can still label a destructive button to look harmless.
 - **Secrets stay out of models and images:** Models see secret names (`type_secret`), resolved on their declared origin at typing time. Declared secrets and URL credentials (`https://user:pass@host`) are redacted across model requests, results, events, traces, and logs, and trigger a hold on live frames, recordings, and screenshots.
+- **Private and local model routing:** Point both the LLM driver (`FASTBROWSE_LLM_PROVIDER`) and the decision model (`FASTBROWSE_DECISION_SOURCE=custom` or `ollama`) at local or internal endpoints with no API keys required. Cloud keys are never sent to local hosts, so prompts and page data stay on your network ([Local and self-hosted models](cli.md#local-and-self-hosted-models)).
 
 ## Budgets, events, and partial results
 
