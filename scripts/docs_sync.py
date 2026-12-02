@@ -29,6 +29,7 @@ COPY = (
     "docs/data-sources.md",
     "docs/design.md",
     "docs/evals.md",
+    "docs/how-it-works.md",
     "docs/jev.md",
     "docs/llm-providers.md",
     "docs/native-typesafe.md",

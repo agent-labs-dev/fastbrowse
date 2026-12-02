@@ -1,5 +1,8 @@
 # Design
 
+The engineering specification: every rule the run loop follows. For an overview of what fastbrowse does and how
+to use it, read [How it works](how-it-works.md).
+
 fastbrowse splits a browser agent into four owners:
 
 - **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; on a control marked drawn, a click names the thing to click inside it as the screenshot shows it, and Jev places the click there. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
@@ -301,12 +304,10 @@ A count, total, minimum or maximum, or a place after one such as the second chea
 the kind of record, the scope the task gives those records in a field of its own (such as "by Albert Einstein" or
 "httpx or requests"), and the field, and Jev answers one question per note read: for a count, whether it holds exactly one
 such record, and for a total or extreme, whether it holds one with its field, then which number in it is the field. For a total or extreme, membership uses the task's scope as well as the draft's record kind, with the page's labels identifying the requested state. A date, ISO or a day, month name and year, is offered whole with its year beside it, and its day and month are not offered alone, since neither orders anything; code orders dates for an extreme and never adds them. A
-record's name, heading or a link to it holds no value, so it is not counted as a record without one. Code counts, adds
-or compares, writes the value into the claim and cites every record it rests on. For a count per group, such as quotes
+record's name, heading or a link to it holds no value, so it is not counted as a record without one. For a count per group, such as quotes
 per author, the composer names only the group its claim counts: the run's LLM copies each record's group from its
 quote, a read that is not text of that quote leaves the count unstated, and code groups the records, counts each group
-and checks the claim's place among all of them. A minimum or maximum the claim
-record's name, heading or a link to it holds no value, so it is not counted as a record without one. A record read
+and checks the claim's place among all of them. A record read
 from a screenshot or an element's markup is in the reader's words, so Jev is also asked which record on the same page
 it repeats, if any, and a repeat is not counted again. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
