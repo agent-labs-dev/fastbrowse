@@ -3,8 +3,8 @@ title: When a browser agent should stop, not act
 description: fastbrowse stops before actions classified as irreversible, ending needs_confirmation with exit 3. What that default protects, and when to use --authorize.
 topic: How the agent acts
 published: 2026-11-14
-updated: 2026-11-30
-verifiedAgainst: v0.12.1
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-30
 ---
 

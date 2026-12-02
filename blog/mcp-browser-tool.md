@@ -3,8 +3,8 @@ title: MCP browser server with spending limits
 description: fastbrowse-mcp serves one browse tool over MCP with its limits set on the server. What each flag fixes, and what a calling model can and cannot change.
 topic: Coding agents and MCP
 published: 2026-11-01
-updated: 2026-11-25
-verifiedAgainst: v0.12.0
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-25
 ---
 

@@ -76,8 +76,8 @@ list.
 | | Decides | Never decides |
 |:--|:--|:--|
 | **The LLM driver** | which actions to take, when the task is done, which passages answer it; it writes an answer that needs composing | whether an action is allowed, secret values, arithmetic |
-| **Jev**, a classifier | closed questions code gates on: is this action irreversible, did the task ask for it or forbid it, which captured records a count or total takes in | the next step, or whether the run is done |
-| **Code** | freshness and hit tests, authorization, secrets, quote matching, counts and totals, budgets | where to go next |
+| **Jev**, a classifier | closed questions code gates on: is this action irreversible, did the task ask for it or forbid it, which captured records a count or total takes in; with no start page, which proposed address or search to open first | the next action on a page, or whether the run is done |
+| **Code** | freshness and hit tests, authorization, secrets, quote matching, counts and totals, budgets; it also follows a list's next pages and replays a recipe's saved steps | which action a new page needs |
 
 ## Why you can trust the answer
 
