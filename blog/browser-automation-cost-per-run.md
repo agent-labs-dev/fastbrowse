@@ -5,7 +5,7 @@ topic: Results and cost
 published: 2026-10-31
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-30
+verifiedOn: 2026-12-02
 ---
 
 Every fastbrowse run reports what it spent. `--json` breaks the total down by component, so model calls and verification calls show up as separate lines. A model line also counts the input tokens read from and written to the provider's prompt cache, when the provider reports them. A model line also names the model that served the call. Measured cost per run for benchmark tasks is on [the benchmarks page](/benchmarks/).

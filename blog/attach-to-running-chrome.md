@@ -5,7 +5,7 @@ topic: Browsers and logins
 published: 2026-11-01
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-30
+verifiedOn: 2026-12-02
 ---
 
 fastbrowse can drive a browser you already have open, signed in with your profile. From the command line that is your own Chrome, through the extension. Any other Chromium app, including an Electron app, needs its DevTools port and an SDK.

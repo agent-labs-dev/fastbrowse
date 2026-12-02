@@ -5,7 +5,7 @@ topic: Browsers and logins
 published: 2026-11-01
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-29
+verifiedOn: 2026-12-02
 ---
 
 fastbrowse offers three ways to let a run act in your account. In order of how much you hand over:

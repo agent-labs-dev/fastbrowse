@@ -5,7 +5,7 @@ topic: Results and cost
 published: 2026-10-31
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-30
+verifiedOn: 2026-12-02
 ---
 
 fastbrowse marks an answer it could not back with a quote as `unverified` and exits 10. A caller that checks the exit code never mistakes a guess for a result.

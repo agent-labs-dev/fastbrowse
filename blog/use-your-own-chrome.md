@@ -5,7 +5,7 @@ topic: Browsers and logins
 published: 2026-11-12
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-29
+verifiedOn: 2026-12-02
 ---
 
 A fresh browser has none of your sign-ins. The fastbrowse extension lets a run work in the Chrome you already use, where you are signed in. The run opens tabs of its own in that browser; it does not use the tabs you already have open. No Browser Use key is involved: the run uses your own browser and your own model key.

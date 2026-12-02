@@ -5,7 +5,7 @@ topic: Coding agents and MCP
 published: 2026-11-01
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-25
+verifiedOn: 2026-12-02
 ---
 
 The fastbrowse skill lets a coding agent hand a browser task to fastbrowse and get back an answer, the quotes behind it and a run status it can branch on.

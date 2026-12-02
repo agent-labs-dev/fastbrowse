@@ -5,7 +5,7 @@ topic: Coding agents and MCP
 published: 2026-11-01
 updated: 2026-12-02
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-11-25
+verifiedOn: 2026-12-02
 ---
 
 `fastbrowse-mcp` serves one `browse` tool over MCP. Its limits are set when the server starts. A call can ask for less, never more.

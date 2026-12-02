@@ -127,8 +127,8 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-`--authorize` lets the run take an irreversible action, here adding to the cart; without it the run stops at
-`needs_confirmation`.
+`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting or sending; without it the
+run stops at `needs_confirmation` before one.
 
 The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins,
 driving open windows, model and provider settings, and every status with its exit code.

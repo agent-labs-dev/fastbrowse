@@ -134,7 +134,8 @@ Reading the page and checking the answer always run live, so a replayed recipe i
   sliders and sortable lists, and disabled buttons shown as disabled.
 - **Overlays.** A sticky banner over a target is scrolled clear; a dialog in the way is reported as covered.
 - **Pagination.** One action reads a list's next pages in turn, without asking permission for each.
-- **Visual questions.** When the task asks how a page looks, a screenshot is read as evidence.
+- **Visual questions.** When the task asks how a page looks, a screenshot is read as evidence, cited as the model's
+  reading of the image.
 - **Files.** Uploads are sent as bytes, so they work on a remote browser. Downloaded PDFs, spreadsheets, Word files
   and ZIP archives are read so their text can be quoted.
 - **Your own browser.** Local runs work in a background tab without taking your window focus. A cursor drawn in the
@@ -146,6 +147,8 @@ Reading the page and checking the answer always run live, so a replayed recipe i
   constraints in the task.
 - `allowed_origins` restricts the pages a run opens, not every network request those pages make.
 - Once a secret is typed, live frames and recordings hold their last clean frame until the run ends.
+- A fact read off a screenshot is the model's reading of the image, so code cannot match it word for word the way it
+  matches a quote.
 - A model that confidently misreads a page can still quote real text in support of a wrong conclusion. The citations
   let you check.
 
