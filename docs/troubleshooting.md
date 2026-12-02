@@ -185,9 +185,9 @@ With `--fetch`, which starts no browser, a step that needs one also ends `blocke
 | `steps` | `step limit <n> reached` | `--max-steps`, `Limits(max_steps=...)` |
 | `dollars` | `spend limit $<n> reached` | `--max-dollars`, `Limits(max_dollars=...)` |
 | `dollars` | `spend limit $<n> cannot be enforced: a call reported no cost` | the same dollar cap |
-| `seconds` | `time limit <n>s reached` | `Limits(max_seconds=...)`, the MCP server's `--max-seconds` |
-| `jev_calls` | `Jev call limit <n> reached` | `Limits(max_jev_calls=...)` |
-| `llm_calls` | `LLM call limit <n> reached` | `Limits(max_llm_calls=...)` |
+| `seconds` | `time limit <n>s reached` | `--max-seconds`, `Limits(max_seconds=...)` |
+| `jev_calls` | `Jev call limit <n> reached` | `--max-jev-calls`, `Limits(max_jev_calls=...)` |
+| `llm_calls` | `LLM call limit <n> reached` | `--max-llm-calls`, `Limits(max_llm_calls=...)` |
 
 Other results have `budget: null`. The embedding and MCP APIs carry the same object.
 
@@ -240,8 +240,8 @@ the task again.
 **Next step.**
 
 - Read `error` for the provider or address, then run the task again later.
-- For a deadline, set `Limits(max_seconds=...)` in the embedding API, or `--max-seconds` on the MCP server; the CLI
-  has no time limit. Step and dollar limits do not bound elapsed time. Each Wait lasts at most the seconds the driver
+- For a deadline, set `--max-seconds` on the CLI or the MCP server, or `Limits(max_seconds=...)` in the embedding API.
+  Step and dollar limits do not bound elapsed time. Each Wait lasts at most the seconds the driver
   asked for, but without `max_seconds` nothing bounds the run itself, so a run nobody watches, such as a benchmark or
   a scheduled job, should set one.
 - For a stalled run, read the trace its result names in `trace` (kept for any CLI or MCP run that ends short of

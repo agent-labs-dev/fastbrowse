@@ -144,6 +144,11 @@ pub fn parser(build: &Build) -> Parser {
             Opt::append("--file"),
             Opt::value("--max-steps"),
             Opt::value("--max-dollars"),
+            Opt::value("--max-seconds"),
+            Opt::value("--max-llm-calls"),
+            Opt::value("--max-jev-calls"),
+            Opt::value("--output-schema"),
+            Opt::append("--allowed-origin"),
             Opt::value("--downloads"),
             Opt::flag("--json"),
             Opt::value("--record"),
@@ -189,6 +194,13 @@ pub struct Args {
     pub file: Vec<PathBuf>,
     pub max_steps: Option<i64>,
     pub max_dollars: Option<f64>,
+    pub max_seconds: Option<f64>,
+    pub max_llm_calls: Option<i64>,
+    pub max_jev_calls: Option<i64>,
+    /// A JSON Schema file the run's `data` must fill: `--output-schema FILE`.
+    pub output_schema: Option<PathBuf>,
+    /// The only origins the run may open: `--allowed-origin ORIGIN`, repeatable.
+    pub allowed_origin: Vec<String>,
     pub downloads: Option<PathBuf>,
     pub json: bool,
     pub record: Option<PathBuf>,
@@ -227,8 +239,8 @@ fn float_value(value: &str) -> Result<(), String> {
 
 pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
     let parsed: Parsed = parser(build).parse(argv, |flag, value| match flag {
-        "--cdp-port" | "--max-steps" => int_value(value),
-        "--max-dollars" => float_value(value),
+        "--cdp-port" | "--max-steps" | "--max-llm-calls" | "--max-jev-calls" => int_value(value),
+        "--max-dollars" | "--max-seconds" => float_value(value),
         "--proxy-country" => fastbrowse_run::country_code(value).map(drop),
         "--viewport" => viewport_value(value),
         "--secret" => options::scoped_secret(value).map(drop),
@@ -260,6 +272,11 @@ pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
         file: parsed.all("--file").iter().map(PathBuf::from).collect(),
         max_steps: parsed.value("--max-steps").and_then(py_int),
         max_dollars: parsed.value("--max-dollars").and_then(py_float),
+        max_seconds: parsed.value("--max-seconds").and_then(py_float),
+        max_llm_calls: parsed.value("--max-llm-calls").and_then(py_int),
+        max_jev_calls: parsed.value("--max-jev-calls").and_then(py_int),
+        output_schema: path("--output-schema"),
+        allowed_origin: parsed.all("--allowed-origin").to_vec(),
         downloads: path("--downloads"),
         json: parsed.flag("--json"),
         record: path("--record"),
@@ -308,6 +325,16 @@ fn read_attachments(attachments: &mut [RunAttachment], paths: &[PathBuf]) -> Res
         return Err(ConfigurationError(format!("--file totals {total} bytes, over the {limit} byte upload limit")));
     }
     Ok(())
+}
+
+/// The JSON Schema object `--output-schema` names, read now so a bad file fails before a browser is opened.
+fn output_schema(path: &std::path::Path) -> Result<serde_json::Map<String, serde_json::Value>, ConfigurationError> {
+    let refuse = |why: String| ConfigurationError(format!("--output-schema {}: {why}", path.display()));
+    let text = std::fs::read_to_string(path).map_err(|error| refuse(error.to_string()))?;
+    match serde_json::from_str(&text).map_err(|error| refuse(error.to_string()))? {
+        serde_json::Value::Object(schema) => Ok(schema),
+        _ => Err(refuse("expected a JSON Schema object".into())),
+    }
 }
 
 /// `NAME=VALUE`, the value taken as given, `=` and all.
@@ -427,17 +454,28 @@ pub fn secrets(
 
 /// The run's limits, with a rejected one refused the way every other bad flag is, as a configuration error.
 fn limits(args: &Args) -> Result<Limits, ConfigurationError> {
-    let mut bad = Vec::new();
-    if args.max_steps.is_some_and(|steps| steps <= 0) {
-        bad.push("--max-steps");
-    }
-    if args.max_dollars.is_some_and(|dollars| dollars <= 0.0) {
-        bad.push("--max-dollars");
-    }
+    let counts = [
+        ("--max-steps", args.max_steps),
+        ("--max-llm-calls", args.max_llm_calls),
+        ("--max-jev-calls", args.max_jev_calls),
+    ];
+    let amounts = [("--max-dollars", args.max_dollars), ("--max-seconds", args.max_seconds)];
+    let bad: Vec<&str> = counts
+        .iter()
+        .filter(|(_, value)| value.is_some_and(|value| value <= 0))
+        .map(|(flag, _)| *flag)
+        .chain(amounts.iter().filter(|(_, value)| value.is_some_and(|value| value <= 0.0)).map(|(flag, _)| *flag))
+        .collect();
     if !bad.is_empty() {
         return Err(ConfigurationError(format!("{} must be greater than zero", bad.join(", "))));
     }
-    Ok(Limits { max_steps: args.max_steps, max_dollars: args.max_dollars, ..Limits::default() })
+    Ok(Limits {
+        max_steps: args.max_steps,
+        max_dollars: args.max_dollars,
+        max_seconds: args.max_seconds,
+        max_llm_calls: args.max_llm_calls,
+        max_jev_calls: args.max_jev_calls,
+    })
 }
 
 fn progress(streams: Streams, steps: Arc<std::sync::atomic::AtomicUsize>) -> fastbrowse_core::models::EventHandler {
@@ -540,6 +578,8 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         browser: args.browser,
         extension,
         extension_browser: args.extension_browser.clone(),
+        output_schema: args.output_schema.as_deref().map(output_schema).transpose()?,
+        allowed_origins: (!args.allowed_origin.is_empty()).then(|| args.allowed_origin.clone()),
         ..RunTask::default()
     };
     let secrets_given = !args.secret.is_empty() || args.bitwarden.is_some();
@@ -639,7 +679,8 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         }
         streams.print(&format!("{} ({spend}, {} steps)", result.status.as_str(), result.steps.len()));
         // A run that stopped short can carry both: why it stopped, and what it had read by then.
-        let parts: Vec<&str> = [result.error.as_deref(), result.answer.as_deref()]
+        let data = (!result.data.is_null()).then(|| json::write(&result.data, Style::PYDANTIC.indented(2)));
+        let parts: Vec<&str> = [result.error.as_deref(), result.answer.as_deref(), data.as_deref()]
             .into_iter()
             .flatten()
             .filter(|part| !part.is_empty())
@@ -811,13 +852,8 @@ fn flag_name(field: Field, args: &Args) -> String {
             .into_iter()
             .filter_map(|(given, flag)| given.then_some(flag))
             .collect(),
-        Field::Launch
-        | Field::ChromeBinary
-        | Field::CloudExtensions
-        | Field::CloudTimeoutMinutes
-        | Field::AllowedOrigins => {
-            vec![]
-        }
+        Field::Launch | Field::ChromeBinary | Field::CloudExtensions | Field::CloudTimeoutMinutes => vec![],
+        Field::AllowedOrigins => vec!["--allowed-origin"],
     };
     if flags.is_empty() { field.sdk_name().to_string() } else { flags.join(", ") }
 }

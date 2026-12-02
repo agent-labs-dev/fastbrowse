@@ -60,12 +60,13 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 ### Limits and output
 
-The CLI has no time limit: step and dollar limits do not bound elapsed time. `Limits(max_seconds=...)` in the SDKs and
-the MCP server's `--max-seconds` do.
-
 | Flag | Effect |
 |:--|:--|
 | `--max-steps N`, `--max-dollars N` | bound steps and model and web-search spend; unlimited by default |
+| `--max-seconds N` | bound elapsed time; step and dollar limits do not. Set one for a run nobody watches |
+| `--max-llm-calls N`, `--max-jev-calls N` | bound the driver LLM's and Jev's calls |
+| `--output-schema FILE` | a JSON Schema file; a `complete` run returns `data` that fills it, printed after the answer and in `--json` |
+| `--allowed-origin ORIGIN` | the only origins the run may open (repeatable). Needs `--cloud`, `--fetch` or `--cdp-url`, and cannot be combined with `--record` |
 | `--downloads DIR` | keep downloaded files |
 | `--json` | print the full result |
 | `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. See [Traces](#traces) |

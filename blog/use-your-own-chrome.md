@@ -3,8 +3,8 @@ title: Run a browser agent in your own signed-in Chrome
 description: "Install the fastbrowse extension, check it is connected, run a read-only task with --extension, and stop it. What the run can reach and what Chrome shows."
 topic: Browsers and logins
 published: 2026-11-12
-updated: 2026-11-29
-verifiedAgainst: v0.12.0
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-29
 ---
 

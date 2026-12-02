@@ -3,8 +3,8 @@ title: How to verify browser agent results
 description: What each fastbrowse run status and exit code means, how citations back an answer, and what to do when a run ends unverified.
 topic: Results and cost
 published: 2026-10-31
-updated: 2026-11-30
-verifiedAgainst: v0.12.1
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-30
 ---
 

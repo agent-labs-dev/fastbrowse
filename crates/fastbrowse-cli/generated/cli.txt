@@ -6,7 +6,10 @@ usage: fastbrowse [-h] [--version] [--start START] [--context CONTEXT]
                   [--viewport WIDTHxHEIGHT] [--authorize]
                   [--secret NAME=ENV_VAR[@ORIGIN]] [--bitwarden ITEM]
                   [--input NAME=VALUE] [--file PATH] [--max-steps MAX_STEPS]
-                  [--max-dollars MAX_DOLLARS] [--downloads DOWNLOADS] [--json]
+                  [--max-dollars MAX_DOLLARS] [--max-seconds SECONDS]
+                  [--max-llm-calls N] [--max-jev-calls N]
+                  [--output-schema FILE] [--allowed-origin ORIGIN]
+                  [--downloads DOWNLOADS] [--json]
                   [--record FILE] [--recipe FILE] [--save-recipe FILE]
                   [--fetch] [--browser] [--extension]
                   [--extension-browser LABEL] [--open-chrome] [--trace FILE]
@@ -65,6 +68,17 @@ options:
   --max-dollars MAX_DOLLARS
                         optional model-spend limit in USD, excluding browser
                         charges
+  --max-seconds SECONDS
+                        optional time limit; a run past it stops
+                        budget_exceeded and keeps what it found
+  --max-llm-calls N     optional limit on the driver LLM's calls
+  --max-jev-calls N     optional limit on Jev's calls
+  --output-schema FILE  a JSON Schema file; the run returns data that fills it,
+                        with each top-level field cited
+  --allowed-origin ORIGIN
+                        the only origin the run may open, e.g.
+                        https://example.com (repeatable); needs --cloud,
+                        --fetch or --cdp-url, and refuses --record
   --downloads DOWNLOADS
                         directory for downloaded files
   --json                print the full result as JSON

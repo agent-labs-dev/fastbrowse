@@ -47,8 +47,8 @@ returns a cited answer, structured data, or a stop status. Every interface runs 
 | [JavaScript](../README.md#use-it-from-javascript) | `Fastbrowse.start()` then `fb.run(...)`, with a Zod, ArkType, Valibot or JSON Schema `output` | Node.js apps and TypeScript agents |
 
 **You keep control of policy.** The MCP server's own flags set ceilings for spend, steps and time, and whether
-`authorize` is allowed at all. A calling model can ask for less, never more. The SDKs take the same limits per run,
-plus `allowed_origins` to restrict which sites a run may open.
+`authorize` is allowed at all. A calling model can ask for less, never more. The CLI and SDKs take the same limits per
+run, plus allowed origins to restrict which sites a run may open.
 
 **Your process can take part in a run.** The SDKs call back into your code while it runs:
 
@@ -108,7 +108,7 @@ against that passage. Quotes in a written answer are checked word for word.
 | Made-up or misread data | Quotes must match a page the run read. Counts and totals are computed by code. Unsupported claims end `unverified`. |
 | Duplicate orders or submissions | A mutation is never retried automatically. Only an untouched opening page is reloaded. A run that already committed what the task asked for is refused a second commit. |
 | Prompt injection from the page | The questions that allow an action see only the task and the page's origin, never the page text. Checks that do read the page can only refuse. |
-| Runaway cost | `--max-dollars` and `--max-steps`, plus a time limit in the SDKs and MCP server, stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. |
+| Runaway cost | `--max-dollars`, `--max-steps` and `--max-seconds` stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. |
 | Sign-in walls and MFA | The run stops at `needs_login` and describes the wall. Secrets are typed only on their declared origin, and one-time codes come from Bitwarden or your own resolver. |
 | Loops | A step that changes nothing counts against a stall budget. Once it runs out, the run ends `stuck`. |
 

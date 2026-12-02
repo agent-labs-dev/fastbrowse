@@ -3,8 +3,8 @@ title: Browser agent logins without sharing passwords
 description: "Three ways to let a fastbrowse run act in your account: your own signed-in Chrome, a cloud profile, or a login typed from a Bitwarden vault."
 topic: Browsers and logins
 published: 2026-11-01
-updated: 2026-11-29
-verifiedAgainst: v0.12.0
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-29
 ---
 

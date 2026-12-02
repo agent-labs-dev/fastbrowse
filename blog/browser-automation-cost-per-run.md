@@ -3,8 +3,8 @@ title: Cap browser automation cost per run
 description: What a fastbrowse run reports it spent, what each charge is for, and how to cap a run with --max-dollars and --max-steps.
 topic: Results and cost
 published: 2026-10-31
-updated: 2026-11-30
-verifiedAgainst: v0.12.1
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-30
 ---
 

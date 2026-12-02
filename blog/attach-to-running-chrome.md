@@ -3,8 +3,8 @@ title: Connect an agent to a running Chrome over CDP
 description: "Drive signed-in Chrome through the fastbrowse extension, or connect an SDK to an Electron app over its DevTools port."
 topic: Browsers and logins
 published: 2026-11-01
-updated: 2026-11-30
-verifiedAgainst: v0.12.1
+updated: 2026-12-02
+verifiedAgainst: v0.12.2
 verifiedOn: 2026-11-30
 ---
 
