@@ -13,15 +13,13 @@ import yaml
 
 RESULTS = (
     "LINT_RESULT",
+    "QUICK_RESULT",
     "GATE_RESULT",
     "EVALS_RESULT",
-    "PROJECT_RULES_RESULT",
     "SDK_RESULT",
     "RUST_RESULT",
-    "SECRETS_RESULT",
     "CHANGES_RESULT",
     "REPLAY_RESULT",
-    "BLOG_RESULT",
 )
 # Left unbuilt by a change that cannot alter them, which is a pass.
 OPTIONAL = ("BINARIES_RESULT", "AUR_RESULT")
@@ -30,7 +28,7 @@ OPTIONAL = ("BINARIES_RESULT", "AUR_RESULT")
 def run_check(**results: str) -> subprocess.CompletedProcess[str]:
     workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
     script = workflow["jobs"]["check"]["steps"][0]["run"]
-    env = {**os.environ, **dict.fromkeys((*RESULTS, *OPTIONAL), "success"), "GITHUB_OUTPUT": os.devnull, **results}
+    env = {**os.environ, **dict.fromkeys((*RESULTS, *OPTIONAL), "success"), **results}
     return subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
 
 
@@ -61,8 +59,9 @@ def test_the_rust_job_is_not_path_filtered() -> None:
     whenever the heavy checks do (a queued pull request, a fork's, `main`); only a draft and a real-site
     dispatch, which check no change, skip it."""
     rust = _jobs()["rust"]
-    assert rust["if"] == "${{ needs.plan.outputs.heavy == 'true' }}"
-    assert rust["needs"] == "plan"
+    assert "needs.plan.outputs.heavy == 'true'" in rust["if"]
+    assert "github.event.pull_request.changed_files" not in rust["if"]
+    assert rust["needs"] == ["plan", "carry"]
 
 
 def _binaries_pathspecs() -> list[str]:
@@ -369,3 +368,9 @@ def test_a_run_without_a_verified_upload_leaves_no_receipt(tmp_path: Path) -> No
         check=True,
     )
     assert not (mirror / "parallax-verify.json").exists()
+
+
+def test_check_is_named_by_an_expression() -> None:
+    """A skipped job keeps its raw `name:` text as its check name; a literal `check` would report `skipped`, which
+    counts as a pass, where the expression leaves the required context pending."""
+    assert _jobs()["check"]["name"] == "${{ github.event_name && 'check' }}"
