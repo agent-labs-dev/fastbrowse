@@ -62,14 +62,14 @@ jobs:
           printf '%s\n' "cheap=$cheap" "heavy=$heavy" "pack=$pack" >> "$GITHUB_OUTPUT"
 
   # A heavy run is a verdict on one head, and a required check belongs to one head's sha, so a push that changes
-  # nothing the suites read would run them again for the same answer. A queued PR's head moves without the author's
-  # code changing when MergeLoop rebases it or merges the trunk into it. This job decides whether the previous head's
+  # nothing the suites read would run them again for the same answer. A queued PR's head can move without its content
+  # changing. This job decides whether the previous head's
   # verdict still holds and, when it does, posts `check` for the new head; the suites then skip. It carries only
   # when all hold, otherwise the suites run as normal:
   #   - `check` concluded `success` on the previous head (a carried one counts: the chain ends at a real run),
-  #   - the PR's own change, against its merge base, is the same on both heads: the same paths, modes and blob ids
-  #     (a moved line or a changed binary differs), and
-  #   - the trunk changed none of the files the PR changes, which would move their base blob ids.
+  #   - the PR's tree and its merge base are the same on both heads (a push that rewrites history, adds a signature
+  #     or reverts to the tested content), so the suites would test exactly what they tested. A moved trunk, even in
+  #     files the PR does not touch, can break the PR, so a rebase onto new trunk commits runs the suites again.
   # Never carried: a first run (the `labeled` event), a batch, a fork's PR, a draft.
   carry:
     name: Carry the heavy verdict
@@ -116,15 +116,12 @@ jobs:
           old_base=$(git merge-base "$BEFORE" "origin/$BASE_REF") || no "no merge base for the previous head"
           new_base=$(git merge-base "$AFTER" "origin/$BASE_REF") || no "no merge base for the new head"
 
-          # The PR's own change as its paths, modes and the blob ids on both sides, so a moved line, a binary file
-          # and a trunk edit to a file the PR changes (which moves the base blob) all read as different.
-          change() { git diff --raw --no-abbrev --no-renames "$1" "$2"; }
-          change "$old_base" "$BEFORE" > "$RUNNER_TEMP/old.change" || no "the previous change could not be read"
-          change "$new_base" "$AFTER" > "$RUNNER_TEMP/new.change" || no "the new change could not be read"
-          [ -s "$RUNNER_TEMP/new.change" ] || no "the PR changes nothing"
-          cmp -s "$RUNNER_TEMP/old.change" "$RUNNER_TEMP/new.change" || no "the PR's change, or the trunk under it, differs from the tested one"
+          # The suites test the PR merged into its base, so the verdict holds only for the same tree on the same base:
+          # a change anywhere in the trunk can break a file the PR did not touch.
+          [ "$old_base" = "$new_base" ] || no "the trunk moved under the PR"
+          [ "$(git rev-parse "$BEFORE^{tree}")" = "$(git rev-parse "$AFTER^{tree}")" ] || no "the tree differs from the tested one"
 
-          summary="Carried from $BEFORE: the PR's files are identical to the tested ones, on an unchanged base."
+          summary="Carried from $BEFORE: the tree and its base are identical to the tested ones."
           gh api -X POST "repos/$REPO/check-runs" \
             -f name=check -f head_sha="$AFTER" -f status=completed -f conclusion=success \
             -f "output[title]=Carried forward" -f "output[summary]=$summary" > /dev/null \
