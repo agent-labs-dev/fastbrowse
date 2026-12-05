@@ -1,6 +1,6 @@
 ---
 title: When a browser agent should stop, not act
-description: fastbrowse stops before actions classified as irreversible, ending needs_confirmation with exit 3. What that default protects, and when to use --authorize.
+description: fastbrowse stops before actions classified as irreversible, ending needs_input with exit 5. What that default protects, and when to use --authorize.
 topic: How the agent acts
 published: 2026-11-14
 updated: 2026-12-02
@@ -12,13 +12,13 @@ A browser agent needs to distinguish a price lookup from a purchase. fastbrowse 
 
 ## The default is to stop
 
-When the next action is classified as irreversible, an unauthorized run ends with the status `needs_confirmation` and exit 3 before dispatching that action. A script that tests for a non-zero exit sees the stop without parsing the answer.
+When the next action is classified as irreversible, an unauthorized run ends with the status `needs_input` and exit 5 before dispatching that action, and its `failure_kind` is `Confirm/irreversible`, so a script can tell this stop from a missing value. A script that tests for a non-zero exit sees the stop without parsing the answer.
 
 | Status | Exit | What it means |
 |:--|--:|:--|
-| `complete` | 0 | every claim is backed by a quote and every requested change is confirmed on the page |
-| `needs_confirmation` | 3 | stopped before an irreversible action; re-run with `--authorize` |
+| `complete` | 0 | the driver ended the run with an answer that the pages it read back |
 | `needs_login` | 4 | a sign-in wall that no `--secret` covers |
+| `needs_input` | 5 | stopped before an irreversible action (`failure_kind` `Confirm/irreversible`), or a required value is missing; re-run with `--authorize` for the first |
 | `blocked` | 6 | a bot check that did not clear |
 | `budget_exceeded` | 7 | a resource limit was reached |
 
@@ -38,11 +38,11 @@ Without `--authorize`, the run stops if an action is classified as irreversible.
 
 ## The same default behind an MCP server
 
-`fastbrowse-mcp` is started without `--allow-authorize`, so every call that reaches an irreversible step stops at `needs_confirmation` and the calling model cannot opt itself in. With the flag on, and `--max-steps`, `--max-dollars` and `--max-seconds` set, you know the most a call can do and the most it can cost before the first one runs. [Setting those limits server-side](/blog/mcp-browser-tool/) covers the flags.
+`fastbrowse-mcp` is started without `--allow-authorize`, so every call that reaches an irreversible step stops at `needs_input` and the calling model cannot opt itself in. With the flag on, and `--max-steps`, `--max-dollars` and `--max-seconds` set, you know the most a call can do and the most it can cost before the first one runs. [Setting those limits server-side](/blog/mcp-browser-tool/) covers the flags.
 
 ## What to branch on in your own code
 
-1. Stop the loop on exit 3 rather than retrying it. A retry spends another run to arrive at the same refusal.
+1. Stop the loop on exit 5 with `failure_kind` `Confirm/irreversible` rather than retrying it. A retry spends another run to arrive at the same refusal.
 2. Inspect the stopped result and let a person complete the step, or re-run with `--authorize` once you have decided the task may complete on its own.
 3. Keep `--json`. It carries the status, the step count, the cost and each quote behind the answer, which is what an audit of the run reads.
 

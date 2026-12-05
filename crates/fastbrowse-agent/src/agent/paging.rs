@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 
-use fastbrowse_core::models::Status;
 use fastbrowse_core::page::{Observation, pager_link};
 
 use super::Agent;
@@ -44,14 +43,14 @@ impl Agent {
                     .quoted(self, named)
                     .rule("] on the page."),
             );
-            return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
+            return Ok(());
         };
         if !pager_link(link) {
             state.chat.notices.push(Notice::new().rule("read_pages was refused: [").quoted(self, named).rule(
                 "] is not a link its page marks as the next page of a list; use one whose line says it leads \
                          to the next page of a list.",
             ));
-            return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
+            return Ok(());
         }
         let home = url::Url::parse(&observation.url).ok().map(|url| url.origin());
         let mut reached: HashSet<String> = HashSet::from([address(&observation.url)]);
@@ -89,13 +88,10 @@ impl Agent {
             let landed = self.observe().await?;
             // A next page that redirects to one already read adds nothing, and the list has gone round.
             if !reached.insert(address(&landed.url)) && address(&landed.url) != address(url.as_str()) {
-                here = landed;
                 break End::Looped;
             }
             if Some(url::Url::parse(&landed.url).map(|landed| landed.origin()).ok()).flatten() != home {
-                let url = landed.url.clone();
-                here = landed;
-                break End::OtherSite(url);
+                break End::OtherSite(landed.url.clone());
             }
             let last = !landed.controls.iter().any(pager_link) || max_pages.is_some_and(|max| read.len() as u64 >= max);
             // The loop that drives the model takes in the page it is left on, so the last one is not taken in twice.
@@ -148,7 +144,7 @@ impl Agent {
                      a record.",
                 ),
         );
-        self.count_progress(state, read.len() > 1, &here, None.into(), Status::Stuck).await
+        Ok(())
     }
 
     /// Shows `lines` lines of a page's text from line `from` (1 is the first): the page in front of the model or a page
@@ -184,7 +180,7 @@ impl Agent {
                                 .quoted(self, &format!("{wanted:?}"))
                                 .rule("."),
                         );
-                        return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
+                        return Ok(());
                     }
                 }
             }
@@ -210,16 +206,10 @@ impl Agent {
                 _ => refused.rule("the page has ").count(all.len()).rule(" lines"),
             };
             state.chat.notices.push(why.rule("."));
-            return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
+            return Ok(());
         }
         let last = ((first - 1).saturating_add(lines) as usize).min(wanted.len());
         let shown = &wanted[first as usize - 1..last];
-        // Progress is a line of this page text the model had not read, not a different request: the same lines of a
-        // page that was redrawn are new, and a range inside one read before is not.
-        let seen = state.chat.read_lines.entry((address(&capture.url), capture.sha256.clone())).or_default();
-        let before = seen.len();
-        seen.extend(shown.iter().map(|at| at + 1));
-        let new = seen.len() > before;
         // A match is given under its line number, which `from` and `lines` of a plain read name.
         let lines = shown
             .iter()
@@ -233,7 +223,7 @@ impl Agent {
             place,
             lines,
         });
-        self.count_progress(state, new, observation, None.into(), Status::Stuck).await
+        Ok(())
     }
 
     /// Lists `count` of the controls further than a screen from the viewport, from the `from`th (1 is the first), under
@@ -264,16 +254,14 @@ impl Agent {
                     .count(total)
             };
             state.chat.notices.push(why.rule("."));
-            return self.count_progress(state, false, observation, None.into(), Status::Stuck).await;
+            return Ok(());
         }
         let last = (first - 1).saturating_add(count as usize).min(outside.len());
         let mut lines = Vec::new();
-        let mut new = false;
         for control in &outside[first - 1..last] {
             let mut shown = (*control).clone();
             shown.id = state.chat.number(&observation.document_key, &control.id);
             lines.push(line(&shown, false).trim_end().to_string());
-            new |= state.chat.read_controls.insert((observation.document_key.clone(), control.id.clone()));
         }
         state.chat.reads.push(Read {
             tool: "read_controls",
@@ -283,6 +271,6 @@ impl Agent {
             place: " further than a screen from the viewport".into(),
             lines,
         });
-        self.count_progress(state, new, observation, None.into(), Status::Stuck).await
+        Ok(())
     }
 }

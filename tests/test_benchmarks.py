@@ -421,9 +421,12 @@ def test_a_blocked_repeat_cannot_hide_a_regression_on_the_repeats_that_graded(ca
         regressions(Candidate.model_validate(candidate), baseline)
 
 
-def test_fastbrowse_completion_cannot_disagree_with_status(candidate):
-    candidate["groups"][0]["rows"][0]["completed"] = False
-    with pytest.raises(ValidationError, match="completion"):
+def test_a_fastbrowse_row_is_completed_only_when_its_run_is_complete(candidate):
+    row = candidate["groups"][0]["rows"][0]
+    row["completed"] = False
+    Candidate.model_validate(copy.deepcopy(candidate))
+    row.update(status="needs_input", completed=True)
+    with pytest.raises(ValidationError, match="completed only when"):
         Candidate.model_validate(candidate)
 
 

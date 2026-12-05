@@ -1,18 +1,14 @@
 //! The loop's stateless helpers: judgements over the notes and a page that hold no state of their own.
 
-use std::collections::BTreeSet;
-
 use fastbrowse_core::decision::NoulQuestion;
 
-use fastbrowse_core::models::{Evidence, Operation, StepOutcome, UNTRUSTED};
+use fastbrowse_core::models::{Operation, StepOutcome, UNTRUSTED};
 use fastbrowse_core::page::{Control, Dialog, Observation};
-use fastbrowse_core::py::json::dumps;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{irreversible_question, mask_userinfo};
-use serde_json::json;
 use url::Url;
 
-use crate::memory::{Notes, unique};
+use crate::memory::unique;
 use crate::policy::{Decision, HistoryEntry};
 
 pub(crate) fn parse(url: &str) -> Option<Url> {
@@ -37,27 +33,6 @@ fn netloc(url: &Url) -> String {
 
 pub(crate) fn netloc_of(url: &str) -> String {
     parse(url).map(|u| netloc(&u)).unwrap_or_default()
-}
-
-/// The sources the notes quote. A new summary over retained quotes is not a new source, so it cannot restore the budget
-/// for finding one.
-pub(crate) fn read_sources(notes: &Notes) -> BTreeSet<(String, Option<String>, String)> {
-    let source = |evidence: &Evidence| -> String {
-        let page = notes.captured_page(evidence);
-        dumps(&json!({
-            "url": evidence.url,
-            "frame_id": evidence.frame_id,
-            "quote": evidence.quote,
-            "source_id": evidence.source_id,
-            "heading_path": evidence.heading_path,
-            "page_title": page.map(|page| page.title.clone()),
-        }))
-    };
-    notes
-        .evidence()
-        .values()
-        .map(|evidence| (evidence.url.clone(), evidence.frame_id.clone(), source(evidence)))
-        .collect()
 }
 
 /// Whether this page has anything on it for a run to act on or read.

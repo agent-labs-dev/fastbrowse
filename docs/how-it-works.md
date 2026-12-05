@@ -58,14 +58,11 @@ run, plus allowed origins to restrict which sites a run may open.
 | Status (CLI exit code) | What to do next |
 |:--|:--|
 | `complete` (0) | use `answer` and its citations, or the validated `data` and its evidence |
-| `needs_confirmation` (3) | the run stopped before an irreversible action; ask the user, then re-run with `--authorize` |
 | `needs_login` (4) | read `wall` for the kind of sign-in and its origin; supply a secret for that origin, or run in your own Chrome |
-| `needs_input` (5) | a required value or file was missing; pass it with `--input` or `--file` |
-| `blocked` (6) | a bot check did not clear; try your own Chrome or another route |
-| `budget_exceeded` (7) | `budget` names the limit hit; any answer gathered so far is kept, with its citations |
-| `unavailable` (8) | a model, browser provider or the site was down; the same run later may pass |
-| `stuck` (9), `unverified` (10), `observation_limit` (11) | read `failure_kind` and any partial answer before retrying or rewording the task |
-| `error` (1) | a model or browser failure; read `error` and the trace |
+| `needs_input` (5) | a required value or file was missing, or the run stopped before an irreversible action; pass the value with `--input` or `--file`, or ask the user and re-run with `--authorize` |
+| `blocked` (6) | a bot check did not clear, or the site refused what the task asks; try your own Chrome or another route |
+| `budget_exceeded` (7) | `budget` names the limit hit (steps default to 100); any answer gathered so far is kept, with its citations |
+| `error` (1) | a model, browser or site failure; read `error` and the trace, and when `retryable` is true the same run later may pass |
 
 A run you cancel ends `cancelled` (12) in the CLI. In Python, `run_task` raises `RunCancelled` instead, with a
 `receipt` of the steps and charges. In JavaScript, `fb.run` rejects with an `AbortError`. In MCP, the `browse` call
@@ -89,8 +86,8 @@ returns a tool error.
 - **Structured data cites its source.** With an output schema, data the schema refuses goes back to the driver to
   fix. Each top-level field cites the passages it came from. A required value the pages do not show is never
   invented.
-- **`unverified` instead of a guess.** A claim code cannot back is left out. If the answer cannot be backed at all,
-  or a list was not fully read, the run ends `unverified` with the reason.
+- **A refusal instead of a guess.** A claim code cannot back is left out. If the answer cannot be backed at all, or a
+  list was not fully read, the driver's done is refused with the reason and the driver plans again.
 
 One limit to know: a cite on a structured field shows where a value came from, but code does not check the value
 against that passage. Quotes in a written answer are checked word for word.
@@ -99,12 +96,12 @@ against that passage. Quotes in a written answer are checked word for word.
 
 | Failure | What fastbrowse does |
 |:--|:--|
-| Made-up or misread data | Quotes must match a page the run read. Counts and totals are computed by code. Unsupported claims end `unverified`. |
+| Made-up or misread data | Quotes must match a page the run read. Counts and totals are computed by code. A done with unsupported claims is refused. |
 | Duplicate orders or submissions | A mutation is never retried automatically. Only an untouched opening page is reloaded. A run that already committed what the task asked for is refused a second commit. |
 | Prompt injection from the page | The questions that allow an action see only the task and the page's origin, never the page text. Checks that do read the page can only refuse. |
 | Runaway cost | `--max-dollars`, `--max-steps` and `--max-seconds` stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. |
 | Sign-in walls and MFA | The run stops at `needs_login` and describes the wall. Secrets are typed only on their declared origin, and one-time codes come from Bitwarden or your own resolver. |
-| Loops | A step that changes nothing counts against a stall budget. Once it runs out, the run ends `stuck`. |
+| Loops | A step that changes nothing is stated to the driver, which plans another way. Every action spends a step, so the step limit (100 by default) ends a run that never ends itself. |
 
 ## Agent or script?
 
@@ -123,7 +120,7 @@ Reading the page and checking the answer always run live, so a replayed recipe i
 **Bot checks and rate limits.** An AI model does not bypass website rate limits or CAPTCHAs on its own; access
 depends on the browser environment and network identity. Driving your signed-in Chrome (`--extension`) uses your
 residential IP and existing session, while cloud browsers (`--cloud`) rely on residential proxies. If a hard bot wall
-still blocks a page, fastbrowse stops cleanly with `blocked` or `unavailable` rather than hammering the site.
+still blocks a page, fastbrowse stops cleanly with `blocked` or a retryable `error` rather than hammering the site.
 
 ## What it can handle
 

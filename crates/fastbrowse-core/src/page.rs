@@ -726,7 +726,7 @@ pub enum BrowserError {
     /// A page cannot safely attribute pixels to its permitted documents.
     #[error("{0}")]
     ScreenshotsUnavailable(String),
-    /// `Page.navigate` gave up waiting for a document. Before a run's first step the run ends `unavailable`; a
+    /// `Page.navigate` gave up waiting for a document. Before a run's first step the run ends `error` with `retryable` true; a
     /// navigation action reports a failed step so the agent can try another destination.
     #[error("{}", .0.message)]
     NavigationTimeout(Failure),

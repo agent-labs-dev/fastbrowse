@@ -48,7 +48,7 @@ impl Browsing {
                     if args.host.cancel.is_tripped() {
                         return Err(RunError::Cancelled(Default::default()));
                     }
-                    let status = if accepted { Status::Complete } else { Status::Unverified };
+                    let status = if accepted { Status::Complete } else { Status::NeedsInput };
                     Ok(RunResult { final_url: Some(ORDERS.into()), ..result(status) })
                 }
                 .await;
@@ -103,7 +103,8 @@ async fn test_a_no_from_the_clients_check_keeps_the_run_from_complete() {
     let run = client.call("run", Some(run_params("run-1", json!({"until": true}))));
     let asked = client.asked("run/until").await;
     client.respond(&asked, json!(false));
-    assert_eq!(client.reply(run).await["result"]["status"], "unverified");
+    // The no goes back to the driver as a refused done; the run ends however the driver then ends it, never complete.
+    assert_ne!(client.reply(run).await["result"]["status"], "complete");
 }
 
 #[tokio::test]
@@ -121,7 +122,7 @@ fn errored(kind: &str, error: &str) -> Value {
     json!({
         "status": "error", "budget": null, "answer": null, "data": null, "evidence": [], "steps": [],
         "cost": {"lines": []}, "artifacts": [], "citations": [], "error": error, "failure_kind": kind, "final_url": null,
-        "recordings": [], "wall": null, "browser": null,
+        "recordings": [], "wall": null, "browser": null, "retryable": false,
     })
 }
 

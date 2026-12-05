@@ -1,11 +1,12 @@
 //! The run loop: the driver's conversation names each action, what to read and when the task is done. Code owns the
-//! safety gates (irreversible actions, sign-in walls, bot checks, authorization, secrets), the stall rule and the
-//! check that the answer is what was read, each fact with its citations.
+//! safety gates (irreversible actions, sign-in walls, bot checks, authorization, secrets), the step and dollar budgets
+//! and the check that the answer is what was read, each fact with its citations.
 //!
 //! Every Jev request built here is a pure function of its inputs, since a run is replayed from recorded model traffic
 //! keyed on a hash of the request body.
 
 mod acting;
+mod covered;
 mod driver;
 mod driving;
 mod finishing;
@@ -14,7 +15,6 @@ mod masking;
 mod notice;
 mod paging;
 mod reading;
-mod recovery;
 mod render;
 mod replay;
 mod search;
@@ -425,7 +425,11 @@ impl Agent {
     /// could not tell which step was waiting or how to let the run take it (#1413). Every result leaves the run here,
     /// once its status is final, so no path that builds one can drop them.
     fn with_changes(&self, mut result: RunResult, changed: Option<String>) -> RunResult {
-        let held = result.error.clone().filter(|_| result.status == Status::NeedsConfirmation);
+        // A step held for the caller's confirmation ends `needs_input` with a `Confirm/` kind: its error names the step.
+        let held = result
+            .error
+            .clone()
+            .filter(|_| result.failure_kind.as_deref().is_some_and(|kind| kind.starts_with("Confirm/")));
         let changed = match (changed, held) {
             (Some(changed), Some(held)) => Some(format!("{changed}\n{held}")),
             (changed, held) => changed.or(held),
@@ -657,9 +661,18 @@ impl Agent {
             Flow::Agent(error) => Some(error.failure_kind()),
             Flow::Browser(_) | Flow::Unsure(_) => None,
         };
+        let outage = matches!(&flow, Flow::Stop(stop) if stop.retryable);
+        let changed = changed_steps(state.as_deref());
         let mut result = self.stopped_result(flow, state, ledger).await;
         if result.failure_kind.is_none() {
             result.failure_kind = kind;
+        }
+        if outage {
+            result.retryable = changed.is_empty();
+            if !changed.is_empty() {
+                let error = result.error.take().unwrap_or_default();
+                result.error = Some(self.redact(&changed_site_warning(&error, &changed)));
+            }
         }
         result
     }
@@ -685,10 +698,9 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if matches!(stop.status, Status::Stuck | Status::Unverified | Status::BudgetExceeded | Status::NeedsLogin)
-                && !state.notes.evidence().is_empty()
+            if matches!(stop.status, Status::BudgetExceeded | Status::NeedsLogin) && !state.notes.evidence().is_empty()
             {
-                // What was read is still cited evidence; a caller told only "stuck" has to browse again for it.
+                // What was read is still cited evidence; a caller told only "budget_exceeded" has to browse again for it.
                 let notes = if state.compose { state.notes_to_compose() } else { state.notes.clone() };
                 // Records listed one after another answer no count: a list read to its end came back as a dump of it.
                 let reporting = ledger.for_answer();
@@ -744,12 +756,15 @@ impl Agent {
                     Outcome { error, evidence: stop.evidence, wall, budget: exhausted, ..Outcome::default() },
                 )
             }
-            Flow::Agent(AgentError::NotesTooLarge(message)) => {
+            // A decision request's documented input limit is a budget like steps and dollars: what was read so far still
+            // answers in part.
+            Flow::Agent(AgentError::NotesTooLarge(message) | AgentError::ObservationTooLarge(message)) => {
                 let message = self.redact(&message);
-                self.partial_result(&notes(), state, ledger, Status::ObservationLimit, Some(message), None)
-            }
-            Flow::Agent(AgentError::ObservationTooLarge(message)) => {
-                self.partial_result(&notes(), state, ledger, Status::ObservationLimit, Some(message), None)
+                let budget = Some(BudgetStop {
+                    resource: BudgetResource::Context,
+                    limit: self.config.tokens.state_plus_all_questions as f64,
+                });
+                self.partial_result(&notes(), state, ledger, Status::BudgetExceeded, Some(message), budget)
             }
             Flow::Browser(error) => {
                 let unavailable = error.is_unavailable()
@@ -778,27 +793,15 @@ impl Agent {
         let failure_kind = kind.clone();
         self.event("run_failed", || Map::from_iter([("kind".into(), kind.into())]));
         let mut message = self.redact(&message);
-        // `unavailable` tells a caller the same run may pass later, which is safe only while the run has changed
-        // nothing: running it again after a post that went through posts twice.
-        let changed: Vec<String> = state
-            .into_iter()
-            .flat_map(|state| &state.history)
-            .filter(|entry| entry.changed_site())
-            .map(|entry| {
-                let operation = entry.operation.map_or("", |operation| operation.as_str());
-                entry.target.as_deref().map_or_else(|| operation.to_string(), |target| format!("{operation} {target}"))
-            })
-            .collect();
-        let status = if unavailable && changed.is_empty() { Status::Unavailable } else { Status::Error };
+        let changed = changed_steps(state);
+        let retryable = unavailable && changed.is_empty();
         if unavailable && !changed.is_empty() {
-            let steps = changed.join("; ");
-            message = format!(
-                "{message}. This came after steps that may have changed the site ({steps}), so check the site before running the task again."
-            );
+            message = changed_site_warning(&message, &changed);
         }
         let notes = state.map(|state| state.notes.clone()).unwrap_or_default();
-        let mut result = self.partial_result(&notes, state, ledger, status, Some(message), None);
+        let mut result = self.partial_result(&notes, state, ledger, Status::Error, Some(message), None);
         result.failure_kind = Some(failure_kind);
+        result.retryable = retryable;
         result
     }
 
@@ -821,7 +824,7 @@ impl Agent {
             } else {
                 ("FinalFrame/uncaptured", "The requested final screenshot could not be captured.")
             };
-            result.end_as(Status::Unverified, code.into(), message.into());
+            result.end_as(Status::Error, code.into(), message.into());
         }
         result
     }
@@ -884,6 +887,7 @@ impl Agent {
         artifacts.extend(self.seen().screenshot_artifacts.iter().cloned());
         RunResult {
             browser: None,
+            retryable: false,
             status,
             budget: outcome.budget,
             answer: outcome.answer,
@@ -1097,11 +1101,34 @@ pub fn breakdown(lines: Vec<CostLine>) -> CostBreakdown {
     CostBreakdown { lines }
 }
 
+/// The steps a run took that may have changed a site. `retryable` tells a caller the same run may pass later, which is
+/// safe only while this is empty: running it again after a post that went through posts twice.
+fn changed_steps(state: Option<&RunState>) -> Vec<String> {
+    state
+        .into_iter()
+        .flat_map(|state| &state.history)
+        .filter(|entry| entry.changed_site())
+        .map(|entry| {
+            let operation = entry.operation.map_or("", |operation| operation.as_str());
+            entry.target.as_deref().map_or_else(|| operation.to_string(), |target| format!("{operation} {target}"))
+        })
+        .collect()
+}
+
+/// `message` for an outage that came after `changed`, which a caller checks before running the task again.
+fn changed_site_warning(message: &str, changed: &[String]) -> String {
+    format!(
+        "{message}. This came after steps that may have changed the site ({}), so check the site before running the task again.",
+        changed.join("; ")
+    )
+}
+
 /// A run whose page has no browser behind it reached a step only a browser can take. The document was never the
 /// problem and a second attempt cannot help, so it ends `blocked` with the reason, carrying nothing it read.
 fn blocked_without_browser(message: String) -> RunResult {
     RunResult {
         browser: None,
+        retryable: false,
         status: Status::Blocked,
         budget: None,
         answer: None,

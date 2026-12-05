@@ -107,12 +107,8 @@ impl Agent {
         }
         let result = self.search_web(ledger.clone(), query).await?;
         if result.outcome == StepOutcome::Failed {
-            return Err(Stop::new(
-                Status::Unavailable,
-                "Search/failed",
-                result.detail.unwrap_or_else(|| "web search was unavailable".into()),
-            )
-            .into());
+            let error = result.detail.unwrap_or_else(|| "web search was unavailable".into());
+            return Err(Stop { retryable: true, ..Stop::new(Status::Error, "Search/failed", error) }.into());
         }
         Ok(None)
     }

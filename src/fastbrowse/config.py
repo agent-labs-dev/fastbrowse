@@ -25,15 +25,9 @@ class TokenBudget(Frozen):
     """Local estimate for prose prompts; a decision request's dense JSON is counted at 1.5 characters a token."""
 
 
-class StallRules(Frozen):
-    unchanged_actions: int = Field(default=3, gt=0)
-    max_recoveries: int = Field(default=1, ge=0)
-
-
 class Config(Frozen):
     thresholds: Thresholds = Thresholds()
     tokens: TokenBudget = TokenBudget()
-    stall: StallRules = StallRules()
     refuse_cookie_banners: bool = True
     """Refuse cookie consent on the platforms DuckDuckGo's autoconsent knows, before the banner paints."""
     step_frames: bool = False

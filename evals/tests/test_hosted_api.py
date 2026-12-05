@@ -45,7 +45,7 @@ def test_a_recorded_live_run_reports_the_charge_the_worker_time_and_the_citation
 
 async def test_the_hosted_arm_preserves_action_outcomes_for_the_judge(monkeypatch: pytest.MonkeyPatch) -> None:
     run = json.loads(RUN.read_text())
-    run["status"] = "needs_confirmation"
+    run["status"] = "needs_input"
     run["steps"] = [
         {
             "operation": "click",
@@ -178,3 +178,17 @@ async def test_a_run_accepted_as_the_attempt_is_cancelled_is_cancelled_too(monke
         with pytest.raises(asyncio.CancelledError):
             await running
     assert cancelled == ["/v1/runs/run-1/cancel"]
+
+
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [
+        ("unavailable", "error"),
+        ("observation_limit", "budget_exceeded"),
+        ("needs_confirmation", "needs_input"),
+        ("stuck", "blocked"),
+        ("unverified", "blocked"),
+    ],
+)
+def test_a_status_an_older_service_reports_reads_as_the_one_that_replaced_it(state: str, status: str) -> None:
+    assert hosted_api._product_status(state).value == status

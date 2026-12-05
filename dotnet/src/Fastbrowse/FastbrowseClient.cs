@@ -134,7 +134,7 @@ public sealed class FastbrowseClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Runs a task and returns its result, whatever status it ended in: a run that needs a login or got stuck is read
+    /// Runs a task and returns its result, whatever status it ended in: a run that needs a login or gave up is read
     /// from <see cref="RunResult.Status"/>, and is not an exception.
     /// </summary>
     /// <exception cref="RpcException">
@@ -350,6 +350,7 @@ public sealed class FastbrowseClient : IAsyncDisposable
         Citations = [],
         Error = failure,
         FailureKind = kind,
+        Retryable = false,
         Recordings = spent?.Recordings ?? [],
         Browser = spent?.Browser,
     };

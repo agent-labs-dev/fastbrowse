@@ -213,7 +213,7 @@ class FastbrowseTest {
             asked.set(url);
             return false;
         }).build()).join();
-        assertEquals(Status.UNVERIFIED, result.status());
+        assertEquals(Status.ERROR, result.status());
         assertEquals("https://shop.example/orders/17", asked.get());
     }
 

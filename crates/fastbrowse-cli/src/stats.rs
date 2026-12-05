@@ -370,6 +370,7 @@ mod tests {
             recordings: Vec::new(),
             wall: None,
             browser: None,
+            retryable: false,
         };
         record(&environ, &result, 765, Duration::from_millis(1234));
         let text = std::fs::read_to_string(&file).unwrap();

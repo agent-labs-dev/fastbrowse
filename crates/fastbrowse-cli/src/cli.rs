@@ -35,15 +35,10 @@ pub fn exit_code(status: Status) -> i32 {
     match status {
         Status::Complete => 0,
         Status::Error => 1,
-        Status::NeedsConfirmation => 3,
         Status::NeedsLogin => 4,
         Status::NeedsInput => 5,
         Status::Blocked => 6,
         Status::BudgetExceeded => 7,
-        Status::Unavailable => 8,
-        Status::Stuck => 9,
-        Status::Unverified => 10,
-        Status::ObservationLimit => 11,
         Status::Cancelled => 12,
     }
 }
@@ -318,7 +313,7 @@ fn read_attachments(attachments: &mut [RunAttachment], paths: &[PathBuf]) -> Res
             .map_err(|error| ConfigurationError(format!("--file cannot read {}: {error}", path.display())))?;
         attachment.content = Base64Bytes(content);
     }
-    // Every upload past the limit fails, so a run given more would only end stuck after spending its steps.
+    // Every upload past the limit fails, so a run given more would only spend its steps on uploads that cannot land.
     let total: usize = attachments.iter().map(|attachment| attachment.content.0.len()).sum();
     let limit = Config::default().max_upload_bytes;
     if total as i64 > limit {
@@ -475,7 +470,7 @@ fn limits(args: &Args) -> Result<Limits, ConfigurationError> {
         return Err(ConfigurationError(format!("{} must be greater than zero", bad.join(", "))));
     }
     Ok(Limits {
-        max_steps: args.max_steps,
+        max_steps: args.max_steps.or(Limits::default().max_steps),
         max_dollars: args.max_dollars,
         max_seconds: args.max_seconds,
         max_llm_calls: args.max_llm_calls,

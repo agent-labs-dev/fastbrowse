@@ -2,7 +2,7 @@
 
 A browser agent that picks from the controls a page has. Every page is indexed into the controls it has, and
 one LLM conversation names the actions to take. Code owns authorization gates, secret resolution and cost limits, and
-reports an answer it cannot verify as unverified.
+sends a done whose answer it cannot back with page quotes back to the LLM.
 
 The client is not on Maven Central yet, so the coordinates below do not resolve from a public repository. Until
 it is, install it from a checkout with `mvn -f java/pom.xml install` and run a fastbrowse binary of your own through
@@ -57,7 +57,7 @@ a binary of your own instead. Model keys come from the environment, as the fastb
 `BROWSER_USE_API_KEY`, or your own Chrome through the fastbrowse extension with `BrowserOptions.builder().local(true)`;
 `.launch(true)` starts a separate Chrome instead.
 
-`run` returns a `CompletableFuture<RunResult>`. A run ends in a `Status`; a run that needs a login or got stuck is
+`run` returns a `CompletableFuture<RunResult>`. A run ends in a `Status`; a run that needs a login or gave up is
 read from the result, not thrown. Cancelling the future stops the run, and the next run on the client waits until its
 browser has closed. One client runs one task at a time: a second `run` while one is active fails with an
 `RpcException` whose code is `Protocol.ERROR_BUSY`. Start one client per concurrent run.

@@ -45,6 +45,8 @@ VERIFICATION_MARKER = "parallax-verify.json"
 
 
 PRODUCT_ARMS = frozenset({"fastbrowse", "fastbrowse-pool"})
+REMOVED_STATUSES = frozenset({"unverified", "stuck", "observation_limit", "needs_confirmation", "unavailable"})
+"""Statuses earlier builds reported and this one no longer does; their rows still publish."""
 """The arms measuring fastbrowse itself, whose build is the candidate's."""
 
 
@@ -112,12 +114,16 @@ def _failure(result: TrialResult) -> str | None:
     return value[:240].strip() or "trial did not complete"
 
 
-def _status(result: TrialResult) -> Status:
+def _status(result: TrialResult) -> str:
     # Only fastbrowse reports its own statuses; a competitor's harness writes its own words ("done"), so its row's
     # status comes from how the trial ended.
     raw = result.details.get("status")
     if isinstance(raw, str) and public_arm(result) in PRODUCT_ARMS:
-        return Status(raw)
+        # Kept as text: a row from an earlier build publishes the status that build reported, one since removed
+        # included.
+        if raw not in Status and raw not in REMOVED_STATUSES:
+            raise ValueError(f"{raw!r} is not a valid Status")
+        return raw
     match result.status:
         case TrajectoryStatus.COMPLETED:
             return Status.COMPLETE
@@ -126,7 +132,7 @@ def _status(result: TrialResult) -> Status:
         case TrajectoryStatus.HARNESS_ERROR | TrajectoryStatus.BOOT_ERROR:
             return Status.ERROR
         case TrajectoryStatus.TIMEOUT:
-            return Status.STUCK
+            return Status.BUDGET_EXCEEDED
         case None:
             return Status.ERROR
         case other:
@@ -171,14 +177,13 @@ def trial_result_to_row(result: TrialResult, *, attempts: Iterable[TrialResult] 
         close_seconds = pool_close
     llm_calls, jev_calls, input_tokens, output_tokens, throughput = _usage(physical)
     status = _status(result)
-    if not official and result.verdict is Verdict.FAIL and status is Status.COMPLETE:
-        status = Status.UNVERIFIED
-    completed = status is Status.COMPLETE
+    # The row keeps the status the run reported; a judged failure is not counted as completed.
+    completed = status == Status.COMPLETE and (official or result.verdict is not Verdict.FAIL)
     return Row(
         task=result.task_id,
         repeat=result.repeat,
         arm=arm,
-        status=status.value,
+        status=status,
         completed=completed,
         score=_number(result.score) or 0.0 if official else float(result.verdict is Verdict.PASS),
         seconds=seconds,

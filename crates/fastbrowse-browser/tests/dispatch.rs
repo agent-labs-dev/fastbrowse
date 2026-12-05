@@ -2615,7 +2615,7 @@ async fn test_a_real_dnd_kit_card_is_lifted_moved_and_dropped_by_keys() {
 }
 
 /// A picked-up card moves by transform while the DOM keeps its order: each arrow must still read as a new page state,
-/// or a reorder longer than the stall budget is cut off, whatever the page calls its cards.
+/// or the driver is told a reorder changed nothing, whatever the page calls its cards.
 async fn check_sortable_moves_reach_new_states(role_description: &str) {
     let Some(h) = harness().await else { return };
     h.goto("/dndkit-sortable.html").await;
@@ -2679,7 +2679,7 @@ async fn test_a_tall_sortable_card_moving_past_a_short_card_reports_progress() {
             assert_ne!(
                 lifted.as_ref().expect("the card was picked up"),
                 &fastbrowse_core::effects::state_key(&after),
-                "moving a tall card past a shorter card must renew the stall budget"
+                "moving a tall card past a shorter card must reach a new page state"
             );
             assert_eq!(find(&after, "Test image").item_position, Some(2));
         }
@@ -2860,7 +2860,7 @@ async fn test_a_described_button_inside_a_list_item_reports_reorder_progress() {
         if key != "Space"
             && let Some(previous) = &previous
         {
-            assert_ne!(previous, &state, "a successful ArrowDown must renew the stall budget");
+            assert_ne!(previous, &state, "a successful ArrowDown must reach a new page state");
         }
         previous = Some(state);
     }

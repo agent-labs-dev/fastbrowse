@@ -102,25 +102,9 @@ impl TokenBudget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct StallRules {
-    #[serde(deserialize_with = "lax::int_gt0")]
-    pub unchanged_actions: i64,
-    #[serde(deserialize_with = "lax::int_ge0")]
-    pub max_recoveries: i64,
-}
-
-impl Default for StallRules {
-    fn default() -> Self {
-        StallRules { unchanged_actions: 3, max_recoveries: 1 }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub thresholds: Thresholds,
     pub tokens: TokenBudget,
-    pub stall: StallRules,
     /// Refuse cookie consent on the platforms DuckDuckGo's autoconsent knows, before the banner paints.
     #[serde(deserialize_with = "lax::boolean")]
     pub refuse_cookie_banners: bool,
@@ -146,7 +130,6 @@ impl Default for Config {
         Config {
             thresholds: Thresholds::default(),
             tokens: TokenBudget::default(),
-            stall: StallRules::default(),
             refuse_cookie_banners: true,
             step_frames: false,
             step_choices: false,
@@ -169,9 +152,9 @@ mod tests {
 
     #[test]
     fn a_partial_config_keeps_every_other_default() {
-        let config: Config = serde_json::from_str(r#"{"stall": {"max_recoveries": 4}}"#).unwrap();
-        assert_eq!(config.stall.max_recoveries, 4);
-        assert_eq!(config.stall.unchanged_actions, 3);
-        assert!(serde_json::from_str::<Config>(r#"{"stall": {"unchanged_actions": 0}}"#).is_err());
+        let config: Config = serde_json::from_str(r#"{"step_frames": true}"#).unwrap();
+        assert!(config.step_frames);
+        assert!(config.refuse_cookie_banners);
+        assert!(serde_json::from_str::<Config>(r#"{"max_upload_bytes": 0}"#).is_err());
     }
 }

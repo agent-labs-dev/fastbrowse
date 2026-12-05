@@ -174,7 +174,7 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
 ```
 
 `--authorize` lets the run take irreversible actions, such as submitting, paying, deleting or sending; without it the
-run stops at `needs_confirmation` before one.
+run stops at `needs_input` before one.
 
 The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins,
 driving open windows, model and provider settings, and every status with its exit code.
@@ -214,10 +214,10 @@ enable **Developer mode**, choose **Load unpacked** and select the printed folde
    fastbrowse "What is the title of the top story?" --start https://news.ycombinator.com/ --extension --browser
    ```
 
-A run that reaches the page confirms the connection. If it ends `unavailable` with no browser connected,
+A run that reaches the page confirms the connection. If it ends `error` with no browser connected,
 [follow the setup checks](docs/troubleshooting.md#the-extension-is-not-connected). From inside an agent's sandbox,
 the run must be able to read the extension's host directory and connect to its sockets; when the sandbox refuses
-them, the run ends `unavailable` with `no browser's fastbrowse extension can be reached from this process` and names
+them, the run ends `error` with `no browser's fastbrowse extension can be reached from this process` and names
 the refusal. Chrome shows a debugging bar while fastbrowse works.
 The [setup and usage guide](docs/cli.md#your-own-chrome) covers signed-in tasks, browser selection,
 permissions and stopping a run.
@@ -411,8 +411,8 @@ pages with screenshot storage, not HTTP-only or other pages whose artifact sink 
   facts that step added. It also receives `BrowserWarningEvent` objects with closed `operation` and `failure` codes,
   without page content or transport error text. `Config(step_frames=True)` adds a PNG of each step's page.
 - A task requesting a final screenshot receives a safe PNG in `result.final_frame` without enabling step frames.
-  JSON clients receive a `screenshot` artifact with a base64 data URI. A missing requested image leaves a
-  completed task `unverified`.
+  JSON clients receive a `screenshot` artifact with a base64 data URI. A missing requested image ends a
+  finished task `error` (`FinalFrame/uncaptured` or `FinalFrame/withheld`).
 - `Config(step_choices=True)` adds `choices` to each step the driver took: the controls it was shown, each with its
   `id`, `role`, masked `label` and `context` (the card or row that tells twins apart) and `operations`, and the ones
   it acted on marked `chosen` (a drag marks its destination too). It shows whether the element a run should have
@@ -631,10 +631,10 @@ The server's flags set what a calling model may do; a call can ask for less, nev
 | `--foreground`, `--downloads DIR`, `--cursor`, `--no-cursor` | fixed for every call |
 | `--cloud-profile ID` | every call runs as that cloud profile |
 | `--local`, `--extension`, `--extension-browser LABEL` | every call runs in your own Chrome through the fastbrowse extension; see [Your own Chrome](docs/cli.md#your-own-chrome) |
-| `--allow-authorize` | let a call pass `authorize`; without it irreversible actions always stop at `needs_confirmation` |
+| `--allow-authorize` | let a call pass `authorize`; without it irreversible actions always stop at `needs_input` |
 | `--secret NAME=ENV_VAR@ORIGIN` | typed when a call's start page is on `ORIGIN`; the model sees `NAME` only |
 | `--bitwarden ITEM` | a vault login a call may name in `bitwarden` |
-| `--max-steps N`, `--max-dollars N`, `--max-seconds N` | ceilings per call; unlimited by default |
+| `--max-steps N`, `--max-dollars N`, `--max-seconds N` | ceilings per call; steps default to 100, the others to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--max-concurrent N` | runs at once, default 1; more calls wait |
 | `--transport http`, `--host`, `--port` | streamable HTTP at `/mcp` instead of stdio |
 
@@ -650,7 +650,7 @@ Three rules keep a run from doing harm or leaking a credential.
 
 - **Irreversible actions.** Jev judges each click, key chord, file attached to an input and dialog acceptance,
   including Enter presses.
-  - Without authorization, an irreversible action stops at `needs_confirmation`.
+  - Without authorization, an irreversible action stops at `needs_input`.
   - An action the task says not to take ("do not click Upload") is refused, authorized or not.
   - This is a classifier, not a guarantee: a page can word a harmful control to look harmless.
   - Each question about a save names the fields the run replaced, with their values before and after, so an edit of

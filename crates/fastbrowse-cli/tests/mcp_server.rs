@@ -175,7 +175,7 @@ async fn test_a_run_returns_structured_output_with_citations_and_reports_each_st
     assert!(structured["next_step"].is_null());
     assert_eq!(result["content"][0]["type"], "text");
     assert!(notices.join(" ").contains("Add to cart"));
-    assert!(notices.contains(&"1.0/unlimited click Add to cart -> executed".to_string()), "{notices:?}");
+    assert!(notices.contains(&"1.0/100 click Add to cart -> executed".to_string()), "{notices:?}");
     assert!(notices.iter().any(|notice| notice.contains("watch live")));
 }
 
@@ -225,7 +225,7 @@ async fn test_a_call_that_ends_short_of_complete_names_its_kept_trace() {
     let traces = std::env::temp_dir().join(format!("fastbrowse-mcp-traces-{}", std::process::id()));
     std::fs::create_dir_all(&traces).unwrap();
     let config = || ServerConfig { traces: Some(traces.clone()), ..ServerConfig::default() };
-    let recorder = Recorder::new(answered(Status::Stuck));
+    let recorder = Recorder::new(answered(Status::BudgetExceeded));
     let (result, _) = call(config(), &recorder, json!({"task": "t", "start": START})).await;
     let kept = PathBuf::from(result["structuredContent"]["trace"].as_str().expect("the trace is named"));
     assert!(kept.starts_with(&traces));
@@ -324,8 +324,9 @@ async fn test_every_message_is_learnt_for_the_session_before_anything_quotes_it(
 }
 
 #[tokio::test]
-async fn test_needs_confirmation_says_what_the_caller_can_do() {
-    let recorder = Recorder::new(answered(Status::NeedsConfirmation));
+async fn test_a_stop_before_an_irreversible_step_says_what_the_caller_can_do() {
+    let held = RunResult { failure_kind: Some("Confirm/irreversible".into()), ..answered(Status::NeedsInput) };
+    let recorder = Recorder::new(held);
     let (result, _) = call(ServerConfig::default(), &recorder, json!({"task": "Buy it", "start": START})).await;
     assert!(result["structuredContent"]["next_step"].as_str().unwrap().contains("--allow-authorize"));
 }
@@ -973,14 +974,44 @@ async fn a_deadline_keeps_an_assembly_error_receipt_returned_during_cleanup() {
 }
 
 #[test]
-fn an_unavailable_or_failed_run_names_its_cause_in_next_step() {
+fn a_failed_run_names_its_cause_in_next_step() {
     use fastbrowse_cli::mcp::next_step;
     let cause = "Runtime.evaluate exceeded its command deadline";
-    for status in [Status::Unavailable, Status::Error] {
-        let told = next_step(status, false, Some(cause)).expect("a failed run has a next step");
+    let ended = |status, retryable, error: Option<&str>| RunResult {
+        status,
+        retryable,
+        error: error.map(str::to_owned),
+        ..result(status)
+    };
+    for retryable in [true, false] {
+        let told =
+            next_step(&ended(Status::Error, retryable, Some(cause)), false).expect("a failed run has a next step");
         assert!(told.contains(cause), "{told}");
-        assert!(!next_step(status, false, None).expect("next step").contains("Cause"));
+        assert_eq!(told.contains("Call again later"), retryable, "{told}");
+        assert!(!next_step(&ended(Status::Error, retryable, None), false).expect("next step").contains("Cause"));
     }
-    assert!(next_step(Status::Complete, false, Some(cause)).is_none());
-    assert!(!next_step(Status::Stuck, false, Some(cause)).expect("next step").contains(cause));
+    assert!(next_step(&ended(Status::Complete, false, Some(cause)), false).is_none());
+    let limited = next_step(&ended(Status::BudgetExceeded, false, Some(cause)), false).expect("next step");
+    assert!(!limited.contains(cause), "{limited}");
+}
+
+#[test]
+fn a_stop_before_an_irreversible_step_and_a_bot_check_each_say_what_to_do() {
+    use fastbrowse_cli::mcp::next_step;
+    let held = RunResult { failure_kind: Some("Confirm/irreversible".into()), ..result(Status::NeedsInput) };
+    assert!(next_step(&held, true).expect("next step").contains("call again with authorize"));
+    assert!(next_step(&held, false).expect("next step").contains("--allow-authorize"));
+    let missing = next_step(&result(Status::NeedsInput), true).expect("next step");
+    assert!(missing.contains("required value"), "{missing}");
+    let walled = RunResult {
+        wall: Some(fastbrowse_core::models::Wall {
+            kind: fastbrowse_core::models::WallKind::BotCheck,
+            origin: START.into(),
+            fields: Vec::new(),
+            seen_at_ms: 0,
+        }),
+        ..result(Status::Blocked)
+    };
+    assert!(next_step(&walled, false).expect("next step").contains("bot check"));
+    assert!(next_step(&result(Status::Blocked), false).expect("next step").contains("refused a step"));
 }

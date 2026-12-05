@@ -135,7 +135,7 @@ export class Fastbrowse {
   }
 
   /**
-   * Run a task and resolve with its result, whatever status it ended in: a run that needs a login or got stuck
+   * Run a task and resolve with its result, whatever status it ended in: a run that needs a login or gave up
    * is read from `status`, and is not an exception.
    *
    * Rejects with `RpcError` when the server refuses the request, which it does before a browser opens: for a

@@ -22,7 +22,7 @@ until 0.1.1 is approved.
 
 **Launch prerequisite:** this build requires 0.1.1 or later and its explicit supported-command list. The
 approved 0.1.0 package lacks that list and three required commands: `DOM.resolveNode`,
-`Runtime.callFunctionOn` and `Page.setInterceptFileChooserDialog`. The CLI refuses it with `unavailable`;
+`Runtime.callFunctionOn` and `Page.setInterceptFileChooserDialog`. The CLI refuses it with `error`;
 a native-host connection or a relay-only Stop test does not prove CLI compatibility. Do not announce the
 store setup as working until a compatible package is approved and installed.
 

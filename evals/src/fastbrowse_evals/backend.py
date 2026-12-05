@@ -14,7 +14,6 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version as installed_version
 from pathlib import Path
-from typing import assert_never
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -28,7 +27,7 @@ from parallax.harnesses.browser import BrowserHarness
 from parallax.harnesses.browser.cloud import Browser, browser_minutes, cloud_browser
 from parallax.models import Capability, CostSource, HarnessInfo, HarnessKind, Isolation, Task, TurnInput
 
-from fastbrowse_evals.evidence import result_answer, step_action
+from fastbrowse_evals.evidence import result_answer, step_action, turn_status
 from fastbrowse_evals.task_specs import answer_model, secrets_origin, start_url
 
 PROVIDER_KEYS = ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "EXA_API_KEY")
@@ -151,8 +150,9 @@ class FastbrowseHarness(BrowserHarness):
                     open_browser=lambda: _ready_browser(browser),
                     output_schema=answer_model(task.id),
                     # Parallax's turn limit, less the browser's start: fastbrowse ends the run itself, with its
-                    # answer and evidence, rather than being cancelled mid-step.
-                    limits=Limits(max_seconds=self.seconds_left()),
+                    # answer and evidence, rather than being cancelled mid-step. A start-gate-v1 run has no step
+                    # limit, so the default one is cleared.
+                    limits=Limits(max_steps=None, max_seconds=self.seconds_left()),
                     authorization=authorization,
                     secrets=secrets,
                     http=http,
@@ -221,29 +221,6 @@ class FastbrowseHarness(BrowserHarness):
 
 async def _ready_browser(browser: Browser) -> str:
     return browser.cdp_url
-
-
-def _turn_status(status: Status) -> str:
-    match status:
-        case Status.UNAVAILABLE:
-            return "unavailable"
-        case Status.ERROR:
-            return "error"
-        case (
-            Status.COMPLETE
-            | Status.UNVERIFIED
-            | Status.NEEDS_CONFIRMATION
-            | Status.NEEDS_LOGIN
-            | Status.BLOCKED
-            | Status.NEEDS_INPUT
-            | Status.STUCK
-            | Status.BUDGET_EXCEEDED
-            | Status.OBSERVATION_LIMIT
-            | Status.CANCELLED
-        ):
-            return "done"
-        case other:
-            assert_never(other)
 
 
 def evidence_citations(citations: Iterable[Citation]) -> list[dict[str, str]]:
@@ -360,7 +337,7 @@ def _run_result(
             item["page"] = seen_at[step.index]
         steps.append(item)
     return {
-        "status": _turn_status(output.status),
+        "status": turn_status(output.status, retryable=getattr(output, "retryable", False)),
         "answer": result_answer(output.answer, output.data),
         "error": output.error,
         "final_page": page,

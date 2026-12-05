@@ -7,8 +7,8 @@
 //! the previous actions did, then the page, with the controls new since the last look marked.
 //!
 //! Code still owns what it owned: every action runs through `step`, so clicks, form-submitting Enter and dialog
-//! acceptance pass the authorization gate, a secret is resolved by name at typing time, `done` is judged by `finish`
-//! against what the run read, and the stall rule counts refusals.
+//! acceptance pass the authorization gate, a secret is resolved by name at typing time, and `done` is judged by `finish`
+//! against what the run read. A refusal is told to the model, which plans again; only the budgets end a run it does not.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -23,14 +23,16 @@ use serde_json::{Value, json};
 
 use super::Agent;
 use super::notice::Notice;
-use super::recovery::Idle;
 use super::render::{page_text, render};
 use super::state::{FailureCause, Flow, RunState, Step, Stop};
 use super::states_nothing;
+use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
 use crate::retrieval::{WrittenAnswer, WrittenClaim};
+use fastbrowse_core::models::{BudgetResource, BudgetStop};
 use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::schema::Schema;
+use fastbrowse_core::telemetry::BudgetExceeded;
 
 /// The conversation a run holds with the driver model.
 #[derive(Debug, Clone, Default)]
@@ -85,12 +87,8 @@ pub(super) struct Chat {
     /// on a shop whose products were drawn as images with no alt text, a chart drawn on a canvas and an icon toolbar.
     image: Option<Vec<u8>>,
     /// Each screenshot the model was shown, by the page state it shows: a quote no page text holds is read off the
-    /// latest of the page done is called on, and a second one of the same state counts as no progress.
+    /// latest of the page done is called on.
     pictures: Vec<((String, String, String), Vec<u8>)>,
-    /// The lines of each page text (by address and text) that `read_text` showed, so lines read before count as no progress.
-    pub(super) read_lines: std::collections::HashMap<(String, String), HashSet<usize>>,
-    /// The controls further than a screen from the viewport that `read_controls` listed, by document and id.
-    pub(super) read_controls: HashSet<(String, String)>,
     /// What `read_text` and `read_controls` showed since the last turn. It goes after the page in the next request, so
     /// it is dropped with that page when the conversation outgrows the model's context, as the page's own render is:
     /// kept as a notice it was permanent, and a few long slices filled the context for the rest of the run.
@@ -309,15 +307,15 @@ pub(super) struct DataCite {
     pub(super) quotes: Vec<String>,
 }
 
-/// The ways the model may end a run short of done.
+/// The ways the model may end a run short of done. `BotCheck` and `Refused` both end `blocked`; only a bot check names
+/// a wall, since a caller routing on `wall.kind` solves a bot check and cannot solve a site's refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum GiveUp {
     NeedsLogin,
     NeedsInput,
-    Blocked,
-    Unavailable,
-    Stuck,
+    BotCheck,
+    Refused,
 }
 
 impl GiveUp {
@@ -325,9 +323,7 @@ impl GiveUp {
         match self {
             GiveUp::NeedsLogin => Status::NeedsLogin,
             GiveUp::NeedsInput => Status::NeedsInput,
-            GiveUp::Blocked => Status::Blocked,
-            GiveUp::Unavailable => Status::Unavailable,
-            GiveUp::Stuck => Status::Stuck,
+            GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
         }
     }
 }
@@ -436,7 +432,7 @@ only when the task asks to be told nothing; a task that asks to have a page read
 says, quoted. When done has a data field, data is the record the caller's schema describes, written from the pages \
 shown to you, and done is refused with the schema's error when data does not fit it. A field the schema allows to be \
 missing is null when the pages do not show it. A required field the pages do not show has no value to write: never \
-invent one, read on, and when no page shows it, give_up (stuck) naming the field. cites gives, for each top-level field \
+invent one, read on, and when no page shows it because what the task names does not exist, give_up (refused) naming the field. cites gives, for each top-level field \
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
@@ -464,16 +460,16 @@ with across false has tally and within null.
 tally, a claim with across true has no tally, or a tally's value is not the one code works out from every record read.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
-task does not give), blocked (a bot check on every way to the goal), unavailable (the site is down or the thing does \
-not exist), stuck (nothing left to try).
+task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
+task needs, or what the task names does not exist). Nothing else ends the run but its step and dollar budgets: until \
+you call done or give_up, every turn is yours to plan.
 
 A page that reports the site failed, such as an error message shown where the results or page an action should have \
 brought, is not the outcome of that action, and the run is not done on it: the site's failure can clear, so open the \
-page again with goto(its address), which loads it afresh, or repeat the action that led to it, and give_up as \
-unavailable once retrying has not cleared it. When an action's effect says the failure is the site's reply to what it \
-sent, whether it went through is unknown and sending it again can make it twice: look for its result where the site \
-shows it, or give_up as unavailable. That failure is what stopped the task, so unavailable stays the status when the \
-way to its result is barred too, such as by a sign-in.
+page again with goto(its address), which loads it afresh, or repeat the action that led to it, and give_up once \
+retrying has not cleared it. When an action's effect says the failure is the site's reply to what it sent, whether it \
+went through is unknown and sending it again can make it twice: look for its result where the site shows it, or \
+give_up. Your status is the run's status; a failure the site reported is recorded beside it as the cause.
 
 An action the task did not ask for that cannot be undone (buying, sending, deleting, submitting) is refused unless the \
 user authorized it; you are told when an action was refused and why. Do not repeat a refused action, or a failed one \
@@ -607,7 +603,7 @@ impl ResponseSchema for Actions {
                 &[
                     (
                         "status",
-                        json!({"type": "string", "enum": ["needs_login", "needs_input", "blocked", "unavailable", "stuck"]}),
+                        json!({"type": "string", "enum": ["needs_login", "needs_input", "bot_check", "refused"]}),
                     ),
                     ("reason", string),
                 ],
@@ -912,8 +908,15 @@ impl Agent {
                 Some(act) => act,
                 None => self.turn(state, &observation).await?,
             };
+            let counted = state.ledger.state().steps;
             if let Some(result) = self.dispatch(state, &observation, act, output_schema, until).await? {
                 return Ok(result);
+            }
+            // An action that recorded no step, such as a read or a refused done, still spends one: with no stall rule,
+            // the step limit is what ends a driver that keeps choosing them.
+            let mut ledger = state.ledger.state();
+            if ledger.steps == counted {
+                ledger.steps += 1;
             }
         }
     }
@@ -922,9 +925,6 @@ impl Agent {
 impl Agent {
     /// Takes in the page the last step reached: what the step changed, the commit it sent, and the page's place in the run.
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
-        if state.first_url.is_none() {
-            state.first_url = Some(observation.url.clone());
-        }
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
         if shown.iter().any(|piece| piece.added) {
@@ -1239,8 +1239,8 @@ impl Agent {
         };
         let mut reads = shown_reads(&kept, false);
         let actions = Actions { record: chat.record.clone() };
-        if let Some(limit) = self.llm.context_tokens(LLMPurpose::Action).await {
-            let limit = crate::retrieval::context_limit(limit)?;
+        if let Some(tokens) = self.llm.context_tokens(LLMPurpose::Action).await {
+            let limit = crate::retrieval::context_limit(tokens)?;
             let fits = |messages: &[Message], page: &str, reads: &str| {
                 let mut messages = messages.to_vec();
                 messages.push(Message::user(turn_text(content, page, reads)));
@@ -1291,12 +1291,9 @@ impl Agent {
             // Nothing more can go without cutting what the model reads, and a request past the provider's limit is
             // refused after it is billed.
             if !fits(&chat.messages, &page, &reads) {
-                return Err(Stop::new(
-                    Status::ObservationLimit,
-                    "Chat/context",
-                    "the page in view is longer than the driver model's context",
-                )
-                .into());
+                let budget = BudgetStop { resource: BudgetResource::Context, limit: tokens as f64 };
+                let reason = "the page in view is longer than the driver model's context".to_string();
+                return Err(AgentError::Budget(BudgetExceeded { reason, budget }).into());
             }
         }
         chat.pages.push((chat.messages.len(), content.len()));
@@ -1315,6 +1312,11 @@ impl Agent {
             }
             out += &format!(": {}", entry.outcome);
             out += if entry.page_changed { ", the page changed" } else { ", the page did not change" };
+            // A send whose reply never showed may still have reached the site: a driver that saw nothing change sent a
+            // submission again each time it picked it (#516), and nothing in code stops an authorized repeat.
+            if entry.commit.is_some() && !entry.page_changed {
+                out += "; it may already have gone through, so check the site for it before sending it again";
+            }
             if let Some(effect) = &entry.effect {
                 out += &format!("; {effect}");
             }
@@ -1356,7 +1358,7 @@ impl Agent {
                         Some(data) => record.validate_filled(data).map_err(|error| {
                             Notice::new().quoted(self, &error.to_string()).rule(
                                 ". Rewrite data to fit the schema; a required field no page shows has no value to \
-                                 invent, so read on for it or give_up (stuck) naming it",
+                                 invent, so read on for it or, when what the task names does not exist, give_up (refused) naming it",
                             )
                         }),
                         None => Err(Notice::new().rule("it has no data, which the caller's schema asks for")),
@@ -1383,7 +1385,6 @@ impl Agent {
                         Err(error) => {
                             state.chat.queue.clear();
                             state.chat.notices.push(Notice::new().rule("done was refused: ").then(error).rule("."));
-                            self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }
                     }
@@ -1455,7 +1456,6 @@ impl Agent {
                                 notice = if at == 0 { notice } else { notice.rule("; ") }.then(why);
                             }
                             state.chat.notices.push(notice.rule("."));
-                            self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }
                     };
@@ -1480,7 +1480,6 @@ impl Agent {
                                     .quoted(self, &errors.join("; "))
                                     .rule(". Rewrite the answer."),
                             );
-                            self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                             return Ok(None);
                         }
                     }
@@ -1511,17 +1510,20 @@ impl Agent {
             Act::Wait { .. } if self.page.over_http() => {
                 return Err(self.page.needs_browser("the page needs its scripts run to finish loading".into()).into());
             }
-            // A send the site failed is what stopped the task, as the driver is told: a run that met a sign-in on the way
-            // to its result and gave up needs_login sent its caller to sign in and send it again, maybe twice.
-            Act::GiveUp { .. } if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.sent) => {
-                return Err(failure.stop().into());
-            }
             Act::GiveUp { status, reason } => {
-                let status = status.status();
-                // The driver gives up blocked only at a bot check, which the page alone cannot name: a caller routing on
-                // `wall.kind` got no wall at all.
-                let wall = (status == Status::Blocked).then_some(fastbrowse_core::models::WallKind::BotCheck);
-                return Err(Stop { wall, ..Stop::new(status, "Chat/give-up", self.redact(reason)) }.into());
+                // A bot check is a wall the page alone cannot name: a caller routing on `wall.kind` got no wall at all.
+                let wall = (*status == GiveUp::BotCheck).then_some(fastbrowse_core::models::WallKind::BotCheck);
+                let mut stop = Stop { wall, ..Stop::new(status.status(), "Chat/give-up", self.redact(reason)) };
+                // The driver's status stands. A failure the site reported on this page, or on a send, is carried as
+                // information: its kind and whether it can clear, which a harness reads to judge an interruption.
+                if let Some(failure) =
+                    state.site_failure.as_ref().filter(|failure| failure.sent || failure.url == observation.url)
+                {
+                    let site = failure.stop();
+                    stop.rule = site.rule;
+                    stop.retryable = site.retryable;
+                }
+                return Err(stop.into());
             }
             // A page fetched over HTTP was never drawn: a browser opens it to show it.
             Act::Screenshot if self.page.over_http() => {
@@ -1545,39 +1547,36 @@ impl Agent {
                 // drawn from boxes read after it sat over another control when a layout shifted in between. A page
                 // that cannot be measured sends the picture unnumbered.
                 let placed = self.page.edges(&ids).await.unwrap_or_default();
-                let pictured =
-                    match self.screenshots().await?.pop() {
-                        Some(png) => {
-                            let key = read_key(observation);
-                            let new = !state.chat.pictures.iter().any(|(pictured, _)| *pictured == key);
-                            let edges = self.page.edges(&ids).await.unwrap_or_default();
-                            let marks: Vec<(String, Edges)> = listed
-                                .into_iter()
-                                .filter_map(|(id, number)| {
-                                    let unmoved = *placed.get(&id)?;
-                                    (edges.get(&id) == Some(&unmoved)).then_some((number, unmoved))
-                                })
-                                .collect();
-                            let marked = if marks.is_empty() { None } else { super::seeing::numbered(&png, &marks) };
-                            state.chat.notices.push(Notice::new().rule(if marked.is_some() {
-                                SCREENSHOT_NUMBERED
-                            } else {
-                                SCREENSHOT
-                            }));
-                            state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));
-                            state.chat.pictures.push((key, png));
-                            new
-                        }
-                        // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
-                        None if self.images_withheld() => false,
-                        None => {
-                            state.chat.notices.push(Notice::new().rule(
+                match self.screenshots().await?.pop() {
+                    Some(png) => {
+                        let key = read_key(observation);
+                        let edges = self.page.edges(&ids).await.unwrap_or_default();
+                        let marks: Vec<(String, Edges)> = listed
+                            .into_iter()
+                            .filter_map(|(id, number)| {
+                                let unmoved = *placed.get(&id)?;
+                                (edges.get(&id) == Some(&unmoved)).then_some((number, unmoved))
+                            })
+                            .collect();
+                        let marked = if marks.is_empty() { None } else { super::seeing::numbered(&png, &marks) };
+                        state.chat.notices.push(Notice::new().rule(if marked.is_some() {
+                            SCREENSHOT_NUMBERED
+                        } else {
+                            SCREENSHOT
+                        }));
+                        state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));
+                        state.chat.pictures.push((key, png));
+                    }
+                    // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
+                    None if self.images_withheld() => {}
+                    None => {
+                        state.chat.notices.push(
+                            Notice::new().rule(
                                 "No screenshot was taken: a secret shows on the page, and pixels cannot be masked.",
-                            ));
-                            false
-                        }
-                    };
-                self.count_progress(state, pictured, observation, None.into(), Status::Stuck).await?;
+                            ),
+                        );
+                    }
+                }
                 return Ok(None);
             }
             Act::ReadPages { id, max_pages } => {
@@ -1602,7 +1601,6 @@ impl Agent {
                 None => {
                     state.chat.queue.clear();
                     state.chat.notices.push(Notice::new().rule("close() was refused: no modal is open."));
-                    self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
                     return Ok(None);
                 }
             },
@@ -1687,7 +1685,6 @@ impl Agent {
                     .quoted(self, id)
                     .rule("] on the page; use an id listed below."),
             });
-            self.count_progress(state, false, observation, None.into(), Status::Stuck).await?;
             return Ok(None);
         };
         // A disabled control is listed so a Save an edit left disabled does not read as no Save (#1561); the page lets
@@ -1705,7 +1702,6 @@ impl Agent {
                     .quoted(self, id.unwrap_or_default())
                     .rule("] is disabled, so the page lets nothing act on it until the page enables it."),
             );
-            self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
             return Ok(None);
         }
         // The page lists what each control takes; a secret typed into a field that takes no typing went to the browser.
@@ -1722,7 +1718,6 @@ impl Agent {
                     .operation(decision.operation)
                     .rule("; use an operation its line lists."),
             );
-            self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
             return Ok(None);
         }
         if let (Act::Edit { id, old, new }, Some(target)) = (&act, &decision.target) {
@@ -1740,29 +1735,16 @@ impl Agent {
                     state.chat.notices.push(
                         Notice::new().rule("edit [").quoted(self, id).rule("] was refused: ").then(why).rule("."),
                     );
-                    self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
                     return Ok(None);
                 }
             }
-        }
-        // An action that moved nothing is not taken again until the page changes or the run learns something: a
-        // submission whose effect never showed was sent again each time the model picked it (#516). Waiting again is how
-        // a run waits longer than one Wait lasts, so a Wait is left to the stall rule.
-        let action = super::recovery::tried(&decision);
-        if decision.operation != Operation::Wait && state.idle.iter().any(|idle| idle.tried.as_ref() == Some(&action)) {
-            state.chat.queue.clear();
-            state.chat.notices.push(Notice::new().quoted(self, &act.shown()).rule(
-                " was not taken: it was already tried here and changed nothing; the page has not changed since.",
-            ));
-            self.count_progress(state, false, observation, Idle::tried(&decision), Status::Stuck).await?;
-            return Ok(None);
         }
         if self.config.step_choices {
             state.choices = self.offered(observation, &decision);
         }
         // A pictured control has a card: its history entry is marked so the text the page adds in reply records it.
         state.pictured = !self.looks_of(&decision).await?.is_empty();
-        let before = (state.history.len(), state.unchanged, state.recoveries, state.redecided);
+        let before = (state.history.len(), state.redecided);
         let stepped = Box::pin(self.step(state, observation, &decision)).await;
         // What the model was shown before this secret resolved may hold its value, as a page showing a demo password
         // does, and each later turn sends it again, as a done quoting that page would carry it into the notes.
@@ -1793,35 +1775,25 @@ impl Agent {
                 // added nothing leaves the page as the plan expected it.
                 let failed = state.history.len() > before.0
                     && state.history.last().is_some_and(|entry| entry.outcome != StepOutcome::Executed);
-                // Whether the action itself did nothing is read off the page it leaves, at the next observation: a
-                // password typed again into a form already submitted once returned the page to a state seen before,
-                // which counts as no progress, and the Submit planned after it was dropped as if the typing had changed
-                // nothing. Only a step that left no entry is judged by the stall count.
+                // Whether the action itself did nothing is read off the page it leaves, at the next observation, which
+                // judges it before the next planned action runs.
                 let entered = state.history.len() > before.0;
-                let stalled = !entered && state.unchanged > before.1;
-                let idle = stalled || state.recoveries > before.2;
-                if entered && !failed && !idle && !state.chat.queue.is_empty() {
+                if entered && !failed && !state.chat.queue.is_empty() {
                     state.chat.judging = Some(act.shown());
                 }
                 // The page redrew while the action was decided, so it was not sent: the rest of the plan, run on, clicked
                 // submit with the checkbox before it unclicked.
-                let redrawn = state.redecided && !before.3;
+                let redrawn = state.redecided && !before.1;
                 if redrawn && state.chat.queue.is_empty() {
                     state
                         .chat
                         .notices
                         .push(Notice::new().quoted(self, &act.shown()).rule(" was not run: the page redrew first."));
                 }
-                if (failed || idle || redrawn) && !state.chat.queue.is_empty() {
+                if (failed || redrawn) && !state.chat.queue.is_empty() {
                     let dropped = state.chat.queue.len();
                     state.chat.queue.clear();
-                    let what = if redrawn {
-                        " was not run: the page redrew first"
-                    } else if failed {
-                        " failed"
-                    } else {
-                        " changed nothing"
-                    };
+                    let what = if redrawn { " was not run: the page redrew first" } else { " failed" };
                     state.chat.notices.push(
                         Notice::new()
                             .count(dropped)
@@ -1839,7 +1811,6 @@ impl Agent {
                     .chat
                     .notices
                     .push(Notice::new().quoted(self, &act.shown()).rule(" was refused: ").quoted(self, &unsure.reason));
-                self.count_progress(state, false, observation, Idle::tried(&decision), unsure.gives_up_as).await?;
                 Ok(None)
             }
             Err(flow) => Err(flow),
@@ -2111,10 +2082,9 @@ mod tests {
         assert!(SYSTEM.contains("is not the outcome of that action"));
         assert!(SYSTEM.contains("the run is not done on it"));
         assert!(SYSTEM.contains("page again with goto(its address), which loads it afresh, or repeat the action"));
-        assert!(SYSTEM.contains("unavailable once retrying has not cleared it"));
-        assert!(SYSTEM.contains("effect says the failure is the site's reply to what it"));
+        assert!(SYSTEM.contains("give_up once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
-        assert!(SYSTEM.contains("unavailable stays the status when the way to its result is barred too"));
+        assert!(SYSTEM.contains("Your status is the run's status"));
     }
 
     /// A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of: the press
