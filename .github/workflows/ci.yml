@@ -17,10 +17,10 @@ on:
       max_dollars: {description: "Spend ceiling for the run", required: false, default: "2"}
       max_steps: {description: "Step ceiling for the run", required: false, default: "60"}
 permissions: {}
-# A push to a pull request cancels its older run. A label other than `build-binaries` and every other event (a push to
-# `main`, a dispatch) get a group of their own, so they never cancel a run in flight.
+# A push to a pull request cancels its older run. A label (`build-binaries` runs only `pack`) and every other event (a
+# push to `main`, a dispatch) get a group of their own, so they never cancel the full run that reports `check`.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && (contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && github.event.label.name == 'build-binaries') && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Decides what this run does, once, so no job repeats the rules.
