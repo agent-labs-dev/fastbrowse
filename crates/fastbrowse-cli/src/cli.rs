@@ -475,7 +475,6 @@ fn limits(args: &Args) -> Result<Limits, ConfigurationError> {
         max_seconds: args.max_seconds,
         max_llm_calls: args.max_llm_calls,
         max_jev_calls: args.max_jev_calls,
-        ..Limits::default()
     })
 }
 
