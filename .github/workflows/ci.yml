@@ -1,8 +1,10 @@
 name: CI
 on:
   pull_request:
-    # `labeled` so adding `build-binaries` starts a run that builds them; see `changes`.
-    types: [opened, synchronize, reopened, labeled]
+    # A draft runs nothing. A ready pull request runs the cheap checks; the heavy ones run once it carries the
+    # MergeLoop queue label (`mergepatrol`, set by MergeLoop after it rebases), so they test the tree that merges.
+    # `labeled` so the queue label, and `build-binaries`, start a run; see `plan`.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
   # Manual dispatch lets a head without an automatic pull-request run receive the required checks.
@@ -16,15 +18,132 @@ on:
       max_dollars: {description: "Spend ceiling for the run", required: false, default: "2"}
       max_steps: {description: "Step ceiling for the run", required: false, default: "60"}
 permissions: {}
-# A push to a pull request makes the run on its previous commit moot. Runs on `main` each finish.
+# A push to a pull request cancels its older run. A label other than `mergepatrol` and every other event (a push to
+# `main`, a dispatch) get a group of their own, so they never cancel a run in flight.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && (contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && github.event.label.name == 'mergepatrol') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  secrets:
-    if: ${{ !inputs.task }}
+  # Decides what this run does, once, so no job repeats the rules.
+  #   draft PR: nothing runs, except a MergeLoop batch (`mergeloop/batch-*`, this repository), which MergeLoop tests
+  #     as a draft and waits on the required `check` for.
+  #   ready PR: `cheap`, the quick checks and lint.
+  #   queued PR (`mergepatrol`, set by MergeLoop), a batch, a dispatch: `heavy` too, the suites, SDK, Rust, replay,
+  #     evals, binaries and the required `check`. A fork's PR gets only the cheap checks until a maintainer queues it.
+  #   push to `main`: `cheap` and `pack`, the post-merge set; MergeLoop tested the rebased head before it merged.
+  #   `build-binaries` label alone: `pack`.
+  # A label other than `mergepatrol` and `build-binaries` runs nothing, and a real-site dispatch (`task`) none of this.
+  plan:
+    if: ${{ (github.event.pull_request.draft != true || startsWith(github.head_ref, 'mergeloop/batch-') && github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && contains(fromJSON('["mergepatrol","build-binaries"]'), github.event.label.name)) }}
+    runs-on: ubuntu-24.04
+    outputs:
+      cheap: ${{ steps.plan.outputs.cheap }}
+      heavy: ${{ steps.plan.outputs.heavy }}
+      pack: ${{ steps.plan.outputs.pack }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          TASK: ${{ inputs.task }}
+          BATCH: ${{ startsWith(github.head_ref, 'mergeloop/batch-') && github.event.pull_request.head.repo.full_name == github.repository }}
+          QUEUED: ${{ contains(github.event.pull_request.labels.*.name, 'mergepatrol') }}
+        run: |
+          cheap=false heavy=false pack=false
+          if [ -n "$TASK" ]; then :
+          elif [ "$EVENT" = push ]; then cheap=true pack=true
+          elif [ "$EVENT" != pull_request ]; then cheap=true heavy=true pack=true
+          elif [ "$ACTION" = labeled ] && [ "$LABEL" = build-binaries ]; then pack=true
+          else
+            cheap=true
+            if [ "$BATCH" = true ] || [ "$QUEUED" = true ]; then heavy=true pack=true; fi
+          fi
+          printf '%s\n' "cheap=$cheap" "heavy=$heavy" "pack=$pack" >> "$GITHUB_OUTPUT"
+
+  # A heavy run is a verdict on one head, and a required check belongs to one head's sha, so a push that changes
+  # nothing the suites read would run them again for the same answer. A queued PR's head can move without its content
+  # changing, or onto a trunk that never touched its files. This job decides whether the previous head's
+  # verdict still holds and, when it does, posts `check` for the new head; the suites then skip. It carries only
+  # when all hold, otherwise the suites run as normal:
+  #   - `check` concluded `success` on the previous head (a carried one counts: the chain ends at a real run),
+  #   - the PR's own change is identical on both heads. The comparison is of raw diffs against each merge base, with
+  #     blob ids and modes, so it also fails when the trunk changed any file the PR changes (that file's base blob
+  #     differs, a rename counts on both sides): the PR meets the same code in every file it edits,
+  #   - `quick` and `lint` passed on the new head. `lint` type-checks `src`, `tests` and `benchmarks` and builds the
+  #     Python extension's Rust core, which catches trunk renaming or removing an API the PR calls from a file the PR
+  #     never edits. It does not compile the Rust tests or the other SDKs; a carried verdict accepts that risk.
+  # Never carried: a first run (the `labeled` event), a batch, a fork's PR, a draft.
+  carry:
+    name: Carry the heavy verdict
+    needs: [plan, quick, lint]
+    if: ${{ !cancelled() && needs.quick.result == 'success' && needs.lint.result == 'success' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'mergepatrol') && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergeloop/batch-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read, checks: write}
+    outputs:
+      carried: ${{ steps.carry.outputs.carried }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Carry the previous verdict
+        id: carry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -uo pipefail
+          no() {
+            echo "carried=false" >> "$GITHUB_OUTPUT"
+            echo "Not carrying: $1" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+
+          verdict=$(gh api --paginate "repos/$REPO/commits/$BEFORE/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.app.slug == "github-actions" and .name == "check") | [.id, .conclusion] | @tsv' \
+            | sort -n | tail -n 1 | cut -f2) || no "the previous head's checks could not be read"
+          [ "$verdict" = success ] || no "check was '${verdict:-absent}' on the previous head"
+
+          git fetch --no-tags --filter=blob:none origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" "$BEFORE" \
+            || no "the previous head or the base could not be fetched"
+          old_base=$(git merge-base "$BEFORE" "origin/$BASE_REF") || no "no merge base for the previous head"
+          new_base=$(git merge-base "$AFTER" "origin/$BASE_REF") || no "no merge base for the new head"
+
+          # The suites test the PR merged into its base. The verdict holds when the PR's own change is identical: raw
+          # diffs carry blob ids and modes, so a trunk edit to a file the PR changes shows up here too (--no-renames
+          # lists both sides of a rename; -z keeps odd file names intact). `quick` and `lint` (needed jobs) check the
+          # rest on the new head. Any read error is a refusal.
+          scratch=$(mktemp -d) || no "no scratch directory"
+          git diff --raw --no-abbrev --no-renames -z "$old_base" "$BEFORE" > "$scratch/old" || no "the tested change could not be read"
+          git diff --raw --no-abbrev --no-renames -z "$new_base" "$AFTER" > "$scratch/new" || no "the new change could not be read"
+          cmp -s "$scratch/old" "$scratch/new" || no "the PR's own change differs from the tested one"
+
+          summary="Carried from $BEFORE: the PR change is identical, the trunk left its files alone, and quick and lint passed on the new head."
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name=check -f head_sha="$AFTER" -f status=completed -f conclusion=success \
+            -f "output[title]=Carried forward" -f "output[summary]=$summary" > /dev/null \
+            || no "could not post check"
+          echo "carried=true" >> "$GITHUB_OUTPUT"
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+
+  # The small checks, one job: the secret scan, project rules (browser checks, actionlint) and the blog's drift.
+  quick:
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' }}
     permissions: {contents: read}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,23 +156,51 @@ jobs:
       - name: Scan for secrets
         # Checkout fetches other branches too; scan this build's complete ancestry, not unrelated branch content.
         run: gitleaks detect --source . --no-banner --redact --log-opts=HEAD
-  gate:
-    if: ${{ !inputs.task }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: {python-version: "3.13"}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: {node-version: "22"}
+      # The rules and actionlint run from the tools alone; the package, and the Rust core it compiles, are not needed.
+      - run: uv sync --locked --no-install-project
+      - run: npm ci --ignore-scripts
+      - run: npm run check:browser
+      - run: uv run --no-sync actionlint
+      # registry-parity's workflow_run trigger needs human review of zizmor's warning.
+      - name: Zizmor (advisory)
+        continue-on-error: true
+        run: uvx zizmor==1.32.0 --offline .github/workflows
+      # The posts in blog/ describe how the product reports, spends and clicks, so each one is bound in drift.lock to
+      # the source that carries its claims. A change to a bound file that nobody re-verified turns this red, which is
+      # the point: a post that reads as current while describing last release's behaviour is worse than no post.
+      # Pinned by version and verified by checksum: the binary decides whether a pull request may merge.
+      - name: Install drift
+        env:
+          DRIFT_VERSION: 0.10.1
+          DRIFT_SHA256: f4a027ca1f1f67cef1182d10c16ef183f8460c5f0cd5d5348d188c7fb2442a4e
+        run: |
+          archive="$RUNNER_TEMP/drift.tar.gz"
+          curl -sSfL -o "$archive" \
+            "https://github.com/fiberplane/drift/releases/download/v${DRIFT_VERSION}/drift-x86_64-linux.tar.gz"
+          echo "$DRIFT_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" drift
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      # Every doc bound in drift.lock, and every inline anchor outside it, against the tree as it stands. To clear
+      # a failure: read the post against the change, fix it, then re-stamp it and bump its verifiedAgainst and
+      # updated dates in the same commit.
+      - run: drift check
+
+  lint:
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' }}
     permissions: {contents: read, actions: read}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    strategy:
-      fail-fast: false
-      matrix:
-        # The floor and the latest. An embedder pinned to 3.13 (Nebula is) cannot install a package that
-        # only builds on 3.14, and a floor no job runs stops being true within a release.
-        python: ["3.13", "3.14"]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Full history so the publication check can read docs/results as they stand on the base branch.
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          python-version: "${{ matrix.python }}"
+          python-version: "3.13"
       - run: rustup show
       # `uv sync` compiles the Rust core (dev profile) into `target/`; restore the dependency build the other jobs share.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -76,7 +223,6 @@ jobs:
       - run: uv run vale README.md CHANGELOG.md AGENTS.md CONTRIBUTING.md docs skills src scripts tests
       - name: Check stored eval manifest
         run: uv run python -m fastbrowse.evals.storage --manifest docs/results/evidence.manifest.json --check
-      - run: uv run pytest -q
       # A published row cannot be hand-edited past `--publish`: the added or changed docs/results files are
       # gated against the trusted rows at the base branch, and a new results file with no ledger is refused.
       # This is deterministic, so it needs no model key and runs on a pull request.
@@ -89,11 +235,36 @@ jobs:
         env: {BASE: "${{ github.base_ref || github.event.repository.default_branch }}"}
         run: uv run python -m fastbrowse.evals.publication --check-diff "origin/$BASE"
 
+  # The suite on the floor and the latest Python. An embedder pinned to 3.13 (Nebula is) cannot install a package
+  # that only builds on 3.14, and a floor no job runs stops being true within a release.
+  gate:
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
+    permissions: {contents: read}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # Full history: the tests read git state.
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "${{ matrix.python }}"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: {shared-key: python-core}
+      - run: uv sync --locked --all-extras
+      - run: uv run pytest -q
+
   # evals/ is its own project (fastbrowse_evals, the benchmark harness as a Parallax plugin) with its own lock.
   evals:
-    if: ${{ !inputs.task }}
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     permissions: {contents: read}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     defaults: {run: {working-directory: evals}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,9 +285,10 @@ jobs:
   # browser and no charge. Forks and Dependabot pull requests get no Actions secrets, so it runs only on this
   # repository's own branches and skips pull requests Dependabot opened. `check` does not need this job.
   hosted-simulator:
-    if: ${{ !inputs.task && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions: {contents: read}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     defaults: {run: {working-directory: evals}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,30 +302,10 @@ jobs:
       - env: {FASTBROWSE_HOSTED_API_KEY: "${{ secrets.FASTBROWSE_HOSTED_TEST_KEY }}"}
         run: uv run pytest -q -m hosted_simulator tests/test_hosted_api.py
 
-  project-rules:
-    if: ${{ !inputs.task }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    permissions: {contents: read}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {fetch-depth: 0, persist-credentials: false}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with: {python-version: "3.13"}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: {node-version: "22"}
-      # The rules and actionlint run from the tools alone; the package, and the Rust core it compiles, are not needed.
-      - run: uv sync --locked --no-install-project
-      - run: npm ci --ignore-scripts
-      - run: npm run check:browser
-      - run: uv run --no-sync actionlint
-      # registry-parity's workflow_run trigger needs human review of zizmor's warning.
-      - name: Zizmor (advisory)
-        continue-on-error: true
-        run: uvx zizmor==1.32.0 --offline .github/workflows
-
   sdk:
-    if: ${{ !inputs.task }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,8 +334,9 @@ jobs:
   # The Rust core (docs/adr/0001): its own checks, then the Node addon against cases taken from its suites. The
   # Python suites, which reach the core through the package, run in `gate`.
   rust:
-    if: ${{ !inputs.task }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     env:
       # A CI build starts from a restored cache or from nothing, never from a previous step's incremental
@@ -195,6 +348,7 @@ jobs:
         with: {persist-credentials: false}
       # Installs the toolchain rust-toolchain.toml pins, so the cache below is keyed on the compiler that
       # will actually build rather than on whatever the image ships.
+      - uses: ./.github/actions/allow-userns
       - run: rustup show
       # Without this every run compiled the whole dependency tree and all ten crates from cold. On a
       # representative pull request (run 40900996950) 728 s of this job's 882 s was its cargo steps.
@@ -272,15 +426,18 @@ jobs:
   # Every bench cassette replayed at zero latency, failing on any model request a cassette did not record. The proxy
   # has no upstream and the job no secrets, so a miss is an error, never a paid call. A change to model requests
   # makes it report the tasks to refresh, which `cassette-refill.yml` fills and commits on a pull request from this
-  # repository; a fork's author, or a maintainer, runs `bench fill --only TASK` instead.
+  # repository, to be replayed once the author queues the pull request again (MergeLoop removes `mergepatrol` when it
+  # ejects); a fork's author, or a maintainer, runs `bench fill --only TASK` instead.
   replay:
-    if: ${{ !inputs.task }}
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     permissions: {contents: read}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
+      - uses: ./.github/actions/allow-userns
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: {python-version: "3.13"}
       - run: rustup show
@@ -311,8 +468,9 @@ jobs:
   # alone is built on the push to `main`, which always builds, so a break still shows before a release. CI builds the
   # Linux and Windows targets; the two macOS ones, the costliest runners and the slowest to start, run in the release.
   changes:
-    if: ${{ !inputs.task }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    needs: plan
+    if: ${{ needs.plan.outputs.cheap == 'true' || needs.plan.outputs.pack == 'true' }}
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     outputs:
       binaries: ${{ steps.built.outputs.binaries }}
@@ -347,55 +505,58 @@ jobs:
           fi
 
   binaries:
-    needs: changes
-    if: needs.changes.outputs.binaries == 'true'
+    needs: [plan, carry, changes]
+    if: ${{ !cancelled() && needs.changes.outputs.binaries == 'true' && needs.plan.outputs.pack == 'true' && needs.carry.outputs.carried != 'true' }}
     permissions: {contents: read}
     uses: ./.github/workflows/binaries.yml
     with: {macos: false}
 
   aur:
-    needs: changes
-    if: needs.changes.outputs.aur == 'true'
+    needs: [plan, carry, changes]
+    if: ${{ !cancelled() && needs.changes.outputs.aur == 'true' && needs.plan.outputs.pack == 'true' && needs.carry.outputs.carried != 'true' }}
     permissions: {contents: read}
     uses: ./.github/workflows/aur.yml
 
-  # `check` is the required status check, so its name must not move when the matrix gains a version.
-  # It passes only when the Python matrix, secret scan, project rules, SDK, Rust and blog checks pass, and the binaries and the
-  # Arch package each either passed or were left unbuilt by a change that could not alter them.
+  # `check` is the required check, so its name must not move when the matrix gains a version. It passes only when
+  # lint, the quick checks, the Python matrix, evals, SDK, Rust and replay pass, and the binaries and the Arch
+  # package each either passed or were left unbuilt by a change that could not alter them.
+  # It is gated, so on a run that does not test the change (a draft, an unqueued PR, a carried verdict) it is skipped,
+  # and a skipped job keeps its raw `name:` text as the check name. The name is an expression for that: the raw text
+  # matches no required context, so `check` stays pending until a run really executes it (or `carry` posts it),
+  # where a literal name would report `skipped`, which GitHub and MergeLoop count as a pass.
   check:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    needs: [gate, evals, project-rules, sdk, rust, secrets, changes, replay, binaries, aur, blog]
-    if: ${{ always() && !inputs.task }}
+    name: ${{ github.event_name && 'check' }}
+    runs-on: ubuntu-24.04
+    needs: [plan, carry, lint, quick, gate, evals, sdk, rust, changes, replay, binaries, aur]
+    if: ${{ always() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
+    permissions: {}
     steps:
       - env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          QUICK_RESULT: ${{ needs.quick.result }}
           GATE_RESULT: ${{ needs.gate.result }}
           EVALS_RESULT: ${{ needs.evals.result }}
-          PROJECT_RULES_RESULT: ${{ needs.project-rules.result }}
           SDK_RESULT: ${{ needs.sdk.result }}
           RUST_RESULT: ${{ needs.rust.result }}
-          SECRETS_RESULT: ${{ needs.secrets.result }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           REPLAY_RESULT: ${{ needs.replay.result }}
           BINARIES_RESULT: ${{ needs.binaries.result }}
           AUR_RESULT: ${{ needs.aur.result }}
-          BLOG_RESULT: ${{ needs.blog.result }}
         run: |
-          test "$GATE_RESULT" = success
-          test "$EVALS_RESULT" = success
-          test "$PROJECT_RULES_RESULT" = success
-          test "$SDK_RESULT" = success
-          test "$RUST_RESULT" = success
-          test "$SECRETS_RESULT" = success
-          test "$CHANGES_RESULT" = success
-          test "$REPLAY_RESULT" = success
-          test "$BINARIES_RESULT" = success || test "$BINARIES_RESULT" = skipped
-          test "$AUR_RESULT" = success || test "$AUR_RESULT" = skipped
-          test "$BLOG_RESULT" = success
+          ok=ok
+          for result in "$LINT_RESULT" "$QUICK_RESULT" "$GATE_RESULT" "$EVALS_RESULT" "$SDK_RESULT" \
+            "$RUST_RESULT" "$CHANGES_RESULT" "$REPLAY_RESULT"; do
+            test "$result" = success || ok=fail
+          done
+          for result in "$BINARIES_RESULT" "$AUR_RESULT"; do
+            test "$result" = success || test "$result" = skipped || ok=fail
+          done
+          test "$ok" = ok
 
   realsite:
     if: ${{ inputs.task }}
     permissions: {contents: read}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -427,29 +588,3 @@ jobs:
           path: realsite.*
           if-no-files-found: warn
 
-  # The posts in blog/ describe how the product reports, spends and clicks, so each one is bound in drift.lock to
-  # the source that carries its claims. A change to a bound file that nobody re-verified turns this red, which is
-  # the point: a post that reads as current while describing last release's behaviour is worse than no post.
-  blog:
-    permissions: {contents: read}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      # Pinned by version and verified by checksum: the binary decides whether a pull request may merge.
-      - name: Install drift
-        env:
-          DRIFT_VERSION: 0.10.1
-          DRIFT_SHA256: f4a027ca1f1f67cef1182d10c16ef183f8460c5f0cd5d5348d188c7fb2442a4e
-        run: |
-          archive="$RUNNER_TEMP/drift.tar.gz"
-          curl -sSfL -o "$archive" \
-            "https://github.com/fiberplane/drift/releases/download/v${DRIFT_VERSION}/drift-x86_64-linux.tar.gz"
-          echo "$DRIFT_SHA256  $archive" | sha256sum -c -
-          tar -xzf "$archive" -C "$RUNNER_TEMP" drift
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      # Every doc bound in drift.lock, and every inline anchor outside it, against the tree as it stands. To clear
-      # a failure: read the post against the change, fix it, then re-stamp it and bump its verifiedAgainst and
-      # updated dates in the same commit.
-      - run: drift check

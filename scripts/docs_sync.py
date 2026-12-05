@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -29,6 +30,7 @@ COPY = (
     "docs/data-sources.md",
     "docs/design.md",
     "docs/evals.md",
+    "docs/how-it-works.md",
     "docs/jev.md",
     "docs/llm-providers.md",
     "docs/native-typesafe.md",
@@ -195,6 +197,7 @@ def media_references(sources: dict[str, str]) -> dict[str, list[str]]:
     """Each local media file the copy shows, with the files that show it."""
     found: dict[str, list[str]] = {}
     for name, text in sources.items():
+        base = posixpath.dirname(name)
         for markdown, html in MEDIA.findall(text):
             target = markdown or html
             if not target or target.startswith(("http://", "https://", "data:")):
@@ -202,7 +205,8 @@ def media_references(sources: dict[str, str]) -> dict[str, list[str]]:
             for part in target.split(","):
                 path = part.strip().split(" ")[0].split("#")[0]
                 if path:
-                    found.setdefault(path, []).append(name)
+                    resolved = posixpath.normpath(posixpath.join(base, path)) if base else posixpath.normpath(path)
+                    found.setdefault(resolved, []).append(name)
     return found
 
 

@@ -3,6 +3,8 @@ name: CodSpeed
 # nothing else pays for a macro runner. The runs on main are the baseline each pull request is compared with.
 on:
   pull_request:
+    # A draft runs nothing, and the paid runner is used only for a pull request that carries the queue label.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &measured
       - crates/fastbrowse-browser/js/snapshot.js
       - crates/fastbrowse-browser/src/**
@@ -19,7 +21,13 @@ jobs:
     runs-on: codspeed-macro
     # Keeps an approved fork pull request off the paid runner. It is no security boundary: a fork's pull request
     # runs its own copy of this file, so the fork approval policy is what keeps a stranger's code off the runner.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # A pull request runs once it is queued (`mergepatrol`); another label's event never starts a run.
+    if: >-
+      github.event_name != 'pull_request' || (
+      github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'mergepatrol')
+      && (github.event.action != 'labeled' || github.event.label.name == 'mergepatrol'))
     permissions: {contents: read, id-token: write}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

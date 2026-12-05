@@ -164,7 +164,7 @@ env:
 jobs:
   resolve:
     name: Resolve the pins and the credentials
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read, actions: read}
     outputs:
       fastbrowse_sha: ${{ steps.pins.outputs.fastbrowse_sha }}
@@ -397,7 +397,7 @@ jobs:
     name: ${{ matrix.label }}
     needs: resolve
     if: ${{ !(inputs.candidate_only || github.event.client_payload.candidate_only == true) }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # id-token: the fastbrowse-pool arm signs in to GCP to reach the browser pool.
     permissions: {contents: read, statuses: write, id-token: write}
     # One arm is hours, not minutes, but a stuck cloud browser must not hold a runner for a day.
@@ -628,7 +628,7 @@ jobs:
     name: Validate ${{ matrix.label }} Parallax run
     needs: [resolve, campaign]
     if: ${{ always() && needs.resolve.result == 'success' && needs.campaign.result != 'skipped' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
@@ -722,7 +722,7 @@ jobs:
       && (needs.campaign.result == 'success' || needs.campaign.result == 'skipped')
       && (needs.track.result == 'success' || needs.track.result == 'skipped')
       && !(inputs.smoke || github.event.client_payload.smoke == true) }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read

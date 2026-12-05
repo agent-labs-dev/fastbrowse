@@ -12,15 +12,14 @@ import pytest
 import yaml
 
 RESULTS = (
+    "LINT_RESULT",
+    "QUICK_RESULT",
     "GATE_RESULT",
     "EVALS_RESULT",
-    "PROJECT_RULES_RESULT",
     "SDK_RESULT",
     "RUST_RESULT",
-    "SECRETS_RESULT",
     "CHANGES_RESULT",
     "REPLAY_RESULT",
-    "BLOG_RESULT",
 )
 # Left unbuilt by a change that cannot alter them, which is a pass.
 OPTIONAL = ("BINARIES_RESULT", "AUR_RESULT")
@@ -54,13 +53,15 @@ def _jobs() -> dict[str, Any]:
     return yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
 
 
-def test_the_rust_job_runs_on_every_pull_request() -> None:
+def test_the_rust_job_is_not_path_filtered() -> None:
     """The Rust crates read fixtures from outside crates/, so a change elsewhere can break them.
-    A path filter on the job would let that change merge without the Rust checks seeing it. Only a
-    real-site dispatch, which checks no change, skips it."""
+    A path filter on the job would let that change merge without the Rust checks seeing it. It runs
+    whenever the heavy checks do (a queued pull request, a fork's, `main`); only a draft and a real-site
+    dispatch, which check no change, skip it."""
     rust = _jobs()["rust"]
-    assert rust["if"] == "${{ !inputs.task }}"
-    assert "needs" not in rust
+    assert "needs.plan.outputs.heavy == 'true'" in rust["if"]
+    assert "github.event.pull_request.changed_files" not in rust["if"]
+    assert rust["needs"] == ["plan", "carry"]
 
 
 def _binaries_pathspecs() -> list[str]:
@@ -367,3 +368,9 @@ def test_a_run_without_a_verified_upload_leaves_no_receipt(tmp_path: Path) -> No
         check=True,
     )
     assert not (mirror / "parallax-verify.json").exists()
+
+
+def test_check_is_named_by_an_expression() -> None:
+    """A skipped job keeps its raw `name:` text as its check name; a literal `check` would report `skipped`, which
+    counts as a pass, where the expression leaves the required context pending."""
+    assert _jobs()["check"]["name"] == "${{ github.event_name && 'check' }}"

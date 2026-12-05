@@ -530,7 +530,8 @@ pub fn configure(
         }
     }
     for (flag, value) in [("--max-dollars", args.max_dollars), ("--max-seconds", args.max_seconds)] {
-        if value.is_some_and(|value| value <= 0.0) {
+        // `nan` parses as a float and fails every comparison, so `<= 0.0` alone let it through and turned the ceiling off.
+        if value.is_some_and(|value| value.is_nan() || value <= 0.0) {
             return refuse(format!("{flag} must be above 0"));
         }
     }
