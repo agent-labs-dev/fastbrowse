@@ -56,12 +56,12 @@ def _jobs() -> dict[str, Any]:
 def test_the_rust_job_is_not_path_filtered() -> None:
     """The Rust crates read fixtures from outside crates/, so a change elsewhere can break them.
     A path filter on the job would let that change merge without the Rust checks seeing it. It runs
-    whenever the heavy checks do (a queued pull request, a fork's, `main`); only a draft and a real-site
+    whenever the heavy checks do (a ready pull request, a fork's, `main`); only a draft and a real-site
     dispatch, which check no change, skip it."""
     rust = _jobs()["rust"]
     assert "needs.plan.outputs.heavy == 'true'" in rust["if"]
     assert "github.event.pull_request.changed_files" not in rust["if"]
-    assert rust["needs"] == ["plan", "carry"]
+    assert rust["needs"] == ["plan"]
 
 
 def _binaries_pathspecs() -> list[str]:
