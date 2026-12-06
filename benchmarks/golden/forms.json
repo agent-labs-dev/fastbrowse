@@ -120,7 +120,7 @@
    "screen": 0,
    "sensitive": false,
    "submit_semantics": null,
-   "value": "on"
+   "value": null
   },
   {
    "autocomplete": null,
@@ -400,7 +400,7 @@
    "screen": 0,
    "sensitive": false,
    "submit_semantics": null,
-   "value": "on"
+   "value": null
   },
   {
    "autocomplete": null,
@@ -680,7 +680,7 @@
    "screen": 0,
    "sensitive": false,
    "submit_semantics": null,
-   "value": "on"
+   "value": null
   },
   {
    "autocomplete": null,
@@ -960,7 +960,7 @@
    "screen": 0,
    "sensitive": false,
    "submit_semantics": null,
-   "value": "on"
+   "value": null
   },
   {
    "autocomplete": null,

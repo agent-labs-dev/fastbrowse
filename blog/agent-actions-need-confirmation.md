@@ -3,9 +3,9 @@ title: When a browser agent should stop, not act
 description: fastbrowse stops before actions classified as irreversible, ending needs_input with exit 5. What that default protects, and when to use --authorize.
 topic: How the agent acts
 published: 2026-11-14
-updated: 2026-11-30
-verifiedAgainst: v0.12.1
-verifiedOn: 2026-11-30
+updated: 2026-12-06
+verifiedAgainst: v0.12.2
+verifiedOn: 2026-12-06
 ---
 
 A browser agent needs to distinguish a price lookup from a purchase. fastbrowse stops before actions classified as irreversible, such as submitting an order, paying, deleting data or sending a message, unless the run is authorized. It can still fill fields and make reversible changes. Classification can miss a change, so state read-only constraints in your task and check important actions yourself.

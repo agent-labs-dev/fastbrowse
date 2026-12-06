@@ -16,6 +16,7 @@ use fastbrowse_core::decision::Edges;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{LLMPurpose, Operation, RunResult, Status, StepChoice, StepOutcome, UntilCheck};
 use fastbrowse_core::page::{Control, Observation, Unread};
+use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -165,6 +166,14 @@ pub(super) enum Act {
         id: String,
         text: String,
     },
+    /// Replaces the one passage `old` of what a field holds with `new`, which code applies to the field's value. Asked
+    /// to remove the last line of a 10,575-character description, the driver retyped it whole and added five spaces to
+    /// a table row it was to keep (#1434): a long text copied back through a model is not copied exactly.
+    Edit {
+        id: String,
+        old: String,
+        new: String,
+    },
     TypeSecret {
         id: String,
         name: String,
@@ -263,6 +272,7 @@ impl Act {
     fn written(&self) -> Vec<String> {
         match self {
             Act::Type { text, .. } => vec![text.clone()],
+            Act::Edit { old, new, .. } => vec![old.clone(), new.clone()],
             Act::Select { option, .. } => vec![option.clone()],
             Act::Key { key, .. } => vec![key.clone()],
             Act::Goto { url } => vec![url.clone()],
@@ -370,6 +380,9 @@ Act only on ids listed in the current page. Check what the actions did in the ne
 Tools:
 - click(id) presses the control; a control marked drawn, such as a map or canvas, is one element, so a click presses \
 its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
+- edit(id, old, new) changes part of the text a field holds: old is a passage of its value, copied exactly, that \
+occurs once in it, and it is replaced with new, an empty new removing it; the rest of the text is kept as it is. To \
+change part of a text a field already holds, use edit, not type, which writes the whole text again.
 - type_secret(id, name) types the secret with that name; you never see its value. Use only the secret names given.
 - key(id, key) moves keyboard focus to the control, then presses a key or chord in it, such as Enter, Escape, Tab \
 or ArrowDown. Moving focus can end what keys began in another control: an item lifted for a keyboard drag is held \
@@ -393,8 +406,8 @@ colours, icons, charts, a canvas, or where things sit. Actions after it in the s
 checking the browser. The next turn tells you whether it changed.
 - dialog() answers the open dialog: it is accepted when it goes ahead with what the task asks, dismissed otherwise.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
-answer is the answer to what the task asks to be told, as claims in reading order, each {text, quotes, pages, tally, \
-within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
+answer is the answer to what the task asks to be told, as claims in reading order, each {text, across, quotes, pages, \
+tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
@@ -408,9 +421,16 @@ invent one, read on, and when no page shows it because what the task names does 
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
+  across says whether the claim names a record's place among records by a value it compares, such as the cheapest, \
+the latest or the second highest, or which of two records is cheaper, or states a count or total of several records. A claim naming such a place sets \
+across true even when it quotes only that one record, and even when a page's order by that value or its own summary \
+of the list, such as a starting price, shows it. A claim that states a record's values and no place among records by \
+a value, an item's place in the order the page lists it, such as the first result, or a count or total one page \
+states as its own, such as a page's own count of its results, sets across false. A claim with across true always \
+has a tally: code checks its value against every record read and against an extreme a page states across them.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
-pages to the address of every page shown to you that its records are on, and quote no record: its quotes hold only \
+pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
 what else the claim states, or are empty. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
 of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value), field (the \
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
@@ -420,9 +440,9 @@ authors with the most quotes, is one such claim per group with its rank, never a
 the value it computes; for a minimum or maximum that names the record, the record's name)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
-that works nothing out across records has tally and within null.
-  done is refused, and you are told why, when a quote is on no page shown to you, or a claim is not supported by its \
-quotes or the claims leave out what the task asks.
+with across false has tally and within null.
+  done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
+tally, a claim with across true has no tally, or a tally's value is not the one code works out from every record read.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -527,6 +547,7 @@ impl ResponseSchema for Actions {
         let tools = [
             Actions::tool("click", &[("id", string.clone())]),
             Actions::tool("type", &[("id", string.clone()), ("text", string.clone())]),
+            Actions::tool("edit", &[("id", string.clone()), ("old", string.clone()), ("new", string.clone())]),
             Actions::tool("type_secret", &[("id", string.clone()), ("name", string.clone())]),
             Actions::tool("select", &[("id", string.clone()), ("option", string.clone())]),
             Actions::tool("key", &[("id", string.clone()), ("key", string.clone())]),
@@ -588,6 +609,34 @@ impl ResponseSchema for Actions {
             return Err("actions holds no action".into());
         }
         Ok(value)
+    }
+}
+
+/// The text a field holds once the one passage `old` of `shown`, its value as the driver reads it, is replaced with
+/// `new`; or why it cannot be. Only a field the driver reads whole is edited in part, since the rest is written back as
+/// read: `native` says the value is the field's own value (a contenteditable's is its trimmed rendered text, and a
+/// sensitive field's is a mask), and `raw`, the value unmasked, differs from `shown` when a written secret is masked.
+/// A passage counts once per place it starts, overlaps included, so "aa" in "aaa" is two passages.
+fn edited(shown: Option<&str>, raw: Option<&str>, native: bool, old: &str, new: &str) -> Result<String, Notice> {
+    let shown = shown.unwrap_or_default();
+    if !native || shown != raw.unwrap_or_default() {
+        return Err(Notice::new().rule(
+            "the field's text is not shown to you exactly as it holds it, so it cannot be changed in part; use type",
+        ));
+    }
+    if old.is_empty() {
+        return Err(Notice::new().rule("old is empty; give the passage of the field's text to change"));
+    }
+    let starts: Vec<usize> =
+        shown.char_indices().filter(|(at, _)| shown[*at..].starts_with(old)).map(|(at, _)| at).collect();
+    match starts[..] {
+        [at] => Ok(format!("{}{new}{}", &shown[..at], &shown[at + old.len()..])),
+        [] => Err(Notice::new()
+            .rule("the field's text does not hold old word for word; copy the passage from its value exactly")),
+        _ => Err(Notice::new()
+            .rule("old occurs ")
+            .count(starts.len())
+            .rule(" times in the field's text; give a longer passage that occurs once")),
     }
 }
 
@@ -735,6 +784,7 @@ fn target_of(act: &Act) -> Option<&str> {
     match act {
         Act::Click { id }
         | Act::Type { id, .. }
+        | Act::Edit { id, .. }
         | Act::TypeSecret { id, .. }
         | Act::Select { id, .. }
         | Act::Key { id, .. }
@@ -1321,6 +1371,7 @@ impl Agent {
                     let ids = match read {
                         Ok(ids) => ids,
                         Err((missing, unshown)) => {
+                            self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
                             state.chat.data = None;
                             let listed = |all: &[String]| {
@@ -1372,6 +1423,7 @@ impl Agent {
                     match written {
                         Ok(written) => state.chat.answer = written,
                         Err(errors) => {
+                            self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
                             state.chat.data = None;
                             state.chat.notices.push(
@@ -1526,6 +1578,8 @@ impl Agent {
             Act::Type { id, text } => {
                 control(id).map(|target| decision(Operation::Fill, Some(target), None, Some(Given::Text(text.clone()))))
             }
+            // The new text is worked out once the control is known to take a fill, below.
+            Act::Edit { id, .. } => control(id).map(|target| decision(Operation::Fill, Some(target), None, None)),
             Act::TypeSecret { id, name } => control(id)
                 .map(|target| decision(Operation::Fill, Some(target), None, Some(Given::Secret(name.clone())))),
             Act::Select { id, option } => control(id)
@@ -1545,7 +1599,7 @@ impl Agent {
                 control(id).map(|target| decision(operation, Some(target), None, Some(Given::Text(key.clone()))))
             }
         };
-        let Some(decision) = made else {
+        let Some(mut decision) = made else {
             let id = match &act {
                 Act::Drag { id, to: Some(to) } if control(id).is_some() => to.as_str(),
                 _ => target_of(&act).unwrap_or_default(),
@@ -1605,14 +1659,30 @@ impl Agent {
             );
             return Ok(None);
         }
+        if let (Act::Edit { id, old, new }, Some(target)) = (&act, &decision.target) {
+            // A fetched page holds no values to edit: the browser reads the field's value first.
+            if self.page.over_http() {
+                let reason = format!("{} can only be edited in a browser", text::repr(&target.label));
+                return Err(self.page.needs_browser(reason).into());
+            }
+            let raw = self.raw_target(target).value;
+            let native = !target.sensitive && target.input_type.is_some();
+            match edited(target.value.as_deref(), raw.as_deref(), native, old, new) {
+                Ok(text) => decision.given = Some(Given::Text(text)),
+                Err(why) => {
+                    state.chat.queue.clear();
+                    state.chat.notices.push(
+                        Notice::new().rule("edit [").quoted(self, id).rule("] was refused: ").then(why).rule("."),
+                    );
+                    return Ok(None);
+                }
+            }
+        }
         if self.config.step_choices {
             state.choices = self.offered(observation, &decision);
         }
-        // A pictured control is named only by its place, so its card goes into the step's history: without it the
-        // finish check read an editor's Bold and Save as "button (2 of 5)" and "button (5 of 5)" and held a bolded,
-        // saved document undone.
-        let card = self.looks_of(&decision).await?.into_values().next();
-        state.look = card.map(|before| crate::policy::Look { before });
+        // A pictured control has a card: its history entry is marked so the text the page adds in reply records it.
+        state.pictured = !self.looks_of(&decision).await?.is_empty();
         let before = (state.history.len(), state.redecided);
         let stepped = Box::pin(self.step(state, observation, &decision)).await;
         // What the model was shown before this secret resolved may hold its value, as a page showing a demo password
@@ -1909,6 +1979,22 @@ mod tests {
     /// named as an error: told nothing about site failures, it took the error for the search's outcome.
     /// A datepicker run set Date Picker 2 to 31/01/2027 and ended stuck: each done quoted the field's control line
     /// (`textbox = "31/01/2027" in "Date Picker 2"`), which no capture holds, though the capture held the value itself.
+    /// Left to set a tally or not, the driver answered a cheapest flight with no tally, quoting one flight, so the check
+    /// of a stated extreme never ran (#1584). Asked whether each claim reaches across records, an extreme a page shows
+    /// by its order or summary is one, and a page's own count it repeats is not.
+    #[test]
+    fn the_driver_is_told_a_claim_across_records_always_has_a_tally() {
+        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within}"));
+        assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
+        assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
+        assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        assert!(SYSTEM.contains("or which of two records is cheaper"));
+        assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
+        assert!(SYSTEM.contains("A claim with across true always has a tally"));
+        assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
+        assert!(SYSTEM.contains("a claim with across true has no tally"));
+    }
+
     #[test]
     fn the_driver_is_told_to_quote_a_field_value_without_its_control_line() {
         assert!(SYSTEM.contains("nor is a control line: quote a field's value alone"));
@@ -1976,6 +2062,50 @@ mod tests {
         let images: Vec<usize> = messages.iter().map(|message| message.images.len()).collect();
         assert_eq!(images, [0, 1, 1]);
         assert!(messages[0].content.ends_with("(the screenshot sent with this turn was removed)"));
+    }
+
+    /// A long field edited in part keeps every character of the rest, copied by code (#1434).
+    #[test]
+    fn an_edit_replaces_its_one_passage_and_keeps_the_rest() {
+        let text = "| a |     |\nKeep this.\nUpdated for 1.15.";
+        let edit = |shown: &str, old: &str, new: &str| {
+            edited(Some(shown), Some(shown), true, old, new).map_err(|why| why.text().to_owned())
+        };
+        assert_eq!(edit(text, "\nUpdated for 1.15.", ""), Ok("| a |     |\nKeep this.".into()));
+        assert_eq!(edit("ab", "b", "bc"), Ok("abc".into()));
+        assert!(edit("a a", "a", "b").unwrap_err().contains("occurs 2 times"));
+        // Overlapping passages are each a place old occurs.
+        assert!(edit("aaa", "aa", "b").unwrap_err().contains("occurs 2 times"));
+        assert!(edit("abc", "x", "y").unwrap_err().contains("does not hold old word for word"));
+        assert!(edit("abc", "", "y").unwrap_err().contains("old is empty"));
+        assert!(edited(None, None, true, "a", "b").is_err());
+        // A masked value, a sensitive field's mask or a contenteditable's trimmed text would be written back as read.
+        let inexact = "not shown to you exactly";
+        assert!(
+            edited(Some("key \u{2022}\u{2022}"), Some("key hi"), true, "key", "k")
+                .unwrap_err()
+                .text()
+                .contains(inexact)
+        );
+        assert!(
+            edited(Some("Keep\nRemove"), Some("Keep\nRemove"), false, "Remove", "")
+                .unwrap_err()
+                .text()
+                .contains(inexact)
+        );
+    }
+
+    #[test]
+    fn the_driver_is_told_to_edit_part_of_a_field_rather_than_retype_it() {
+        assert!(SYSTEM.contains("edit(id, old, new) changes part of the text a field holds"));
+        assert!(SYSTEM.contains("To change part of a text a field already holds, use edit, not type"));
+        let value = (Actions { record: None })
+            .validate_json(r#"{"next":"","actions":[{"tool":"edit","id":"3","old":"a","new":""}]}"#)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_value::<Turn>(value).unwrap().actions,
+            vec![Act::Edit { id: "3".into(), old: "a".into(), new: String::new() }]
+        );
     }
 
     #[test]

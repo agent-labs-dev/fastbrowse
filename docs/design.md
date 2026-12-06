@@ -1,11 +1,14 @@
 # Design
 
+The engineering specification: every rule the run loop follows. For an overview of what fastbrowse does and how
+to use it, read [How it works](how-it-works.md).
+
 fastbrowse splits a browser agent into four owners:
 
-- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
-- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, whether every step the task asks for was carried out, and which notes are a tally's records and which number in each is its field. It never picks a step of the run.
+- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
+- **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, and which notes are a tally's records and which number in each is its field. It never picks a step of the run;
 - **An LLM helps where nothing can be copied.** With no start page given, the driver is told no page is open and opens one with `goto`. It writes an answer that has to be composed from the notes.
-- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out, or a requested step the page shows the site does not allow refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Once the run has acted, Jev's finish check answers whether every step the task asks for was carried out: `done`, `undone` (the driver is told and goes on), or `refused` (the driver is told the site does not allow the step, and can end the run `blocked` with `give_up`). It judges from the current page and the run's actions, the first of which is the run's own opening of its start page, so a task that says to open a page and go on from it is not held undone for the opening.
+- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
 
 That loop runs in Rust, in [crates/](../crates): `fastbrowse-agent` holds the run loop, `fastbrowse-browser`
 the page and its indexing, `fastbrowse-clients` the Jev and LLM clients, and `fastbrowse-py` builds them as
@@ -284,16 +287,14 @@ the grouping field, the inner field and its extreme. Group names must copy an ex
 or, for captured page text, its own captured heading path. Code selects each group's tied extremes before applying
 the outer comparison. The claim cites every qualifying record used in the selection. This selection survives packing without adding fields to delivered claims.
 An extreme can supply both its numeric result and requested fields from its winning records. If a draft uses a slot named for the compared field as its numeric result, that slot gives the shared value once, including when records tie. A prose claim or table cell uses one slot for the comparison. Separate cells can show the computed result and the value as each winner writes it. Other typed computed slots name the fields to copy from each winner. Code selects the rank and every tied winner first, then copies each requested field only from those records and their associated source notes. Literal-copy checks accept wording from a record's quote or captured heading, never its address or generated metadata. Field-support checks use those same sources and reject a missing, ambiguous or unrelated value. A name and price can therefore share a prose claim or occupy separate table cells without the composer choosing the winning record.
-A count, total, minimum or maximum, or a place after one such as the second cheapest, is never written or judged as a number. The response schema requires a field for sums, minima and maxima; only counts may omit it. The composer marks it as a tally with
+A count, total, minimum or maximum, or a place after one such as the second cheapest, is never written or judged as a number. The response schema requires a field for sums, minima and maxima; only counts may omit it. Each claim the driver or composer writes also states `across`: whether it states a count or total of more than one record, or a record's place among them by a value, even when a page's order by that value or its summary shows it. An item's place in the order its page lists it is not across. A claim with `across` set and no tally is refused back to its writer, so a cheapest record named from its own quote is compared with every record read and with a lowest value the page states across them. A claim that repeats a count or total one page states as its own, such as a page's count of its results, is not across. The composer marks it as a tally with
 the kind of record, the scope the task gives those records in a field of its own (such as "by Albert Einstein" or
 "httpx or requests"), and the field, and Jev answers one question per note read: for a count, whether it holds exactly one
 such record, and for a total or extreme, whether it holds one with its field, then which number in it is the field. For a total or extreme, membership uses the task's scope as well as the draft's record kind, with the page's labels identifying the requested state. A date, ISO or a day, month name and year, is offered whole with its year beside it, and its day and month are not offered alone, since neither orders anything; code orders dates for an extreme and never adds them. A
-record's name, heading or a link to it holds no value, so it is not counted as a record without one. Code counts, adds
-or compares, writes the value into the claim and cites every record it rests on. For a count per group, such as quotes
+record's name, heading or a link to it holds no value, so it is not counted as a record without one. For a count per group, such as quotes
 per author, the composer names only the group its claim counts: the run's LLM copies each record's group from its
 quote, a read that is not text of that quote leaves the count unstated, and code groups the records, counts each group
-and checks the claim's place among all of them. A minimum or maximum the claim
-record's name, heading or a link to it holds no value, so it is not counted as a record without one. A record read
+and checks the claim's place among all of them. A record read
 from a screenshot or an element's markup is in the reader's words, so Jev is also asked which record on the same page
 it repeats, if any, and a repeat is not counted again. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
@@ -417,8 +418,8 @@ This safety reading preserves the pending action's guards and leaves download no
 Jev identifies whether the task requests a final image, text, both, or an action without a report. A requested
 final screenshot does not require step frames. Image-only output skips answer composition and text evidence
 requirements; a request for both keeps the text evidence checks. An HTTP-first run opens a browser when
-its requested output needs pixels. When the run has a browser page, the done check and the composer
-are told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
+its requested output needs pixels. When the run has a browser page, the composer
+is told that code attaches one screenshot, of the page the run ends on: a requested screenshot is given when
 that page is the one the task asks to have pictured, and the answer need not say whether one is attached. A fresh secret check or a known address credential can withhold the image, and the
 two are then told no screenshot is attached and why; a finished task without its requested image ends
 `error` (`FinalFrame/uncaptured` or `FinalFrame/withheld`). Python and Rust expose the PNG as `RunResult.final_frame`.
@@ -440,7 +441,7 @@ page: a model screenshot for Jev or the LLM, a PNG step frame, a screenshot arti
 page can paint `document.URL` on a canvas, where no text check sees it, so every image path asks one gate, the one live
 frames and recordings ask, and the boundary every Jev and LLM request passes refuses a request carrying an image while
 the run holds. The page state tells Jev that screenshots are withheld because the run holds an address credential, and
-the done check and the composer are told no screenshot is attached. Without a credential, PNG step
+the composer is told no screenshot is attached. Without a credential, PNG step
 frames and the final screenshot are checked against the page as it is when each is taken, and withheld while it shows
 a resolved secret.
 
@@ -584,8 +585,12 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 | Popup ownership | `Target.targetCreated.openerId` equals our target | pass | pass |
 | Dialogs | `Page.javascriptDialogOpening` + `Page.handleJavaScriptDialog` | pass | pass |
 
-Downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
-(512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it.
+Network downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
+(512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it. A `blob:` or
+`data:` download is never paused by `Fetch`, so `Page.downloadWillBegin` triggers a read of it from the frame that made
+it, in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
+the same ceiling; its name is the event's `suggestedFilename`, and a page that will not hand the blob over is a refusal.
+A repeated download is the same name or address and the same bytes; a blob's fresh address on every export does not make it new.
 A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run
 that clicked an export it could not hold says the file was not saved instead of reporting success. The
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced

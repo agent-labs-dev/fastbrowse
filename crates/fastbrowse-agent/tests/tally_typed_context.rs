@@ -45,7 +45,7 @@ impl LLMClient for CountOrSum {
             let draft = json!({
                 "claims": [{
                     "text": [{"computed": true}],
-                    "evidence_ids": ["e1"],
+                    "across": true, "evidence_ids": ["e1"],
                     "tally": {
                         "op": self.0, "of": "published product", "written": "1",
                         "field": if self.0 == "sum" { Some("price") } else { None },

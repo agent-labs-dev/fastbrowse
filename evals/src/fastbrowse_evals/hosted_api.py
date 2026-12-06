@@ -13,7 +13,7 @@ import logging
 import os
 import time
 import uuid
-from typing import Any, assert_never
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,7 +23,7 @@ from parallax.harnesses.browser.clock import SESSION_INCLUDED
 from parallax.harnesses.browser.site import TRANSIENT_TRANSPORT, Unavailable, retryable_status
 from parallax.models import Capability, CostSource, HarnessInfo, HarnessKind, Isolation, Task, Timing, TurnInput
 
-from fastbrowse_evals.evidence import result_answer, step_action
+from fastbrowse_evals.evidence import result_answer, step_action, turn_status
 from fastbrowse_evals.task_specs import secrets_origin, start_url
 
 DEFAULT_URL = "https://api.fastbrowse.ai"
@@ -177,24 +177,6 @@ def _retryable(run: dict[str, Any]) -> bool:
     return status_of(run) in {"expired", "unavailable"} or bool(run.get("retryable"))
 
 
-def _turn_status(status: Status, *, retryable: bool) -> str:
-    # An outage the run did not cause is an environment interruption, which Parallax judges as no agent failure.
-    match status:
-        case Status.ERROR:
-            return "unavailable" if retryable else "error"
-        case (
-            Status.COMPLETE
-            | Status.NEEDS_LOGIN
-            | Status.BLOCKED
-            | Status.NEEDS_INPUT
-            | Status.BUDGET_EXCEEDED
-            | Status.CANCELLED
-        ):
-            return "done"
-        case other:
-            assert_never(other)
-
-
 def report_fields(run: dict[str, Any], wall: float) -> dict[str, Any]:
     usage = run.get("usage") or {}
     components = usage.get("components") or {}
@@ -277,7 +259,7 @@ class FastbrowseHostedHarness(BrowserHarness):
             if isinstance(data, dict) and name in {"llm", "jev"}
         ]
         return {
-            "status": _turn_status(self._product_status, retryable=_retryable(run)),
+            "status": turn_status(self._product_status, retryable=_retryable(run)),
             "answer": result_answer(run.get("answer"), run.get("data")),
             "error": fields.get("error"),
             "final_url": run.get("final_url"),

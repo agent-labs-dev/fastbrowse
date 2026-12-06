@@ -84,7 +84,7 @@ env:
 jobs:
   plan:
     name: Plan the shards
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     timeout-minutes: 20
     outputs:
@@ -207,7 +207,7 @@ jobs:
   run:
     name: ${{ matrix.arm }} ${{ matrix.shard }}
     needs: plan
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions: {contents: read}
     timeout-minutes: 350
     strategy:

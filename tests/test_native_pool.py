@@ -46,6 +46,7 @@ COUNT = Step(
         [
             {
                 "text": "The page lists 0 items.",
+                "across": True,
                 "quotes": [],
                 "pages": ["https://shop.example/items"],
                 "tally": {"op": "count", "of": "item", "field": None, "written": "0"},

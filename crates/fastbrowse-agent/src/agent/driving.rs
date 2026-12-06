@@ -81,7 +81,7 @@ impl Agent {
     fn discard_decision(state: &mut RunState) {
         state.committing = false;
         state.keeping = false;
-        state.look = None;
+        state.pictured = false;
         state.choices.clear();
     }
 
@@ -426,7 +426,7 @@ impl Agent {
             before,
             effect: effect_now,
             put: put_now,
-            look: state.look.take(),
+            pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
             set,
             // A step that dispatched nothing submitted nothing.
@@ -669,23 +669,6 @@ impl Agent {
         let Some(before) = state.acted_from.take() else { return };
         state.settle_change(observation);
         let landed = read_key(observation);
-        if landed != read_key(&before)
-            && state.history.last().is_some_and(|last| last.operation != Some(Operation::SwitchTab))
-        {
-            state.navigation_from = Some((landed.clone(), before.clone()));
-            // A step that dispatched nothing, or only waited, scrolled or hovered, did not lead the run here: the page
-            // changed by itself.
-            state.navigated_by =
-                state.history.last().filter(|last| last.outcome == StepOutcome::Executed && last.acts()).and_then(
-                    |last| {
-                        let operation = last.operation?;
-                        Some(match &last.target {
-                            Some(target) => format!("{operation} {}", text::repr(target)),
-                            None => operation.to_string(),
-                        })
-                    },
-                );
-        }
         if let Some(href) = state.followed.take()
             && landed != read_key(&before)
         {
@@ -737,7 +720,7 @@ impl Agent {
                 shown: Vec::new(),
                 put: Vec::new(),
             }
-        } else if (state.committing || keeping || last.look.is_some())
+        } else if (state.committing || keeping || last.pictured)
             && last.outcome == StepOutcome::Executed
             && observation.dialog.is_none()
         {

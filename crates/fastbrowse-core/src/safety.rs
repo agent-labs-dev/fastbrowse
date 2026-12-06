@@ -150,6 +150,13 @@ fn describe_control(
         let state = if expanded { "expanded" } else { "collapsed" };
         instructions.push_str(&format!("It is a {}, which the page marks {state}.\n", control.role));
     }
+    // Read without its state, a click on a checkbox or switch is as much clearing it as ticking it (#1280).
+    if operation == Operation::Click
+        && let Some(checked) = control.checked
+    {
+        let state = if checked { "checked" } else { "unchecked" };
+        instructions.push_str(&format!("It is a {}, which the page marks {state}.\n", control.role));
+    }
     if matches!(operation, Operation::Enter | Operation::Press | Operation::Click)
         && !control.sensitive
         && let Some(value) = control.value.as_deref().filter(|value| !value.is_empty())
@@ -171,14 +178,18 @@ pub fn submits(operation: Operation, control: &Control) -> bool {
             || (operation == Operation::Click && control.role == "button"))
 }
 
-/// What the other fields of `control`'s form hold among `controls`, each as "'label' holds 'value'". An empty or
-/// masked field is left out.
+/// What the other fields of `control`'s form hold among `controls`, each as "'label' holds 'value'", or "'label' is
+/// checked" for a checkbox, radio or switch, which holds no value. An empty or masked field is left out.
 pub fn form_held(control: &Control, controls: &[Control]) -> Vec<String> {
     controls
         .iter()
         .filter(|c| c.id != control.id && !c.sensitive)
         .filter(|c| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id))
         .filter_map(|c| {
+            if let Some(checked) = c.checked {
+                let state = if checked { "checked" } else { "unchecked" };
+                return Some(format!("{} is {state}", text::repr(&c.label)));
+            }
             let value = c.value.as_deref().filter(|v| !v.is_empty())?;
             Some(format!("{} holds {}", text::repr(&c.label), text::repr(value)))
         })
@@ -271,6 +282,25 @@ pub fn requested_question(action: &str) -> NoulQuestion {
     )
 }
 
+/// What an edit changes a field from and to, said in the action [`requested_question`] asks about. `holds` is None for a
+/// field whose value is masked, and `secret` names the secret typed instead of `next`.
+///
+/// Asked only what a fill left in a long field, Jev could not tell what it took out: removing the last line of a
+/// description the task asked to lose scored 0.10 to 0.13 requested. Told what the field holds now as well, the same
+/// fill scored 0.74 to 0.82, and one that wiped all but a sentence of it 0.21 to 0.31 (#1432). A computed sentence
+/// naming what the fill removes did not tell the two apart (0.33 to 0.58 against 0.41 to 0.56), so both texts are given
+/// whole.
+pub fn edit_fact(holds: Option<&str>, next: &str, secret: bool) -> String {
+    let said = |value: &str| if value.is_empty() { "nothing".to_string() } else { text::repr(value) };
+    let mut fact = holds.map(|holds| format!("The field holds {} now.\n", said(holds))).unwrap_or_default();
+    if secret {
+        fact += &format!("The field would then hold the secret named {}.\n", text::repr(next));
+    } else {
+        fact += &format!("The field would then hold {}.\n", said(next));
+    }
+    fact
+}
+
 /// Whether the task tells the agent not to take some action: asked of the task alone, once, before the first action
 /// the gate asks about, so [`forbidden_question`] goes only into the requests of a run whose task forbids something.
 pub fn prohibits_question() -> NoulQuestion {
@@ -326,7 +356,7 @@ pub fn allowed_question(action: &str) -> ChoiceQuestion {
 }
 
 /// Whether the task asks for this commit only in some state of the page or site, asked beside
-/// [`requested_question`] and, like it, never with the page's content. In a run whose task forbids something, it is
+/// [`requested_question`] and, like it, with no page content beyond what the action names. In a run whose task forbids something, it is
 /// also asked beside [`forbidden_question`], where yes sends the action to [`allowed_question`].
 ///
 /// An authorized run asked to reply only if no reply was there yet posted one beside the reply that was (#848): a
@@ -2500,6 +2530,19 @@ mod tests {
     }
 
     #[test]
+    fn test_an_edit_states_what_the_field_holds_and_would_hold() {
+        assert_eq!(
+            edit_fact(Some("Intro.\nUpdated for 1.15."), "Intro.", false),
+            "The field holds 'Intro.\\nUpdated for 1.15.' now.\nThe field would then hold 'Intro.'.\n"
+        );
+        assert_eq!(
+            edit_fact(Some(""), "", false),
+            "The field holds nothing now.\nThe field would then hold nothing.\n"
+        );
+        assert_eq!(edit_fact(None, "password", true), "The field would then hold the secret named 'password'.\n");
+    }
+
+    #[test]
     fn test_the_requested_question_tells_two_submit_buttons_apart() {
         let mut target = button("Submit");
         target.context = Some("Delete account".into());
@@ -2573,6 +2616,29 @@ mod tests {
         target.sensitive = true;
         target.value = Some("target-secret".into());
         assert!(!irreversible_question(Operation::Click, &target, None, &[]).instructions.contains("target-secret"));
+    }
+
+    #[test]
+    fn a_click_question_states_whether_a_checkbox_is_checked() {
+        let mut target = Control::new("t", "checkbox", "Agree to the terms", [Operation::Click]);
+        for (checked, said) in [(false, "unchecked"), (true, "checked")] {
+            target.checked = Some(checked);
+            let question = requested_question(&control_action(Operation::Click, &target, None, &[]));
+            assert!(question.instructions.contains(&format!("It is a checkbox, which the page marks {said}.\n")));
+        }
+    }
+
+    #[test]
+    fn a_submission_question_states_whether_a_checkbox_in_the_form_is_checked() {
+        let mut target = button("Submit");
+        target.form_id = Some("form".into());
+        let mut agree = Control::new("agree", "checkbox", "I agree", [Operation::Click]);
+        agree.form_id = target.form_id.clone();
+        for (checked, said) in [(false, "'I agree' is unchecked"), (true, "'I agree' is checked")] {
+            agree.checked = Some(checked);
+            let question = irreversible_question(Operation::Click, &target, None, &[target.clone(), agree.clone()]);
+            assert!(question.instructions.contains(&format!("In the form, {said}.")));
+        }
     }
 
     #[test]

@@ -791,7 +791,7 @@ async fn test_a_fetch_only_answer_survives_optional_step_frames() {
         })));
         // The driver answers by quoting the page, as nothing reads it in the driver's place.
         let script = fastbrowse_agent::scripted::steps(
-            r#"done=[{"text": "The documented value is 34.", "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
+            r#"done=[{"text": "The documented value is 34.", "across": false, "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
         )
         .unwrap();
         h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(script.clone())));
@@ -942,7 +942,7 @@ fn priced(script: Vec<fastbrowse_agent::scripted::Step>) -> Arc<dyn DecisionClie
 /// is no step, so the step gives the run one to report.
 fn goto_and_answer() -> Vec<fastbrowse_agent::scripted::Step> {
     fastbrowse_agent::scripted::steps(
-        r#"navigate https://docs.example.test/other; done=[{"text": "The documented value is 34.", "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
+        r#"navigate https://docs.example.test/other; done=[{"text": "The documented value is 34.", "across": false, "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
     )
     .unwrap()
 }
@@ -1672,7 +1672,7 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
             ..RunTask::default()
         },
         handed.host(
-            r#"done=[{"text": "The page is headed Canvas.", "quotes": ["Canvas"], "pages": [], "tally": null, "within": null}]"#,
+            r#"done=[{"text": "The page is headed Canvas.", "across": false, "quotes": ["Canvas"], "pages": [], "tally": null, "within": null}]"#,
             &trace,
         ),
     )

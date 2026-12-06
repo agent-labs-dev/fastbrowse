@@ -9,52 +9,13 @@ A task must contain non-whitespace text. Empty tasks are refused before model or
 
 ## Flags
 
+The flags fall into six groups: the task, the browser, safety and sign-in, limits and output, and the cursor.
+
 Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
 prints the full result: every step, the quotes behind the answer, and cost by component, with the total in `dollars`
 beside `status` and `cost_complete` false when a call reported no cost.
 
-| Flag | Effect |
-|:--|:--|
-| `--start URL` | the first page; a missing scheme gets `https`, or `http` for `localhost` and a loopback address, and an explicit scheme is never rewritten; worked out from the task when omitted |
-| `--context TEXT` | background the run may use but never treats as the task |
-| `--extension` | run in your own Chrome, signed in as you are, through the fastbrowse extension; this is the default for a browser task, see [Your own Chrome](#your-own-chrome) |
-| `--local` | an alias for `--extension` |
-| `--extension-browser LABEL` | with the extension connected in more than one browser, use the one its popup labels `LABEL` |
-| `--open-chrome` | with the extension, start Chrome (or the browser `FASTBROWSE_CHROME` names) when no browser has it connected, and wait up to a minute for it to connect; a shell with no display still ends `error` |
-| `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY` |
-| `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
-| `--fetch` | read pages over HTTP with no browser, for a task that only reads; a page it cannot read, such as one scripts build, needs a browser, so the run is told to use one |
-| `--browser` | start a cloud browser from the first step, rather than reading over HTTP until the task needs one; extension runs already start in Chrome |
-| `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
-| `--attach` | with the extension, drive the window you have open instead of a tab of its own |
-| `--target-match TEXT` | with the extension, attach to the first window whose title or URL contains `TEXT` (implies `--attach`) |
-| `--foreground` | bring the run's tab to the front instead of working behind the current one |
-| `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
-| `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
-| `--secret NAME=ENV_VAR[@ORIGIN]` | let the agent type `$ENV_VAR` on `ORIGIN` (`https://*.site.com` covers its hosts), or on the `--start` origin; models see `NAME` only |
-| `--bitwarden ITEM` | use a vault login on the origin its saved URIs match, including its one-time code |
-| `--max-steps N`, `--max-dollars N` | bound steps and model spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
-| `--downloads DIR` | keep downloaded files |
-| `--json` | print the full result |
-| `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. The requests carry page text, so treat a trace as you would the pages. Without either, a run that ends short of `complete` keeps its trace anyway (see [Results](#results)) |
-| `--record FILE` | save a captioned MP4 of the run, and the same video without captions beside it with `.plain` before the extension (`run.mp4` and `run.plain.mp4`); needs `ffmpeg`. It shows what the pages showed, so watch it before sharing. `--fetch` starts no browser, so it cannot be combined with `--record` |
-| `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name (repeatable) |
-| `--file PATH` | a local file the run may attach to a file input on the page, offered under its file name, so a task can say "upload shrike_lid.stl"; the file is read when the run starts and sent to the page as bytes, also to a browser on another machine (repeatable) |
-| `--no-cursor` | don't draw the agent's cursor. By default fastbrowse draws its focus marker inside the page wherever the page can be seen: your own Chrome, a headed or attached browser, a cloud browser's live view, or a `--record` video. It glides to each action point, closes its brackets as it lands and pulses on each press, and is never in what the model reads |
-| `--cursor` | draw the cursor in every run, including a headless one nobody watches |
-
-Some flags are refused together, with exit status 1 before the run starts. `--fetch` starts no browser and its pages
-can only follow links, so it refuses every browser flag (`--browser`, `--cloud`, `--local`, `--extension`,
-`--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`, `--cdp-port`, `--attach`,
-`--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`, `--downloads`,
-`--cursor`, `--open-chrome`) and every flag that types, attaches or submits (`--secret`, `--bitwarden`, `--input`,
-`--file`, `--authorize`). `--cloud` refuses `--headed`, `--profile`, `--cdp-url`, `--cdp-port`, `--extension`,
-`--extension-browser`, `--attach`, `--target-match` and `--open-chrome`. `fastbrowse --help` ends with the same list.
-
-Trace events also record code state: `authorization_gate` records the authorization flag, thresholds and
-branch outcome; `run_finished` records the final status after spend and screenshot checks. These events describe
-internal state, not which facts a model saw;
-use the recorded model request for that. They add no page text, URLs or secret values.
+This example passes a secret and authorizes irreversible actions:
 
 ```sh
 export SAUCE_PASSWORD=secret_sauce
@@ -62,23 +23,113 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`. A profile
-of its own, a headless Chrome or a DevTools endpoint is the Python, Node and Go SDKs' job: see
-[A profile of its own](#a-profile-of-its-own) and [Open windows and Electron apps](#open-windows-and-electron-apps).
+### The task
+
+| Flag | Effect |
+|:--|:--|
+| `--start URL` | the first page; a missing scheme gets `https`, or `http` for `localhost` and a loopback address, and an explicit scheme is never rewritten; worked out from the task when omitted |
+| `--context TEXT` | background the run may use but never treats as the task |
+| `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name (repeatable) |
+| `--file PATH` | a local file the run may attach to a file input on the page, offered under its file name, so a task can say "upload shrike_lid.stl"; the file is read when the run starts and sent to the page as bytes, also to a browser on another machine (repeatable) |
+
+### Browser
+
+| Flag | Effect |
+|:--|:--|
+| `--extension` | run in your own Chrome, signed in as you are, through the fastbrowse extension; this is the default for a browser task, see [Your own Chrome](#your-own-chrome) |
+| `--local` | an alias for `--extension` |
+| `--extension-browser LABEL` | with the extension connected in more than one browser, use the one its popup labels `LABEL` |
+| `--open-chrome` | with the extension, start Chrome (or the browser `FASTBROWSE_CHROME` names) when no browser has it connected, and wait up to a minute for it to connect; a shell with no display still ends `error` |
+| `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY` |
+| `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
+| `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
+| `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
+| `--fetch` | read pages over HTTP with no browser, for a task that only reads; without `--start`, a first page it cannot read, such as one scripts build, is replaced by another page the run proposes, knowing why the first failed, and the run ends `blocked` only when no readable page is known |
+| `--browser` | start a cloud browser from the first step, rather than reading over HTTP until the task needs one; extension runs already start in Chrome |
+| `--attach` | with the extension, drive the window you have open instead of a tab of its own |
+| `--target-match TEXT` | with the extension, attach to the first window whose title or URL contains `TEXT` (implies `--attach`) |
+| `--foreground` | bring the run's tab to the front instead of working behind the current one |
+
+### Safety and sign-in
+
+| Flag | Effect |
+|:--|:--|
+| `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
+| `--secret NAME=ENV_VAR[@ORIGIN]` | let the agent type `$ENV_VAR` on `ORIGIN` (`https://*.site.com` covers its hosts), or on the `--start` origin; models see `NAME` only |
+| `--bitwarden ITEM` | use a vault login on the origin its saved URIs match, including its one-time code |
+
+### Limits and output
+
+| Flag | Effect |
+|:--|:--|
+| `--max-steps N`, `--max-dollars N` | bound steps and model spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
+| `--max-seconds N` | bound elapsed time; step and dollar limits do not. Set one for a run nobody watches |
+| `--max-llm-calls N`, `--max-jev-calls N` | bound the driver LLM's and Jev's calls |
+| `--output-schema FILE` | a JSON Schema file; a `complete` run returns `data` that fills it, printed after the answer and in `--json` |
+| `--allowed-origin ORIGIN` | the only origins the run may open (repeatable). Needs `--cloud` or `--fetch`, and cannot be combined with `--record` |
+| `--downloads DIR` | keep downloaded files |
+| `--json` | print the full result |
+| `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. See [Traces](#traces) |
+| `--record FILE` | save a captioned MP4 of the run, and the same video without captions beside it with `.plain` before the extension (`run.mp4` and `run.plain.mp4`); needs `ffmpeg`. It shows what the pages showed, so watch it before sharing. `--fetch` starts no browser, so it cannot be combined with `--record` |
+
+### Cursor
+
+| Flag | Effect |
+|:--|:--|
+| `--no-cursor` | don't draw the agent's cursor. By default fastbrowse draws its focus marker inside the page wherever the page can be seen: your own Chrome, a headed or attached browser, a cloud browser's live view, or a `--record` video. It glides to each action point, closes its brackets as it lands and pulses on each press, and is never in what the model reads |
+| `--cursor` | draw the cursor in every run, including a headless one nobody watches |
+
+### Flags that cannot be combined
+
+Some flags are refused together, with exit status 1 before the run starts. `fastbrowse --help` ends with the same list.
+
+- `--fetch` starts no browser and its pages can only follow links, so it refuses every browser flag: `--browser`,
+  `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`,
+  `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`,
+  `--downloads`, `--cursor` and `--open-chrome`.
+- `--fetch` also refuses every flag that types, attaches or submits: `--secret`, `--bitwarden`, `--input`, `--file`
+  and `--authorize`.
+- `--cloud` refuses `--headed`, `--profile`, `--cdp-url`, `--cdp-port`, `--extension`, `--extension-browser`,
+  `--attach`, `--target-match` and `--open-chrome`.
+
+The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`. A profile of its own, a headless Chrome or a
+DevTools endpoint is the Python, Node and Go SDKs' job: see [A profile of its own](#a-profile-of-its-own) and
+[Open windows and Electron apps](#open-windows-and-electron-apps).
+
+### Traces
+
+A trace is a JSON-lines record of a run for debugging. `--trace FILE` (or `FASTBROWSE_TRACE=FILE`) writes it to a
+file you choose, and `-` writes it to stderr. The requests in it carry page text, so treat a trace as you would the
+pages. Without either, a run that ends short of `complete` keeps its trace anyway (see [Results](#results)).
+
+Trace events also record code state: `authorization_gate` records the authorization flag, thresholds and branch
+outcome; `run_finished` records the final status after spend and screenshot checks. These events describe internal
+state, not which facts a model saw; use the recorded model request for that. They add no page text, URLs or secret
+values.
 
 ## Signed-in sites
 
 ### Your own Chrome
 
-A browser task runs in the Chrome you already use, where you are already signed in. `--extension` is the default
-and `--local` is an alias for it. Pass `--cloud` for a Browser Use Cloud browser, or `--fetch` to read over HTTP.
-Start tasks from your terminal; the extension connects fastbrowse to Chrome and
-shows the runs you can stop.
+A browser task runs in the Chrome you already use, where you are already signed in, so it can read pages that need
+your account. `--extension` is the default and `--local` is an alias for it. Pass `--cloud` for a Browser Use Cloud
+browser, or `--fetch` to read over HTTP. You start tasks from your terminal; the extension connects fastbrowse to
+Chrome and shows the runs you can stop.
 
 You need Chrome, [uv](https://docs.astral.sh/uv/) and an [OpenRouter](https://openrouter.ai/) API key.
 Model calls are billed by your provider. You do not need a Browser Use Cloud key for this mode.
 
-Install extension **0.1.2 or later** for the full command set. Extension **0.1.1** can still run tasks. It releases request interception when the run closes. A run that finds an extension missing a required command stops before it spends anything and names the version to install. If the Store does not list the version you need yet, run `fastbrowse extension path`, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select the printed folder.
+Extension versions:
+
+- **0.1.2 or later** has the full command set.
+- **0.1.1** can still run tasks, and releases request interception when the run closes.
+- A run that finds an extension missing a required command stops before it spends anything and names the version to
+  install.
+
+If the Store does not list the version you need yet, run `fastbrowse extension path`, open `chrome://extensions`,
+enable **Developer mode**, choose **Load unpacked** and select the printed folder.
+
+#### Set up
 
 1. Install fastbrowse and configure your model key:
 
@@ -88,12 +139,13 @@ Install extension **0.1.2 or later** for the full command set. Extension **0.1.1
    ```
 
 2. Run `fastbrowse extension install`. It registers the installed program with the Chromium browsers it finds
-   for your user. Chrome, Chromium, Edge and Brave are supported on Linux, macOS and Windows. Every fastbrowse
-   that runs `install`, such as an app's bundled copy and your own, stays registered: the extension starts the
-   newest one still present, judged by the version each reports now, and `fastbrowse extension status` lists them in that
-   order. `fastbrowse extension status --json` prints the same installs with the browsers whose extension is connected (by
-   the label `--extension-browser` takes) and the hosts it could not reach, and the TypeScript SDK's
-   `extensionStatus()` returns that without starting a run.
+   for your user. Chrome, Chromium, Edge and Brave are supported on Linux, macOS and Windows.
+
+   Every fastbrowse that runs `install`, such as an app's bundled copy and your own, stays registered. The extension
+   starts the newest one still present, judged by the version each reports now, and `fastbrowse extension status`
+   lists them in that order. `fastbrowse extension status --json` prints the same installs with the browsers whose
+   extension is connected (by the label `--extension-browser` takes) and the hosts it could not reach; the
+   TypeScript SDK's `extensionStatus()` returns that without starting a run.
 3. [Add fastbrowse to Chrome](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop).
    Open it from Chrome's Extensions menu to see runs and their **Stop** buttons.
 4. Run a task that reads a public page:
@@ -103,9 +155,13 @@ Install extension **0.1.2 or later** for the full command set. Extension **0.1.1
    ```
 
 A run that reaches the page confirms the connection. If it ends `error` with no browser connected,
-restart Chrome or turn the extension off and on, then [check the connection](troubleshooting.md#the-extension-is-not-connected).
-The terminal prints the answer and status. Only `complete` means the whole task was verified.
-To read a signed-in site, use its address and describe what you need:
+restart Chrome or turn the extension off and on, then
+[check the connection](troubleshooting.md#the-extension-is-not-connected). The terminal prints the answer and status.
+Only `complete` means the whole task was verified.
+
+#### Read a signed-in site
+
+Use the site's address and describe what you need:
 
 ```sh
 fastbrowse "Find my last order's delivery date. Do not change anything." \
@@ -115,43 +171,63 @@ fastbrowse "Find my last order's delivery date. Do not change anything." \
 `--attach` drives the window you have open instead of a tab of its own, and `--target-match TEXT` picks the window
 whose title or URL contains `TEXT`.
 
+#### Watching and stopping a run
+
 Each run works in a tab group of its own, named after the task, and closes its tabs when it ends. A run that stops at
 `needs_input` or `needs_login` leaves the tab it stopped in open, out of the group, so you can
-finish the step in the page it filled. While a run is attached, Chrome shows a bar saying an extension started
-debugging the browser. Each run has three ways to stop it, and each ends the run `cancelled` with an error that says
-which one stopped it: **Stop** in the extension's popup, **Cancel** on that bar (which stops every run in that
-browser), or closing all of the run's tabs.
+finish the step in the page it filled.
 
-The extension relays page-level commands, including reading page content and carrying out clicks and typing.
-It cannot read cookies, saved passwords or other sites' storage through browser APIs,
-and fastbrowse accepts connections only from the extension's own ID, over a socket only your user can open. The
-extension sends that content to the local fastbrowse program, which can send it to the model providers you
-configure. The run's [authorization](#flags) rules still apply: actions classified as irreversible wait for
-`--authorize`. Classification can miss a change, so state read-only constraints in your task and check important
+While a run is attached, Chrome shows a bar saying an extension started debugging the browser. Each run has three
+ways to stop it, and each ends the run `cancelled` with an error that says which one stopped it:
+
+- **Stop** in the extension's popup.
+- **Cancel** on that bar, which stops every run in that browser.
+- Closing all of the run's tabs.
+
+#### What the extension can reach
+
+The extension relays page-level commands, including reading page content and carrying out clicks and typing. It
+cannot read cookies, saved passwords or other sites' storage through browser APIs, and fastbrowse accepts
+connections only from the extension's own ID, over a socket only your user can open.
+
+The extension sends page content to the local fastbrowse program, which can send it to the model providers you
+configure. The run's [authorization](#safety-and-sign-in) rules still apply: actions classified as irreversible wait
+for `--authorize`. Classification can miss a change, so state read-only constraints in your task and check important
 actions yourself.
 
 A run with `--file` needs an extension that can intercept the browser's file chooser. If the run reports that
 interception failed, update the extension. For an unpacked extension, run `fastbrowse extension path` with the
 current CLI and click **Reload** on the extension's card in `chrome://extensions`.
 
-With no browser connected, the run ends `error` before it spends anything; it never falls back to another
-browser. `--open-chrome` starts Chrome first on a desktop and waits for its extension to connect. It also ends `error` when the extension is older than fastbrowse and cannot relay a command fastbrowse
-sends, naming the commands: update the extension from the Chrome Web Store. With the extension in more than one browser, label each one in its popup and pick one with
-`--extension-browser LABEL`. `fastbrowse extension install --policy` (Linux) prints a Chrome policy for you to write
-as root, which installs the extension for every profile with no debugging bar and marks Chrome as managed by your
-organization;
-`fastbrowse extension uninstall` unregisters the fastbrowse it runs from, and removes what `install` wrote once no
-other fastbrowse is registered; remove the extension separately in Chrome.
+#### Choosing and managing the browser
+
+- With no browser connected, the run ends `error` before it spends anything; it never falls back to another
+  browser.
+- `--open-chrome` starts Chrome first on a desktop and waits for its extension to connect.
+- A run also ends `error` when the extension is older than fastbrowse and cannot relay a command fastbrowse
+  sends. The error names the commands: update the extension from the Chrome Web Store.
+- With the extension in more than one browser, label each one in its popup and pick one with
+  `--extension-browser LABEL`.
+- `fastbrowse extension install --policy` (Linux) prints a Chrome policy for you to write as root. It installs the
+  extension for every profile with no debugging bar and marks Chrome as managed by your organization.
+- `fastbrowse extension uninstall` unregisters the fastbrowse it runs from, and removes what `install` wrote once no
+  other fastbrowse is registered. Remove the extension separately in Chrome.
 
 For extension development, `fastbrowse extension path` writes an unpacked copy. Open `chrome://extensions`,
 turn on Developer mode, choose **Load unpacked** and select that folder. Use the store version for ordinary runs.
 
+#### Known interactions with Chrome and other extensions
+
 **A tab the page opens can take keyboard focus.** A run works behind the window's current tab, and opens a link's
-new tab there too, behind your tab. Chrome raises and activates its window for any other tab a page opens: one a
-script opens with `window.open`, one from a `javascript:` link or a link whose own click handler opens it or stops the click there, and one a form
-submits into. `--foreground` and `--cursor` bring the window forward on purpose. A desktop that hands keyboard focus
-to a window that asks to be activated then moves your typing into Chrome. On Hyprland that is
-`misc:focus_on_activate = true`; turn it off and Hyprland marks the window urgent instead:
+new tab there too, behind your tab. Chrome raises and activates its window for any other tab a page opens:
+
+- one a script opens with `window.open`;
+- one from a `javascript:` link, or a link whose own click handler opens it or stops the click there;
+- one a form submits into.
+
+`--foreground` and `--cursor` bring the window forward on purpose. A desktop that hands keyboard focus to a window
+that asks to be activated then moves your typing into Chrome. On Hyprland that is `misc:focus_on_activate = true`;
+turn it off and Hyprland marks the window urgent instead:
 
 ```ini
 misc {
@@ -222,8 +298,10 @@ its sessions: close the app, or restart it without the flag, when you are done.
 
 ## Models
 
-The LLM defaults to `openai/gpt-6-luna` at low reasoning. It drives every turn of the run, opens a first page itself
-when no `start` is given, and writes an answer that must be composed from more than one fact.
+A run uses two models, each set separately. The LLM drives every turn of the run, proposes a first address when no
+`--start` is given, and writes an answer that must be composed from more than one fact. Jev, the decision model,
+judges what code gates on, such as whether an action is irreversible. The LLM defaults to `openai/gpt-6-luna` at low
+reasoning.
 
 | Setting | Effect |
 |:--|:--|
@@ -233,11 +311,11 @@ when no `start` is given, and writes an answer that must be composed from more t
 | `FASTBROWSE_LLM_BASE_URL`, `FASTBROWSE_LLM_API_KEY` | any OpenAI-compatible endpoint, such as a local vLLM at `http://127.0.0.1:8000/v1`; it needs `FASTBROWSE_LLM_MODEL` unless the provider is `openrouter`, and never receives the OpenRouter or gateway key. With `FASTBROWSE_LLM_PROVIDER=openrouter`, the address is a proxy in front of OpenRouter and gets OpenRouter's requests |
 | `FASTBROWSE_LLM_STRICT=0`, `FASTBROWSE_LLM_EXTRA_BODY` | for that endpoint: send schemas in non-strict form, and add a JSON object to every request |
 
-[LLM providers](llm-providers.md) lists what each preset sends and its default models. Jev still needs its
-own key. An endpoint that reports no price leaves those calls' cost unknown, so `--max-dollars` stops the run
-after the first one.
+[LLM providers](llm-providers.md) lists what each preset sends and its default models. The decision model (Jev) is
+configured separately below: hosted routes need a key, while local `ollama` and `custom` routes do not. An endpoint
+that reports no price leaves those calls' cost unknown, so `--max-dollars` stops the run after the first one.
 
-Jev, the decision model, has settings of its own:
+Jev has settings of its own:
 
 | Setting | Effect |
 |:--|:--|
@@ -249,60 +327,109 @@ Jev, the decision model, has settings of its own:
 [Jev routing](jev.md#provider-failover) gives the provider order and failover, and
 [other decision hosts](jev.md#other-decision-hosts) lists each host with its key and models.
 
+### Local and self-hosted models
+
+fastbrowse always uses two models: an **LLM driver** for planning and answers, and a **decision model** (Jev or
+another System One classifier) for safety gates and tallies. You can run both locally or on your internal network
+with no cloud API keys.
+
+1. **Point the LLM driver at a local OpenAI-compatible server:** Set `FASTBROWSE_LLM_PROVIDER` to `ollama`
+   (`http://localhost:11434/v1`), `lmstudio` (`http://localhost:1234/v1`), `vllm` (`http://localhost:8000/v1`) or
+   `custom` (requires `FASTBROWSE_LLM_BASE_URL`), and name the served model in `FASTBROWSE_LLM_MODEL`.
+   `FASTBROWSE_LLM_BASE_URL` also overrides the default localhost address for `ollama`, `lmstudio` and `vllm`.
+2. **Point the decision model at a local System One host (`POST /v1/systemone`):**
+   - **Self-hosted Jev or another custom System One server:** Set `FASTBROWSE_DECISION_SOURCE=custom`,
+     `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.14`).
+   - **Ollama decision model:** Set `FASTBROWSE_DECISION_SOURCE=ollama` (defaults to `http://localhost:11434`;
+     override with `FASTBROWSE_DECISION_BASE_URL`) and `FASTBROWSE_DECISION_MODEL`.
+
+```sh
+# Example: local vLLM for the driver + self-hosted Jev on your network
+export FASTBROWSE_LLM_PROVIDER=vllm
+export FASTBROWSE_LLM_BASE_URL=http://127.0.0.1:8000/v1
+export FASTBROWSE_LLM_MODEL=Qwen/Qwen3-32B
+
+export FASTBROWSE_DECISION_SOURCE=custom
+export FASTBROWSE_DECISION_BASE_URL=http://127.0.0.1:8080
+export FASTBROWSE_DECISION_MODEL=jev-1.14
+```
+
+Key details for local and private-network runs:
+
+- **No API keys required:** `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` are optional. Leave them unset
+  or empty when your servers take no bearer token; fastbrowse sends no `Authorization` header and never forwards
+  `OPENROUTER_API_KEY`, `TYPESAFE_API_KEY` or `AI_GATEWAY_API_KEY` to local or custom hosts.
+- **All page data stays on-network:** Pair local models with your local Chrome (`--extension` on the CLI, or
+  `LocalChrome` in the SDKs) and omit `--cloud`. Run `fastbrowse doctor` to verify settings without
+  making network calls.
+- **Bound runs with steps or time, not dollars:** Local endpoints report tokens rather than dollars, so calls have
+  unknown cost and `--max-dollars` ends the run with `budget_exceeded` after the first unpriced call. Use
+  `--max-steps` or `--max-seconds` on the CLI (or `Limits(max_steps=..., max_seconds=...)` in the SDKs).
+- **Schema and reasoning tweaks:** Set `FASTBROWSE_LLM_STRICT=0` if a local vLLM build mangles strict structured
+  output, and use `FASTBROWSE_LLM_EXTRA_BODY` to pass endpoint-specific JSON options (for example disabling thinking
+  tokens when they break JSON replies).
+
 ## Results
 
-The exit code is the status. Only `complete` exits 0; configuration refusals exit 1 and bad syntax exits 2.
+Every run ends with one status, and the exit code is that status. Only `complete` exits 0; configuration refusals
+exit 1 and bad syntax exits 2. [Troubleshooting](troubleshooting.md) takes each status from cause to next step.
 
 | Status | Exit | Meaning |
 |:--|--:|:--|
 | `complete` | 0 | the driver ended the run with an answer that the pages it read back |
 | `needs_login` | 4 | a sign-in wall that no `--secret` covers |
-| `needs_input` | 5 | a required value or file is missing, an upload exceeds the configured size limit, or the run stopped before an irreversible action (`failure_kind` `Confirm/irreversible` or `Confirm/unsent-form`); re-run with `--authorize` for the last |
 | `blocked` | 6 | a bot check (a CAPTCHA) that did not clear, or the site refused what the task asks; not a sign-in, so no secret passes it |
+| `needs_input` | 5 | a required value or file is missing, an upload exceeds the configured size limit, or the run stopped before an irreversible action (`failure_kind` `Confirm/irreversible` or `Confirm/unsent-form`); re-run with `--authorize` for the last |
 | `budget_exceeded` | 7 | a resource limit was reached (`steps`, `seconds`, `dollars`, model calls, or a page longer than the driver model's context), or a missing cost prevents enforcing the dollar cap |
 | `cancelled` | 12 | you stopped an `--extension` run in your browser: from its popup, the debugging bar or by closing its tabs |
 | `error` | 1 | a model, browser or site failure; with `retryable` true, an outage the run did not cause, so the same run later may pass |
 
-The JSON result says why a run stopped where a caller can act on it:
+With `--json`, the result says why a run stopped in fields a caller can act on:
 
 - `budget` names the limit a `budget_exceeded` run hit (`steps`, `seconds`, `dollars`, `jev_calls`, `llm_calls`
   or `context`) and its value. `steps` counts every action, a read or a refused done included, and defaults to 100.
 - `retryable` is true on an `error` that is an outage the run did not cause: a provider that stayed down through
   every retry, a browser that could not be started, or a site answering 408, 419, 429 or 5xx. The same run later may pass.
-- `failure_kind` names why a run ended short of `complete`, in parts joined by `/`, and holds no page text,
-  address, prompt or secret, so it can be logged where `error` cannot. A model failure names the error, provider,
-  purpose and HTTP status or error class (`Llm.Rejected/openrouter/action/http-401`,
-  `Jev.RetriesExhausted/openrouter/read/http-503`); `host` is the provider of a client the embedder passed in. A
-  browser failure names the command and its reason (`Failed/Page.navigate/net::ERR_ABORTED`), a limit its resource
-  (`Budget/seconds`), a callback that threw its method and the internal error code
-  (`Callback/run/event/error/-32603`, the same from every SDK and transport), and a stop the rule that made it
-  (`SiteFailure/http-503`, `Chat/give-up`, `Confirm/irreversible`). A `complete` run has none.
+- `failure_kind` names why a run ended short of `complete`, in parts joined by `/`. It holds no page text, address,
+  prompt or secret, so it can be logged where `error` cannot. A `complete` run has none. What each kind names:
+  - A model failure: the error, provider, purpose and HTTP status or error class
+    (`Llm.Rejected/openrouter/action/http-401`, `Jev.RetriesExhausted/openrouter/read/http-503`). `host` is the
+    provider of a client the embedder passed in.
+  - A browser failure: the command and its reason (`Failed/Page.navigate/net::ERR_ABORTED`).
+  - A limit: its resource (`Budget/seconds`).
+  - A callback that threw: its method and the internal error code (`Callback/run/event/error/-32603`, the same from
+    every SDK and transport).
+  - A stop: the rule that made it (`SiteFailure/http-503`, `Chat/give-up`, `Confirm/irreversible`).
 - `trace` is the file holding the run's trace, when it ended short of `complete` and neither `--trace` nor
-  `FASTBROWSE_TRACE` chose where traces go. The plain output names it on stderr as `trace:`. Every CLI and MCP run
-  writes its trace to a file of its own under `$XDG_STATE_HOME/fastbrowse/traces` (`~/.local/state` without it;
-  `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows) as it goes, readable only by you, and
-  deletes it when the run completes, so a failure can be read afterwards without having run it traced. A kept trace
-  holds the pages the run read, like any trace, and is removed by the first CLI or MCP run started 14 days after it. `FASTBROWSE_TRACE=0` keeps none.
-  `serve`, the SDKs and the Python package keep no trace unless asked.
+  `FASTBROWSE_TRACE` chose where traces go. The plain output names it on stderr as `trace:`.
+  - Every CLI and MCP run writes its trace to a file of its own under `$XDG_STATE_HOME/fastbrowse/traces`
+    (`~/.local/state` without it; `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows) as it goes,
+    readable only by you, and deletes it when the run completes. A failure can then be read afterwards without
+    having run it traced.
+  - A kept trace holds the pages the run read, like any trace, and is removed by the first CLI or MCP run started 14
+    days after it. `FASTBROWSE_TRACE=0` keeps none.
+  - `serve`, the SDKs and the Python package keep no trace unless asked.
 - `browser` says which browser the run drove: `via` is `cloud`, `launched`, `attached` or `extension`, with the
   `profile` and the `browser` product and version where known. A run that read every page over HTTP has none.
 - `wall` describes a `needs_login` or `blocked` page: its `kind` (`password`, `one_time_code`, `sign_in` or
   `bot_check`), `origin`, the `fields` it asked for and `seen_at_ms`. A caller that can read the user's email or
   texts can answer a `one_time_code` wall with a secret scoped to that origin and run again.
 - A run that stops before completion can retain a cited partial answer from checked claims while their
-  source evidence remains unchanged. Partial answers may start with `Partial evidence only.`, and one from a run that left a step of its
-  task undone starts by saying so; the status determines whether the task completed.
+  source evidence remains unchanged. Partial answers may start with `Partial evidence only.`; the status
+  determines whether the task completed.
 
-A cost a provider omits is looked up from its receipt, or bounded from OpenRouter's listed prices. A cost that
-cannot be bounded is unknown, and a run with a dollar cap then stops with `budget_exceeded`. A page that stops
-answering (15 seconds for an input event, 120 for any other command) is reopened once during an action; a second
-hang ends the run `error` with `retryable` true. Step and dollar limits do not bound elapsed time:
-`Limits(max_seconds=...)` does.
+### Cost and timing
+
+- A cost a provider omits is looked up from its receipt, or bounded from OpenRouter's listed prices. A cost that
+  cannot be bounded is unknown, and a run with a dollar cap then stops with `budget_exceeded`.
+- A page that stops answering (15 seconds for an input event, 120 for any other command) is reopened once during an
+  action; a second hang ends the run `error` with `retryable` true.
+- Step and dollar limits do not bound elapsed time: `--max-seconds` does.
 
 A run's `proxy` cost line on a Browser Use Cloud browser has the basis `unsettled`: the service meters proxy data
 about 30 seconds after a browser stops, and a run returns without waiting, so the figure can read low. An unsettled
-line makes the total incomplete, even when it carries a provisional dollar figure. The
-`browser_id` in the run's browser event reads the settled figure from `GET /browsers/{id}` once that time has passed.
+line makes the total incomplete, even when it carries a provisional dollar figure. The `browser_id` in the run's
+browser event reads the settled figure from `GET /browsers/{id}` once that time has passed.
 
 ## Updating
 

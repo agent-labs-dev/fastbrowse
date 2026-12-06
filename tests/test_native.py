@@ -781,7 +781,14 @@ async def test_a_transient_model_failure_reaches_traced_on_its_clock(
         asked.append(request.url.path)
         if len(asked) == 1:
             return httpx.Response(503, json={"error": "busy"})
-        claim = {"text": "Version 0.28.1 is out.", "quotes": ["Version 0.28.1 is out."], "pages": [], "tally": None}
+        # The driver's turn calls the run done.
+        claim = {
+            "text": "Version 0.28.1 is out.",
+            "across": False,
+            "quotes": ["Version 0.28.1 is out."],
+            "pages": [],
+            "tally": None,
+        }
         proposal = json.dumps({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": False}]})
         # An OpenAI model is asked over the Responses API, every other model over chat completions.
         if request.url.path.endswith("/responses"):

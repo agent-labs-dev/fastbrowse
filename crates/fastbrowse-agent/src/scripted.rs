@@ -125,8 +125,8 @@ impl DecisionClient for ScriptedJev {
                     );
                 }
                 Question::Noul(_) => {
-                    let holds = key == "carried";
-                    let probability = f64::from(u8::from(holds));
+                    // No yes-or-no question the agent still asks (a site failure, a sign-in wall) holds on a scripted page.
+                    let probability = 0.0;
                     answers.insert(key.clone(), Answer::Noul(NoulAnswer { kind: NoulTag, probability }));
                 }
                 Question::Score(_) | Question::Box(_) => {
