@@ -231,7 +231,6 @@ fn choice_picks(
     Ok(picks)
 }
 
-
 impl Agent {
     fn trace_authorization(&self, state: &RunState, decision: &Decision, reason: GateReason) {
         self.event("authorization_gate", || {

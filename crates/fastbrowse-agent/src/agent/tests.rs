@@ -7528,8 +7528,7 @@ impl DecisionClient for WallJev {
 async fn test_an_unanswered_finish_on_a_sign_in_wall_ends_needs_login() {
     let page = observation(&[]);
     for (probability, ended) in [(1.0, Some(Status::NeedsLogin)), (0.0, None)] {
-        let screens =
-            Screenshots(false, Default::default(), true, None, Default::default());
+        let screens = Screenshots(false, Default::default(), true, None, Default::default());
         let jev = Arc::new(WallJev(Arc::new(IntentJev::new("text")), probability));
         let agent = Agent::new(Arc::new(screens), jev, Arc::new(ScriptedLLM));
         let mut state = run_state();
