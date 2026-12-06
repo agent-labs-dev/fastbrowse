@@ -2,8 +2,8 @@ name: CI
 on:
   pull_request:
     # A draft runs nothing. A ready pull request runs the cheap checks; the heavy ones run once it carries the
-    # MergeLoop queue label (`mergepatrol`, set by MergeLoop after it rebases), so they test the tree that merges.
-    # `labeled` so the queue label, and `build-binaries`, start a run; see `plan`.
+    # `full-ci` label, which the author adds when the change is ready for them.
+    # `labeled` so the `full-ci` label, and `build-binaries`, start a run; see `plan`.
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main]
@@ -18,23 +18,22 @@ on:
       max_dollars: {description: "Spend ceiling for the run", required: false, default: "2"}
       max_steps: {description: "Step ceiling for the run", required: false, default: "60"}
 permissions: {}
-# A push to a pull request cancels its older run. A label other than `mergepatrol` and every other event (a push to
+# A push to a pull request cancels its older run. A label other than `full-ci` and every other event (a push to
 # `main`, a dispatch) get a group of their own, so they never cancel a run in flight.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && (contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && github.event.label.name == 'mergepatrol') && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && (contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Decides what this run does, once, so no job repeats the rules.
-  #   draft PR: nothing runs, except a MergeLoop batch (`mergeloop/batch-*`, this repository), which MergeLoop tests
-  #     as a draft and waits on the required `check` for.
+  #   draft PR: nothing runs.
   #   ready PR: `cheap`, the quick checks and lint.
-  #   queued PR (`mergepatrol`, set by MergeLoop), a batch, a dispatch: `heavy` too, the suites, SDK, Rust, replay,
-  #     evals, binaries and the required `check`. A fork's PR gets only the cheap checks until a maintainer queues it.
-  #   push to `main`: `cheap` and `pack`, the post-merge set; MergeLoop tested the rebased head before it merged.
+  #   PR labeled `full-ci`, a dispatch: `heavy` too, the suites, SDK, Rust, replay, evals, binaries and the required
+  #     `check`. A fork's PR gets only the cheap checks until a maintainer labels it.
+  #   push to `main`: `cheap` and `pack`, the post-merge set.
   #   `build-binaries` label alone: `pack`.
-  # A label other than `mergepatrol` and `build-binaries` runs nothing, and a real-site dispatch (`task`) none of this.
+  # A label other than `full-ci` and `build-binaries` runs nothing, and a real-site dispatch (`task`) none of this.
   plan:
-    if: ${{ (github.event.pull_request.draft != true || startsWith(github.head_ref, 'mergeloop/batch-') && github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && contains(fromJSON('["mergepatrol","build-binaries"]'), github.event.label.name)) }}
+    if: ${{ github.event.pull_request.draft != true && (github.event_name != 'pull_request' || contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && contains(fromJSON('["full-ci","build-binaries"]'), github.event.label.name)) }}
     runs-on: ubuntu-24.04
     outputs:
       cheap: ${{ steps.plan.outputs.cheap }}
@@ -47,8 +46,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
           TASK: ${{ inputs.task }}
-          BATCH: ${{ startsWith(github.head_ref, 'mergeloop/batch-') && github.event.pull_request.head.repo.full_name == github.repository }}
-          QUEUED: ${{ contains(github.event.pull_request.labels.*.name, 'mergepatrol') }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           cheap=false heavy=false pack=false
           if [ -n "$TASK" ]; then :
@@ -57,12 +55,12 @@ jobs:
           elif [ "$ACTION" = labeled ] && [ "$LABEL" = build-binaries ]; then pack=true
           else
             cheap=true
-            if [ "$BATCH" = true ] || [ "$QUEUED" = true ]; then heavy=true pack=true; fi
+            if [ "$FULL_CI" = true ]; then heavy=true pack=true; fi
           fi
           printf '%s\n' "cheap=$cheap" "heavy=$heavy" "pack=$pack" >> "$GITHUB_OUTPUT"
 
   # A heavy run is a verdict on one head, and a required check belongs to one head's sha, so a push that changes
-  # nothing the suites read would run them again for the same answer. A queued PR's head can move without its content
+  # nothing the suites read would run them again for the same answer. A labeled PR's head can move without its content
   # changing, or onto a trunk that never touched its files. This job decides whether the previous head's
   # verdict still holds and, when it does, posts `check` for the new head; the suites then skip. It carries only
   # when all hold, otherwise the suites run as normal:
@@ -73,11 +71,11 @@ jobs:
   #   - `quick` and `lint` passed on the new head. `lint` type-checks `src`, `tests` and `benchmarks` and builds the
   #     Python extension's Rust core, which catches trunk renaming or removing an API the PR calls from a file the PR
   #     never edits. It does not compile the Rust tests or the other SDKs; a carried verdict accepts that risk.
-  # Never carried: a first run (the `labeled` event), a batch, a fork's PR, a draft.
+  # Never carried: a first run (the `labeled` event), a fork's PR, a draft.
   carry:
     name: Carry the heavy verdict
     needs: [plan, quick, lint]
-    if: ${{ !cancelled() && needs.quick.result == 'success' && needs.lint.result == 'success' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'mergepatrol') && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'mergeloop/batch-') }}
+    if: ${{ !cancelled() && needs.quick.result == 'success' && needs.lint.result == 'success' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'full-ci') && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {contents: read, checks: write}
@@ -426,8 +424,8 @@ jobs:
   # Every bench cassette replayed at zero latency, failing on any model request a cassette did not record. The proxy
   # has no upstream and the job no secrets, so a miss is an error, never a paid call. A change to model requests
   # makes it report the tasks to refresh, which `cassette-refill.yml` fills and commits on a pull request from this
-  # repository, to be replayed once the author queues the pull request again (MergeLoop removes `mergepatrol` when it
-  # ejects); a fork's author, or a maintainer, runs `bench fill --only TASK` instead.
+  # repository, to be replayed by the next run, which the refill commit starts (the pull request keeps `full-ci`); a fork's author,
+  # or a maintainer, runs `bench fill --only TASK` instead.
   replay:
     needs: [plan, carry]
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
@@ -520,10 +518,10 @@ jobs:
   # `check` is the required check, so its name must not move when the matrix gains a version. It passes only when
   # lint, the quick checks, the Python matrix, evals, SDK, Rust and replay pass, and the binaries and the Arch
   # package each either passed or were left unbuilt by a change that could not alter them.
-  # It is gated, so on a run that does not test the change (a draft, an unqueued PR, a carried verdict) it is skipped,
+  # It is gated, so on a run that does not test the change (a draft, an unlabeled PR, a carried verdict) it is skipped,
   # and a skipped job keeps its raw `name:` text as the check name. The name is an expression for that: the raw text
   # matches no required context, so `check` stays pending until a run really executes it (or `carry` posts it),
-  # where a literal name would report `skipped`, which GitHub and MergeLoop count as a pass.
+  # where a literal name would report `skipped`, which GitHub counts as a pass.
   check:
     name: ${{ github.event_name && 'check' }}
     runs-on: ubuntu-24.04
