@@ -18,7 +18,7 @@ the page and its indexing, `fastbrowse-clients` the Jev and LLM clients, and `fa
 
 Jev judges every click, drag, key chord or file attached to an input (a page can upload a file the
 moment it is chosen), including links, navigation to a caller-supplied address, every Enter press and acceptance of
-confirm, prompt and before-unload dialogs. Code-selected pagination is exempt. One rule applies: the action
+confirm, prompt and before-unload dialogs. One rule applies: the action
 proceeds when Jev judges it not irreversible, or when the run is authorized and Jev judges the task asked
 for it; otherwise the run stops at `needs_input` with `failure_kind` `Confirm/irreversible`, unless it has already carried out a commit the task asked
 for: then the action is refused as a failed step and the driver is told why, so a run that posted what it was asked to

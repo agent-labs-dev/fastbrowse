@@ -15,17 +15,15 @@ use serde_json::json;
 use crate::error::Result;
 use crate::memory::split_scheme;
 
-/// The proposed start page if it is one a browser can open. No origin to compare it against here, so the only gate is
+/// `url` if it is one a browser can open. No origin to compare it against here, so the only gate is
 /// the scheme: a run beginning at `file:` or `javascript:` would be reading this process's own disk rather than the
 /// web.
 ///
 /// An address with a user name or password is refused: no model is shown one, so any it writes is invented, or the
 /// bullets of one withheld from it (`https://\u{2022}\u{2022}\u{2022}\u{2022}@host/`), which opened as a different
 /// account or none (#1381).
-pub fn accept_start(proposed: Option<&str>) -> Option<String> {
-    proposed
-        .filter(|url| matches!(split_scheme(url).0.as_str(), "http" | "https") && !writes_userinfo(url))
-        .map(str::to_string)
+pub fn accept_start(url: &str) -> Option<String> {
+    (matches!(split_scheme(url).0.as_str(), "http" | "https") && !writes_userinfo(url)).then(|| url.to_string())
 }
 
 /// Whether the task has the agent answer a cookie or consent banner itself, so the browser must leave such banners on
@@ -83,12 +81,11 @@ mod tests {
 
     #[test]
     fn a_start_page_needs_a_web_scheme() {
-        assert_eq!(accept_start(Some("HTTPS://example.test/")).as_deref(), Some("HTTPS://example.test/"));
-        assert_eq!(accept_start(Some("file:///etc/passwd")), None);
-        assert_eq!(accept_start(Some("example.test")), None);
-        assert_eq!(accept_start(None), None);
+        assert_eq!(accept_start("HTTPS://example.test/").as_deref(), Some("HTTPS://example.test/"));
+        assert_eq!(accept_start("file:///etc/passwd"), None);
+        assert_eq!(accept_start("example.test"), None);
         // A model is never shown credentials, so one it writes is invented or the withheld bullets (#1381).
-        assert_eq!(accept_start(Some("https://\u{2022}\u{2022}\u{2022}\u{2022}@shop.test/orders")), None);
-        assert_eq!(accept_start(Some("https://user:pass@shop.test/")), None);
+        assert_eq!(accept_start("https://\u{2022}\u{2022}\u{2022}\u{2022}@shop.test/orders"), None);
+        assert_eq!(accept_start("https://user:pass@shop.test/"), None);
     }
 }

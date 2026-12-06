@@ -122,7 +122,6 @@ still blocks a page, fastbrowse stops cleanly with `blocked` or a retryable `err
 - **Custom and hidden controls.** Hover menus, elements with script click handlers, keyboard widgets such as
   sliders and sortable lists, and disabled buttons shown as disabled.
 - **Overlays.** A sticky banner over a target is scrolled clear; a dialog in the way is reported as covered.
-- **Pagination.** One action reads a list's next pages in turn, without asking permission for each.
 - **Visual questions.** When the task asks how a page looks, a screenshot is read as evidence, cited as the model's
   reading of the image.
 - **Files.** Uploads are sent as bytes, so they work on a remote browser. Downloaded PDFs, spreadsheets, Word files

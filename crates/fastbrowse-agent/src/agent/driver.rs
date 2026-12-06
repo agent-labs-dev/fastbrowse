@@ -1043,7 +1043,7 @@ impl Agent {
                 content.push_rule("\n");
             }
             // The run opens no page for a task that gave none: the driver chooses where to begin, from what it knows.
-            if crate::start::accept_start(Some(&observation.url)).is_none() {
+            if crate::start::accept_start(&observation.url).is_none() {
                 content.push_rule("The browser has no web page open (");
                 quote(&mut content, &observation.url);
                 content.push_rule(") and the task gave no start page. Open one with goto(url).\n");

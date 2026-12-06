@@ -8,9 +8,6 @@ use fastbrowse_core::py::{lax, sha256_hex, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// The keys of the questions a step request asks Jev, which it answers under the same keys.
-pub(crate) mod keys {}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryEntry {
