@@ -136,7 +136,7 @@ the candidate schema that `evals/` and the site share.
 | Fixing a reported bug, building a requested feature or landing someone's code (credit them) | [docs/agents/credits.md](docs/agents/credits.md) |
 | Writing a post in `blog/`, or a change that fails `drift check` | [docs/agents/blog.md](docs/agents/blog.md) |
 | Releasing (only when the maintainer says to); the AUR package | [release](docs/agents/release.md), [aur](docs/agents/aur.md) |
-| Merging a PR | the `mergeloop` skill |
+| Running the heavy CI jobs (and the required `check`) on a PR | add the `full-ci` label |
 
 ## Standards
 
