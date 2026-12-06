@@ -14,7 +14,7 @@ The run loop is [crates/fastbrowse-agent/src/agent](../../crates/fastbrowse-agen
   three, in this order: one the caller hands over (`cdp_url` or `cdp_port`, neither started nor stopped here; `attach`
   drives a window already open instead of a new tab, and `connect_cdp` yields that page without the agent), a Browser
   Use Cloud browser (`browser_api_key`), or local Chrome. `start` is optional; without one the driver is told no page is open
-  and opens one with `goto`.
+  and opens one with `goto`. The HTTP reader supplies that same empty first observation before fetching any page.
 - **[fastbrowse-browser](../../crates/fastbrowse-browser/src)** indexes the page. [browser/snapshot.js](../../crates/fastbrowse-browser/js/snapshot.js) runs in the page and returns the controls
   with what tells them apart (role, label, the card or row that disambiguates twins, whether a field blocks
   its form); [browser/capture.js](../../crates/fastbrowse-browser/js/capture.js) returns the text as source blocks with stable spans, so a reader can cite them.

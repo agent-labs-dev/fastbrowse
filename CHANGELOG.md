@@ -33,8 +33,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
   among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
   the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
-  (`JevPurpose.Locate`). A run with no start page is told no page is open and opens one with `goto`; a task that
-  writes an address, credentialed ones included, opens as written. `--start` is unchanged. An address the driver writes goes only where `allowed_origins` allows. A driver give-up
+  (`JevPurpose.Locate`). A run with no start page, including an HTTP-only run, is told no page is open and opens one
+  with `goto`; a task that writes an address, credentialed ones included, opens as written. `--start` is unchanged.
+  An address the driver writes goes only where `allowed_origins` allows. A driver give-up
   over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
   run, since a browser run resumed the same give-up.
 

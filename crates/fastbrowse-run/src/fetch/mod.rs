@@ -356,14 +356,26 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
     Ok(Served { url: final_url, title, found, controls, frames, scripts: html::scripts(&body) > 0 })
 }
 
-#[derive(Default)]
 struct Loaded {
-    capture: Option<Capture>,
+    capture: Capture,
     /// The address the read asked for, before the server redirected it.
     requested: Option<String>,
     controls: Vec<Control>,
     scripts: bool,
     generation: u64,
+}
+
+impl Default for Loaded {
+    fn default() -> Self {
+        // A run with no start still needs a first observation so the driver can name an address.
+        Self {
+            capture: capture("about:blank", String::new(), Vec::new(), 0),
+            requested: None,
+            controls: Vec::new(),
+            scripts: false,
+            generation: 0,
+        }
+    }
 }
 
 /// A `Page` served by HTTP: it reads documents and cannot touch them.
@@ -410,11 +422,6 @@ impl FetchedPage {
         self.needed_browser.load(Ordering::Relaxed)
     }
 
-    fn current(&self) -> PageResult<Capture> {
-        let capture = self.loaded.lock().unwrap().capture.clone();
-        capture.ok_or_else(|| self.needs_browser("no page has been fetched yet".into()))
-    }
-
     /// The address a click on `id` opens: a link to another document. A link to a place in this one, or one a script
     /// answers, is the browser's to follow.
     fn link_target(&self, id: &str) -> Option<String> {
@@ -425,7 +432,7 @@ impl FetchedPage {
             return None;
         }
         let target = url::Url::parse(link.href.as_deref()?).ok()?;
-        let mut here = url::Url::parse(&loaded.capture.as_ref()?.url).ok()?;
+        let mut here = url::Url::parse(&loaded.capture.url).ok()?;
         here.set_fragment(target.fragment());
         (matches!(target.scheme(), "http" | "https") && target != here && link.download.is_none())
             .then(|| target.to_string())
@@ -434,7 +441,7 @@ impl FetchedPage {
     async fn open(&self, url: &str) -> Result<(), NotFetched> {
         let fetched = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS).await?;
         let mut loaded = self.loaded.lock().unwrap();
-        loaded.capture = Some(fetched.capture);
+        loaded.capture = fetched.capture;
         loaded.requested = Some(url.to_string());
         loaded.controls = fetched.controls;
         loaded.scripts = fetched.scripts;
@@ -450,7 +457,7 @@ impl Page for FetchedPage {
 
     fn unread(&self) -> Option<Unread> {
         let loaded = self.loaded.lock().unwrap();
-        let frames = loaded.capture.as_ref().map_or(0, |capture| capture.inaccessible_frames);
+        let frames = loaded.capture.inaccessible_frames;
         (loaded.scripts || frames > 0).then_some(Unread { scripts: loaded.scripts, frames, browser: self.browser })
     }
 
@@ -471,7 +478,8 @@ impl Page for FetchedPage {
     fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
         Box::pin(async move {
             self.gate().await?;
-            let capture = self.current()?;
+            let loaded = self.loaded.lock().unwrap();
+            let capture = &loaded.capture;
             Ok(Observation {
                 selection: None,
                 selection_place: None,
@@ -481,25 +489,29 @@ impl Page for FetchedPage {
                 captured_at: capture.captured_at,
                 response_status: None,
                 document_key: capture.sha256.clone(),
-                controls: self.loaded.lock().unwrap().controls.clone(),
+                controls: loaded.controls.clone(),
                 viewport_text: capture.text.clone(),
                 viewport_key: capture.sha256.clone(),
                 offscreen_text: String::new(),
                 visual_content: false,
                 media: Vec::new(),
                 // Nothing here can be scrolled, clicked or looked at, so no step may be chosen to do it.
-                tabs: vec![Tab {
-                    id: "fetched".into(),
-                    url: capture.url.clone(),
-                    title: capture.title.clone(),
-                    active: true,
-                    opener_id: None,
-                }],
+                tabs: loaded
+                    .requested
+                    .iter()
+                    .map(|_| Tab {
+                        id: "fetched".into(),
+                        url: capture.url.clone(),
+                        title: capture.title.clone(),
+                        active: true,
+                        opener_id: None,
+                    })
+                    .collect(),
                 dialog: None,
                 inaccessible_frames: capture.inaccessible_frames,
                 can_go_back: false,
                 modal: None,
-                history_entry: Some(capture.url),
+                history_entry: loaded.requested.as_ref().map(|_| capture.url.clone()),
             })
         })
     }
@@ -507,7 +519,7 @@ impl Page for FetchedPage {
     fn document_changed<'a>(&'a self, observation: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
         Box::pin(async move {
             let loaded = self.loaded.lock().unwrap();
-            Ok(loaded.capture.as_ref().is_none_or(|capture| capture.sha256 != observation.page_key))
+            Ok(loaded.capture.sha256 != observation.page_key)
         })
     }
 
@@ -529,7 +541,7 @@ impl Page for FetchedPage {
     fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
         Box::pin(async move {
             self.gate().await?;
-            self.current()
+            Ok(self.loaded.lock().unwrap().capture.clone())
         })
     }
 
@@ -590,7 +602,7 @@ impl Page for FetchedPage {
     fn address(&self) -> BoxFuture<'_, PageResult<String>> {
         Box::pin(async move {
             self.gate().await?;
-            Ok(self.current()?.url)
+            Ok(self.loaded.lock().unwrap().capture.url.clone())
         })
     }
 

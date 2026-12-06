@@ -780,6 +780,35 @@ fn shell_and_no_devtools() -> Http {
 }
 
 #[tokio::test]
+async fn a_fetch_only_run_can_open_the_address_in_the_task_without_a_start() {
+    let url = "https://docs.example.test/value";
+    let (driver, prompts) = Shown::new(
+        r#"navigate https://docs.example.test/value;done=[{"text": "The documented value is 34.", "across": false, "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
+        2,
+    );
+    let options = task(|o, h| {
+        o.fetch = true;
+        o.task = format!("Read the documented value at {url}.");
+        h.http = Some(Http::new(Arc::new(
+            move |request: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
+                assert_eq!(request.url, url);
+                Box::pin(async {
+                    Ok(Response::new(200, "<p>The documented value is 34.</p>")
+                        .with_header("content-type", "text/html"))
+                })
+            },
+        )));
+        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new())));
+        h.llm = Some(driver);
+    });
+    let result = run(options).await.unwrap();
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert!(result.browser.is_none());
+    assert_eq!(result.final_url.as_deref(), Some(url));
+    assert!(prompts.lock().unwrap()[0].contains("Open one with goto(url)."));
+}
+
+#[tokio::test]
 async fn test_a_fetch_only_answer_survives_optional_step_frames() {
     let options = task(|o, h| {
         o.fetch = true;
