@@ -25,32 +25,22 @@ pub const BACKGROUND: &str =
 
 str_enum! {
     pub enum Status {
-        /// The finish checks accepted the result, and the caller's `until` check (if any) passed. The result is the
-        /// driver's `done`, or, for a read-only run that stopped stuck, the answer composed from what it read.
+        /// The driver called done and the finish checks accepted it, and the caller's `until` check (if any) passed.
         Complete = "complete",
-        /// The run produced a result code could not confirm: for example, an answer failed its check against
-        /// the page, part of a list the task covers went unread, or the site refused a requested step.
-        Unverified = "unverified",
-        /// Stopped before an irreversible action the caller has not authorized, having committed nothing.
-        NeedsConfirmation = "needs_confirmation",
         /// Authentication is required and no authorized credential covers this origin.
         NeedsLogin = "needs_login",
-        /// A bot check stands in the way. Not a sign-in: no credential passes it.
+        /// The site stands in the way: a bot check, a step the site refuses, or a 403. No credential passes it.
         Blocked = "blocked",
-        /// A required value or file is missing, or an upload exceeds the configured size limit.
+        /// A person has to act: give a missing value or file, or confirm an irreversible step the caller has not
+        /// authorized, which the run stopped before having committed nothing. An upload over the configured size
+        /// limit ends here too.
         NeedsInput = "needs_input",
-        /// The stall budget ran out without the run reaching a page state it had not seen or reading anything new.
-        Stuck = "stuck",
-        /// A resource limit (steps, seconds, dollars or Jev calls) was reached, or a missing cost prevents
-        /// enforcing the dollar cap.
+        /// A resource limit was reached: steps, seconds, dollars, Jev or LLM calls, or a decision request's documented
+        /// input. A missing cost that prevents enforcing the dollar cap ends here too.
         BudgetExceeded = "budget_exceeded",
-        /// The page or the run's notes could not fit the configured prompt budget.
-        ObservationLimit = "observation_limit",
-        /// A model or browser provider stayed unavailable through every retry; the same run later may pass.
-        Unavailable = "unavailable",
         /// Stopped before it finished, by its caller or by the user in the browser it drove.
         Cancelled = "cancelled",
-        /// A model or browser failure.
+        /// A model, browser or site failure. `retryable` says whether the same run later may pass.
         Error = "error",
     }
 }
@@ -59,11 +49,11 @@ impl Status {
     /// Whether the run stopped at a step a person can take in the page the run reached: confirm the action, give
     /// the missing value or sign in. Closing that tab would throw away the form the run filled for them (#887).
     pub fn waits_on_person(self) -> bool {
-        matches!(self, Status::NeedsConfirmation | Status::NeedsInput | Status::NeedsLogin)
+        matches!(self, Status::NeedsInput | Status::NeedsLogin)
     }
 }
 
-/// `Unavailable`: a provider answered only with retryable statuses, or not at all, until its retries ran out.
+/// `RunResult::retryable`: a provider answered only with retryable statuses, or not at all, until its retries ran out.
 ///
 /// Python marks such errors by inheriting from it; here each error type says so through this trait.
 pub trait MaybeUnavailable {
@@ -769,6 +759,9 @@ literal_enum! {
         Seconds = "seconds",
         JevCalls = "jev_calls",
         LlmCalls = "llm_calls",
+        /// Tokens a decision request may carry, its provider's documented input limit: the page in view or the run's
+        /// notes did not fit it.
+        Context = "context",
     }
 }
 
@@ -885,6 +878,11 @@ pub struct RunResult {
     pub wall: Option<Wall>,
     #[serde(default)]
     pub browser: Option<BrowserUsed>,
+    /// An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so
+    /// the same run later may pass. Running again after a post that went through posts twice, so a run that changed
+    /// something is never retryable.
+    #[serde(default)]
+    pub retryable: bool,
 }
 
 impl RunResult {
@@ -934,6 +932,11 @@ impl Schema for RunResult {
                 ),
                 Field::default("browser", Ty::optional(BrowserUsed::ty()), none())
                     .doc("The browser the run drove, and how it reached it; none when it read every page over HTTP."),
+                Field::default("retryable", Ty::Bool, Value::Bool(false)).doc(
+                    "An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, \
+                     so\nthe same run later may pass. Running again after a post that went through posts twice, so a run that \
+                     changed\nsomething is never retryable.",
+                ),
             ],
         )
         .ty()
@@ -1101,11 +1104,20 @@ pub struct Attachment {
     pub content: Bytes,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The steps a run takes when its caller sets no step limit. With no stall rule, nothing else ends a run whose driver
+/// keeps acting without finishing and has no dollar or time limit: browser-use bounds its agent the same way.
+pub const DEFAULT_MAX_STEPS: i64 = 100;
+
+fn default_max_steps() -> Option<i64> {
+    Some(DEFAULT_MAX_STEPS)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// Steps that reached the page. A click whose element was redrawn before it landed is not counted.
-    #[serde(default, deserialize_with = "lax::opt_int_gt0")]
+    /// Actions the run takes: each the driver chooses, a read or a refused done included, and each step code takes for
+    /// it. `None` sets no step limit, which removes the only default bound.
+    #[serde(default = "default_max_steps", deserialize_with = "lax::opt_int_gt0")]
     pub max_steps: Option<i64>,
     /// Logical Jev evaluations. A retried request adds cost but not a call.
     #[serde(default, deserialize_with = "lax::opt_int_gt0")]
@@ -1120,6 +1132,18 @@ pub struct Limits {
     pub max_seconds: Option<f64>,
 }
 
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_steps: default_max_steps(),
+            max_jev_calls: None,
+            max_llm_calls: None,
+            max_dollars: None,
+            max_seconds: None,
+        }
+    }
+}
+
 impl Schema for Limits {
     fn ty() -> Ty {
         let int = || Ty::optional(Ty::Int.gt(0));
@@ -1127,8 +1151,8 @@ impl Schema for Limits {
         ModelTy::frozen(
             "Limits",
             vec![
-                Field::default("max_steps", int(), Value::Null).doc(
-                    "Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is\nnot counted; the stall budget ends a page that keeps redrawing.",
+                Field::default("max_steps", int(), Value::from(DEFAULT_MAX_STEPS)).doc(
+                    "Actions the run takes: each the driver chooses, a read or a refused done included, and each step code\ntakes for it. None sets no step limit, which removes the only default bound.",
                 ),
                 Field::default("max_jev_calls", int(), Value::Null)
                     .doc("Logical Jev evaluations. A retried request adds cost but not a call."),
@@ -1485,7 +1509,8 @@ mod tests {
     #[test]
     fn a_closed_set_refuses_what_it_does_not_name() {
         assert!(serde_json::from_str::<Status>("\"done\"").is_err());
-        assert_eq!(serde_json::from_str::<Status>("\"stuck\"").unwrap(), Status::Stuck);
+        assert!(serde_json::from_str::<Status>("\"stuck\"").is_err());
+        assert_eq!(serde_json::from_str::<Status>("\"blocked\"").unwrap(), Status::Blocked);
         let refused = serde_json::from_value::<SourceControl>(serde_json::json!({"role": "a", "label": "b", "x": 1}));
         assert!(refused.is_err(), "extra fields are forbidden");
     }

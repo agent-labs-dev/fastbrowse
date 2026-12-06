@@ -10,7 +10,7 @@ more accurate beats one that keeps an old behaviour working.
 ## Before you start
 
 - **Bugs:** open an issue with the task, the start page, the status the run ended with and, if you can, the
-  step trace (`--json` prints it). A run that ends `stuck` or answers wrongly is a bug report worth having.
+  step trace (`--json` prints it). A run that ends `budget_exceeded` on steps or answers wrongly is a bug report worth having.
 - **Features and larger changes:** open an issue first, so we can agree on the approach before you spend
   time on it.
 - **Security issues:** report them privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.

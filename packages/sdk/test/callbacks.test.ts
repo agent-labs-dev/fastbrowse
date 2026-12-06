@@ -88,7 +88,7 @@ test('until is called with the address the run ended on, and true lets the run c
 test('until returning false keeps the run from complete', async () => {
   await withRun('ends_on_an_order', async fb => {
     const result = await fb.run('Place the order', { ...ownBrowser, until: async url => url.endsWith('/cart') });
-    assert.equal(result.status, 'unverified');
+    assert.equal(result.status, 'error');
   });
 });
 
@@ -97,7 +97,7 @@ for (const answer of ['yes', 1, undefined, null]) {
     await withRun('ends_on_an_order', async fb => {
       // What plain JavaScript can return, and a check written as `url => url.match(...)` does.
       const until = (() => answer) as unknown as () => boolean;
-      assert.equal((await fb.run('Place the order', { ...ownBrowser, until })).status, 'unverified');
+      assert.equal((await fb.run('Place the order', { ...ownBrowser, until })).status, 'error');
     });
   });
 }

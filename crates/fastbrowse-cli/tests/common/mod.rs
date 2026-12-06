@@ -223,6 +223,7 @@ pub fn result(status: Status) -> RunResult {
         final_frame: None,
         recordings: Vec::new(),
         wall: None,
+        retryable: false,
     }
 }
 

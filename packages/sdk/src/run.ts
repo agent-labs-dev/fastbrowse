@@ -111,7 +111,7 @@ export interface RunOptions extends PerRun<BrowserOptions> {
   browser?: boolean;
   /**
    * Run in the user's own Chrome, signed in as they are, through the fastbrowse extension
-   * (`fastbrowse extension install`). With no browser connected the run ends `unavailable` before any spend.
+   * (`fastbrowse extension install`). With no browser connected the run ends `error`, with `retryable` true, before any spend.
    */
   extension?: boolean;
   /** Which browser the extension is connected in, by the label its popup shows. Implies `extension`. */

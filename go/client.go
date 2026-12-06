@@ -116,7 +116,7 @@ func (c *Client) request(ctx context.Context, method string, params any) (json.R
 	}
 }
 
-// Run runs a task and returns its result, whatever status it ended in: a run that needs a login or got stuck is
+// Run runs a task and returns its result, whatever status it ended in: a run that needs a login or gave up is
 // read from Status, and is not an error.
 //
 // The error is an *RPCError when the server refuses the request, which it does before a browser opens: for a bad

@@ -23,33 +23,22 @@ class Frozen(BaseModel):
 
 class Status(StrEnum):
     COMPLETE = "complete"
-    """The driver called done, the finish checks accepted it and the caller's `until` check (if any) passed."""
-    UNVERIFIED = "unverified"
-    """The driver finished, but code could not confirm the result: for example, an answer failed its check against the
-    page, part of a list the task covers went unread, or the site refused a requested step."""
-    NEEDS_CONFIRMATION = "needs_confirmation"
-    """Stopped before an irreversible action the caller has not authorized, having committed nothing."""
+    """The driver called done and the finish checks accepted it, and the caller's `until` check (if any) passed."""
     NEEDS_LOGIN = "needs_login"
     """Authentication is required and no authorized credential covers this origin."""
     BLOCKED = "blocked"
-    """A bot check (a CAPTCHA, or a browser verification that never clears) stands in the way. Not a sign-in:
-    no credential passes it, and a person is needed only if they choose to solve it."""
+    """The site stands in the way: a bot check, a step the site refuses, or a 403. No credential passes it."""
     NEEDS_INPUT = "needs_input"
-    """A required value or file is missing, or an upload exceeds the configured size limit."""
-    STUCK = "stuck"
-    """The stall budget ran out without the run reaching a page state it had not seen or reading anything new."""
+    """A person has to act: give a missing value or file, or confirm an irreversible step the caller has not
+    authorized, which the run stopped before having committed nothing. An upload over the configured size limit
+    ends here too."""
     BUDGET_EXCEEDED = "budget_exceeded"
-    """A resource limit (steps, seconds, dollars or Jev calls) was reached, or a missing cost prevents enforcing the
-    dollar cap."""
-    OBSERVATION_LIMIT = "observation_limit"
-    """The page or the run's notes could not fit the configured prompt budget."""
-    UNAVAILABLE = "unavailable"
-    """A model or browser provider stayed unavailable through every retry. Nothing about the task failed; the same
-    run later may pass."""
+    """A resource limit was reached: steps, seconds, dollars, Jev or LLM calls, or a decision request's documented
+    input. A missing cost that prevents enforcing the dollar cap ends here too."""
     CANCELLED = "cancelled"
     """Stopped before it finished, by its caller or by the user in the browser it drove."""
     ERROR = "error"
-    """A model or browser failure."""
+    """A model, browser or site failure. `retryable` says whether the same run later may pass."""
 
 
 class Unavailable(RuntimeError):
@@ -351,7 +340,7 @@ class StepResult(Frozen):
 
 
 class BudgetStop(Frozen):
-    resource: Literal["steps", "dollars", "seconds", "jev_calls", "llm_calls"]
+    resource: Literal["steps", "dollars", "seconds", "jev_calls", "llm_calls", "context"]
     limit: float
 
 
@@ -427,6 +416,10 @@ class RunResult(Frozen):
     """The sign-in or bot wall a `needs_login` or `blocked` run stopped at, when the page showed one."""
     browser: BrowserUsed | None = None
     """The browser the run drove, and how it reached it; none when it read every page over HTTP."""
+    retryable: bool = False
+    """An `error` run ended on an outage of a site, a model or a browser provider and changed nothing on any site, so
+    the same run later may pass. Running again after a post that went through posts twice, so a run that changed
+    something is never retryable."""
 
     @property
     def succeeded(self) -> bool:
@@ -491,9 +484,9 @@ class Attachment(Frozen):
 
 
 class Limits(Frozen):
-    max_steps: int | None = Field(default=None, gt=0)
-    """Steps that reached the page. A click whose element was redrawn before it landed dispatched nothing and is
-    not counted; the stall budget ends a page that keeps redrawing."""
+    max_steps: int | None = Field(default=100, gt=0)
+    """Actions the run takes: each the driver chooses, a read or a refused done included, and each step code
+    takes for it. None sets no step limit, which removes the only default bound."""
     max_jev_calls: int | None = Field(default=None, gt=0)
     """Logical Jev evaluations. A retried request adds cost but not a call."""
     max_llm_calls: int | None = Field(default=None, gt=0)

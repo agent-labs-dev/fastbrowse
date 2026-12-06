@@ -13,7 +13,7 @@ import logging
 import os
 import time
 import uuid
-from typing import Any, assert_never
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,7 +23,7 @@ from parallax.harnesses.browser.clock import SESSION_INCLUDED
 from parallax.harnesses.browser.site import TRANSIENT_TRANSPORT, Unavailable, retryable_status
 from parallax.models import Capability, CostSource, HarnessInfo, HarnessKind, Isolation, Task, Timing, TurnInput
 
-from fastbrowse_evals.evidence import result_answer, step_action
+from fastbrowse_evals.evidence import result_answer, step_action, turn_status
 from fastbrowse_evals.task_specs import secrets_origin, start_url
 
 DEFAULT_URL = "https://api.fastbrowse.ai"
@@ -153,36 +153,28 @@ def _product_status(state: str) -> Status:
         case "complete" | "completed" | "idle" | "stopped" | "succeeded":
             return Status.COMPLETE
         case "expired":
-            return Status.UNAVAILABLE
+            return Status.ERROR
         case "failed":
             return Status.ERROR
         case "canceled":
             return Status.CANCELLED
+        # Statuses earlier builds reported, as the seven that replaced them (src/fastbrowse/evals/status.py grades
+        # stored rows the same way): a hosted service on an older build still answers with them.
+        case "unavailable":
+            return Status.ERROR
+        case "observation_limit":
+            return Status.BUDGET_EXCEEDED
+        case "needs_confirmation":
+            return Status.NEEDS_INPUT
+        case "stuck" | "stalled" | "unverified":
+            return Status.BLOCKED
         case _:
             return Status(state)
 
 
-def _turn_status(status: Status) -> str:
-    match status:
-        case Status.UNAVAILABLE:
-            return "unavailable"
-        case Status.ERROR:
-            return "error"
-        case (
-            Status.COMPLETE
-            | Status.UNVERIFIED
-            | Status.NEEDS_CONFIRMATION
-            | Status.NEEDS_LOGIN
-            | Status.BLOCKED
-            | Status.NEEDS_INPUT
-            | Status.STUCK
-            | Status.BUDGET_EXCEEDED
-            | Status.OBSERVATION_LIMIT
-            | Status.CANCELLED
-        ):
-            return "done"
-        case other:
-            assert_never(other)
+def _retryable(run: dict[str, Any]) -> bool:
+    # An expired session is the provider's outage, as an `error` run the service reports retryable is.
+    return status_of(run) in {"expired", "unavailable"} or bool(run.get("retryable"))
 
 
 def report_fields(run: dict[str, Any], wall: float) -> dict[str, Any]:
@@ -267,7 +259,7 @@ class FastbrowseHostedHarness(BrowserHarness):
             if isinstance(data, dict) and name in {"llm", "jev"}
         ]
         return {
-            "status": _turn_status(self._product_status),
+            "status": turn_status(self._product_status, retryable=_retryable(run)),
             "answer": result_answer(run.get("answer"), run.get("data")),
             "error": fields.get("error"),
             "final_url": run.get("final_url"),

@@ -59,7 +59,7 @@ def row(**overrides: Any) -> dict[str, Any]:
             "max_dollars": None,
             "budget_policy": "start-gate-v1",
             "budget_usd": 10.0,
-            "agent_limits": Limits().model_dump(mode="json"),
+            "agent_limits": Limits(max_steps=None).model_dump(mode="json"),
             "concurrency": 2,
             "arms": {"fastbrowse": {"pin": "0.5.18+0123456789", "tier": "A"}},
             "browser": {"mode": "browser-use-cloud"},

@@ -3,9 +3,9 @@ title: Cap browser automation cost per run
 description: What a fastbrowse run reports it spent, what each charge is for, and how to cap a run with --max-dollars and --max-steps.
 topic: Results and cost
 published: 2026-10-31
-updated: 2026-12-02
+updated: 2026-12-06
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-12-02
+verifiedOn: 2026-12-06
 ---
 
 Every fastbrowse run reports what it spent. `--json` breaks the total down by component, so model calls and verification calls show up as separate lines. A model line also counts the input tokens read from and written to the provider's prompt cache, when the provider reports them. A model line also names the model that served the call. Measured cost per run for benchmark tasks is on [the benchmarks page](/benchmarks/).
@@ -23,7 +23,7 @@ The result names the resource that ran out in `budget.resource` and the limit it
 - Optional web search, reported as a search cost line.
 - The browser. A cloud browser is billed by time and added when the run stops.
 
-`--max-dollars` caps model and web-search spend and `--max-steps` caps the number of actions. Neither changes the browser bill. Both are unset by default, so set them when a task is one of many.
+`--max-dollars` caps model and web-search spend and `--max-steps` caps the number of actions. Neither changes the browser bill. Steps default to 100 and dollars to unlimited, so set a dollar cap when a task is one of many.
 
 ```sh
 uvx fastbrowse "find the cheapest nonstop flight to Lisbon next Friday" \

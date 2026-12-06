@@ -64,7 +64,7 @@ options:
   --file PATH           a local file the run may attach to a file input on the
                         page (repeatable)
   --max-steps MAX_STEPS
-                        optional step limit (default: no step limit)
+                        step limit (default: 100)
   --max-dollars MAX_DOLLARS
                         optional model-spend limit in USD, excluding browser
                         charges
@@ -127,6 +127,5 @@ and --authorize. --cloud refuses --headed, --profile, --cdp-url, --cdp-port,
 Update: fastbrowse self-update names how this copy was installed and the
 command that upgrades it.
 
-Exit codes: 2 usage error; 0 complete; 1 error; 3 needs_confirmation; 4
-needs_login; 5 needs_input; 6 blocked; 7 budget_exceeded; 8 unavailable; 9
-stuck; 10 unverified; 11 observation_limit; 12 cancelled
+Exit codes: 2 usage error; 0 complete; 1 error; 4 needs_login; 5 needs_input;
+6 blocked; 7 budget_exceeded; 12 cancelled

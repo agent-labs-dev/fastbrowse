@@ -3,9 +3,9 @@ title: Add a browser skill to Claude Code and Codex
 description: Install the fastbrowse skill so Claude Code or Codex can browse a site and come back with an answer, its quotes and a run status.
 topic: Coding agents and MCP
 published: 2026-11-01
-updated: 2026-12-02
+updated: 2026-12-05
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-12-02
+verifiedOn: 2026-12-05
 ---
 
 The fastbrowse skill lets a coding agent hand a browser task to fastbrowse and get back an answer, the quotes behind it and a run status it can branch on.
@@ -44,7 +44,7 @@ For a list, say whether the task covers the shown records, every page or a numbe
 
 For a widget, describe the operation you need, such as stepping a slider or moving through tabs. Name the chord when the site requires a specific keyboard shortcut.
 
-Behind the skill, the agent calls the CLI or an MCP server. Either way the run reports a status. `complete` means the task was verified, and the other statuses say what was missing: an input, an authorization, evidence for a claim, or access to the page.
+Behind the skill, the agent calls the CLI or an MCP server. Either way the run reports a status. `complete` means the answer is backed by quotes from the pages the run read, and the other statuses say what was missing: an input or a confirmation, a sign-in, access to the page, or budget.
 
 ## Limits and writes
 

@@ -148,6 +148,7 @@ function endedBy({ failure, failureKind }: Served, spent?: CancellationReceipt):
     citations: [],
     error: failure ?? null,
     failure_kind: failureKind ?? null,
+    retryable: false,
     final_url: null,
     recordings: spent?.recordings ?? [],
     wall: null,

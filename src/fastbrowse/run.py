@@ -235,10 +235,10 @@ async def run_task(
     `extension` runs in the user's own Chrome, signed in as they are, through the fastbrowse extension
     (`fastbrowse extension install`), in a tab group of the run's own that closes when the run ends. With the
     extension connected in more than one browser, `extension_browser` picks one by the label its popup shows. With none
-    connected the run ends `unavailable` before any spend, and it never falls back to another browser. The user
-    stops it from the extension's popup, the browser's debugging bar, or by closing the run's tabs, and the run
-    then ends `cancelled`. It cannot be combined with `allowed_origins`: a popup's first request can leave before
-    the extension reaches it, so it could not be refused first.
+    connected the run ends `error`, with `retryable` true, before any spend, and it never falls back to another
+    browser. The user stops it from the extension's popup, the browser's debugging bar, or by closing the run's tabs,
+    and the run then ends `cancelled`. It cannot be combined with `allowed_origins`: a popup's first request can leave
+    before the extension reaches it, so it could not be refused first.
 
     `context` is background the run may use but never reads as the task: where the request came from, what the
     caller already knows. The driver sees it as background from the user.

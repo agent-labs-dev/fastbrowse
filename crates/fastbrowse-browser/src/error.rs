@@ -11,7 +11,7 @@ pub use fastbrowse_core::page::Failure;
 ///
 /// The first six are core's variants. The rest are `session.py`'s `BrowserUnresponsive`, `PageUnresponsive` and
 /// `OriginNotAllowed` and `page.py`'s `_ScriptError`, which this crate matches on; above the `Page` seam they become
-/// the core variant their Python base class is, except `PageUnresponsive`, which ends the run `unavailable`.
+/// the core variant their Python base class is, except `PageUnresponsive`, which ends the run `error` with `retryable` true.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserError {
     Failed(Failure),
@@ -107,7 +107,7 @@ impl From<BrowserError> for PageError {
             BrowserError::ContextLost(_) => PageError::ContextLost(message),
             BrowserError::Unavailable(_) | BrowserError::BrowserUnresponsive(_) => PageError::Unavailable(message),
             // Kept apart so the agent can reopen a page that hung during an action once; any other, and a second,
-            // ends the run `unavailable` rather than retrying a dead page (#737).
+            // ends the run `error` with `retryable` true rather than retrying a dead page (#737).
             BrowserError::PageUnresponsive(failure) => PageError::PageUnresponsive(failure),
             BrowserError::ScreenshotsUnavailable(_) => PageError::ScreenshotsUnavailable(message),
             BrowserError::NavigationTimeout(failure) => PageError::NavigationTimeout(failure),

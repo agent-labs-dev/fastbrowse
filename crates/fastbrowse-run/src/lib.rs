@@ -841,7 +841,7 @@ enum Owned {
     Cloud(Box<BrowserUseCloudBrowser>),
 }
 
-/// Why the browser could not be had: an outage ends the run `unavailable`, anything else `error`.
+/// Why the browser could not be had: an outage ends the run `error` as retryable, anything else `error` alone.
 struct Refused {
     message: String,
     unavailable: bool,
@@ -1424,7 +1424,7 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
             result.cost.lines.extend(lines);
             return Ok(result);
         }
-        limits = match remaining(task.limits.as_ref(), &read.spent, began.elapsed().as_secs_f64()) {
+        limits = match remaining(&task.limits.clone().unwrap_or_default(), &read.spent, began.elapsed().as_secs_f64()) {
             Ok(limits) => limits,
             // The attempt spent what a browser run would have needed, so the run ends on that limit, not the page.
             Err(stop) => {
@@ -1658,10 +1658,11 @@ async fn run_unboxed(mut task: RunTask, mut host: Host, redactor: Arc<Mutex<Reda
         }
         Some(Ok(result)) => result,
         Some(Err(refusal)) => {
-            // A cloud browser that cannot be started is an outage, not a failed run.
+            // A cloud browser that cannot be started is an outage, which a later run may pass.
             RunResult {
                 browser: None,
-                status: if refusal.unavailable { Status::Unavailable } else { Status::Error },
+                retryable: refusal.unavailable,
+                status: Status::Error,
                 budget: None,
                 answer: None,
                 data: Value::Null,
@@ -1726,10 +1727,12 @@ fn recipe_start(
 
 /// `limits` less what a fetched attempt spent, for the browser run that follows it, or the limit the attempt used up.
 ///
+/// Callers pass the limits the run is held to, the default when the task gave none: left as `None`, the browser run
+/// would start a fresh default budget and a run could spend it twice.
+///
 /// The counts are the attempt ledger's own, which count a call when it is reserved: a retry adds a cost line but not a
 /// call, and a call cancelled when the attempt ended adds a call but no line.
-fn remaining(limits: Option<&Limits>, spent: &LedgerState, seconds: f64) -> Result<Option<Limits>, BudgetStop> {
-    let Some(limits) = limits else { return Ok(None) };
+fn remaining(limits: &Limits, spent: &LedgerState, seconds: f64) -> Result<Option<Limits>, BudgetStop> {
     let count = |bound: Option<i64>, used: i64, resource: BudgetResource| match bound {
         Some(bound) if bound <= used => Err(BudgetStop { resource, limit: bound as f64 }),
         bound => Ok(bound.map(|bound| bound - used)),
@@ -1798,6 +1801,7 @@ async fn fetched(
         // the exception's class name.
         let result = RunResult {
             browser: None,
+            retryable: false,
             status: Status::Error,
             budget: None,
             answer: None,
@@ -1857,10 +1861,11 @@ async fn fetched(
     };
     let result = outcome.map_err(|error| RunError::Invalid(error.to_string()))?;
     // Read from the page rather than the message: a refusal the page itself raised means the task needs a browser. It
-    // ends the run blocked, or unverified when the refusal was the screenshot an ending frame asked for. A bot check Jev
+    // ends the run blocked, or an error when the refusal was the screenshot an ending frame asked for. A bot check Jev
     // saw in the document is the other: its script clears it only in a browser.
     let bot_check = result.wall.as_ref().is_some_and(|wall| wall.kind == WallKind::BotCheck);
-    let needs_browser = matches!(result.status, Status::Blocked | Status::Unverified)
+    let frame = result.failure_kind.as_deref().is_some_and(|kind| kind.starts_with("FinalFrame/"));
+    let needs_browser = (result.status == Status::Blocked || frame)
         && (fetched.needed_browser() || search_page.as_ref().is_some_and(|page| page.needed_browser()) || bot_check);
     let spent = ledger.state().clone();
     Ok(Read { result, needs_browser, spent, resume: agent.resume() })
@@ -2364,13 +2369,15 @@ mod tests {
         let unpriced =
             LedgerState { lines: vec![CostLine::new(CostComponent::Jev, CostBasis::Unknown, None)], ..priced.clone() };
         let limits = |change: fn(&mut Limits)| {
-            let mut limits = Limits::default();
+            // Each case sets only the limit it is about, so the default step limit is cleared.
+            let mut limits = Limits { max_steps: None, ..Limits::default() };
             change(&mut limits);
             limits
         };
         let stop = |resource, limit| Err(BudgetStop { resource, limit });
         for (given, spent, seconds, left) in [
-            (None, &priced, 3.0, Ok(None)),
+            // No limits given: the default step budget, less what the fetched attempt spent.
+            (None, &priced, 3.0, Ok(Some(limits(|l| l.max_steps = Some(98))))),
             (Some(limits(|l| l.max_steps = Some(5))), &priced, 3.0, Ok(Some(limits(|l| l.max_steps = Some(3))))),
             (Some(limits(|l| l.max_steps = Some(2))), &priced, 3.0, stop(BudgetResource::Steps, 2.0)),
             (
@@ -2392,9 +2399,9 @@ mod tests {
             (Some(limits(|l| l.max_dollars = Some(5.0))), &unpriced, 0.0, stop(BudgetResource::Dollars, 5.0)),
             (Some(limits(|l| l.max_steps = Some(5))), &unpriced, 0.0, Ok(Some(limits(|l| l.max_steps = Some(3))))),
         ] {
-            assert_eq!(remaining(given.as_ref(), spent, seconds), left, "{given:?}");
+            assert_eq!(remaining(&given.clone().unwrap_or_default(), spent, seconds), left, "{given:?}");
         }
-        let left = remaining(Some(&limits(|l| l.max_dollars = Some(0.05))), &priced, 0.0).unwrap().unwrap();
+        let left = remaining(&limits(|l| l.max_dollars = Some(0.05)), &priced, 0.0).unwrap().unwrap();
         assert!((left.max_dollars.unwrap() - 0.038).abs() < 1e-9);
     }
 

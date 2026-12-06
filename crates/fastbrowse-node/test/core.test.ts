@@ -93,7 +93,7 @@ test('runTask refuses what serve refuses, with its code and message', async () =
   const reply = JSON.parse(await core.runTask(params({ tsak: 1 })));
   assert.equal(reply.error.code, -32602);
   assert.match(reply.error.message, /^run: tsak: unknown field `tsak`/);
-  assert.equal(core.protocolVersion(), 6);
+  assert.equal(core.protocolVersion(), 7);
 });
 
 test('a run hands each event to onEvent, in order, before it resolves', async () => {
@@ -125,8 +125,8 @@ test('an error other than a cancellation has no data', async () => {
 });
 
 test('until and resolveSecret answer the run, and a failed one ends it as an error that hides what was thrown', async () => {
-  const unverified = JSON.parse(await scripted('ends_on_an_order').runTask(params({ until: true }), { until: ok(false) }));
-  assert.equal(unverified.result.status, 'unverified');
+  const refused = JSON.parse(await scripted('ends_on_an_order').runTask(params({ until: true }), { until: ok(false) }));
+  assert.equal(refused.result.status, 'error');
 
   const secrets = { secrets: [{ name: 'password', origins: ['https://shop.example'] }] };
   const inputs = { inputs: { name: 'password', origin: 'https://shop.example' }, ...secrets };

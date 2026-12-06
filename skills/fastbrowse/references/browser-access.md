@@ -39,7 +39,7 @@ uvx --from fastbrowse fastbrowse \
   --start https://www.amazon.com/ --json
 ```
 
-With no browser connected the run ends `unavailable` and names the install step; tell the user rather than
+With no browser connected the run ends `error` and names the install step; tell the user rather than
 switching to another browser. When it says `no browser's fastbrowse extension can be reached from this process`, the
 extension is installed but your sandbox refuses the directory or socket the error names: ask the user to allow
 that directory in your sandbox or to run fastbrowse with the sandbox off. With the extension in more than one browser, the error lists their labels; pass

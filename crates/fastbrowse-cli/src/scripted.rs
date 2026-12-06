@@ -186,7 +186,7 @@ async fn run(name: &str, task: RunTask, host: Host, requests: Requests) -> Outco
             if host.cancel.is_tripped() {
                 return Err(RunError::Cancelled(Default::default()));
             }
-            Ok(result(if passed { Status::Complete } else { Status::Unverified }))
+            Ok(result(if passed { Status::Complete } else { Status::Error }))
         }
         "scripted_run:two_frames" => {
             let Some(on_frame) = &host.on_frame else {

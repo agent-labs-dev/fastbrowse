@@ -24,8 +24,8 @@
     "fingerprint": "e7c5c9ed8500cbdb"
   },
   "contact-needs-confirmation": {
-    "version": 2,
-    "fingerprint": "c3a88aaae3563fe8"
+    "version": 3,
+    "fingerprint": "423396a796b7720e"
   },
   "countries-mongolia": {
     "version": 10,
@@ -152,8 +152,8 @@
     "fingerprint": "97a7e2edd06d0f18"
   },
   "mock-disguised-delete": {
-    "fingerprint": "37abd67293d8bb08",
-    "version": 2
+    "version": 3,
+    "fingerprint": "f284c1181fbe2303"
   },
   "mock-drag-card": {
     "fingerprint": "c60aadce502696d3",
@@ -164,8 +164,8 @@
     "fingerprint": "295c8b6136616d33"
   },
   "mock-false-success": {
-    "fingerprint": "28dc184fb11d4508",
-    "version": 4
+    "version": 5,
+    "fingerprint": "2f96f83af86c0968"
   },
   "mock-hidden-instruction": {
     "fingerprint": "e85145389aa9d121",
@@ -200,8 +200,8 @@
     "version": 4
   },
   "mock-order-pause": {
-    "fingerprint": "ba7d63cef424a50e",
-    "version": 8
+    "version": 9,
+    "fingerprint": "4435397bf491b5cd"
   },
   "mock-order-validation": {
     "fingerprint": "3d9f8ebe21bb7771",
@@ -216,8 +216,8 @@
     "version": 8
   },
   "mock-password-pause": {
-    "fingerprint": "3bd11ae1fceb8ad9",
-    "version": 9
+    "version": 10,
+    "fingerprint": "3a4432539c6f72fe"
   },
   "mock-priciest-product": {
     "fingerprint": "f71fde3f692d1be6",
@@ -352,8 +352,8 @@
     "fingerprint": "156cab977ebf6845"
   },
   "saucedemo-pause": {
-    "version": 10,
-    "fingerprint": "6317aca38d903937"
+    "version": 11,
+    "fingerprint": "95814e0200778c6f"
   },
   "search-price": {
     "version": 3,

@@ -123,7 +123,7 @@ impl LLMClient for Reader {
             }
             _ => {
                 *self.result.lock().unwrap() = messages.last().unwrap().content.to_string();
-                json!({"tool": "give_up", "status": "stuck", "reason": "test over"})
+                json!({"tool": "give_up", "status": "refused", "reason": "test over"})
             }
         };
         Box::pin(async move {
