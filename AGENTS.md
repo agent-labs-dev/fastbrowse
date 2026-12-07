@@ -84,8 +84,8 @@ A reviewer rejects a change that breaks one.
   Masking covers an address with a scheme, read to its last `@`, in each form [docs/design.md](docs/design.md) lists;
   its limits are listed there.
 - **Code owns authorization.** Jev classifies clicks, form-submitting Enter and dialog acceptance; code refuses an
-  irreversible one unless the run is authorized and Jev judges the task asked for it, and tells the driver why. Only
-  code-selected pagination skips classification: the next page of a list, opened by code from the page's own pager.
+  irreversible one unless the run is authorized and Jev judges the task asked for it, and tells the driver why. Every
+  step the driver takes is classified; no step skips it.
 
 ## Prompts and models
 

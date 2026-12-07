@@ -960,7 +960,7 @@ async fn test_capture_offsets_slice_exactly_to_each_block() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_link_to_another_site_keeps_its_whole_address() {
-    // A recipe and a followed click join the href to the page, so host and path alone became a path on this site (#830).
+    // A followed click joins the href to the page, so host and path alone became a path on this site (#830).
     let _turn = turn().await;
     let Some(h) = loaded().await else { return };
     let observation = h.observe().await;

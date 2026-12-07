@@ -37,7 +37,7 @@ fn test_stats_write_warning_masks_its_destination() {
     assert_masked(
         isolated_binary()
             .current_dir(directory.path())
-            .args(["read", "--recipe", "missing.json"])
+            .args(["--fetch", "--start", "http://127.0.0.1:1/", "read"])
             .env("OPENROUTER_API_KEY", "test-key")
             .env("FASTBROWSE_STATS", ADDRESS)
             .output()

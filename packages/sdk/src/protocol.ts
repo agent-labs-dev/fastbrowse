@@ -51,12 +51,11 @@ export type Operation =
   | 'wait'
   | 'read'
   | 'done'
-  | 'navigate'
-  | 'search';
+  | 'navigate';
 /**
- * Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.
+ * Who chose a step: the model (llm) or a rule in code. A run never writes jev.
  */
-export type Decider = 'llm' | 'jev' | 'code' | 'recipe';
+export type Decider = 'llm' | 'jev' | 'code';
 export type StepOutcome = 'executed' | 'covered' | 'stale' | 'failed' | 'refused';
 /**
  * A closed reason for a failed browser step; ``note`` remains diagnostic text.
@@ -69,22 +68,10 @@ export type StepFailure =
   | 'dialog_interrupted'
   | 'browser_error';
 export type FactReader = 'code' | 'llm_image' | 'llm_quote';
-export type CostComponent = 'jev' | 'llm' | 'browser' | 'proxy' | 'search';
+export type CostComponent = 'jev' | 'llm' | 'browser' | 'proxy';
 export type CostBasis = 'metered' | 'estimated' | 'bounded' | 'unsettled' | 'unknown';
-export type LLMPurpose =
-  | 'start'
-  | 'compose'
-  | 'image_read'
-  | 'fill'
-  | 'pages'
-  | 'dates'
-  | 'known_pages'
-  | 'recovery_pages'
-  | 'search'
-  | 'unobtainable'
-  | 'groups'
-  | 'action';
-export type JevPurpose = 'action' | 'authorization' | 'verify' | 'locate';
+export type LLMPurpose = 'compose' | 'image_read' | 'fill' | 'dates' | 'unobtainable' | 'groups' | 'action';
+export type JevPurpose = 'action' | 'authorization' | 'verify';
 /**
  * Every code an error reply can carry: the JSON-RPC standard ones, then this protocol's own.
  */
@@ -472,8 +459,6 @@ export interface RunParams {
   } | null;
   downloads?: string | null;
   record?: string | null;
-  recipe?: string | null;
-  save_recipe?: string | null;
   cursor?: boolean | null;
   local?: boolean;
   launch?: boolean;
@@ -602,7 +587,7 @@ export const Method = {
   RUN_CANCEL: 'run/cancel',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 export const ServerMethod = {
   RUN_EVENT: 'run/event',
   RUN_FRAME: 'run/frame',

@@ -93,10 +93,6 @@ export interface RunOptions extends PerRun<BrowserOptions> {
   downloads?: string;
   /** Where to write a video of the run. The server needs ffmpeg for it. */
   record?: string;
-  /** Replay a recipe file and heal unmatched steps. */
-  recipe?: string;
-  /** Save completed steps to a recipe file. */
-  saveRecipe?: string;
   /** The agent's cursor, drawn inside the page so a watcher or recording sees each action land: unset draws it wherever the page can be seen, true in every run, false never. The model never sees it. */
   cursor?: boolean;
   /**
@@ -197,8 +193,6 @@ export function runParams(runId: string, task: string, defaults: Partial<RunPara
       output_schema: options.output && wireSchema(options.output),
       downloads: options.downloads,
       record: options.record,
-      recipe: options.recipe,
-      save_recipe: options.saveRecipe,
       cursor: options.cursor,
       allowed_origins: options.allowedOrigins,
       fetch: options.fetch,

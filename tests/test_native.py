@@ -217,7 +217,7 @@ class Counted:
 
     def __init__(self) -> None:
         self.jev = ScriptedJev(steps(""))
-        self.llm = ScriptedLLM("https://pypi.example/httpx", (quoting("Version 0.28.1 is out."),))
+        self.llm = ScriptedLLM((quoting("Version 0.28.1 is out."),))
         self.requests: list[str] = []
         self.purposes: list[LLMPurpose] = []
         evaluate, generate = self.jev.evaluate, self.llm.generate
@@ -264,6 +264,7 @@ async def test_a_callback_failure_keeps_the_paid_runs_receipt() -> None:
         with pytest.raises(RuntimeError, match="the caller stopped reading steps") as caught:
             await run_task(
                 "Read the release",
+                start="https://pypi.example/httpx",
                 fetch=True,
                 jev=counted.jev,
                 llm=counted.llm,
@@ -333,6 +334,7 @@ async def test_the_callers_own_clients_serve_the_rust_run() -> None:
     async with counted.http:
         result = await run_task(
             "Read the release",
+            start="https://pypi.example/httpx",
             fetch=True,
             jev=counted.jev,
             llm=counted.llm,
@@ -342,7 +344,7 @@ async def test_the_callers_own_clients_serve_the_rust_run() -> None:
     assert result.status is Status.COMPLETE, result.error
     assert counted.requests == ["https://pypi.example/httpx"]
     assert counted.questions > 0
-    assert LLMPurpose.START in counted.purposes
+    assert LLMPurpose.ACTION in counted.purposes
     assert result.cost.known_dollars == 0.0
 
 
@@ -429,6 +431,7 @@ async def test_a_reservation_the_rust_ledger_refuses_ends_the_run_budget_exceede
     async with counted.http:
         result = await run_task(
             "Read the release",
+            start="https://pypi.example/httpx",
             fetch=True,
             jev=counted.jev,
             llm=counted.llm,
@@ -473,6 +476,7 @@ async def test_an_llm_client_that_raises_fails_as_that_client_and_the_run_report
     async with counted.http:
         result = await run_task(
             "Read the release",
+            start="https://pypi.example/httpx",
             fetch=True,
             jev=counted.jev,
             llm=counted.llm,
@@ -480,7 +484,7 @@ async def test_an_llm_client_that_raises_fails_as_that_client_and_the_run_report
         )
     assert (result.status, result.error) == (Status.ERROR, "'not a model error'")
     # The bridge knows the call's purpose though not the provider behind the caller's client.
-    assert result.failure_kind == "Llm.Failed/host/start/client"
+    assert result.failure_kind == "Llm.Failed/host/action/client"
 
 
 @pytest.mark.usefixtures("rust_core")
@@ -508,7 +512,7 @@ async def test_a_redirect_the_callers_client_would_follow_is_checked_against_the
     assert result.status is not Status.COMPLETE
 
 
-UNKNOWN = CostLine(component=CostComponent.LLM, basis=CostBasis.UNKNOWN, purpose=LLMPurpose.START)
+UNKNOWN = CostLine(component=CostComponent.LLM, basis=CostBasis.UNKNOWN, purpose=LLMPurpose.ACTION)
 
 
 @pytest.mark.usefixtures("rust_core")
@@ -524,6 +528,7 @@ async def test_receipts_a_client_adds_to_ledger_lines_count_in_the_result() -> N
     async with counted.http:
         result = await run_task(
             "Read the release",
+            start="https://pypi.example/httpx",
             fetch=True,
             jev=counted.jev,
             llm=counted.llm,
@@ -541,7 +546,7 @@ async def test_a_cancelled_llm_call_records_its_receipt_before_run_task_raises()
     generate = counted.llm.generate
 
     async def hanging(purpose: LLMPurpose, messages: Any, schema: type[BaseModel], *, ledger: Any, **_: Any) -> Any:
-        if purpose is not LLMPurpose.START:
+        if purpose is not LLMPurpose.ACTION:
             return await generate(purpose, messages, schema, ledger=ledger)
         ledger.reserve(CostComponent.LLM)
         reading_started.set()
@@ -563,6 +568,7 @@ async def test_a_cancelled_llm_call_records_its_receipt_before_run_task_raises()
         run = asyncio.create_task(
             run_task(
                 "Read the version",
+                start="https://pypi.example/httpx",
                 fetch=True,
                 jev=counted.jev,
                 llm=counted.llm,
@@ -576,7 +582,7 @@ async def test_a_cancelled_llm_call_records_its_receipt_before_run_task_raises()
         assert cleanup == ["recorded"]
     # The charge the dropped call recorded reaches the caller once, and unpriced, never as $0.
     assert stopped.value.receipt.cost.lines.count(UNKNOWN) == 1
-    started = [line for line in stopped.value.receipt.cost.lines if line.purpose is LLMPurpose.START]
+    started = [line for line in stopped.value.receipt.cost.lines if line.purpose is LLMPurpose.ACTION]
     assert started and all(line.dollars is None for line in started)
 
 
@@ -611,7 +617,14 @@ async def test_cancellation_before_success_delivery_keeps_the_completed_receipt(
     monkeypatch.setattr(loop, "call_soon_threadsafe", cancel_before_delivery)
     async with counted.http:
         execution = asyncio.create_task(
-            run_task("Read the version", fetch=True, jev=counted.jev, llm=counted.llm, http=counted.http)
+            run_task(
+                "Read the version",
+                start="https://pypi.example/httpx",
+                fetch=True,
+                jev=counted.jev,
+                llm=counted.llm,
+                http=counted.http,
+            )
         )
         with pytest.raises(RunCancelled) as stopped:
             await asyncio.wait_for(execution, 10)
@@ -694,6 +707,7 @@ async def test_a_response_cut_off_mid_json_fails_validation_as_pydantic_reports_
     async with counted.http:
         await run_task(
             "Read the release",
+            start="https://pypi.example/httpx",
             fetch=True,
             jev=counted.jev,
             llm=counted.llm,
@@ -712,7 +726,7 @@ async def test_cancelling_a_run_stops_the_model_call_it_began_before_run_task_ra
     generate = counted.llm.generate
 
     async def hanging(purpose: LLMPurpose, *args: Any, ledger: Any, **kwargs: Any) -> Any:
-        if purpose is not LLMPurpose.START:
+        if purpose is not LLMPurpose.ACTION:
             return await generate(purpose, *args, ledger=ledger, **kwargs)
         ledger.reserve(CostComponent.LLM)
         asking.set()
@@ -727,6 +741,7 @@ async def test_cancelling_a_run_stops_the_model_call_it_began_before_run_task_ra
         run = asyncio.create_task(
             run_task(
                 "Read the version",
+                start="https://pypi.example/httpx",
                 fetch=True,
                 jev=counted.jev,
                 llm=counted.llm,
@@ -738,7 +753,7 @@ async def test_cancelling_a_run_stops_the_model_call_it_began_before_run_task_ra
         with pytest.raises(asyncio.CancelledError):
             await run
         # The core cancels the call it began and joins it before the cancellation reaches the caller.
-        assert stopped == ["start"]
+        assert stopped == ["action"]
 
 
 @pytest.mark.parametrize("command", ["fastbrowse", "fastbrowse_mcp"])
@@ -761,22 +776,20 @@ async def test_a_transient_model_failure_reaches_traced_on_its_clock(
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.host == "pypi.example":
             return httpx.Response(200, text=PAGE, headers={"content-type": "text/html; charset=utf-8"})
+        # The driver's turn is the only model call: it is refused once, then calls the run done.
+        assert "BrowserActions" in request.content.decode()
         asked.append(request.url.path)
         if len(asked) == 1:
             return httpx.Response(503, json={"error": "busy"})
-        # Each purpose is asked for its own schema: the driver's turn calls the run done.
-        body = request.content.decode()
-        if "BrowserActions" in body:
-            claim = {
-                "text": "Version 0.28.1 is out.",
-                "across": False,
-                "quotes": ["Version 0.28.1 is out."],
-                "pages": [],
-                "tally": None,
-            }
-            proposal = json.dumps({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": False}]})
-        else:
-            proposal = json.dumps({"urls": []} if "urls" in body else {"url": "https://pypi.example/httpx"})
+        # The driver's turn calls the run done.
+        claim = {
+            "text": "Version 0.28.1 is out.",
+            "across": False,
+            "quotes": ["Version 0.28.1 is out."],
+            "pages": [],
+            "tally": None,
+        }
+        proposal = json.dumps({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": False}]})
         # An OpenAI model is asked over the Responses API, every other model over chat completions.
         if request.url.path.endswith("/responses"):
             message = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": proposal}]}
@@ -791,6 +804,7 @@ async def test_a_transient_model_failure_reaches_traced_on_its_clock(
         with traced() as events:
             result = await run_task(
                 "Read the release",
+                start="https://pypi.example/httpx",
                 fetch=True,
                 jev=ScriptedJev(steps("")),
                 http=http,
@@ -892,7 +906,7 @@ async def test_a_missing_browser_key_after_a_paid_fetch_keeps_the_configuration_
                 start="https://docs.example.test/value",
                 settings={},
                 jev=ScriptedJev([]),
-                llm=PaidWait("https://docs.example.test/value", script=steps("wait")),
+                llm=PaidWait(script=steps("wait")),
                 http=http,
             )
     receipt = caught.value.receipt

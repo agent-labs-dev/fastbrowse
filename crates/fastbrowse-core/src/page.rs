@@ -830,25 +830,6 @@ pub struct Unread {
 }
 
 pub trait Page: Send + Sync {
-    /// The documented maximum price of one configured web-search request. None leaves search unavailable.
-    fn search_price(&self) -> Option<f64> {
-        None
-    }
-
-    /// Replace the view with the provider's real result links, retaining any browser session behind it.
-    fn search<'a>(&'a self, _query: &'a str, _timeout_seconds: f64) -> BoxFuture<'a, SearchOutcome> {
-        Box::pin(async {
-            SearchOutcome {
-                cost: crate::models::CostLine::new(
-                    crate::models::CostComponent::Search,
-                    crate::models::CostBasis::Metered,
-                    Some(0.0),
-                ),
-                error: Some("web search is not configured".into()),
-                page_changed: false,
-            }
-        })
-    }
     /// Why this page cannot press `key`, by its own key grammar, or None when it can. A browser presses the chords
     /// [`crate::keys::chord`] parses; a page with another key dialect says so here, so a key copied from the task is
     /// checked by the grammar of the page that will press it.
@@ -939,18 +920,6 @@ pub trait Page: Send + Sync {
 
     fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>>;
 
-    /// Click at `x` and `y`, fractions of the viewport's width and height as `screenshot` shows it, and report what
-    /// changed as `act` does. With `within`, the point must be on that control of the last observation, or the click
-    /// is refused as covered: a page that cannot tell refuses it. A page that draws no screenshot has no point to click.
-    fn click_viewport<'a>(
-        &'a self,
-        _x: f64,
-        _y: f64,
-        _within: Option<&'a str>,
-    ) -> BoxFuture<'a, PageResult<ActResult>> {
-        Box::pin(async { Err(BrowserError::ScreenshotsUnavailable("this page has no viewport to click".into())) })
-    }
-
     /// The card of each `pictured` control of the last observation among `ids`, as fractions of the viewport
     /// `screenshot` shows: what Jev is shown of it. A control out of view, gone, or in another frame has none.
     fn pictures<'a>(&'a self, _ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
@@ -1014,13 +983,6 @@ pub trait Page: Send + Sync {
     fn loading(&self) -> Option<f64> {
         None
     }
-}
-
-/// A search attempt keeps its receipt even when the provider refused it or returned an invalid response.
-pub struct SearchOutcome {
-    pub page_changed: bool,
-    pub cost: crate::models::CostLine,
-    pub error: Option<String>,
 }
 
 fn is_zero(value: &i32) -> bool {

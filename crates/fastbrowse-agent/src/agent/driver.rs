@@ -161,10 +161,6 @@ impl Chat {
 pub(super) enum Act {
     Click {
         id: String,
-        /// What to click inside a drawn control, as the model saw it in a screenshot: a map's pin has no element, and
-        /// pressed as one element the canvas took a click at its centre, which selected nothing.
-        #[serde(default)]
-        on: Option<String>,
     },
     Type {
         id: String,
@@ -218,13 +214,6 @@ pub(super) enum Act {
         tab: String,
     },
     Back,
-    /// Follows a page's next-page link and the next page's own, reading each into the run's evidence in one turn, so a
-    /// list across ten pages is not ten turns. `max_pages` is the model's own stopping point, not a limit of ours.
-    ReadPages {
-        id: String,
-        #[serde(default)]
-        max_pages: Option<u64>,
-    },
     /// Shows `lines` lines of a page's text from line `from`: the page in front of the model when `page` is null, else a
     /// page shown earlier, by address. The page in front is windowed to its viewport, and this reads the rest.
     ReadText {
@@ -389,8 +378,8 @@ the same controls; once an action opens, closes or loads something, the rest are
 Act only on ids listed in the current page. Check what the actions did in the next turn before relying on them.
 
 Tools:
-- click(id, on); on is null, except on a control marked drawn, such as a map or canvas, where it names the thing to \
-click inside it as your screenshot shows it, such as \"the blue square labelled Depot\". type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
+- click(id) presses the control; a control marked drawn, such as a map or canvas, is one element, so a click presses \
+its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
 - edit(id, old, new) changes part of the text a field holds: old is a passage of its value, copied exactly, that \
 occurs once in it, and it is replaced with new, an empty new removing it; the rest of the text is kept as it is. To \
 change part of a text a field already holds, use edit, not type, which writes the whole text again.
@@ -405,10 +394,6 @@ canvas, give to as null and the path is drawn from a screenshot.
 - switch_tab(tab) shows the open tab with that id from the Tabs list.
 - scroll(id, down) scrolls the control, or the page when id is null; goto(url) opens an address; \
 back() goes back; close() presses Escape to close the open modal.
-- read_pages(id, max_pages) follows the next-page link `id`, which its line marks \"leads to the next page of a list\", \
-and each next page's own, reading every page into your evidence in one turn; max_pages is how many pages after the one you are on to \
-read, null for the whole list. You are told the pages read and whether the list ended; the page you see next is the last. \
-Their text is held for done: cite them in `pages` for a count, total, minimum or maximum, and read_text reads them.
 - read_text(page, from, lines, find) shows lines of a page's text, as numbered in the line that names what a long page \
 left out; page is null for the page in front of you, else the address of a page shown to you before. With find, it \
 shows instead the lines holding that text, each under its line number, from the `from`th of them: a way to a section \
@@ -560,7 +545,7 @@ impl ResponseSchema for Actions {
             done.push(("cites", json!({"type": "array", "items": cite})));
         }
         let tools = [
-            Actions::tool("click", &[("id", string.clone()), ("on", nullable.clone())]),
+            Actions::tool("click", &[("id", string.clone())]),
             Actions::tool("type", &[("id", string.clone()), ("text", string.clone())]),
             Actions::tool("edit", &[("id", string.clone()), ("old", string.clone()), ("new", string.clone())]),
             Actions::tool("type_secret", &[("id", string.clone()), ("name", string.clone())]),
@@ -572,10 +557,6 @@ impl ResponseSchema for Actions {
             Actions::tool("switch_tab", &[("tab", string.clone())]),
             Actions::tool("scroll", &[("id", nullable.clone()), ("down", json!({"type": "boolean"}))]),
             Actions::tool("goto", &[("url", string.clone())]),
-            Actions::tool(
-                "read_pages",
-                &[("id", string.clone()), ("max_pages", json!({"type": ["integer", "null"], "minimum": 1}))],
-            ),
             Actions::tool(
                 "read_text",
                 &[
@@ -666,17 +647,7 @@ pub(super) fn decision(
     url: Option<String>,
     given: Option<Given>,
 ) -> Decision {
-    Decision {
-        operation,
-        url,
-        target,
-        tab_id: None,
-        operation_confidence: 1.0,
-        destination: None,
-        replayed: false,
-        by_code: false,
-        given,
-    }
+    Decision { operation, url, target, tab_id: None, operation_confidence: 1.0, destination: None, given }
 }
 
 /// What a page with no links or controls leaves out, given `unread`, what a browser would show that a page read over
@@ -811,7 +782,7 @@ fn disabled_ids(observation: &Observation) -> HashSet<String> {
 /// What the action acts on, for a refusal that names it.
 fn target_of(act: &Act) -> Option<&str> {
     match act {
-        Act::Click { id, .. }
+        Act::Click { id }
         | Act::Type { id, .. }
         | Act::Edit { id, .. }
         | Act::TypeSecret { id, .. }
@@ -821,7 +792,6 @@ fn target_of(act: &Act) -> Option<&str> {
         | Act::Upload { id, .. }
         | Act::Hover { id } => Some(id),
         Act::Scroll { id, .. } => id.as_deref(),
-        Act::ReadPages { id, .. } => Some(id),
         Act::ReadText { .. } | Act::ReadControls { .. } => None,
         Act::Goto { .. }
         | Act::SwitchTab { .. }
@@ -882,27 +852,6 @@ impl Agent {
                         .rule(" changed nothing; plan again from the page below."),
                 );
             }
-            // Saved steps from an earlier run go first, through the same gates as the driver's own actions.
-            if let Some(decision) = state
-                .replay
-                .as_mut()
-                .and_then(|replay| replay.ahead(&observation.url, &observation.controls, &state.inputs))
-            {
-                match Box::pin(self.step(state, &observation, &decision)).await {
-                    Ok(()) => continue,
-                    Err(Flow::Unsure(unsure)) => {
-                        let reason = self.redact(&unsure.reason);
-                        if let Some(replay) = state.replay.as_mut() {
-                            replay.refused(&reason);
-                        }
-                    }
-                    Err(flow) => return Err(flow),
-                }
-            }
-            if let Some(notice) = state.replay.as_mut().and_then(|replay| replay.take_notice()) {
-                // The notice names the saved step's control label, which is the page's.
-                state.chat.notices.push(Notice::new().quoted(self, &notice));
-            }
             let queued = state.chat.queued(&self.redactor(), &observation);
             let act = match queued {
                 Some(act) => act,
@@ -936,9 +885,6 @@ impl Agent {
         self.settle(state, observation).await?;
         self.take_commit(state, observation);
         self.record_page(state, observation);
-        // The pages of a list this page links to, so finishing opens one the run left unread: without them a count
-        // over every page ended on the pages the model chose to read, one short (quotes-rowling-count).
-        state.note_pager_pages(observation);
         Ok(())
     }
 
@@ -1095,6 +1041,12 @@ impl Agent {
                 content.push_rule("Files you may upload, by name: ");
                 quote(&mut content, &names.join(", "));
                 content.push_rule("\n");
+            }
+            // The run opens no page for a task that gave none: the driver chooses where to begin, from what it knows.
+            if crate::start::accept_start(&observation.url).is_none() {
+                content.push_rule("The browser has no web page open (");
+                quote(&mut content, &observation.url);
+                content.push_rule(") and the task gave no start page. Open one with goto(url).\n");
             }
         }
         // Told only the first page's names, a run that started on a landing page and reached the sign-in on another
@@ -1484,7 +1436,6 @@ impl Agent {
                         }
                     }
                 }
-                let followed = state.pager_followed.len();
                 let finished = self.finish(state, observation, until).await?;
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
@@ -1492,19 +1443,13 @@ impl Agent {
                     state.chat.answer = None;
                     state.chat.data = None;
                 }
-                if finished.is_none() && state.pager_followed.len() > followed {
-                    // Finishing opened a page of the list the run left unread; called a refusal, the model left it unread.
-                    state.chat.queue.clear();
-                    state.chat.notices.push(Notice::new().rule(
-                        "done was not accepted yet: the task covers every page of the list and a page of it was unread, \
-                         so it was opened below. Read it and the list's remaining pages, then call done.",
-                    ));
-                }
                 return Ok(finished);
             }
-            // A page fetched over HTTP has not run its scripts, so one still loading, checking the browser or looking
-            // empty is not the site's last word: a browser opens it before the run is given up on.
-            Act::GiveUp { reason, .. } if self.page.over_http() => {
+            // A page fetched over HTTP has not run its scripts, so one checking the browser is not the site's last
+            // word: a browser opens it before the run is given up on. A give-up for another reason (a refusal, a
+            // missing input, a sign-in) is not about the HTTP read, and a browser run would resume the same refusal
+            // (BU Bench bu2-008: the driver declined over a site's terms, and the browser run repeated it).
+            Act::GiveUp { status: GiveUp::BotCheck, reason } if self.page.over_http() => {
                 return Err(self.page.needs_browser(self.redact(reason)).into());
             }
             Act::Wait { .. } if self.page.over_http() => {
@@ -1579,10 +1524,6 @@ impl Agent {
                 }
                 return Ok(None);
             }
-            Act::ReadPages { id, max_pages } => {
-                self.read_pages(state, observation, id, *max_pages).await?;
-                return Ok(None);
-            }
             Act::ReadText { page, from, lines, find } => {
                 self.read_text(state, observation, page.as_deref(), *from, *lines, find.as_deref()).await?;
                 return Ok(None);
@@ -1615,9 +1556,7 @@ impl Agent {
                     .unwrap_or_else(|_| url.clone());
                 Some(decision(Operation::Navigate, None, Some(url), None))
             }
-            Act::Click { id, on } => {
-                control(id).map(|target| decision(Operation::Click, Some(target), None, on.clone().map(Given::Text)))
-            }
+            Act::Click { id } => control(id).map(|target| decision(Operation::Click, Some(target), None, None)),
             Act::Hover { id } => control(id).map(|target| decision(Operation::Hover, Some(target), None, None)),
             Act::Upload { id, file } => control(id)
                 .map(|target| decision(Operation::Upload, Some(target), None, Some(Given::Text(file.clone())))),
@@ -1914,20 +1853,20 @@ mod tests {
     fn a_planned_id_no_control_has_is_told_missing_and_a_change_as_a_change() {
         let bio = Control::new("main:1", "textbox", "Bio", [Operation::Fill]);
         let before = page(std::slice::from_ref(&bio));
-        let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
+        let mut chat = planned(&before, vec![Act::Click { id: "*".into() }]);
         assert_eq!(chat.queued(&Redactor::new(), &before), None);
         assert_eq!(
             chat.notices.iter().map(Notice::text).collect::<Vec<_>>(),
             ["1 planned action(s) were not run: there is no control [*] on the page; use an id listed below."]
         );
         let after = page(&[bio.clone(), Control::new("main:2", "button", "Save", [Operation::Click])]);
-        let mut chat = planned(&before, vec![Act::Click { id: "main:1".into(), on: None }]);
+        let mut chat = planned(&before, vec![Act::Click { id: "main:1".into() }]);
         assert_eq!(
             chat.queued(&Redactor::new(), &page(&[Control::new("main:1", "textbox", "Notes", [Operation::Fill])])),
             None
         );
         assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
-        let mut chat = planned(&before, vec![Act::Click { id: "*".into(), on: None }]);
+        let mut chat = planned(&before, vec![Act::Click { id: "*".into() }]);
         assert_eq!(chat.queued(&Redactor::new(), &after), None);
         assert!(chat.notices[0].text().contains("no control [*]"), "{:?}", chat.notices);
         let mut chat = planned(&before, vec![Act::Type { id: "main:1".into(), text: "x".into() }]);
@@ -1947,7 +1886,7 @@ mod tests {
         let mut disabled = save.clone();
         disabled.disabled = Some(true);
         disabled.operations.clear();
-        let click = || vec![Act::Click { id: "main:1".into(), on: None }];
+        let click = || vec![Act::Click { id: "main:1".into() }];
         let mut chat = planned(&page(std::slice::from_ref(&save)), click());
         assert_eq!(chat.queued(&Redactor::new(), &page(std::slice::from_ref(&disabled))), None);
         assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
@@ -1963,7 +1902,7 @@ mod tests {
         let bike = Control::new("main:2", "button", "Add to cart", [Operation::Click]);
         let next = Control::new("main:3", "button", "Next", [Operation::Click]);
         let before = page(&[add.clone(), bike.clone(), next.clone()]);
-        let click = |id: &str| Act::Click { id: id.into(), on: None };
+        let click = |id: &str| Act::Click { id: id.into() };
         let relabelled = |control: &Control, label: &str| Control { label: label.into(), ..control.clone() };
         let mut chat = planned(&before, vec![click("main:2"), click("main:3")]);
         let after = page(&[relabelled(&add, "Remove"), bike.clone(), next.clone()]);
@@ -2099,12 +2038,10 @@ mod tests {
     #[test]
     fn actions_parse_by_tool() {
         let text = r#"{"next":"","actions":[{"tool":"click","id":"4"},{"tool":"type","id":"5","text":"x"},
-            {"tool":"key","id":"5","key":"Enter"},{"tool":"wait","seconds":5},{"tool":"give_up","status":"needs_login","reason":"wall"},
-            {"tool":"click","id":"6","on":"the green circle"}]}"#;
+            {"tool":"key","id":"5","key":"Enter"},{"tool":"wait","seconds":5},{"tool":"give_up","status":"needs_login","reason":"wall"}]}"#;
         let value = (Actions { record: None }).validate_json(text).unwrap();
         let turn: Turn = serde_json::from_value(value).unwrap();
-        assert_eq!(turn.actions[0], Act::Click { id: "4".into(), on: None });
-        assert_eq!(turn.actions[5], Act::Click { id: "6".into(), on: Some("the green circle".into()) });
+        assert_eq!(turn.actions[0], Act::Click { id: "4".into() });
         assert_eq!(turn.actions[2], Act::Key { id: "5".into(), key: "Enter".into() });
         assert_eq!(turn.actions[3], Act::Wait { seconds: 5.0 });
         assert_eq!(turn.actions[4], Act::GiveUp { status: GiveUp::NeedsLogin, reason: "wall".into() });
@@ -2113,7 +2050,7 @@ mod tests {
     #[test]
     fn the_driver_can_ask_to_see_the_page_and_keeps_its_last_two_screenshots() {
         assert!(SYSTEM.contains("screenshot() shows you the viewport as an image in your next turn"));
-        assert!(SYSTEM.contains("on a control marked drawn, such as a map or canvas, where it names the thing to"));
+        assert!(SYSTEM.contains("a control marked drawn, such as a map or canvas, is one element"));
         assert!(SYSTEM.contains("is quoted as one passage you read off it that names what the value belongs to"));
         let value =
             (Actions { record: None }).validate_json(r#"{"next":"","actions":[{"tool":"screenshot"}]}"#).unwrap();

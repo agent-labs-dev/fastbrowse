@@ -541,7 +541,6 @@ def test_record_forwards_everything_and_fill_only_misses() -> None:
 
 
 def test_agent_gets_no_real_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("EXA_API_KEY", "real")
     monkeypatch.setenv("OPENROUTER_API_KEY", "real")
     monkeypatch.setenv("AI_GATEWAY_API_KEY", "real")
     monkeypatch.setenv("FASTBROWSE_HEADED", "1")

@@ -385,7 +385,6 @@ class FastbrowseTest {
     void legacyRunOptionsConstructorStillBuilds() {
         RunOptions options = new RunOptions(null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null);
-        assertNull(options.recipe());
-        assertNull(options.saveRecipe());
+        assertNull(options.allowedOrigins());
     }
 }

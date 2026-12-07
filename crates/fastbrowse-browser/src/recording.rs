@@ -596,7 +596,6 @@ fn describe(step: &StepResult) -> String {
         Decider::Llm => "picked by the model",
         Decider::Jev => "picked by Jev",
         Decider::Code => "picked by code",
-        Decider::Recipe => "recipe action confirmed by Jev",
     };
     match step.operation {
         Operation::Read => format!("read the page \u{b7} {by}"),

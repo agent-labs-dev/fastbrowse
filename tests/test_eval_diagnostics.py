@@ -312,7 +312,6 @@ def test_settings_match_campaign_backend_and_reject_credential_inputs(monkeypatc
     supplied = {
         "OPENROUTER_API_KEY": "test-provider-key",
         "AI_GATEWAY_API_KEY": "excluded-gateway-key",
-        "EXA_API_KEY": "test-search-key",
         "FASTBROWSE_LLM_MODEL": "model-from-original-request",
         "FASTBROWSE_LLM_REASONING": "medium",
         "FASTBROWSE_JEV_SOURCE": "openrouter",

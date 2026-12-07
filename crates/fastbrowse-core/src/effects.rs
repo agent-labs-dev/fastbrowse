@@ -231,7 +231,7 @@ pub fn effect(before: &Observation, after: &Observation, chosen: Option<&Control
     told(before, after, chosen, waited, false)
 }
 
-/// [`effect`] for a step that committed something or clicked inside a drawn surface, which also names the text the
+/// [`effect`] for a step that committed something, which also names the text the
 /// page added in reply.
 ///
 /// A commit cannot be tried again to see what it does, so its record is the only thing that says the step is what
