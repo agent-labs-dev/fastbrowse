@@ -2187,7 +2187,7 @@
       "RUN_CANCEL": "run/cancel",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 7,
+    "PROTOCOL_VERSION": 8,
     "ServerMethod": {
       "RUN_EVENT": "run/event",
       "RUN_FRAME": "run/frame",

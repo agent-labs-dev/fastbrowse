@@ -33,8 +33,10 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
   among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
   the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
-  (`JevPurpose.Locate`). A run with no start page, including an HTTP-only run, is told no page is open and opens one
-  with `goto`; a task that writes an address, credentialed ones included, opens as written. `--start` is unchanged.
+  (`JevPurpose.Locate`). The serve protocol moves from 7 to 8 so SDKs detect the incompatible wire format at
+  initialization. Java callers must remove recipe arguments from their `RunOptions` and `RunParams` calls.
+  A run with no start page, including an HTTP-only run, is told no page is open and opens one with `goto`. A task
+  that writes an address, credentialed ones included, opens as written. `--start` is unchanged.
   An address the driver writes goes only where `allowed_origins` allows. A driver give-up
   over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
   run, since a browser run resumed the same give-up.
@@ -49,8 +51,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   answering 408, 419, 429 or 5xx. A page that does not exist (404, 410) ends `error`. Exit codes 3, 8, 9, 10 and 11
   are no longer used. `Limits.max_steps` now defaults to 100, and every action counts as a step, a read or a refused
   done included. An action that changed nothing is stated to the driver, naming the action and that the page did
-  not change; an irreversible repeat stays behind the authorization gate. The protocol version is now 7, so an older client and this binary refuse each other at
-  `initialize`.
+  not change; an irreversible repeat stays behind the authorization gate.
 - **Breaking: a config that carries `stall` no longer loads.** `Config.stall`, `StallRules`, `unchanged_actions` and
   `max_recoveries` are deleted and an unknown config key is refused, so remove `stall` from a config file or an
   embedder's `Config`; there is no compatibility shim. `Limits.max_steps` set to `None` removes the only bound a run has

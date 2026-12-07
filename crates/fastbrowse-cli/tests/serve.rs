@@ -24,13 +24,13 @@ async fn test_initialize_answers_with_the_protocol_version_and_the_package_versi
         response,
         json!({"jsonrpc": "2.0", "id": 1, "result": {"protocol_version": PROTOCOL_VERSION, "fastbrowse_version": VERSION}})
     );
-    assert_eq!(PROTOCOL_VERSION, 7);
+    assert_eq!(PROTOCOL_VERSION, 8);
 }
 
 #[tokio::test]
 async fn test_a_client_on_another_protocol_version_still_learns_the_servers() {
     let mut client = server();
-    let result = client.result("initialize", Some(json!({"protocol_version": 2, "from_older_client": true}))).await;
+    let result = client.result("initialize", Some(json!({"protocol_version": 7, "from_older_client": true}))).await;
     assert_eq!(result["protocol_version"], PROTOCOL_VERSION);
 }
 
