@@ -324,6 +324,23 @@ async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
 }
 
 #[tokio::test]
+async fn test_a_browser_carries_on_from_a_failed_first_navigation() {
+    let http = serving(|_| Response::new(503, ""));
+    let allowed = vec!["https://shop.example.com".to_string()];
+    let page = FetchedPage::new(http, Some(allowed), None);
+    let observation = page.observe().await.unwrap();
+    let url = "https://shop.example.com/orders";
+    let mut action = Action { url: Some(url.into()), ..Action::new(Operation::Navigate) };
+    assert!(matches!(page.act(&action, &observation).await, Err(BrowserError::NeedsBrowser(_))));
+    assert_eq!(page.browser_address().as_deref(), Some(url));
+    assert_eq!(page.observe().await.unwrap().url, observation.url);
+
+    action.url = Some("https://other.example.com/orders".into());
+    assert!(matches!(page.act(&action, &observation).await, Err(BrowserError::NeedsBrowser(_))));
+    assert_eq!(page.browser_address().as_deref(), Some(url));
+}
+
+#[tokio::test]
 async fn test_a_fetched_page_has_no_pixels_without_requiring_a_browser() {
     let page = FetchedPage::new(html(PAGE), None, None);
     page.navigate("https://shop.example.com/orders", None).await.unwrap();

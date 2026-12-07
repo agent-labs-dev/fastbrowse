@@ -358,7 +358,7 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
 
 struct Loaded {
     capture: Capture,
-    /// The address the read asked for, before the server redirected it.
+    /// The address to open on browser handoff, before any HTTP redirects.
     requested: Option<String>,
     controls: Vec<Control>,
     scripts: bool,
@@ -565,7 +565,13 @@ impl Page for FetchedPage {
                         .into(),
                 ));
             };
-            self.open(&url).await.map_err(|NotFetched(message)| self.needs_browser(message))?;
+            if let Err(NotFetched(message)) = self.open(&url).await {
+                // The browser should attempt the chosen navigation even when the HTTP read failed.
+                if eligible(&url, self.origins.as_deref()).is_ok() {
+                    self.loaded.lock().unwrap().requested = Some(url);
+                }
+                return Err(self.needs_browser(message));
+            }
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
                 failure: None,
