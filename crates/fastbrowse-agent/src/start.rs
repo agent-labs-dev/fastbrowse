@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use fastbrowse_clients::validation::{Lines, jev_purpose, jev_spend};
 use fastbrowse_core::decision::{Answer, DecisionClient, Question};
-use fastbrowse_core::models::{CostComponent, JevPurpose};
+use fastbrowse_core::models::JevPurpose;
 use fastbrowse_core::navigation::writes_userinfo;
 use fastbrowse_core::safety::consent_question;
 use fastbrowse_core::telemetry::Ledger;
@@ -31,7 +31,7 @@ pub fn accept_start(url: &str) -> Option<String> {
 /// It runs before the agent's own spend scope, so it opens one on the run's ledger: a failed question's lost requests
 /// are kept there while the run carries on with banners refused.
 pub async fn answers_consent_itself(jev: &dyn DecisionClient, task: &str, ledger: &Arc<Ledger>) -> Result<bool> {
-    ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+    fastbrowse_core::decision::reserve(ledger, jev, JevPurpose::Authorization, 0.0, 1)?;
     let questions = IndexMap::from([("consent".to_string(), Question::Noul(consent_question()))]);
     let state = json!({"task": task});
     let asked = jev_purpose(JevPurpose::Authorization, jev.evaluate(&state, &questions));
@@ -46,7 +46,7 @@ mod tests {
     use fastbrowse_clients::validation::record_jev_spend;
     use fastbrowse_core::BoxFuture;
     use fastbrowse_core::decision::{DecisionError, DecisionProfile, Evaluation};
-    use fastbrowse_core::models::{CostBasis, CostLine};
+    use fastbrowse_core::models::{CostBasis, CostComponent, CostLine};
     use serde_json::Value;
 
     /// Fails as a provider adapter does after a request lost its response: the estimate goes to the spend scope.

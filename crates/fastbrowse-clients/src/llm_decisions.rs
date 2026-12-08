@@ -30,7 +30,7 @@ use fastbrowse_core::py::json::dumps;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
-use crate::validation::{WireKeys, parse_answers};
+use crate::validation::{JevSpend, WireKeys, parse_answers};
 
 /// Most options one choice offers, and levels one score has: the System One limit, since a policy written for Jev is
 /// what asks. A chat model takes an enum of any size, so nothing of the model's is narrower.
@@ -213,10 +213,15 @@ impl LLMDecisionClient {
             Message::system(SYSTEM),
             Message::user(format!("State:\n{}\n\nQuestions:\n{}", dumps(state), dumps(&Value::Object(asked)))),
         ];
-        // The caller reserved this call under the llm counter (`reserves`), so the client is not handed the ledger to
-        // reserve it again.
-        let generation =
-            self.llm.generate_value(LLMPurpose::Decision, &messages, &schema, None).await.map_err(decision_error)?;
+        // The LLM client reserves each request it sends against the run's ledger, retries and schema repairs
+        // included, and records what a failed or cancelled call was billed, so `reserves` leaves the caller nothing to
+        // reserve. Handed no ledger, a repaired answer went past --max-llm-calls and a failed call's spend was lost.
+        let ledger = JevSpend::current().and_then(|spend| spend.ledger());
+        let generation = self
+            .llm
+            .generate_value(LLMPurpose::Decision, &messages, &schema, ledger.as_deref())
+            .await
+            .map_err(decision_error)?;
         let answers: Map<String, Value> = questions
             .iter()
             .map(|(key, question)| (keys.sent(key), system_one(question, &generation.data[keys.sent(key)])))
@@ -256,7 +261,7 @@ impl DecisionClient for LLMDecisionClient {
     }
 
     fn reserves(&self, _purpose: JevPurpose) -> Option<CostComponent> {
-        Some(CostComponent::Llm)
+        None
     }
 }
 
@@ -278,10 +283,14 @@ mod tests {
             purpose: LLMPurpose,
             _: &'a [Message],
             schema: &'a dyn ResponseSchema,
-            _: Option<&'a Ledger>,
+            ledger: Option<&'a Ledger>,
         ) -> BoxFuture<'a, Result<fastbrowse_core::llm::Generation<Value>, LLMError>> {
             Box::pin(async move {
                 assert_eq!(purpose, LLMPurpose::Decision);
+                // As a provider client does: one reservation for each request it sends.
+                if let Some(ledger) = ledger {
+                    ledger.reserve(CostComponent::Llm, 0.0, 1)?;
+                }
                 let data = schema.validate_json(&self.0.to_string()).map_err(LLMError::schema)?;
                 let cost = CostLine {
                     purpose: Some(purpose),
@@ -374,10 +383,31 @@ mod tests {
         assert!(matches!(error, DecisionError::Rejected(_)), "{error:?}");
     }
 
+    #[tokio::test]
+    async fn its_requests_count_against_the_runs_llm_limit() {
+        use fastbrowse_core::models::Limits;
+
+        use crate::validation::{Lines, jev_spend};
+
+        let ledger = Arc::new(Ledger::new(Limits { max_llm_calls: Some(1), ..Limits::default() }));
+        let reply = json!({
+            "asked_for": {"answer": "yes", "confidence": 0.9},
+            "kind": {"choice": "submit", "confidence": 0.9},
+        });
+        let client = LLMDecisionClient::new(Arc::new(Replying(reply)), "requested");
+        let state = json!({});
+        let questions = questions();
+        let ask =
+            || jev_spend(Lines::Ledger(ledger.clone()), Some(ledger.clone()), client.evaluate(&state, &questions));
+        ask().await.unwrap();
+        assert_eq!(ledger.state().llm_calls, 1);
+        assert!(matches!(ask().await.unwrap_err(), DecisionError::Budget(_)));
+    }
+
     #[test]
-    fn its_calls_count_against_the_llm_limits() {
+    fn its_calls_are_reserved_by_the_llm_not_the_caller() {
         let client = LLMDecisionClient::new(Arc::new(Replying(json!({}))), "requested");
-        assert_eq!(client.reserves(JevPurpose::Authorization), Some(CostComponent::Llm));
+        assert_eq!(client.reserves(JevPurpose::Authorization), None);
         assert!(!client.profile().validated());
     }
 }
