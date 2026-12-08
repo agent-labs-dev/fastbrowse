@@ -163,6 +163,8 @@ impl ScriptedLLM {
             LLMPurpose::Dates => Some(json!({"dates": []})),
             LLMPurpose::Unobtainable => Some(json!({"item": "", "reason": "", "quote": ""})),
             LLMPurpose::Groups => Some(json!({"records": []})),
+            // A scripted run answers its decisions with ScriptedJev, so no decision reaches the LLM.
+            LLMPurpose::Decision => None,
             // With no script the driver has nothing to do, and a run whose steps are spent is called done.
             LLMPurpose::Action => {
                 Some(json!({"next": "", "actions": [{"tool": "done", "answer": [], "numbered": false}]}))
