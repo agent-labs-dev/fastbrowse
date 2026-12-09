@@ -780,6 +780,35 @@ fn shell_and_no_devtools() -> Http {
 }
 
 #[tokio::test]
+async fn a_fetch_only_run_can_open_the_address_in_the_task_without_a_start() {
+    let url = "https://docs.example.test/value";
+    let (driver, prompts) = Shown::new(
+        r#"navigate https://docs.example.test/value;done=[{"text": "The documented value is 34.", "across": false, "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#,
+        2,
+    );
+    let options = task(|o, h| {
+        o.fetch = true;
+        o.task = format!("Read the documented value at {url}.");
+        h.http = Some(Http::new(Arc::new(
+            move |request: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
+                assert_eq!(request.url, url);
+                Box::pin(async {
+                    Ok(Response::new(200, "<p>The documented value is 34.</p>")
+                        .with_header("content-type", "text/html"))
+                })
+            },
+        )));
+        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new())));
+        h.llm = Some(driver);
+    });
+    let result = run(options).await.unwrap();
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert!(result.browser.is_none());
+    assert_eq!(result.final_url.as_deref(), Some(url));
+    assert!(prompts.lock().unwrap()[0].contains("Open one with goto(url)."));
+}
+
+#[tokio::test]
 async fn test_a_fetch_only_answer_survives_optional_step_frames() {
     let options = task(|o, h| {
         o.fetch = true;
@@ -1319,139 +1348,6 @@ async fn an_extension_run_with_no_browser_connected_ends_before_jev_is_asked() {
     assert!(asked.lock().unwrap().is_empty(), "Jev was asked before the run found no browser");
 }
 
-struct SearchEntry;
-
-impl LLMClient for SearchEntry {
-    fn generate_value<'a>(
-        &'a self,
-        purpose: LLMPurpose,
-        _: &'a [Message],
-        schema: &'a dyn ResponseSchema,
-        _: Option<&'a Ledger>,
-    ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
-        Box::pin(async move {
-            let value = match purpose {
-                LLMPurpose::Start => r#"{"url":null,"queries":["returns policy"]}"#,
-                LLMPurpose::KnownPages => r#"{"urls":[]}"#,
-                LLMPurpose::Dates => r#"{"dates":[]}"#,
-                _ => return Err(LLMError::failed(fastbrowse_core::llm::FaultClass::Client, "stop after search entry")),
-            };
-            Ok(Generation {
-                data: schema.validate_json(value).map_err(LLMError::schema)?,
-                cost: CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.0)),
-            })
-        })
-    }
-}
-
-impl DecisionClient for SearchEntry {
-    fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
-        fastbrowse_core::decision::DecisionProfile::jev()
-    }
-    fn evaluate<'a>(
-        &'a self,
-        _: &'a Value,
-        questions: &'a IndexMap<String, Question>,
-    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
-        Box::pin(async move {
-            if !questions.contains_key("entry") {
-                return Err(DecisionError::failed("stop after search entry"));
-            }
-            Ok(Evaluation {
-                model: "jev".into(),
-                answers: IndexMap::from([(
-                    "entry".into(),
-                    Answer::Choice(fastbrowse_core::decision::ChoiceAnswer {
-                        kind: Default::default(),
-                        choice: "search/0".into(),
-                        probabilities: IndexMap::from([("search/0".into(), 1.0)]),
-                        confidence: 1.0,
-                    }),
-                )]),
-                input_tokens: 0,
-                cost: CostLine::new(CostComponent::Jev, CostBasis::Metered, Some(0.0)),
-                requests: 1,
-            })
-        })
-    }
-}
-
-#[tokio::test]
-async fn a_search_entry_needs_no_browser_and_records_its_provider_receipt() {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let sent = requests.clone();
-    let result = run(task(move |_, host| {
-        host.settings = Some(Settings::from_sources(&[("EXA_API_KEY", "key")], None).unwrap());
-        host.llm = Some(Arc::new(SearchEntry));
-        host.jev = Some(Arc::new(SearchEntry));
-        host.http = Some(Http::new(Arc::new(
-            move |request: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
-                assert_eq!(request.url, "https://api.exa.ai/search");
-                sent.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async {
-                    Ok::<_, TransportError>(Response::json(
-                        200,
-                        &serde_json::json!({
-                            "results":[{"url":"https://shop.example/policy","title":"Policy"}],
-                            "costDollars":{"total":0.007}
-                        }),
-                    ))
-                })
-            },
-        )));
-    }))
-    .await
-    .unwrap();
-    assert_eq!(requests.load(Ordering::SeqCst), 1);
-    assert!(result.browser.is_none());
-    assert!(
-        result.cost.lines.iter().any(|cost| cost.component == CostComponent::Search && cost.dollars == Some(0.007))
-    );
-}
-
-#[tokio::test]
-async fn a_search_is_refused_before_dispatch_when_its_price_exceeds_the_budget() {
-    let result = run(task(|options, host| {
-        options.limits = Some(fastbrowse_core::models::Limits { max_dollars: Some(0.006), ..Default::default() });
-        host.settings = Some(Settings::from_sources(&[("EXA_API_KEY", "key")], None).unwrap());
-        host.llm = Some(Arc::new(SearchEntry));
-        host.jev = Some(Arc::new(SearchEntry));
-        host.http = Some(Http::new(Arc::new(|_: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
-            panic!("over-budget search dispatched")
-        })));
-    }))
-    .await
-    .unwrap();
-    assert_eq!(result.status, Status::BudgetExceeded);
-    assert!(result.cost.lines.iter().all(|cost| cost.component != CostComponent::Search));
-}
-
-#[tokio::test]
-async fn cancelling_an_in_flight_search_preserves_its_bounded_charge() {
-    let cancel = Cancel::default();
-    let stop = cancel.clone();
-    let started = Arc::new(tokio::sync::Notify::new());
-    let sent = started.clone();
-    let options = task(move |_, host| {
-        host.cancel = stop;
-        host.settings = Some(Settings::from_sources(&[("EXA_API_KEY", "key")], None).unwrap());
-        host.llm = Some(Arc::new(SearchEntry));
-        host.jev = Some(Arc::new(SearchEntry));
-        host.http =
-            Some(Http::new(Arc::new(move |_: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
-                sent.notify_one();
-                Box::pin(std::future::pending())
-            })));
-    });
-    let running = tokio::spawn(run(options));
-    started.notified().await;
-    cancel.trip();
-    let RunError::Cancelled(receipt) = running.await.unwrap().unwrap_err() else { panic!("not cancelled") };
-    assert!(receipt.cost.lines.iter().any(|cost| cost.component == CostComponent::Search
-        && cost.basis == CostBasis::Bounded
-        && cost.dollars == Some(0.007)));
-}
-
 /// Jev as scripted for the steps, except that it judges the authorization questions as a Jev that was told what the
 /// save replaces would: a save stated to overwrite a value is not what the task asked for. The questions it was asked
 /// are kept, so the test can read what the run said about the save.
@@ -1676,9 +1572,9 @@ fn carries_image(value: &Value) -> bool {
 /// password-less token), its JSON context (an escaped `@`), an input's name (a quote, a tab and a newline) and value (a
 /// one-letter password) and a redirect, on a page that echoes each of them plain, percent-encoded and as the
 /// `Authorization: Basic` the browser sent, with and without padding, shows none of them to any model, event, trace
-/// record, result, `until` check, recording, saved recipe, refused recipe or Debug print, and sends no image of the page to Jev, the
+/// record, result, `until` check, recording or Debug print, and sends no image of the page to Jev, the
 /// LLM, a step event, a frame or the result, while the browser is given every address whole (#1381). The run's only
-/// stderr writes (`fastbrowse_browser::warn` and the recipe warning) carry no page text or address.
+/// stderr writes (`fastbrowse_browser::warn`) carry no page text or address.
 #[tokio::test]
 async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_frames() {
     use fastbrowse_core::py::base64;
@@ -1752,10 +1648,6 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
     let handed = Handed::default();
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let recording = scratch.join(format!("canary-{}.mp4", std::process::id()));
-    let (replayed, saved) = (
-        scratch.join(format!("canary-{}-replayed.json", std::process::id())),
-        scratch.join(format!("canary-{}-saved.json", std::process::id())),
-    );
     // Without ffmpeg the recording is refused before any frame, and the recording's content went unchecked in CI;
     // CI's rust job installs it, so this fails by name wherever it is missing.
     assert!(
@@ -1774,18 +1666,6 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
         "Read the orders. The key page is http://ops:{task_pw}@127.0.0.1:{port}/key, and the repository \
          http://{token}@127.0.0.1:{port}/repo, neither needed now."
     );
-    // A recipe's start is refused with a credential in it, by a message that does not repeat the address.
-    std::fs::write(
-        &replayed,
-        serde_json::json!({
-            "version": fastbrowse_core::recipe::RECIPE_VERSION,
-            "task": instruction,
-            "start": format!("http://ops:{head}\t{tail}@127.0.0.1:{port}/"),
-            "steps": [],
-        })
-        .to_string(),
-    )
-    .unwrap();
     let task = RunTask {
         task: instruction.clone(),
         context: Some(format!(r#"{{"crm": "http://ops:{context_pw}@127.0.0.1:{port}/crm"}}"#)),
@@ -1794,7 +1674,6 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
             format!("http://ops:{value_pw}@127.0.0.1:{port}/vault"),
         )])),
         start: Some(format!("http://ops:{head}\t{tail}@127.0.0.1:{port}/")),
-        save_recipe: Some(saved.clone()),
         record: Some(recording.clone()),
         launch: true,
         browser: true,
@@ -1839,20 +1718,12 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
     )
     .await
     .unwrap_err();
-    let replay =
-        run_task(RunTask { task: instruction, recipe: Some(replayed.clone()), ..RunTask::default() }, Host::default())
-            .await
-            .unwrap_err()
-            .to_string();
-    assert!(replay.contains("not a recipe"), "{replay}");
     let mut sinks = vec![
-        ("recipe refusal", replay),
         ("result", serde_json::to_string(&result).unwrap()),
         ("painted result", serde_json::to_string(&painted).unwrap()),
         ("refusal", refused.to_string()),
         ("task debug", printed),
         ("connection debug", connection),
-        ("saved recipe", std::fs::read_to_string(&saved).unwrap_or_default()),
     ];
     sinks.extend(handed.checked.lock().unwrap().iter().map(|url| ("until", url.clone())));
     sinks.extend(
@@ -1925,9 +1796,7 @@ async fn test_no_credential_of_a_run_reaches_a_model_its_events_trace_result_or_
     if pictured != 0 {
         leaks.push(format!("{pictured} events carry an image"));
     }
-    for path in [&recording, &replayed, &saved] {
-        let _ = std::fs::remove_file(path);
-    }
+    let _ = std::fs::remove_file(&recording);
     assert!(leaks.is_empty(), "the run leaked: {leaks:#?}");
     // The browser itself was given the redirect's address whole and answered the 401 with its credentials.
     let sent = base64::encode(format!("ops:{redirect_pw}").as_bytes());

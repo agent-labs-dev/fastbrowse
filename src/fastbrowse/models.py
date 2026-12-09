@@ -90,16 +90,14 @@ class Operation(StrEnum):
     READ = "read"
     DONE = "done"
     NAVIGATE = "navigate"
-    SEARCH = "search"
 
 
 class Decider(StrEnum):
-    """Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev."""
+    """Who chose a step: the model (llm) or a rule in code. A run never writes jev."""
 
     LLM = "llm"
     JEV = "jev"
     CODE = "code"
-    RECIPE = "recipe"
 
 
 class StepFailure(StrEnum):
@@ -219,7 +217,6 @@ class CostComponent(StrEnum):
     LLM = "llm"
     BROWSER = "browser"
     PROXY = "proxy"
-    SEARCH = "search"
 
 
 class CostBasis(StrEnum):
@@ -237,15 +234,10 @@ class CostBasis(StrEnum):
 
 
 class LLMPurpose(StrEnum):
-    START = "start"
     COMPOSE = "compose"
     IMAGE_READ = "image_read"
     FILL = "fill"
-    PAGES = "pages"
     DATES = "dates"
-    KNOWN_PAGES = "known_pages"
-    RECOVERY_PAGES = "recovery_pages"
-    SEARCH = "search"
     UNOBTAINABLE = "unobtainable"
     GROUPS = "groups"
     ACTION = "action"
@@ -255,7 +247,6 @@ class JevPurpose(StrEnum):
     ACTION = "action"
     AUTHORIZATION = "authorization"
     VERIFY = "verify"
-    LOCATE = "locate"
 
 
 class CostLine(Frozen):

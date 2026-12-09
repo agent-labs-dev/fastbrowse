@@ -38,7 +38,7 @@ async fn generate(
 ) -> (Vec<Request>, Result<Generation<Value>, LLMError>) {
     let script = Script::new(replies);
     let llm = settings(env).llm(&script.http()).unwrap();
-    let result = llm.generate_value(LLMPurpose::Start, messages, &answer_model(), None).await;
+    let result = llm.generate_value(LLMPurpose::Compose, messages, &answer_model(), None).await;
     (script.requests(), result)
 }
 

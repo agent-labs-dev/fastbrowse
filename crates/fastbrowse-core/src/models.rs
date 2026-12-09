@@ -92,7 +92,6 @@ str_enum! {
         Read = "read",
         Done = "done",
         Navigate = "navigate",
-        Search = "search",
     }
 }
 
@@ -119,14 +118,13 @@ impl Operation {
 }
 
 str_enum! {
-    /// Who chose a step: the model driving the run, a rule in code, or a saved recipe action. A run never writes `jev`,
+    /// Who chose a step: the model driving the run, or a rule in code. A run never writes `jev`,
     /// which stays in the protocol for traces and SDKs that name it.
-    doc: "Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.";
+    doc: "Who chose a step: the model (llm) or a rule in code. A run never writes jev.";
     pub enum Decider {
         Llm = "llm",
         Jev = "jev",
         Code = "code",
-        Recipe = "recipe",
     }
 }
 
@@ -498,7 +496,6 @@ str_enum! {
         Llm = "llm",
         Browser = "browser",
         Proxy = "proxy",
-        Search = "search",
     }
 }
 
@@ -519,15 +516,10 @@ str_enum! {
 
 str_enum! {
     pub enum LLMPurpose {
-        Start = "start",
         Compose = "compose",
         ImageRead = "image_read",
         Fill = "fill",
-        Pages = "pages",
         Dates = "dates",
-        KnownPages = "known_pages",
-        RecoveryPages = "recovery_pages",
-        Search = "search",
         Unobtainable = "unobtainable",
         Groups = "groups",
         /// A turn of the conversation that drives the browser: what the last actions did, and the next ones.
@@ -540,7 +532,6 @@ str_enum! {
         Action = "action",
         Authorization = "authorization",
         Verify = "verify",
-        Locate = "locate",
     }
 }
 

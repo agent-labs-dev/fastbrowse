@@ -26,7 +26,7 @@ from fastbrowse.models import (
 
 # Changes only when the wire format does, so it is not the package version: a release that leaves the
 # messages alone leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 
 # Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request nobody sent.
 type RequestId = StrictInt | StrictStr
@@ -177,8 +177,6 @@ class RunParams(Params):
     """The shape of `RunResult.data`, as JSON Schema draft 2020-12 with an object at its root."""
     downloads: Path | None = None
     record: Path | None = None
-    recipe: Path | None = None
-    save_recipe: Path | None = None
     cursor: bool | None = None
     """Draw the agent's cursor inside the page, so whoever watches the browser, its live view or a recording sees
     where each action lands. Unset draws it wherever the page can be seen, true in every run, false never. The model

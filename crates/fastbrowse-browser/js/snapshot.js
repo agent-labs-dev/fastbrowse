@@ -1642,7 +1642,7 @@
     }
     if (rname === 'link' && nativeProperty(e, 'href')) {
       const u = new URL(nativeProperty(e, 'href'), location.href);
-      // Another origin's link keeps its whole address, as capture.js writes it: a recipe or a follow joins the href
+      // Another origin's link keeps its whole address, as capture.js writes it: a followed click joins the href
       // to this page, which would turn host and path into a path on this site and drop the query (#830).
       // The fragment stays: on a page of twelve thousand lines it is the only address of a section, and a link
       // shown without it led, as far as the driver could tell, to the top of the page it was already on.

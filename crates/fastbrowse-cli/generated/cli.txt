@@ -10,7 +10,7 @@ usage: fastbrowse [-h] [--version] [--start START] [--context CONTEXT]
                   [--max-llm-calls N] [--max-jev-calls N]
                   [--output-schema FILE] [--allowed-origin ORIGIN]
                   [--downloads DOWNLOADS] [--json]
-                  [--record FILE] [--recipe FILE] [--save-recipe FILE]
+                  [--record FILE]
                   [--fetch] [--browser] [--extension]
                   [--extension-browser LABEL] [--open-chrome] [--trace FILE]
                   [--cursor | --no-cursor]
@@ -59,8 +59,7 @@ options:
   --bitwarden ITEM      type this vault login's username, password and
                         authenticator code (rbw, or an unlocked bw CLI)
   --input NAME=VALUE    a named value the task can refer to, typed into a field
-                        by name, so a recipe types the next run's value
-                        (repeatable)
+                        by name (repeatable)
   --file PATH           a local file the run may attach to a file input on the
                         page (repeatable)
   --max-steps MAX_STEPS
@@ -82,10 +81,6 @@ options:
   --downloads DOWNLOADS
                         directory for downloaded files
   --json                print the full result as JSON
-  --recipe FILE         replay a saved run: each saved step runs through the
-                        gates where its page and control match, then the
-                        driver carries on
-  --save-recipe FILE    save the steps of a completed run as recipe JSON
   --record FILE         save a captioned video of the run, ending on its
                         answer, and an uncaptioned copy beside it with .plain
                         before the extension, e.g. run.plain.mp4 (needs
@@ -118,11 +113,11 @@ options:
 
 Refused together: --fetch starts no browser, so it refuses --browser, --cloud,
 --local, --extension, --extension-browser, --headed, --profile,
---cloud-profile, --cdp-url, --cdp-port, --attach, --target-match,
---foreground, --proxy-country, --viewport, --record, --recipe, --save-recipe,
---downloads, --cursor, --open-chrome, --secret, --bitwarden, --input, --file
-and --authorize. --cloud refuses --headed, --profile, --cdp-url, --cdp-port,
---extension, --extension-browser, --attach, --target-match and --open-chrome.
+--cloud-profile, --cdp-url, --cdp-port, --attach, --target-match, --foreground,
+--proxy-country, --viewport, --record, --downloads, --cursor, --open-chrome,
+--secret, --bitwarden, --input, --file and --authorize. --cloud refuses
+--headed, --profile, --cdp-url, --cdp-port, --extension, --extension-browser,
+--attach, --target-match and --open-chrome.
 
 Update: fastbrowse self-update names how this copy was installed and the
 command that upgrades it.

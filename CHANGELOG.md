@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A run the driver gives up on because the site failed ends `error`, with `retryable` set, instead of `blocked`. Its `give_up` offered only sign-in, missing input, bot check and refusal, so a driver that gave up after a send the site answered 503, its delivery unknown, called it a refusal, and the run told its caller the site will not allow the task. `give_up` now takes `site_failed`, for a failure that retrying did not clear or a send whose result is nowhere to see. A failure code saw on that page or send still names the cause in `failure_kind`.
 - The CLI takes every limit and option of a run the SDKs do: `--max-seconds`, `--max-llm-calls` and `--max-jev-calls` bound a run's time and model calls, `--output-schema FILE` returns `data` that fills a JSON Schema, printed after the answer and in `--json`, and `--allowed-origin ORIGIN` restricts the origins a run may open. A test now fails when a run field reaches neither the CLI nor the MCP server and no reason is given, so the entry points cannot fall behind the SDKs unnoticed. Exit code 12, `cancelled`, is listed in `--help`.
 - A page that adds `Array.prototype.toJSON`, as MooTools 1.2 does on dia.govt.nz, is read again. Its capture was passed through `JSON.stringify`, which turned every array into one string, and the read failed with `page script returned an unexpected _CaptureSnapshot: invalid type: string ..., expected a sequence`. The capture is now copied without `JSON`.
 - A download of a `blob:` or `data:` address is kept in `--downloads` like any other, and the click that made it counts as having downloaded a file. Chrome saves such a download without a response for the run to intercept, so it never reached the downloads directory, the run could not see it, and the driver clicked Download again. The run reads the file back from the page that made it; a page that will not hand it over, or a revoked blob, is reported as a download not kept. Applies to every browser the run drives, the Chrome extension included. A download path Chrome chose on its own is still not reported to the run ([#1507](https://github.com/agent-labs-dev/fastbrowse/issues/1507)).
@@ -29,6 +30,18 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
 - `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
 - The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+- **Breaking: the driver decides what code used to pick for it.** Removed: the code-picked next page of a list
+  (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
+  among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
+  the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
+  (`JevPurpose.Locate`). The serve protocol moves from 7 to 8 so SDKs detect the incompatible wire format at
+  initialization. Java callers must remove recipe arguments from their `RunOptions` and `RunParams` calls.
+  A run with no start page, including an HTTP-only run, is told no page is open and opens one with `goto`. A task
+  that writes an address, credentialed ones included, opens as written. `--start` is unchanged.
+  An address the driver writes goes only where `allowed_origins` allows. A driver give-up
+  over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
+  run, since a browser run resumed the same give-up.
+
 - **Breaking: five statuses are gone, and no rule ends a run for making no progress.** A run now ends `complete`,
   `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` or `error`. `unverified` and `stuck` are
   removed: a refused done goes back to the driver with the reason, which decides what to do next, and the stall rule
@@ -39,8 +52,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   answering 408, 419, 429 or 5xx. A page that does not exist (404, 410) ends `error`. Exit codes 3, 8, 9, 10 and 11
   are no longer used. `Limits.max_steps` now defaults to 100, and every action counts as a step, a read or a refused
   done included. An action that changed nothing is stated to the driver, naming the action and that the page did
-  not change; an irreversible repeat stays behind the authorization gate. The protocol version is now 7, so an older client and this binary refuse each other at
-  `initialize`.
+  not change; an irreversible repeat stays behind the authorization gate.
 - **Breaking: a config that carries `stall` no longer loads.** `Config.stall`, `StallRules`, `unchanged_actions` and
   `max_recoveries` are deleted and an unknown config key is refused, so remove `stall` from a config file or an
   embedder's `Config`; there is no compatibility shim. `Limits.max_steps` set to `None` removes the only bound a run has

@@ -6,41 +6,10 @@ use fastbrowse_core::models::{Operation, StepOutcome, UNTRUSTED};
 use fastbrowse_core::page::{Control, Dialog, Observation};
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{irreversible_question, mask_userinfo};
-use url::Url;
 
 use crate::memory::unique;
 use crate::policy::{Decision, HistoryEntry};
 
-pub(crate) fn parse(url: &str) -> Option<Url> {
-    Url::parse(url).ok()
-}
-
-pub(crate) fn path_of(url: &str) -> String {
-    parse(url).map(|u| u.path().to_string()).unwrap_or_default()
-}
-
-pub(crate) fn scheme_of(url: &str) -> String {
-    parse(url).map(|u| u.scheme().to_string()).unwrap_or_default()
-}
-
-fn netloc(url: &Url) -> String {
-    match (url.host_str(), url.port()) {
-        (Some(host), Some(port)) => format!("{host}:{port}"),
-        (Some(host), None) => host.to_string(),
-        _ => String::new(),
-    }
-}
-
-pub(crate) fn netloc_of(url: &str) -> String {
-    parse(url).map(|u| netloc(&u)).unwrap_or_default()
-}
-
-/// Whether this page has anything on it for a run to act on or read.
-pub(crate) fn drew_something(observation: &Observation) -> bool {
-    !observation.controls.is_empty() || !text::strip(&observation.viewport_text).is_empty()
-}
-
-/// Name which one was chosen, not just what it read: a label alone cannot identify one of six identically labelled
 /// buttons, in the step log or in the history the next choice is made from.
 pub(crate) fn describe(control: &Control) -> String {
     match &control.context {
