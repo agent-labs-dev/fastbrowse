@@ -5059,6 +5059,16 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     };
     assert_eq!((stop.status, stop.retryable), (Status::Blocked, true), "the failed page rides as the cause");
 
+    // Given up as the site's failure, the run is that failure: offered no such status, a driver that gave up on a
+    // send answered 503 said refused, and the run ended blocked (mock-false-success).
+    let mut state = run_state();
+    agent.note_effect(&mut state, &failed);
+    let stop = match agent.dispatch(&mut state, &failed, give_up(super::driver::GiveUp::SiteFailed), None, None).await {
+        Err(Flow::Stop(stop)) => stop,
+        ended => panic!("{ended:?}"),
+    };
+    assert_eq!((stop.status, stop.retryable, stop.rule.as_str()), (Status::Error, true, "SiteFailure/http-503"));
+
     let mut state = run_state();
     agent.note_effect(&mut state, &failed);
     agent.note_effect(&mut state, &login);
@@ -5085,7 +5095,7 @@ async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_che
         Agent::new(Arc::new(Unfetchable::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
     let give_up = |status| Act::GiveUp { status, reason: "the footer prohibits scraping".into() };
     // needs_login included: a browser run would resume the same give-up from the conversation it inherits.
-    for status in [GiveUp::Refused, GiveUp::NeedsInput, GiveUp::NeedsLogin] {
+    for status in [GiveUp::Refused, GiveUp::NeedsInput, GiveUp::NeedsLogin, GiveUp::SiteFailed] {
         let mut state = run_state();
         match agent.dispatch(&mut state, &page, give_up(status), None, None).await {
             Err(Flow::Stop(stop)) => assert_eq!((stop.status, stop.wall), (status_of(status), None), "{status:?}"),
@@ -5103,6 +5113,7 @@ fn status_of(status: super::driver::GiveUp) -> Status {
         GiveUp::NeedsLogin => Status::NeedsLogin,
         GiveUp::NeedsInput => Status::NeedsInput,
         GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
+        GiveUp::SiteFailed => Status::Error,
     }
 }
 
