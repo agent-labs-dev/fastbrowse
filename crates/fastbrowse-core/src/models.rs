@@ -524,6 +524,8 @@ str_enum! {
         Groups = "groups",
         /// A turn of the conversation that drives the browser: what the last actions did, and the next ones.
         Action = "action",
+        /// A closed question a code gate asks, answered by the LLM when `FASTBROWSE_DECISION_SOURCE=llm`.
+        Decision = "decision",
     }
 }
 

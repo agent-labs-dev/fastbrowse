@@ -70,7 +70,8 @@ export type StepFailure =
 export type FactReader = 'code' | 'llm_image' | 'llm_quote';
 export type CostComponent = 'jev' | 'llm' | 'browser' | 'proxy';
 export type CostBasis = 'metered' | 'estimated' | 'bounded' | 'unsettled' | 'unknown';
-export type LLMPurpose = 'compose' | 'image_read' | 'fill' | 'dates' | 'unobtainable' | 'groups' | 'action';
+export type LLMPurpose =
+  'compose' | 'image_read' | 'fill' | 'dates' | 'unobtainable' | 'groups' | 'action' | 'decision';
 export type JevPurpose = 'action' | 'authorization' | 'verify';
 /**
  * Every code an error reply can carry: the JSON-RPC standard ones, then this protocol's own.
@@ -587,7 +588,7 @@ export const Method = {
   RUN_CANCEL: 'run/cancel',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const ServerMethod = {
   RUN_EVENT: 'run/event',
   RUN_FRAME: 'run/frame',

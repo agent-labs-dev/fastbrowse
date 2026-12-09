@@ -33,6 +33,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fastbrowse_core::decision::{DecisionClient, JEV_MODEL, OpenRouterDecisionCatalog};
 use fastbrowse_core::llm::LLMClient;
@@ -44,6 +45,7 @@ use serde_json::{Map, Value};
 use crate::anthropic::AnthropicLLM;
 use crate::failover::{FailoverDecisionClient, FailoverLLMClient};
 use crate::http::Http;
+use crate::llm_decisions::LLMDecisionClient;
 use crate::openai_compatible::{
     LLMOptions, OpenAICompatibleLLM, ReasoningEffort, ReasoningField, Wire, gateway_provider_routing,
     openrouter_provider_routing, reserved_clashes,
@@ -104,10 +106,12 @@ pub enum DecisionSource {
     Aimlapi,
     /// Perplexity's pplx-decider models.
     Perplexity,
+    /// The run's own LLM, so a run needs one model and no Jev key.
+    Llm,
 }
 
 impl DecisionSource {
-    pub const ALL: [DecisionSource; 9] = [
+    pub const ALL: [DecisionSource; 10] = [
         DecisionSource::OpenRouter,
         DecisionSource::TypeSafe,
         DecisionSource::Gateway,
@@ -117,6 +121,7 @@ impl DecisionSource {
         DecisionSource::OpenAI,
         DecisionSource::Aimlapi,
         DecisionSource::Perplexity,
+        DecisionSource::Llm,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -130,6 +135,7 @@ impl DecisionSource {
             DecisionSource::OpenAI => "openai",
             DecisionSource::Aimlapi => "aimlapi",
             DecisionSource::Perplexity => "perplexity",
+            DecisionSource::Llm => "llm",
         }
     }
 
@@ -554,6 +560,15 @@ impl Settings {
         LLMPurpose::ALL.iter().map(|purpose| (*purpose, self.model())).collect()
     }
 
+    /// The model the LLM answers decisions on, for the record of a `FASTBROWSE_DECISION_SOURCE=llm` evaluation.
+    fn decision_llm_model(&self) -> String {
+        let models = match self.llm_source() {
+            LLMProvider::OpenRouter | LLMProvider::Gateway => Ok(self.models()),
+            provider => self.preset_models(&provider.preset()),
+        };
+        models.ok().and_then(|mut models| models.remove(&LLMPurpose::Decision)).unwrap_or_else(|| self.model())
+    }
+
     pub fn local_chrome(&self) -> LocalChrome {
         LocalChrome { binary: self.chrome.clone(), headed: self.headed, profile: self.profile.clone() }
     }
@@ -767,6 +782,20 @@ impl Settings {
                 )
                 .at(DECISIONS_PATH),
             ),
+            // The LLM's own route and key: a decision setting would name a second model, which this source does not
+            // have, so one given is refused rather than ignored.
+            DecisionSource::Llm => {
+                if self.decision_base_url.as_deref().is_some_and(|url| !url.trim().is_empty())
+                    || self.decision_model.as_deref().is_some_and(|model| !model.trim().is_empty())
+                {
+                    return Err(ConfigurationError(
+                        "the llm decision source asks the LLM: set FASTBROWSE_LLM_MODEL and FASTBROWSE_LLM_BASE_URL, \
+                         not FASTBROWSE_DECISION_MODEL or FASTBROWSE_DECISION_BASE_URL"
+                            .into(),
+                    ));
+                }
+                Box::new(LLMDecisionClient::new(Arc::from(self.llm(http)?), self.decision_llm_model()))
+            }
             // Only this source's own key: a TypeSafe, OpenRouter or gateway key must never reach another host.
             DecisionSource::Ollama | DecisionSource::Custom => {
                 let base_url = match (source, &self.decision_base_url) {

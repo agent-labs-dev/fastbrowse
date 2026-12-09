@@ -974,6 +974,11 @@ impl JevSpend {
         SPEND.scope(self, future).await
     }
 
+    /// The run's ledger, for a decision client that reserves and records each of its own requests (`reserves` None).
+    pub fn ledger(&self) -> Option<Arc<Ledger>> {
+        self.0.ledger.clone()
+    }
+
     /// `record_jev_spend`.
     pub fn record(&self, costs: impl IntoIterator<Item = CostLine>) {
         let purpose = current_jev_purpose();
