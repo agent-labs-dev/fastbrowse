@@ -140,7 +140,13 @@ impl Agent {
         ledger: &fastbrowse_core::telemetry::Ledger,
     ) -> Step<TaskJudgments> {
         use fastbrowse_core::decision::{Answer, DecisionError, Question};
-        ledger.reserve(fastbrowse_core::models::CostComponent::Jev, 0.0, 1)?;
+        fastbrowse_core::decision::reserve(
+            ledger,
+            self.jev.as_ref(),
+            fastbrowse_core::models::JevPurpose::Action,
+            0.0,
+            1,
+        )?;
         // These judgments all read the task alone. Sending them separately reread the same task on every run.
         let mut questions = self.output_questions();
         questions.insert("dates".to_string(), Question::Noul(crate::dates::dates_question()));
@@ -170,7 +176,13 @@ impl Agent {
                     // Keep its old request available; the output questions are asked at their point of use.
                     batched = false;
                     questions.retain(|key, _| key == "dates");
-                    ledger.reserve(fastbrowse_core::models::CostComponent::Jev, 0.0, 1)?;
+                    fastbrowse_core::decision::reserve(
+                        ledger,
+                        self.jev.as_ref(),
+                        fastbrowse_core::models::JevPurpose::Action,
+                        0.0,
+                        1,
+                    )?;
                     let asked = self.jev.evaluate(&state, &questions);
                     match fastbrowse_clients::validation::jev_purpose(
                         fastbrowse_core::models::JevPurpose::Action,

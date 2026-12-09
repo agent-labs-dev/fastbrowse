@@ -101,7 +101,7 @@ Other keys and what they do:
 |:--|:--|
 | `BROWSER_USE_API_KEY` | with `--cloud`, runs in a Browser Use Cloud browser, which passes bot checks and prints a URL to watch the run live |
 | `AI_GATEWAY_API_KEY` | serves the LLM through Vercel AI Gateway when `OPENROUTER_API_KEY` is unset; with both set, the automatically selected OpenRouter LLM moves to the gateway for the rest of the run if OpenRouter refuses its key |
-| `FASTBROWSE_DECISION_SOURCE` | picks another decision host for Jev; the gateway also serves Jev as a last resort |
+| `FASTBROWSE_DECISION_SOURCE` | picks another decision host for Jev, or `llm` to ask the run's own LLM instead; the gateway also serves Jev as a last resort |
 
 [Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
 OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
@@ -120,13 +120,17 @@ Ways to install the command:
 
 fastbrowse needs both an **LLM driver** (to pick actions and compose answers) and a **decision model** (Jev or
 another System One classifier for safety gates). Both can run locally or on your internal network so prompts and page
-data stay on your network:
+data stay on your network. The simplest setup asks one local model for both:
 
 ```sh
-# LLM driver (Ollama, LM Studio, vLLM or any OpenAI-compatible endpoint)
 export FASTBROWSE_LLM_PROVIDER=ollama          # or lmstudio, vllm, custom
-export FASTBROWSE_LLM_MODEL=qwen3:32b          # the model your server serves
+export FASTBROWSE_LLM_MODEL=qwen4:35b-a3b      # the model your server serves
+export FASTBROWSE_DECISION_SOURCE=llm          # the same model answers the gates' questions
+```
 
+Or keep a separate decision model:
+
+```sh
 # Decision model (self-hosted Jev or another System One host)
 export FASTBROWSE_DECISION_SOURCE=custom       # or ollama (defaults to http://localhost:11434)
 export FASTBROWSE_DECISION_BASE_URL=http://localhost:8080

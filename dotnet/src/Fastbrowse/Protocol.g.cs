@@ -466,6 +466,8 @@ public enum LLMPurpose
     Groups,
     [JsonStringEnumMemberName("action")]
     Action,
+    [JsonStringEnumMemberName("decision")]
+    Decision,
 }
 
 public sealed record Limits
@@ -1087,7 +1089,7 @@ public enum WallKind
 public static class ProtocolConstants
 {
     /// <summary>The version of the wire format this client speaks.</summary>
-    public const int Version = 8;
+    public const int Version = 9;
 
     public const string MethodInitialize = "initialize";
     public const string MethodRun = "run";

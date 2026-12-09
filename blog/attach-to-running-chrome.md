@@ -25,7 +25,7 @@ fastbrowse "Report my open orders." --start https://www.amazon.com/ --target-mat
 
 Without `--attach`, each run works in a tab group of its own and closes its tabs afterwards. A run that stops for you to confirm a step, fill in a value or sign in leaves that tab open, so you can finish in the page it filled. The agent never holds the password, because the session is already in your Chrome. For runs that need credentials handed over, see [browser agent logins without sharing passwords](/blog/agent-credentials-scoped/).
 
-## Connect an Electron app or a debugging port from an SDK
+## Connect an Electron app, debugging port or hosted Chrome from an SDK
 
 The command line refuses `--cdp-url` and `--cdp-port`. An Electron app, or a Chrome you start with a debugging port, has no extension, so connect from the Python, Node or Go SDK with `cdp_port=` or `cdp_url=`.
 
@@ -55,6 +55,28 @@ google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.fastbrowse/ch
 ```
 
 Without `attach=True`, each run opens a background tab in that browser and closes it afterwards.
+
+If the browser is hosted elsewhere, pass its complete browser-level WebSocket URL as `cdp_url`. Keep the URL and any access token in the environment:
+
+```python
+import asyncio
+import os
+
+from fastbrowse import connect_cdp
+
+
+async def main() -> None:
+    async with connect_cdp(
+        cdp_url=os.environ["BROWSER_CDP_URL"],
+        target_match="Reports",
+    ) as page:
+        print(await page.observe())
+
+
+asyncio.run(main())
+```
+
+Replace `Reports` with text from the prepared tab's title or URL. The target-match check prevents attached, model-backed work from starting against the wrong tab. For a hosted example, the [Cloudbrowser virtual browser guide](https://cloudbrowser.tv/virtual-browser) shows how to prepare a profile and issue a CDP URL.
 
 ## Focus while a run works
 
