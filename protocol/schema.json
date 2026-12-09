@@ -776,7 +776,8 @@
         "dates",
         "unobtainable",
         "groups",
-        "action"
+        "action",
+        "decision"
       ],
       "title": "LLMPurpose",
       "type": "string"
@@ -2187,7 +2188,7 @@
       "RUN_CANCEL": "run/cancel",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 8,
+    "PROTOCOL_VERSION": 9,
     "ServerMethod": {
       "RUN_EVENT": "run/event",
       "RUN_FRAME": "run/frame",

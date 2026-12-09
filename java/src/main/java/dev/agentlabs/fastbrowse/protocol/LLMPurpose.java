@@ -18,5 +18,7 @@ public enum LLMPurpose {
     @JsonProperty("groups")
     GROUPS,
     @JsonProperty("action")
-    ACTION
+    ACTION,
+    @JsonProperty("decision")
+    DECISION
 }

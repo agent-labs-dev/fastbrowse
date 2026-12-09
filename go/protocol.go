@@ -6,7 +6,7 @@ package fastbrowse
 import "encoding/json"
 
 // ProtocolVersion is the version of the wire format this client speaks.
-const ProtocolVersion = 8
+const ProtocolVersion = 9
 
 // What a client can ask of the server.
 const (
@@ -279,6 +279,7 @@ const (
 	LLMPurposeUnobtainable LLMPurpose = "unobtainable"
 	LLMPurposeGroups       LLMPurpose = "groups"
 	LLMPurposeAction       LLMPurpose = "action"
+	LLMPurposeDecision     LLMPurpose = "decision"
 )
 
 type Limits struct {

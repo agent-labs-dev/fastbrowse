@@ -241,6 +241,7 @@ class LLMPurpose(StrEnum):
     UNOBTAINABLE = "unobtainable"
     GROUPS = "groups"
     ACTION = "action"
+    DECISION = "decision"
 
 
 class JevPurpose(StrEnum):

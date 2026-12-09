@@ -2,7 +2,7 @@
 
 use fastbrowse_clients::validation::jev_purpose;
 use fastbrowse_core::decision::{Answer, ChoiceQuestion, DecisionError, EVEN_ODDS, Images, NoulQuestion, Question};
-use fastbrowse_core::models::{CostComponent, JevPurpose, Operation, Status, StepOutcome, UNTRUSTED};
+use fastbrowse_core::models::{JevPurpose, Operation, Status, StepOutcome, UNTRUSTED};
 use fastbrowse_core::navigation::task_urls;
 use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
@@ -666,7 +666,7 @@ impl Agent {
         questions: IndexMap<String, Question>,
     ) -> Step {
         if !questions.is_empty() {
-            state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+            fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
             let context = json!({"task": self.caller_task(state), "page": {"origin": origin_of(&observation.url)}});
             // Both texts of an edit to a long field go in whole, so they can pass what Jev takes: the edit is refused
             // with that reason, never asked about a shortened text.
@@ -733,7 +733,7 @@ impl Agent {
         if let Some(edits) = state.edits {
             return Ok(edits);
         }
-        state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
         let questions = IndexMap::from([("edits".to_string(), Question::Choice(edits_question()))]);
         let evaluation = jev_purpose(
             JevPurpose::Authorization,
@@ -758,7 +758,7 @@ impl Agent {
     /// refuses the action once, as the irreversible gate does, but keeps nothing, since one failed call must not forbid
     /// it for the rest of a run that asked for it.
     async fn task_rules_out(&self, state: &mut RunState, key: &str, question: NoulQuestion) -> Step<Option<bool>> {
-        state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
         let questions = IndexMap::from([(key.to_string(), Question::Noul(question))]);
         let evaluation = jev_purpose(
             JevPurpose::Authorization,
@@ -814,7 +814,7 @@ impl Agent {
             questions.insert("lasting".to_string(), Question::Noul(lasting));
         }
         if !questions.is_empty() {
-            state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+            fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
             // Never asked beside the decision: the page's own text is what would argue a harmful action is harmless,
             // and the control's label and form are already in the questions. The title, path and query are the page's
             // to write too, so only the origin goes with them.
@@ -935,7 +935,7 @@ impl Agent {
         operation: Operation,
         action: &str,
     ) -> Step<Option<&'static str>> {
-        state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
         let recent_actions = state.history.iter().map(|entry| entry.shown_beside(target, observation)).collect();
         let page = self.condition_page(state, observation, recent_actions);
         // The page cannot show a dialog that was opened and cancelled or a form that was posted and cleared, so the
@@ -1000,7 +1000,7 @@ impl Agent {
         action: &str,
     ) -> Step<Option<&'static str>> {
         const REFUSED: &str = "is what the task says not to do in some state, and the page does not show it allowed";
-        state.ledger.reserve(CostComponent::Jev, 0.0, 1)?;
+        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
         let recent_actions = state.history.iter().map(HistoryEntry::shown).collect();
         let page = self.condition_page(state, observation, recent_actions);
         let questions = IndexMap::from([("allowed".to_string(), Question::Choice(allowed_question(action)))]);

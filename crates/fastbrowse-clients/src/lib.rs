@@ -10,6 +10,7 @@ pub mod anthropic;
 pub mod environment;
 pub mod failover;
 pub mod http;
+pub mod llm_decisions;
 pub mod openai_compatible;
 pub mod openai_decisions;
 pub mod providers;

@@ -143,12 +143,19 @@ JEV_KEYS = {"openrouter": "OPENROUTER_API_KEY", "typesafe": "TYPESAFE_API_KEY", 
 unset."""
 
 
+OTHER_DECISION_SOURCES = frozenset({"telnyx", "ollama", "custom", "openai", "aimlapi", "perplexity", "llm"})
+"""Decision sources the agent may run on that serve no Jev. The judge stays on Jev under them: a verdict that moved
+with the model under test would make two arms' results incomparable."""
+
+
 def jev_source(env: Mapping[str, str]) -> str:
-    """The source Jev starts on: FASTBROWSE_DECISION_SOURCE, else the first keyed one, else the gateway."""
-    if chosen := env.get("FASTBROWSE_DECISION_SOURCE"):
-        if chosen not in JEV_KEYS:
-            raise ValueError(f"FASTBROWSE_DECISION_SOURCE is {chosen!r}, not one of {', '.join(JEV_KEYS)}")
+    """The Jev source the judge asks: FASTBROWSE_DECISION_SOURCE when it names one, else the first keyed one, else the
+    gateway."""
+    chosen = env.get("FASTBROWSE_DECISION_SOURCE")
+    if chosen in JEV_KEYS:
         return chosen
+    if chosen and chosen not in OTHER_DECISION_SOURCES:
+        raise ValueError(f"FASTBROWSE_DECISION_SOURCE is {chosen!r}, not a decision source")
     return next((source for source, key in JEV_KEYS.items() if env.get(key)), "gateway")
 
 

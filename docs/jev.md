@@ -58,6 +58,27 @@ through `crates/fastbrowse-clients/src/openai_decisions.rs`.
 | `aimlapi` | `https://api.aimlapi.com/v1/decisions` ([AIMLAPI](https://docs.aimlapi.com/api-references/decision-models.md)) | `AIMLAPI_API_KEY` | `typesafe/jev-1.14`, or `liquid/d1`, `openai/gpt-6-luna` and later Jev releases | The model's own; AIMLAPI's price is not reported, so every call is an unknown cost |
 | `custom` | `FASTBROWSE_DECISION_BASE_URL` | `FASTBROWSE_DECISION_API_KEY`, if it takes one | `FASTBROWSE_DECISION_MODEL` | The profile of a model fastbrowse knows, otherwise the unknown model's |
 
+### The run's own LLM
+
+`FASTBROWSE_DECISION_SOURCE=llm` asks every question the gates put to Jev of the LLM the run drives with, through
+`crates/fastbrowse-clients/src/llm_decisions.rs`. A run then needs one model and one key, the LLM's, and with the
+`ollama`, `lmstudio` or `vllm` LLM presets ([llm-providers.md](llm-providers.md)) it needs no key at all:
+
+```sh
+FASTBROWSE_LLM_PROVIDER=ollama FASTBROWSE_LLM_MODEL=qwen4:35b-a3b FASTBROWSE_DECISION_SOURCE=llm fastbrowse "..."
+```
+
+The questions of one request go in one call, under the `decision` LLM purpose, with an answer schema of one property
+per question: a yes or no, an option key or a level number, each with the confidence the model states. A chat model
+states no calibrated probability, so a yes at confidence c is read as P(yes) = c, a no as 1 - c, and a choice or
+score gives its pick c and splits the rest evenly over the other options; a confidence is read within 0.5 and 1, so a
+pick the model is unsure of stays its pick. Its limits are Jev's 32k and 64k tokens, with no cap on questions a
+request, 255 options a choice and 10 levels a score, and it takes no image, so a box is refused. No threshold was
+measured on a chat model, so a run on it reports `decision_unvalidated`. Its calls are LLM calls: they count against
+`--max-llm-calls`, not `--max-jev-calls`, and their cost is the LLM's own receipt. `FASTBROWSE_DECISION_MODEL` and
+`FASTBROWSE_DECISION_BASE_URL` are refused with this source, since the model and host are the LLM's. The evals' judge
+stays on Jev whatever source the agent uses, so two arms are judged alike.
+
 `FASTBROWSE_DECISION_BASE_URL` also retargets every source above but `custom`, which needs it. Jev 1.14 through
 AIMLAPI keeps Jev's thresholds, but its calls are priced as unknown. The Decisions API names a yes/no
 question a predicate and has no true and false descriptions, so a Noul's are appended to its instructions; a choice
