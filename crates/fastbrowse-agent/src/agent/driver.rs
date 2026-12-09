@@ -297,7 +297,9 @@ pub(super) struct DataCite {
 }
 
 /// The ways the model may end a run short of done. `BotCheck` and `Refused` both end `blocked`; only a bot check names
-/// a wall, since a caller routing on `wall.kind` solves a bot check and cannot solve a site's refusal.
+/// a wall, since a caller routing on `wall.kind` solves a bot check and cannot solve a site's refusal. `SiteFailed`
+/// ends `error`: offered none, a driver that gave up on a send the site answered 503 picked `refused`, and the run ended
+/// `blocked`, which tells a caller the site will not allow the task rather than that it failed and may clear.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum GiveUp {
@@ -305,6 +307,7 @@ pub(super) enum GiveUp {
     NeedsInput,
     BotCheck,
     Refused,
+    SiteFailed,
 }
 
 impl GiveUp {
@@ -313,6 +316,7 @@ impl GiveUp {
             GiveUp::NeedsLogin => Status::NeedsLogin,
             GiveUp::NeedsInput => Status::NeedsInput,
             GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
+            GiveUp::SiteFailed => Status::Error,
         }
     }
 }
@@ -446,15 +450,16 @@ tally, a claim with across true has no tally, or a tally's value is not the one 
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
-task needs, or what the task names does not exist). Nothing else ends the run but its step and dollar budgets: until \
+task needs, or what the task names does not exist), site_failed (the site failed and retrying has not cleared it, \
+or it failed on a send whose result is nowhere to see). Nothing else ends the run but its step and dollar budgets: until \
 you call done or give_up, every turn is yours to plan.
 
 A page that reports the site failed, such as an error message shown where the results or page an action should have \
 brought, is not the outcome of that action, and the run is not done on it: the site's failure can clear, so open the \
-page again with goto(its address), which loads it afresh, or repeat the action that led to it, and give_up once \
-retrying has not cleared it. When an action's effect says the failure is the site's reply to what it sent, whether it \
+page again with goto(its address), which loads it afresh, or repeat the action that led to it, and give_up as site_failed \
+once retrying has not cleared it. When an action's effect says the failure is the site's reply to what it sent, whether it \
 went through is unknown and sending it again can make it twice: look for its result where the site shows it, or \
-give_up. Your status is the run's status; a failure the site reported is recorded beside it as the cause.
+give_up as site_failed. Your status is the run's status; a failure the site reported is recorded beside it as the cause.
 
 An action the task did not ask for that cannot be undone (buying, sending, deleting, submitting) is refused unless the \
 user authorized it; you are told when an action was refused and why. Do not repeat a refused action, or a failed one \
@@ -584,7 +589,7 @@ impl ResponseSchema for Actions {
                 &[
                     (
                         "status",
-                        json!({"type": "string", "enum": ["needs_login", "needs_input", "bot_check", "refused"]}),
+                        json!({"type": "string", "enum": ["needs_login", "needs_input", "bot_check", "refused", "site_failed"]}),
                     ),
                     ("reason", string),
                 ],
@@ -1458,7 +1463,11 @@ impl Agent {
             Act::GiveUp { status, reason } => {
                 // A bot check is a wall the page alone cannot name: a caller routing on `wall.kind` got no wall at all.
                 let wall = (*status == GiveUp::BotCheck).then_some(fastbrowse_core::models::WallKind::BotCheck);
-                let mut stop = Stop { wall, ..Stop::new(status.status(), "Chat/give-up", self.redact(reason)) };
+                // A failure the driver saw and code did not, such as an error page answered 200, can clear as one
+                // code saw can.
+                let retryable = *status == GiveUp::SiteFailed;
+                let mut stop =
+                    Stop { wall, retryable, ..Stop::new(status.status(), "Chat/give-up", self.redact(reason)) };
                 // The driver's status stands. A failure the site reported on this page, or on a send, is carried as
                 // information: its kind and whether it can clear, which a harness reads to judge an interruption.
                 if let Some(failure) =
@@ -2021,7 +2030,7 @@ mod tests {
         assert!(SYSTEM.contains("is not the outcome of that action"));
         assert!(SYSTEM.contains("the run is not done on it"));
         assert!(SYSTEM.contains("page again with goto(its address), which loads it afresh, or repeat the action"));
-        assert!(SYSTEM.contains("give_up once retrying has not cleared it"));
+        assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
     }

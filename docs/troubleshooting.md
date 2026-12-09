@@ -226,6 +226,9 @@ the task again.
 - Before the first step, the start page never loaded, or Chrome reported a dropped, refused or empty
   connection. A name that does not resolve is not counted here, since it can be a mistyped address.
 - The site answered HTTP 408, 419, 429 or a 5xx status, and the driver found no way on.
+- A page reported that the site failed, such as an error message where results should be, and reloading or
+  repeating the action did not clear it. The site answered with a success status, so `failure_kind` names the
+  driver's give-up.
 - Mid-run, the browser could not open an address the run chose, after its own retries:
   `Could not complete the task after opening <url> failed in this browser session: <error>.`
 - The driver judged that the page reports the site failed, such as an error shown in place of search results, a
