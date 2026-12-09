@@ -224,7 +224,7 @@ pub(super) fn line(control: &Control, new: bool) -> String {
     if control.offscreen {
         states.push("offscreen".into());
     }
-    // The list's own pager: only a link the page marks is read_pages' to follow, so the model is told which ones.
+    // The page's own `rel="next"` mark, stated as a fact: the driver opens the next page itself, by click or goto.
     if fastbrowse_core::page::pager_link(control) {
         states.push("leads to the next page of a list".into());
     }

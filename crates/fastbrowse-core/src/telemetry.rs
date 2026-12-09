@@ -134,7 +134,7 @@ impl Ledger {
     pub fn reserve(&self, component: CostComponent, estimate_dollars: f64, calls: i64) -> Result<(), BudgetExceeded> {
         let gated = match component {
             CostComponent::Jev | CostComponent::Llm => true,
-            CostComponent::Browser | CostComponent::Proxy | CostComponent::Search => false,
+            CostComponent::Browser | CostComponent::Proxy => false,
         };
         if gated && crate::superseding::superseded() {
             return Ok(());
@@ -161,7 +161,7 @@ impl Ledger {
                     ));
                 }
             }
-            CostComponent::Browser | CostComponent::Proxy | CostComponent::Search => {}
+            CostComponent::Browser | CostComponent::Proxy => {}
         }
         self.check_state(&state, estimate_dollars)?;
         if let Some(max) = self.limits.max_dollars
@@ -173,7 +173,7 @@ impl Ledger {
         match component {
             CostComponent::Jev => state.jev_calls += calls,
             CostComponent::Llm => state.llm_calls += calls,
-            CostComponent::Browser | CostComponent::Proxy | CostComponent::Search => {}
+            CostComponent::Browser | CostComponent::Proxy => {}
         }
         Ok(())
     }

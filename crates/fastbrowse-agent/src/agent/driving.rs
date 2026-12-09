@@ -6,7 +6,7 @@ use std::time::Instant;
 use fastbrowse_core::decision::{EVEN_ODDS, jev_takes_png};
 use fastbrowse_core::effects::{Effect, SETTING_ROLES, Setting, effect, state_key};
 use fastbrowse_core::models::{
-    Decider, Event, Image, Operation, Status, StepChoice, StepEvent, StepFailure, StepOutcome, StepResult,
+    Decider, Event, Image, Operation, StepChoice, StepEvent, StepFailure, StepOutcome, StepResult,
 };
 use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
@@ -16,13 +16,11 @@ use serde_json::{Map, Value, json};
 
 use super::covered::{Covered, uncover};
 use super::finishing::UNREPORTED;
-use super::helpers::{decision_label, describe, drew_something, netloc_of, path_of, scheme_of};
-use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop, Unsure, read_key};
+use super::helpers::{decision_label, describe};
+use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Unsure, read_key};
 
 use super::{Agent, REDRAW_WATCH_SECONDS, browsing_deadline};
 use crate::policy::{Commit, Decision, FieldChange, Form, HistoryEntry, Submitted};
-use crate::start::{accept_start, propose_readable_start, propose_start};
-use fastbrowse_core::navigation::written_addresses;
 use fastbrowse_core::output_schema::OutputModel;
 
 /// The key of the prohibition question in the task-judgment request and in the gate's own.
@@ -33,22 +31,6 @@ pub(super) struct TaskJudgments {
     /// Whether the task forbids some action, when the batch answered it.
     pub prohibits: Option<bool>,
     pub output: Option<Box<indexmap::IndexMap<String, fastbrowse_core::decision::Answer>>>,
-}
-
-fn recipe_step(
-    decision: &Decision,
-    raw: &Observation,
-    action: &Action,
-    source: Option<fastbrowse_core::recipe::RecipeText>,
-    reveals: impl Fn(&str) -> bool,
-) -> Option<fastbrowse_core::recipe::RecipeStep> {
-    let mut recorded = decision.clone();
-    if let Some(target) = &decision.target
-        && let Some(raw_target) = raw.controls.iter().find(|control| control.id == target.id)
-    {
-        recorded.target = Some(raw_target.clone());
-    }
-    super::replay::step_of(&raw.url, &recorded, action, source, reveals)
 }
 
 /// What `unless_redrawn` came back with.
@@ -99,7 +81,6 @@ impl Agent {
     fn discard_decision(state: &mut RunState) {
         state.committing = false;
         state.keeping = false;
-        state.sighted = None;
         state.pictured = false;
         state.choices.clear();
     }
@@ -147,74 +128,6 @@ impl Agent {
                 Ok(false) => work.await.map(Watched::Done),
                 Err(error) => Err(error.into()),
             },
-        }
-    }
-
-    /// The page to begin on when the caller named none, proposed from the task.
-    pub(super) async fn first_page(
-        &self,
-        task: &str,
-        ledger: &std::sync::Arc<fastbrowse_core::telemetry::Ledger>,
-    ) -> Step<Option<String>> {
-        if self.page.search_price().is_some() {
-            return self.search_entry(task, ledger).await;
-        }
-        let proposal = propose_start(&*self.llm, &self.mask(task), Some(ledger)).await?;
-        ledger.record([proposal.cost])?;
-        let proposed = proposal.data.url.as_deref();
-        // The model was shown the task masked, so an address the task writes with credentials comes back as its
-        // bullets, and opens as the caller wrote it; any other address with userinfo is refused (`accept_start`).
-        let written = proposed.and_then(|proposed| {
-            written_addresses(task).into_iter().find(|address| address != proposed && self.mask(address) == proposed)
-        });
-        let Some(opening) = written.or_else(|| accept_start(proposed)) else {
-            return Err(Stop::new(
-                Status::NeedsInput,
-                "Start/no-page",
-                "the task names no page to start from, and none was given",
-            )
-            .into());
-        };
-        self.learn_credentials([opening.as_str()]);
-        self.event("start_page", || Map::from_iter([("url".into(), opening.clone().into())]));
-        Ok(Some(opening))
-    }
-
-    /// Opens the page the run begins on. A start page the run chose itself that an HTTP read cannot use is replaced by
-    /// one proposed knowing why each address failed, until a page opens or none is known: a `--fetch` run has no other
-    /// way past it, and ended `blocked` before its first step (#1330). When none opens, `opening` is left the address
-    /// the run first chose, so a run that moves to a browser opens that page rather than a guess an HTTP read also
-    /// failed on, which may be an address the site does not serve.
-    pub(super) async fn open_start(
-        &self,
-        opening: &mut String,
-        chosen: bool,
-        task: &str,
-        ledger: &std::sync::Arc<fastbrowse_core::telemetry::Ledger>,
-    ) -> Step {
-        let first = opening.clone();
-        let mut unreadable: Vec<(String, String)> = Vec::new();
-        let mut first_error = None;
-        loop {
-            let error = match self.trace.phase("open", self.page.navigate(opening, None)).await {
-                Ok(()) => return Ok(()),
-                Err(error) if chosen && error.needs_browser() && self.page.over_http() => error,
-                Err(error) => return Err(error.into()),
-            };
-            self.event("start_page_unreadable", || {
-                Map::from_iter([("url".into(), opening.clone().into()), ("error".into(), error.to_string().into())])
-            });
-            unreadable.push((opening.clone(), error.to_string()));
-            let first_error = first_error.get_or_insert(error);
-            let proposal = propose_readable_start(&*self.llm, task, &unreadable, Some(ledger)).await?;
-            ledger.record([proposal.cost])?;
-            let tried = |url: &String| unreadable.iter().any(|(seen, _)| seen == url);
-            let Some(next) = accept_start(proposal.data.url.as_deref()).filter(|url| !tried(url)) else {
-                *opening = first;
-                return Err(first_error.clone().into());
-            };
-            self.event("start_page", || Map::from_iter([("url".into(), next.clone().into())]));
-            *opening = next;
         }
     }
 
@@ -295,81 +208,6 @@ impl Agent {
         Ok(TaskJudgments { dates: references, prohibits, output })
     }
 
-    /// Go to the site's front page when the address this run chose for itself opened nothing.
-    ///
-    /// A start page worked out from the task is a guess at an address, and a guess can name a path the site does not
-    /// serve. Only the path was ever in doubt, so the front page of the site already chosen is where to be. A start
-    /// page the caller gave is left alone. Returns whether it went there.
-    pub(super) async fn front_page_if_blank(&self, opened: &str, until: Option<tokio::time::Instant>) -> Step<bool> {
-        if matches!(path_of(opened).as_str(), "" | "/") {
-            return Ok(false);
-        }
-        let observation = self.observe().await?;
-        if drew_something(&observation) {
-            return Ok(false);
-        }
-        // A page built by script is observable before it draws: navigation returns at `readyState`, and hydration
-        // follows, so a deep route that was right is not abandoned for being slow.
-        if self.outwait(&observation, until).await? && drew_something(&self.observe().await?) {
-            return Ok(false);
-        }
-        let front = format!("{}://{}", scheme_of(opened), netloc_of(opened));
-        self.event("start_page_blank", || {
-            Map::from_iter([("proposed".into(), opened.into()), ("front".into(), front.clone().into())])
-        });
-        self.page.navigate(&front, None).await?;
-        Ok(true)
-    }
-
-    /// Re-observe until the page is no longer `stuck`, returning whether it moved.
-    ///
-    /// The page is waited on only while something says it is still on its way: the browser's CAPTCHA solver is working
-    /// on it, or its document or a frame in it is still loading. Each wait is for the page's next lifecycle event, and
-    /// the run's browsing deadline `until` bounds them all. A run with no time limit waits for the event, though for a
-    /// load no longer than a navigation is given: a server that never answers sends none. With neither signal the
-    /// page is re-read once and the wait ends, and a CAPTCHA the solver gave up on ends it too: nothing else will
-    /// clear it.
-    pub(super) async fn outwait(&self, stuck: &Observation, until: Option<tokio::time::Instant>) -> Step<bool> {
-        let mut mark = self.page.lifecycle_mark();
-        let mut solving = false;
-        loop {
-            if self.observe().await?.page_key != stuck.page_key {
-                return Ok(true);
-            }
-            let bound = match self.page.captcha_solve().filter(|solve| solve.url == stuck.url) {
-                Some(solve) if solve.working => {
-                    if !solving {
-                        self.event("captcha_solving", || {
-                            Map::from_iter([("url".into(), solve.url.into()), ("vendor".into(), solve.vendor.into())])
-                        });
-                    }
-                    solving = true;
-                    f64::INFINITY
-                }
-                Some(solve) => {
-                    self.event("captcha_unsolved", || {
-                        Map::from_iter([("url".into(), solve.url.into()), ("vendor".into(), solve.vendor.into())])
-                    });
-                    return Ok(false);
-                }
-                None => match self.page.loading() {
-                    Some(left) => left,
-                    None => return Ok(false),
-                },
-            };
-            let seconds = match until {
-                Some(until) => until.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64(),
-                None => f64::INFINITY,
-            }
-            .min(bound);
-            if seconds <= 0.0 {
-                return Ok(false);
-            }
-            self.page.wait_for_lifecycle(mark, seconds).await;
-            mark = self.page.lifecycle_mark();
-        }
-    }
-
     /// The decision's action, dropped when the page redraws its target while it is built.
     async fn build(
         &self,
@@ -426,46 +264,7 @@ impl Agent {
             self.seen().secret_typed = true;
         }
         let raw = self.raw().unwrap_or_else(|| observation.clone());
-        // A drawn control pressed as one element changes pixels, not elements: a canvas switch or gesture that read
-        // as "nothing visible changed" was withheld as idle, and the run went looking elsewhere. Its frame before
-        // the action lets the one after judge it.
-        // The driver names a thing it saw inside a drawn control: Jev places it there, as pressing the whole surface
-        // clicked its centre and selected nothing.
-        let inside = match (&decision.given, decision.target.as_ref()) {
-            (Some(crate::policy::Given::Text(on)), Some(target))
-                if action.operation == Operation::Click && target.drawn == Some(true) =>
-            {
-                Some((on.clone(), target.clone()))
-            }
-            _ => None,
-        };
-        let drawn_before = match decision.target.as_ref() {
-            Some(target)
-                if inside.is_none()
-                    && matches!(action.operation, Operation::Click | Operation::Drag)
-                    && target.drawn == Some(true) =>
-            {
-                self.viewport().await?
-            }
-            _ => None,
-        };
-        let acted = if let Some((on, surface)) = &inside {
-            let sighted = self.trace.phase("act", self.click_inside_drawn(state, &raw, surface, on)).await;
-            sighted.map(|clicked| {
-                clicked.unwrap_or_else(|| ActResult {
-                    outcome: StepOutcome::Failed,
-                    failure: Some(fastbrowse_core::models::StepFailure::MissingTarget),
-                    page_changed: false,
-                    detail: Some(format!(
-                        "{} was not seen inside {}, so nothing was clicked",
-                        text::repr(on),
-                        text::repr(&describe(surface))
-                    )),
-                    moved: false,
-                    landed: None,
-                })
-            })
-        } else {
+        let acted = {
             let dispatched = async {
                 if action.operation == Operation::Wait {
                     // A WAIT lasts until the page changes, which may be later than a few seconds: a status line
@@ -500,29 +299,7 @@ impl Agent {
         {
             result = retried;
         }
-        if let Some(before) = drawn_before.filter(|_| !result.page_changed) {
-            self.judge_by_pixels(state, before, &mut result).await?;
-        }
-        if result.outcome == StepOutcome::Covered
-            && action.operation == Operation::Click
-            && let Some(target) = &decision.target
-            && let Some(clicked) = self.click_where_seen(state, &raw, target).await?
-        {
-            result = clicked;
-        }
         let executed = result.outcome == StepOutcome::Executed;
-        if decision.replayed
-            && let Some(replay) = state.replay.as_mut()
-        {
-            replay.settled(executed);
-        }
-        let source = state.text_source.take();
-        if executed
-            && super::replay::recorded(decision.operation)
-            && let Some(step) = recipe_step(decision, &raw, &action, source, |text| self.reveals_text(text))
-        {
-            state.recipe_log.push(step);
-        }
         if action.operation == Operation::Navigate
             && result.outcome == StepOutcome::Failed
             && let (Some(url), Some(error)) = (&action.url, &result.detail)
@@ -554,10 +331,7 @@ impl Agent {
         // Showing another tab leaves the one it left as it was.
         let stayed = matches!(decision.operation, Operation::Scroll | Operation::ScrollUp | Operation::SwitchTab);
         state.changed_page = (executed && changed && !stayed).then(|| read_key(observation));
-        // A click placed by sight that changed no element was judged by the pixels it changed.
-        let drawn = state.drawn_changed.take();
-        // The DOM diff of a surface whose picture changed as meant would add that nothing visible changed.
-        state.acted_from = (drawn != Some(true)).then(|| observation.clone());
+        state.acted_from = Some(observation.clone());
         // The address a click or navigation asked for, so reading where it landed also reads that address: a
         // site that redirects `/page/2` to `/page/2/` left the asked one unread, and a whole-list answer unverified.
         let asked = match action.operation {
@@ -690,7 +464,7 @@ impl Agent {
         let step = StepResult {
             index: state.steps.len() as i64,
             operation: decision.operation,
-            decided_by: decision.decider(),
+            decided_by: Decider::Llm,
             outcome: act.outcome,
             failure: act.failure,
             url: observation.url.clone(),
@@ -723,11 +497,6 @@ impl Agent {
         frame: Option<Vec<u8>>,
     ) -> Step {
         state.hung_page_reopened = true;
-        if decision.replayed
-            && let Some(replay) = state.replay.as_mut()
-        {
-            replay.settled(false);
-        }
         let label = decision_label(decision);
         // A click or navigation may have reached a new page before its renderer hung: reopen that page, not the one
         // the step started on. The target metadata answers without the renderer.
@@ -746,7 +515,7 @@ impl Agent {
         let step = StepResult {
             index: state.steps.len() as i64,
             operation: decision.operation,
-            decided_by: decision.decider(),
+            decided_by: Decider::Llm,
             outcome: StepOutcome::Failed,
             failure: Some(StepFailure::BrowserError),
             page_changed: Some(url != observation.url),
@@ -894,17 +663,8 @@ impl Agent {
                 state.site_failure = None;
             }
         }
-        // Taken before any return, so it names only the click it was placed for: a map pin judged by its pixels left no
-        // page to diff, kept the step, and the next click on the map was shown as made for it instead.
-        let sighted = std::mem::take(&mut state.sighted);
+        // Taken before any return, so it is set only for the action the gate let go.
         let keeping = std::mem::take(&mut state.keeping);
-        // An observation with no action since the last one (a decision made again after a read) has no click to
-        // name, so it leaves the step the previous observation gave that click.
-        if (sighted.is_some() || state.acted_from.is_some())
-            && let Some(last) = state.history.last_mut()
-        {
-            last.for_step = sighted.clone();
-        }
         state.sent_text.clear();
         let Some(before) = state.acted_from.take() else { return };
         state.settle_change(observation);
@@ -960,16 +720,14 @@ impl Agent {
                 shown: Vec::new(),
                 put: Vec::new(),
             }
-        } else if (state.committing || keeping || sighted.is_some() || last.pictured)
+        } else if (state.committing || keeping || last.pictured)
             && last.outcome == StepOutcome::Executed
             && observation.dialog.is_none()
         {
             // Still set from the gate that let this step go: the next decision is what takes it. Only a commit that
             // was sent has a reply: one the page redrew or covered before it went, or one waiting on a dialog, did
-            // not put there the text a page added meanwhile. A click inside a drawn surface changes no element it
-            // names, so the text the page added in reply is all that records it: the popup a click on an OpenLayers
-            // marker opened read as "only the page text changed", and the step was judged never carried out. So does a
-            // control told apart only by its pixels (it has a card): Leaflet's unnamed triangle swapped one popup for
+            // not put there the text a page added meanwhile. A control told apart only by its pixels (it has a card)
+            // changes no element it names, so the text the page added in reply is all that records it: Leaflet's unnamed triangle swapped one popup for
             // another, read as "showed 1 control: Close popup; removed 1 control: Close popup", and was clicked again.
             if state.committing || keeping {
                 state.sent_text = fastbrowse_core::effects::shown_text(&before, observation);
@@ -1190,7 +948,7 @@ impl Agent {
         reason: &str,
         label: &str,
     ) -> Step {
-        let decided_by = decision.decider();
+        let decided_by = Decider::Llm;
         let step = (
             decision.operation,
             reason,
@@ -1315,55 +1073,6 @@ pub(super) fn require(target: Option<&Control>) -> Step<&Control> {
     target.ok_or_else(|| {
         Flow::from(fastbrowse_core::decision::DecisionError::failed("operation needs a target and Jev offered none"))
     })
-}
-
-#[cfg(test)]
-mod recipe_tests {
-    use super::*;
-    use fastbrowse_core::recipe::RecipeText;
-    use fastbrowse_core::safety::Redactor;
-
-    #[test]
-    fn recipe_recording_omits_raw_secret_metadata_after_model_masking() {
-        let mut redactor = Redactor::new();
-        redactor.register("account", "hunter2", Some("https://shop.test"));
-        for (url, label) in
-            [("https://shop.test/?account=hunter2", "Continue"), ("https://shop.test/", "Continue as hunter2")]
-        {
-            let target = Control::new("next", "button", label, [Operation::Click]);
-            let raw: Observation = serde_json::from_value(json!({
-                "url": url, "title": "t", "page_key": "k", "captured_at": "2026-09-26T20:00:00Z",
-                "controls": [target.dump()], "viewport_text": "", "tabs": [],
-            }))
-            .unwrap();
-            let masked = Control { label: redactor.mask(label), ..target };
-            let decision = super::super::tests::code_decision(Operation::Click, Some(masked));
-            let action = Action::new(Operation::Click);
-            assert!(
-                super::super::replay::step_of(&redactor.mask(url), &decision, &action, None, |text| redactor
-                    .reveals(text))
-                .is_some()
-            );
-            assert!(recipe_step(&decision, &raw, &action, None, |text| redactor.reveals(text)).is_none());
-        }
-    }
-
-    #[test]
-    fn recipe_recording_keeps_named_secret_fill_on_an_ordinary_field() {
-        let mut redactor = Redactor::new();
-        redactor.register("account", "hunter2", Some("https://shop.test"));
-        let target = Control::new("account", "textbox", "Account", [Operation::Fill]);
-        let raw: Observation = serde_json::from_value(json!({
-            "url": "https://shop.test/", "title": "t", "page_key": "k", "captured_at": "2026-09-26T20:00:00Z",
-            "controls": [target.dump()], "viewport_text": "", "tabs": [],
-        }))
-        .unwrap();
-        let decision = super::super::tests::code_decision(Operation::Fill, Some(target));
-        let action = Action { text: Some("hunter2".into()), secret: true, ..Action::new(Operation::Fill) };
-        let source = RecipeText::Secret("account".into());
-        let step = recipe_step(&decision, &raw, &action, Some(source.clone()), |text| redactor.reveals(text)).unwrap();
-        assert_eq!(step.text, Some(source));
-    }
 }
 
 /// What an image of the page is taken for (`Agent::image`).

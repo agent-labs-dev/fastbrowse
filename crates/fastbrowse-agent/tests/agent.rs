@@ -315,10 +315,6 @@ impl LLMClient for CaseLLM {
             }
             let data = match nth(&self.case["llm"][&schema_name], made) {
                 Some(data) => data.clone(),
-                // A case knows of no pages unless it says so.
-                None if matches!(schema_name.as_str(), "KnownPages" | "RecoveryPages") => {
-                    serde_json::json!({"urls": []})
-                }
                 None => panic!("{}: no scripted {schema_name} answer", self.case["name"]),
             };
             if let Some(failure) = data["raise"].as_str() {
@@ -346,7 +342,6 @@ async fn play(case: &Value) -> (Value, Vec<Value>) {
     let agent = Agent::new(page, jev, llm).with_config(config);
     let options = RunOptions {
         start: case["start"].as_str().map(String::from),
-        choose_start: case["choose_start"].as_bool().unwrap_or(false),
         limits: (!case["limits"].is_null()).then(|| serde_json::from_value::<Limits>(case["limits"].clone()).unwrap()),
         authorization: (!case["authorization"].is_null())
             .then(|| serde_json::from_value::<Authorization>(case["authorization"].clone()).unwrap()),

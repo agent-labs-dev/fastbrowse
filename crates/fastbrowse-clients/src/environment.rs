@@ -199,7 +199,6 @@ pub struct Settings {
     pub ai_gateway_api_key: Option<Secret>,
     pub openrouter_api_key: Option<Secret>,
     pub browser_use_api_key: Option<Secret>,
-    pub exa_api_key: Option<Secret>,
     /// Bearer token for `fastbrowse-mcp --transport http`.
     pub mcp_token: Option<Secret>,
     pub decision_source: Option<DecisionSource>,
@@ -247,7 +246,6 @@ impl std::fmt::Debug for Settings {
             ai_gateway_api_key,
             openrouter_api_key,
             browser_use_api_key,
-            exa_api_key,
             mcp_token,
             decision_source,
             decision_base_url,
@@ -275,7 +273,6 @@ impl std::fmt::Debug for Settings {
             .field("ai_gateway_api_key", ai_gateway_api_key)
             .field("openrouter_api_key", openrouter_api_key)
             .field("browser_use_api_key", browser_use_api_key)
-            .field("exa_api_key", exa_api_key)
             .field("mcp_token", mcp_token)
             .field("decision_source", decision_source)
             .field("decision_base_url", &decision_base_url.as_deref().map(mask_address))
@@ -308,7 +305,6 @@ impl Default for Settings {
             ai_gateway_api_key: None,
             openrouter_api_key: None,
             browser_use_api_key: None,
-            exa_api_key: None,
             mcp_token: None,
             decision_source: None,
             decision_base_url: None,
@@ -335,12 +331,11 @@ impl Default for Settings {
 }
 
 /// Each setting's name as pydantic validates it, in declaration order, and the variable it is read from.
-pub const FIELDS: [(&str, &str); 24] = [
+pub const FIELDS: [(&str, &str); 23] = [
     ("TYPESAFE_API_KEY", "typesafe_api_key"),
     ("AI_GATEWAY_API_KEY", "ai_gateway_api_key"),
     ("OPENROUTER_API_KEY", "openrouter_api_key"),
     ("BROWSER_USE_API_KEY", "browser_use_api_key"),
-    ("EXA_API_KEY", "exa_api_key"),
     ("mcp_token", "fastbrowse_mcp_token"),
     ("decision_source", "fastbrowse_decision_source"),
     ("decision_base_url", "fastbrowse_decision_base_url"),
@@ -458,7 +453,6 @@ impl Settings {
             ai_gateway_api_key: _,
             openrouter_api_key: _,
             browser_use_api_key: _,
-            exa_api_key: _,
             mcp_token: _,
             decision_source: _,
             decision_base_url,
@@ -524,7 +518,6 @@ impl Settings {
             "AI_GATEWAY_API_KEY" => self.ai_gateway_api_key = secret(),
             "OPENROUTER_API_KEY" => self.openrouter_api_key = secret(),
             "BROWSER_USE_API_KEY" => self.browser_use_api_key = secret(),
-            "EXA_API_KEY" => self.exa_api_key = secret(),
             "mcp_token" => self.mcp_token = secret(),
             "decision_source" => self.decision_source = Some(DecisionSource::parse(value).ok_or(())?),
             "decision_base_url" => self.decision_base_url = text(),

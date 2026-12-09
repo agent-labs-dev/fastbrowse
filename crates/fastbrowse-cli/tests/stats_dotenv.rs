@@ -25,14 +25,17 @@ fn test_stats_reads_the_log_configured_in_dotenv() {
 #[test]
 fn test_a_run_writes_the_log_configured_in_dotenv() {
     let directory = configured_directory();
-    // Loading a missing recipe fails inside the runner, before any browser or model connection.
-    let output =
-        isolated_binary().current_dir(directory.path()).args(["read", "--recipe", "missing.json"]).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    // A fetch of a closed port fails inside the runner, before any browser or model connection.
+    let output = isolated_binary()
+        .current_dir(directory.path())
+        .args(["--fetch", "--start", "http://127.0.0.1:1/", "read"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6));
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("missing.json"), "{error}");
+    assert_eq!(output.status.code(), Some(6));
     let log = directory.path().join("runs.jsonl");
     assert!(log.is_file(), "FASTBROWSE_STATS in .env did not enable logging: {error}");
     let record: Value = serde_json::from_str(std::fs::read_to_string(log).unwrap().trim()).unwrap();
-    assert_eq!(record["status"], "error");
+    assert_eq!(record["status"], "blocked");
 }

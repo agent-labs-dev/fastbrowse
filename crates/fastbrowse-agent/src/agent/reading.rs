@@ -8,7 +8,7 @@ use super::Agent;
 use super::state::RunState;
 use fastbrowse_core::models::{Evidence, FactReader};
 
-use crate::memory::{Fact, address, latest_page};
+use crate::memory::{Fact, latest_page};
 
 /// What a done's claims cite: their `quotes`, the quotes of a count, total or extreme (`ranging`), and the `pages` such
 /// a claim names its records are on.
@@ -94,28 +94,8 @@ impl Agent {
         if !missing.is_empty() || !unshown.is_empty() {
             return Err((missing, unshown));
         }
-        // Every page of the list the driver was shown whole holds records a count, total or extreme ranges over, quoted
-        // or not: read only as quoted, a page whose records the driver missed was taken as read and left out. Only a
-        // claim citing a page of that list ranges over it: a shop's front page, the first page of every book, was
-        // kept whole for the priciest book in a one-page category opened from it, and the run was sent through the front
-        // list's next pages one by one.
-        // The pages kept whole so far are those a count, total or extreme cites: a quote another claim took off a list
-        // page ranges over nothing.
-        let on_list = |url: &str| state.pager_ordinals.contains_key(&address(url));
-        let cites_list =
-            (whole_current && on_list(&capture.url)) || whole_before.iter().any(|at| on_list(&earlier[*at].url));
-        if cites_list {
-            let listed = |page: &Capture| on_list(&page.url) && state.read_urls.contains(&page.url);
-            whole_current |= listed(&capture);
-            let mut list_pages = std::collections::HashSet::from([address(&capture.url)]);
-            for (at, page) in earlier.iter().enumerate().rev() {
-                if listed(page) && list_pages.insert(address(&page.url)) {
-                    whole_before.insert(at);
-                }
-            }
-        }
-        // A page kept whole is read: the records of every page of a list the driver paged through are in the evidence,
-        // so finishing does not reopen one whose view was windowed to its viewport.
+        // A page kept whole is read: its records are in the evidence, so one whose view was windowed to its viewport is
+        // not read again.
         if whole_current {
             state.read_urls.insert(capture.url.clone());
         }

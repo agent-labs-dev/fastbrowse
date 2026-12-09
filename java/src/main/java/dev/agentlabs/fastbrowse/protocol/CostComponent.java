@@ -12,7 +12,5 @@ public enum CostComponent {
     @JsonProperty("browser")
     BROWSER,
     @JsonProperty("proxy")
-    PROXY,
-    @JsonProperty("search")
-    SEARCH
+    PROXY
 }

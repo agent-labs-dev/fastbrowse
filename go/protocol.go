@@ -6,7 +6,7 @@ package fastbrowse
 import "encoding/json"
 
 // ProtocolVersion is the version of the wire format this client speaks.
-const ProtocolVersion = 7
+const ProtocolVersion = 8
 
 // What a client can ask of the server.
 const (
@@ -158,7 +158,6 @@ const (
 	CostComponentLLM     CostComponent = "llm"
 	CostComponentBrowser CostComponent = "browser"
 	CostComponentProxy   CostComponent = "proxy"
-	CostComponentSearch  CostComponent = "search"
 )
 
 type CostLine struct {
@@ -183,14 +182,13 @@ type CostLine struct {
 	Model *string `json:"model,omitempty"`
 }
 
-// Who chose a step: the model (llm), a rule in code, or a saved recipe action. A run never writes jev.
+// Who chose a step: the model (llm) or a rule in code. A run never writes jev.
 type Decider string
 
 const (
-	DeciderLLM    Decider = "llm"
-	DeciderJev    Decider = "jev"
-	DeciderCode   Decider = "code"
-	DeciderRecipe Decider = "recipe"
+	DeciderLLM  Decider = "llm"
+	DeciderJev  Decider = "jev"
+	DeciderCode Decider = "code"
 )
 
 type Error struct {
@@ -269,24 +267,18 @@ const (
 	JevPurposeAction        JevPurpose = "action"
 	JevPurposeAuthorization JevPurpose = "authorization"
 	JevPurposeVerify        JevPurpose = "verify"
-	JevPurposeLocate        JevPurpose = "locate"
 )
 
 type LLMPurpose string
 
 const (
-	LLMPurposeStart         LLMPurpose = "start"
-	LLMPurposeCompose       LLMPurpose = "compose"
-	LLMPurposeImageRead     LLMPurpose = "image_read"
-	LLMPurposeFill          LLMPurpose = "fill"
-	LLMPurposePages         LLMPurpose = "pages"
-	LLMPurposeDates         LLMPurpose = "dates"
-	LLMPurposeKnownPages    LLMPurpose = "known_pages"
-	LLMPurposeRecoveryPages LLMPurpose = "recovery_pages"
-	LLMPurposeSearch        LLMPurpose = "search"
-	LLMPurposeUnobtainable  LLMPurpose = "unobtainable"
-	LLMPurposeGroups        LLMPurpose = "groups"
-	LLMPurposeAction        LLMPurpose = "action"
+	LLMPurposeCompose      LLMPurpose = "compose"
+	LLMPurposeImageRead    LLMPurpose = "image_read"
+	LLMPurposeFill         LLMPurpose = "fill"
+	LLMPurposeDates        LLMPurpose = "dates"
+	LLMPurposeUnobtainable LLMPurpose = "unobtainable"
+	LLMPurposeGroups       LLMPurpose = "groups"
+	LLMPurposeAction       LLMPurpose = "action"
 )
 
 type Limits struct {
@@ -352,7 +344,6 @@ const (
 	OperationRead      Operation = "read"
 	OperationDone      Operation = "done"
 	OperationNavigate  Operation = "navigate"
-	OperationSearch    Operation = "search"
 )
 
 // A method's params. An unknown field is refused, so a misspelled option is never dropped in silence.
@@ -419,8 +410,6 @@ type RunParams struct {
 	OutputSchema        json.RawMessage   `json:"output_schema,omitempty"`
 	Downloads           *string           `json:"downloads,omitempty"`
 	Record              *string           `json:"record,omitempty"`
-	Recipe              *string           `json:"recipe,omitempty"`
-	SaveRecipe          *string           `json:"save_recipe,omitempty"`
 	Cursor              *bool             `json:"cursor,omitempty"`
 	Local               bool              `json:"local,omitempty"`
 	Launch              bool              `json:"launch,omitempty"`
