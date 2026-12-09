@@ -8,10 +8,8 @@ import org.junit.jupiter.api.Test;
 
 class ConstructorCompatibilityTest {
     @Test
-    void publishedRunConstructorsKeepLaunchUnspecified() {
+    void publishedRunConstructorKeepsLaunchUnspecified() {
         assertNull(new RunParams(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null).launch());
-        assertNull(new RunParams(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null).launch());
-        assertNull(new RunParams(null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null).launch());
     }
 
     @Test

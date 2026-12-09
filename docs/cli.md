@@ -9,7 +9,7 @@ A task must contain non-whitespace text. Empty tasks are refused before model or
 
 ## Flags
 
-The flags fall into six groups: the task, the browser, safety and sign-in, limits and output, recipes, and the cursor.
+The flags fall into six groups: the task, the browser, safety and sign-in, limits and output, and the cursor.
 
 Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
 prints the full result: every step, the quotes behind the answer, and cost by component, with the total in `dollars`
@@ -29,7 +29,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 |:--|:--|
 | `--start URL` | the first page; a missing scheme gets `https`, or `http` for `localhost` and a loopback address, and an explicit scheme is never rewritten; worked out from the task when omitted |
 | `--context TEXT` | background the run may use but never treats as the task |
-| `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name; a recipe saved with it types the next run's value (repeatable) |
+| `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name (repeatable) |
 | `--file PATH` | a local file the run may attach to a file input on the page, offered under its file name, so a task can say "upload shrike_lid.stl"; the file is read when the run starts and sent to the page as bytes, also to a browser on another machine (repeatable) |
 
 ### Browser
@@ -44,7 +44,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
 | `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
 | `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
-| `--fetch` | read pages over HTTP with no browser, for a task that only reads; without `--start`, a first page it cannot read, such as one scripts build, is replaced by another page the run proposes, knowing why the first failed, and the run ends `blocked` only when no readable page is known |
+| `--fetch` | read pages over HTTP with no browser, for a task that only reads; a page it cannot read, such as one scripts build, ends the run `blocked` and says to use a browser |
 | `--browser` | start a cloud browser from the first step, rather than reading over HTTP until the task needs one; extension runs already start in Chrome |
 | `--attach` | with the extension, drive the window you have open instead of a tab of its own |
 | `--target-match TEXT` | with the extension, attach to the first window whose title or URL contains `TEXT` (implies `--attach`) |
@@ -62,7 +62,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 | Flag | Effect |
 |:--|:--|
-| `--max-steps N`, `--max-dollars N` | bound steps and model and web-search spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
+| `--max-steps N`, `--max-dollars N` | bound steps and model spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--max-seconds N` | bound elapsed time; step and dollar limits do not. Set one for a run nobody watches |
 | `--max-llm-calls N`, `--max-jev-calls N` | bound the driver LLM's and Jev's calls |
 | `--output-schema FILE` | a JSON Schema file; a `complete` run returns `data` that fills it, printed after the answer and in `--json` |
@@ -71,13 +71,6 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--json` | print the full result |
 | `--trace FILE` | append each model call with its full request and reply, read and check, and with `--extension` every message to and from the extension (image data left out), to `FILE` as JSON lines (`-` for stderr); `FASTBROWSE_TRACE` does the same for `serve` and MCP. See [Traces](#traces) |
 | `--record FILE` | save a captioned MP4 of the run, and the same video without captions beside it with `.plain` before the extension (`run.mp4` and `run.plain.mp4`); needs `ffmpeg`. It shows what the pages showed, so watch it before sharing. `--fetch` starts no browser, so it cannot be combined with `--record` |
-
-### Recipes
-
-| Flag | Effect |
-|:--|:--|
-| `--recipe FILE` | replay a [recipe](how-it-works.md#agent-or-script): run each saved step first while its page and control match, and reuse saved values |
-| `--save-recipe FILE` | write the run's steps as a recipe when it ends `complete`, and say on stderr when it was not saved; naming the `--recipe` file repairs it after steps the agent had to decide |
 
 ### Cursor
 
@@ -93,7 +86,7 @@ Some flags are refused together, with exit status 1 before the run starts. `fast
 - `--fetch` starts no browser and its pages can only follow links, so it refuses every browser flag: `--browser`,
   `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`,
   `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`,
-  `--recipe`, `--save-recipe`, `--downloads`, `--cursor` and `--open-chrome`.
+  `--downloads`, `--cursor` and `--open-chrome`.
 - `--fetch` also refuses every flag that types, attaches or submits: `--secret`, `--bitwarden`, `--input`, `--file`
   and `--authorize`.
 - `--cloud` refuses `--headed`, `--profile`, `--cdp-url`, `--cdp-port`, `--extension`, `--extension-browser`,
@@ -367,7 +360,7 @@ Key details for local and private-network runs:
   or empty when your servers take no bearer token; fastbrowse sends no `Authorization` header and never forwards
   `OPENROUTER_API_KEY`, `TYPESAFE_API_KEY` or `AI_GATEWAY_API_KEY` to local or custom hosts.
 - **All page data stays on-network:** Pair local models with your local Chrome (`--extension` on the CLI, or
-  `LocalChrome` in the SDKs) and omit `--cloud` and `EXA_API_KEY`. Run `fastbrowse doctor` to verify settings without
+  `LocalChrome` in the SDKs) and omit `--cloud`. Run `fastbrowse doctor` to verify settings without
   making network calls.
 - **Bound runs with steps or time, not dollars:** Local endpoints report tokens rather than dollars, so calls have
   unknown cost and `--max-dollars` ends the run with `budget_exceeded` after the first unpriced call. Use

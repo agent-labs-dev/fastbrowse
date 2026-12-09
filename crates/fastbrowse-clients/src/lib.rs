@@ -14,7 +14,6 @@ pub mod openai_compatible;
 pub mod openai_decisions;
 pub mod providers;
 pub mod responses;
-pub mod search;
 pub mod system_one;
 pub mod validation;
 pub mod vercel;

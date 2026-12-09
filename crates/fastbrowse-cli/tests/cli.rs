@@ -7,14 +7,12 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use common::{Call, Recorder, isolated_binary, model_settings, result, runner};
-use fastbrowse_agent::agent::RecipeOutcome;
+use common::{Call, Recorder, isolated_binary, model_settings, result};
 use fastbrowse_cli::cli::{self, Build, Context, Streams};
 use fastbrowse_cli::runner::{Host, RunError, RunTask, Runner};
 use fastbrowse_clients::environment::{Secret, Settings};
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{CostBasis, CostBreakdown, CostComponent, CostLine, RunResult, Status};
-use fastbrowse_core::recipe::{RECIPE_VERSION, Recipe};
 use serde_json::Value;
 
 #[derive(Clone, Default)]
@@ -226,7 +224,6 @@ async fn test_fetch_refuses_flags_that_shape_a_browser() {
         (&["--local"][..], "--local"),
         (&["--headed"], "--headed"),
         (&["--cdp-port", "9222"], "--cdp-port"),
-        (&["--save-recipe", "f.json"], "--save-recipe"),
         (&["--target-match", "x"], "--target-match"),
         (&["--extension-browser", "Work"], "--extension-browser"),
         // Both set one option, and naming only one sent the user back for a second refusal.
@@ -503,28 +500,6 @@ async fn test_the_json_result_gives_the_total_cost_beside_the_status() {
         let status = names.iter().position(|name| *name == "status").unwrap();
         assert_eq!(names[status + 1..status + 3], ["dollars", "cost_complete"]);
     }
-}
-
-#[tokio::test]
-async fn test_replay_accounting_is_printed_only_for_a_replayed_run() {
-    // A run that only saved a recipe printed "0 actions reused, 0 unmatched observations" (#1342).
-    let filled = |status: Status| {
-        runner(move |call: Call| async move {
-            let sink = call.host.recipe_sink.clone().unwrap();
-            let recipe = Recipe { version: RECIPE_VERSION, task: "t".into(), start: None, steps: Vec::new() };
-            *sink.lock().unwrap() = Some(RecipeOutcome { recipe, replayed: 2, fell_back: 1 });
-            Ok(result(status))
-        })
-    };
-    let run = |argv: &'static [&'static str], status: Status| {
-        cli_run_by(argv, model_settings(), &[], filled(status), Build::default())
-    };
-    let saved = run(&["t", "--local", "--save-recipe", "/nonexistent/r.json"], Status::Complete).await;
-    assert!(!saved.err.contains("recipe"), "{}", saved.err);
-    let replayed = run(&["t", "--local", "--recipe", "/nonexistent/r.json"], Status::Complete).await;
-    assert!(replayed.err.contains("recipe: 2 actions reused, 1 unmatched observations"), "{}", replayed.err);
-    let stopped = run(&["t", "--local", "--save-recipe", "/nonexistent/r.json"], Status::BudgetExceeded).await;
-    assert!(stopped.err.contains("recipe not saved to /nonexistent/r.json"), "{}", stopped.err);
 }
 
 #[tokio::test]

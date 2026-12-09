@@ -81,7 +81,7 @@ const BASE: Preset = Preset {
     models: None,
 };
 
-/// Haiku proposes the start page, whose address the run opens and Jev then sees.
+/// The Claude model every purpose uses.
 fn claude_model(_: LLMPurpose) -> &'static str {
     "claude-haiku-5-5"
 }

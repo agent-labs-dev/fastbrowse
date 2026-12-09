@@ -2332,10 +2332,6 @@ impl Page for CdpPage {
         Box::pin(async move { seam(CdpPage::screenshot(self).await) })
     }
 
-    fn click_viewport<'a>(&'a self, x: f64, y: f64, within: Option<&'a str>) -> BoxFuture<'a, PageResult<ActResult>> {
-        Box::pin(async move { seam(CdpPage::click_viewport(self, x, y, within).await) })
-    }
-
     fn pictures<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
         Box::pin(async move { seam(CdpPage::pictures(self, ids).await) })
     }

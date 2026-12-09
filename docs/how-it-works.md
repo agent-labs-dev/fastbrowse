@@ -15,8 +15,7 @@ the page text it came from, or a status saying exactly why it stopped.
 
 ![How a fastbrowse browser agent works](assets/browser-agent-loop.svg)
 
-1. **Open.** With no `--start`, the LLM proposes a first address from the task. With `EXA_API_KEY` set it can
-   also propose web searches, and the results become citable pages of their own.
+1. **Open.** With no `--start`, the driver is told no page is open and opens one with `goto`.
 2. **Observe.** Code turns the page into numbered lines such as `[12] button "Add to cart"`, with its headings and
    text in page order. Controls that are new since the last turn are marked. The model reads that structured index
    first instead of guessing click coordinates from a screenshot; screenshots are taken only when a task asks a
@@ -73,8 +72,8 @@ returns a tool error.
 | | Decides | Never decides |
 |:--|:--|:--|
 | **The LLM driver** | which actions to take, when the task is done, which passages answer it; it writes an answer that needs composing | whether an action is allowed, secret values, arithmetic |
-| **Jev**, a classifier | closed questions code gates on: is this action irreversible, did the task ask for it or forbid it, which captured records a count or total takes in; with no start page, which proposed address or search to open first | the next action on a page, or whether the run is done |
-| **Code** | freshness and hit tests, authorization, secrets, quote matching, counts and totals, budgets; it also follows a list's next pages and replays a recipe's saved steps | which action a new page needs |
+| **Jev**, a classifier | closed questions code gates on: is this action irreversible, did the task ask for it or forbid it, which captured records a count or total takes in | the next action on a page, or whether the run is done |
+| **Code** | freshness and hit tests, authorization, secrets, quote matching, counts and totals, budgets | which action a new page needs |
 
 ## Why you can trust the answer
 
@@ -109,13 +108,7 @@ You do not have to choose up front.
 
 - **HTTP first.** Unless the run uses your own Chrome, it reads pages over plain HTTP and opens a browser only when
   a step needs one. `--fetch` never opens a browser, and `--browser` starts one from the first step.
-- **Recipes turn a run into a script.** `--save-recipe FILE` saves the steps of a `complete` run. `--recipe FILE`
-  replays them, through the same gates, while each step's page and control still match. At the first mismatch the
-  LLM takes over from that page.
-- **Inputs keep a recipe reusable.** Put values that change between runs in `--input NAME=VALUE`, not the task, and
-  the replay types the new value.
-
-Reading the page and checking the answer always run live, so a replayed recipe is never taken as proof of success.
+Reading the page and checking the answer always run live.
 
 **Bot checks and rate limits.** An AI model does not bypass website rate limits or CAPTCHAs on its own; access
 depends on the browser environment and network identity. Driving your signed-in Chrome (`--extension`) uses your
@@ -129,7 +122,6 @@ still blocks a page, fastbrowse stops cleanly with `blocked` or a retryable `err
 - **Custom and hidden controls.** Hover menus, elements with script click handlers, keyboard widgets such as
   sliders and sortable lists, and disabled buttons shown as disabled.
 - **Overlays.** A sticky banner over a target is scrolled clear; a dialog in the way is reported as covered.
-- **Pagination.** One action reads a list's next pages in turn, without asking permission for each.
 - **Visual questions.** When the task asks how a page looks, a screenshot is read as evidence, cited as the model's
   reading of the image.
 - **Files.** Uploads are sent as bytes, so they work on a remote browser. Downloaded PDFs, spreadsheets, Word files

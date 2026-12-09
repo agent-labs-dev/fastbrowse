@@ -8,7 +8,7 @@ use fastbrowse_core::BoxFuture;
 use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
 use fastbrowse_core::telemetry::Ledger;
 
-use fastbrowse_core::models::{CostBasis, CostComponent, CostLine, LLMPurpose, Limits, Operation, Status};
+use fastbrowse_core::models::{LLMPurpose, Limits, Operation, Status};
 use fastbrowse_core::page::Control;
 use serde_json::{Value, json};
 
@@ -35,13 +35,7 @@ impl LLMClient for ChooseOpening {
         {
             self.shown.lock().unwrap().push(last.content.to_string());
         }
-        if purpose != LLMPurpose::Start {
-            return self.driver.generate_value(purpose, messages, schema, ledger);
-        }
-        Box::pin(async move {
-            let data = schema.validate_json(r#"{"url":"https://preview.pages.dev/"}"#).map_err(LLMError::schema)?;
-            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
-        })
+        self.driver.generate_value(purpose, messages, schema, ledger)
     }
 }
 
@@ -67,7 +61,7 @@ async fn an_agent_selected_opening_site_marks_its_external_links() {
         .run(
             "Check the preview.pages.dev page",
             RunOptions {
-                choose_start: true,
+                start: Some("https://preview.pages.dev/".into()),
                 limits: Some(Limits { max_steps: Some(1), ..Limits::default() }),
                 ..Default::default()
             },

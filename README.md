@@ -27,8 +27,7 @@ credentials, irreversible actions and spending under the control of code.
   on, such as whether a click is irreversible and whether the task asked for it.
 - **Answers you can check.** Every claim in a complete answer cites a verbatim quote from the page, with a link
   that scrolls to it. Pass a schema and get validated data back.
-  Tasks over a whole list can follow its next-page links, checking each page and preserving its citations; a total
-  the list states answers a count from the page that states it.
+  A total a list states answers a count from the page that states it.
 - **Code holds the keys.** Submit, pay, delete and send stop until you allow them. A secret is typed only on the
   origin it was declared for, and models only see its name. Step, time and dollar limits are enforced in code.
 - **Your own Chrome.** The CLI runs in the Chrome you are signed in to, through the
@@ -103,14 +102,9 @@ Other keys and what they do:
 | `BROWSER_USE_API_KEY` | with `--cloud`, runs in a Browser Use Cloud browser, which passes bot checks and prints a URL to watch the run live |
 | `AI_GATEWAY_API_KEY` | serves the LLM through Vercel AI Gateway when `OPENROUTER_API_KEY` is unset; with both set, the automatically selected OpenRouter LLM moves to the gateway for the rest of the run if OpenRouter refuses its key |
 | `FASTBROWSE_DECISION_SOURCE` | picks another decision host for Jev; the gateway also serves Jev as a last resort |
-| `EXA_API_KEY` | lets a run with no start page begin with a web search, without opening a browser |
 
 [Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
 OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
-
-With `EXA_API_KEY`, the LLM proposes queries and Exa returns result links and metadata that the run can cite or open.
-Each request has a `search` cost receipt, and the run checks its dollar budget before sending it. A browser already in
-use stays open behind the results.
 
 Keys can live in a `.env` file in the working directory ([`.env.example`](.env.example) lists every setting), but
 values named by `--secret` must be in the process environment.
@@ -142,7 +136,7 @@ export FASTBROWSE_DECISION_MODEL=jev-1.14
 - **No API keys required:** Leave `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` unset if your servers
   take no bearer token. Cloud keys such as `OPENROUTER_API_KEY` are never sent to local or custom endpoints.
 - **Keep browser traffic local:** Pair local models with your own Chrome (`--extension`, the CLI default) or SDK
-  `LocalChrome`, and omit `--cloud` and `EXA_API_KEY`.
+  `LocalChrome`, and omit `--cloud`.
 - **Use step or time limits instead of dollar caps:** Local endpoints report tokens rather than dollars, so
   `--max-dollars` stops after the first unpriced call. Bound local runs with `--max-steps` or `--max-seconds` instead.
 
@@ -248,7 +242,7 @@ Benchmarking makes three comparisons:
 - **C3, fastbrowse on its own browser pool against BU Ultrafast (`browser-use-ultrafast`):** not yet measured. It
   pairs `fastbrowse-pool` with the hosted agent on `bu-ultrafast`, each product on its own backend, over the 52
   tasks both run, three repeats each. Browser Use's vendor-reported 22 seconds and $0.0064 a task for Ultrafast
-  cover the model and the search only, with the browser and proxy billed separately, so they are not comparable
+  cover the model only, with the browser and proxy billed separately, so they are not comparable
   with our figures.
 
 The [benchmark page](https://fastbrowse.ai/benchmarks) publishes campaign release-0.10.0 (fastbrowse-evals at
@@ -265,7 +259,7 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
   <img src="assets/architecture.svg" alt="The run opens its start page; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, and the answer cites every claim.">
 </picture>
 
-One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also proposes the first address when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
+One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also opens the first page itself when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
 `--authorize`, secrets reach models by name only, and supported cookie banners are refused through autoconsent.
 More in [How it works](docs/how-it-works.md).
 
@@ -321,19 +315,10 @@ With no browser argument, `run_task` starts a Browser Use Cloud browser with `BR
 
 Passing a cloud key and a CDP address together is an error.
 
-### Recipes and recordings
+### Recordings
 
-- `save_recipe=Path("recipe.json")` stores the actions of a completed run. A write failure is logged without changing
-  the task status, so check the file before replay.
-- `recipe=Path("recipe.json")` with the same task reuses its steps while each is certain: the same page and exactly
-  one live control it names. A changed page or control hands the run to the agent from that step. Reading and
-  completion are always checked live.
-- Naming the same file for both arguments saves the healed sequence after another completed run.
-- Recipes can contain personal information from ordinary fields; stored secrets are kept only by name.
-- `fastbrowse.recipes.validate_recipe()` checks recipe JSON with the same Rust parser as the file loader, and
-  `recipe_schema()` exports its JSON Schema for client validation.
-- `record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which
-  the page draws.
+`record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which
+the page draws.
 
 ### A cloud browser that outlives a run
 

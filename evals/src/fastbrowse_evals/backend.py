@@ -30,8 +30,8 @@ from parallax.models import Capability, CostSource, HarnessInfo, HarnessKind, Is
 from fastbrowse_evals.evidence import result_answer, step_action, turn_status
 from fastbrowse_evals.task_specs import answer_model, secrets_origin, start_url
 
-PROVIDER_KEYS = ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY", "EXA_API_KEY")
-"""The provider keys a fastbrowse arm is given: Jev, its LLM and optional web search use these.
+PROVIDER_KEYS = ("OPENROUTER_API_KEY", "TYPESAFE_API_KEY")
+"""The provider keys a fastbrowse arm is given: Jev and its LLM use these.
 The Browser Use key stays with the harness, which starts every cloud browser itself."""
 
 OPENROUTER_KEY_ENV = "FASTBROWSE_OPENROUTER_API_KEY"
@@ -97,7 +97,7 @@ class FastbrowseHarness(BrowserHarness):
         pins_model=False,
         cost_source=CostSource.HARNESS,
         isolation=Isolation.HOST,
-        credential_env=(OPENROUTER_KEY_ENV, "TYPESAFE_API_KEY", "EXA_API_KEY"),
+        credential_env=(OPENROUTER_KEY_ENV, "TYPESAFE_API_KEY"),
         source_url="https://github.com/agent-labs-dev/fastbrowse",
     )
 

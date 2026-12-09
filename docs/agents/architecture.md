@@ -13,12 +13,12 @@ The run loop is [crates/fastbrowse-agent/src/agent](../../crates/fastbrowse-agen
   environment, then hands control to the loop. Python's `run_task(...)` is this, in process. The browser is one of
   three, in this order: one the caller hands over (`cdp_url` or `cdp_port`, neither started nor stopped here; `attach`
   drives a window already open instead of a new tab, and `connect_cdp` yields that page without the agent), a Browser
-  Use Cloud browser (`browser_api_key`), or local Chrome. `start` is optional; without one the first address is
-  proposed from the task.
+  Use Cloud browser (`browser_api_key`), or local Chrome. `start` is optional; without one the driver is told no page is open
+  and opens one with `goto`. The HTTP reader supplies that same empty first observation before fetching any page.
 - **[fastbrowse-browser](../../crates/fastbrowse-browser/src)** indexes the page. [browser/snapshot.js](../../crates/fastbrowse-browser/js/snapshot.js) runs in the page and returns the controls
   with what tells them apart (role, label, the card or row that disambiguates twins, whether a field blocks
   its form); [browser/capture.js](../../crates/fastbrowse-browser/js/capture.js) returns the text as source blocks with stable spans, so a reader can cite them.
-- **[driver.rs](../../crates/fastbrowse-agent/src/agent/driver.rs)** is the loop: one LLM conversation (purpose `action`) names a chain of tool actions each turn, and [render.rs](../../crates/fastbrowse-agent/src/agent/render.rs) shows it the page as `[id] role "name" = value` lines. Every action runs through the gates, and a `done` is checked against the quotes it cites. [replay.rs](../../crates/fastbrowse-agent/src/agent/replay.rs) runs a recipe's certain steps ahead of its turns.
+- **[driver.rs](../../crates/fastbrowse-agent/src/agent/driver.rs)** is the loop: one LLM conversation (purpose `action`) names a chain of tool actions each turn, and [render.rs](../../crates/fastbrowse-agent/src/agent/render.rs) shows it the page as `[id] role "name" = value` lines. Every action runs through the gates, and a `done` is checked against the quotes it cites.
 - **[policy.rs](../../crates/fastbrowse-agent/src/policy.rs)** holds the questions Jev answers for the gates. [decision.rs](../../crates/fastbrowse-core/src/decision.rs) is the client's shape;
   [system_one.rs](../../crates/fastbrowse-clients/src/system_one.rs) serves the System One API: OpenRouter when keyed, the recommended route for Jev and the LLM, otherwise direct TypeSafe, or Telnyx, Ollama or another host when chosen; [vercel.rs](../../crates/fastbrowse-clients/src/vercel.rs) serves the
   Vercel AI Gateway, which is also the Jev primary when no other Jev key is set. [environment.rs](../../crates/fastbrowse-clients/src/environment.rs) selects routes; [failover.rs](../../crates/fastbrowse-clients/src/failover.rs) switches after retries.

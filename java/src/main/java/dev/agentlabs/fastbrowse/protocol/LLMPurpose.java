@@ -5,24 +5,14 @@ package dev.agentlabs.fastbrowse.protocol;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 public enum LLMPurpose {
-    @JsonProperty("start")
-    START,
     @JsonProperty("compose")
     COMPOSE,
     @JsonProperty("image_read")
     IMAGE_READ,
     @JsonProperty("fill")
     FILL,
-    @JsonProperty("pages")
-    PAGES,
     @JsonProperty("dates")
     DATES,
-    @JsonProperty("known_pages")
-    KNOWN_PAGES,
-    @JsonProperty("recovery_pages")
-    RECOVERY_PAGES,
-    @JsonProperty("search")
-    SEARCH,
     @JsonProperty("unobtainable")
     UNOBTAINABLE,
     @JsonProperty("groups")
