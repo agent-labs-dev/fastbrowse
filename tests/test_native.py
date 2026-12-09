@@ -725,7 +725,7 @@ async def test_cancelling_a_run_stops_the_model_call_it_began_before_run_task_ra
 
     generate = counted.llm.generate
 
-    async def hanging(purpose: LLMPurpose, *args: Any, ledger: Any, **kwargs: Any) -> Any:
+    async def hanging(purpose: LLMPurpose, *args: Any, ledger: Any = None, **kwargs: Any) -> Any:
         if purpose is not LLMPurpose.ACTION:
             return await generate(purpose, *args, ledger=ledger, **kwargs)
         ledger.reserve(CostComponent.LLM)
