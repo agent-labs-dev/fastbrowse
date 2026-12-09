@@ -2030,7 +2030,7 @@ mod tests {
         assert!(SYSTEM.contains("is not the outcome of that action"));
         assert!(SYSTEM.contains("the run is not done on it"));
         assert!(SYSTEM.contains("page again with goto(its address), which loads it afresh, or repeat the action"));
-        assert!(SYSTEM.contains("give_up once retrying has not cleared it"));
+        assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
     }
