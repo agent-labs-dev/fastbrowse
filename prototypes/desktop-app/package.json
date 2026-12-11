@@ -1,0 +1,9 @@
+{
+  "name": "fastbrowse-desktop-proto",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Throwaway spike for fastbrowse#1683: an Electron app that plays the extension's relay.",
+  "main": "main.js",
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "^45.7.0" }
+}

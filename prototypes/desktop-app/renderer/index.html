@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>fastbrowse app spike</title>
+<link rel="stylesheet" href="styles.css">
+<style>html,body{height:100%}.titlebar input{flex:1}</style></head>
+<body>
+<header class="titlebar">
+  <span class="mono" style="font-weight:700">fb</span>
+  <div class="task"><input id="task" aria-label="Task" placeholder="Describe a task"><button class="primary" id="go">Run</button></div>
+  <span class="status" id="status" role="status">idle</span>
+  <button class="quiet" id="stop">Stop</button>
+</header>
+<div class="main">
+  <section class="pane" aria-label="Live page"><div class="urlbar"><span class="lock">&#9679;</span><span id="url" class="mono"></span></div>
+    <!-- the live tab is a WebContentsView laid over this area by the main process --></section>
+  <aside class="panel" aria-label="Run">
+    <div class="ask-slot" id="ask" aria-live="assertive"></div>
+    <div class="timeline-wrap"><ol class="timeline" id="timeline" aria-live="polite"></ol></div>
+  </aside>
+</div>
+<script src="app.js"></script>
+</body></html>
