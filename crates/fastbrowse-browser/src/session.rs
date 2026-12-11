@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
-use crate::cdp::{CDP_PAGE_SECONDS, Cdp, Event, secs};
+use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, Event, secs};
 use crate::error::BrowserError;
 use crate::page::LOAD_AWAITED_SECONDS;
 use crate::urlsplit::urlsplit;
@@ -397,6 +397,9 @@ pub(crate) struct State {
     pub(crate) background: Vec<JoinHandle<()>>,
     pub(crate) closing: bool,
     pub(crate) frame_tap: Option<FrameTap>,
+    /// What the browser's host does differently, read from the client when `open` connects. Kept here because
+    /// teardown still needs it after `close` has let go of the client.
+    pub(crate) capabilities: Capabilities,
 }
 
 pub(crate) struct Shared {
@@ -407,7 +410,7 @@ pub(crate) struct Shared {
     pub(crate) artifact_sink: Arc<dyn ArtifactSink>,
     pub(crate) max_download_bytes: usize,
     pub(crate) new_document_scripts: Vec<String>,
-    pub(crate) require_chooser_interception: bool,
+    pub(crate) has_attachments: bool,
     pub(crate) on_frame: Option<FrameHandler>,
     pub(crate) on_stop: Option<OnStop>,
     pub(crate) on_warning: Option<Arc<dyn Fn(BrowserWarningEvent) + Send + Sync>>,
@@ -468,8 +471,7 @@ impl BrowserSession {
         // it is can trail the screen, so no ordering of events makes a delivered frame provably in the grant.
         let on_frame = if grant.is_some() { None } else { options.on_frame };
         Self(Arc::new(Shared {
-            require_chooser_interception: options.has_attachments
-                && connection.cdp_url.starts_with(crate::extension::SCHEME),
+            has_attachments: options.has_attachments,
             connection,
             check_access: options.check_access,
             grant,
@@ -528,6 +530,7 @@ impl BrowserSession {
         self.check_access().await?;
         self.0.state.lock().unwrap().closing = false;
         let client = Cdp::connect(&self.0.connection.cdp_url, &self.0.trace).await?;
+        self.0.state.lock().unwrap().capabilities = client.capabilities();
         let weak = Arc::downgrade(&self.0);
         let on_stop = self.0.on_stop.clone();
         client.on_event(Box::new(move |event| {
@@ -662,8 +665,8 @@ impl BrowserSession {
             // Best-effort teardown; the browser may already be gone.
             let _ = self.send("Target.closeTarget", json!({"targetId": target_id}), None).await;
         }
-        if self.over_extension() {
-            // The extension closes a run's tabs itself when the run lets go of it, so a tab handed over is named to it.
+        if self.capabilities().closes_run_tabs_on_release {
+            // The host closes a run's tabs itself when the run lets go of it, so a tab handed over is named to it.
             for target_id in handed_over {
                 let _ = self.send("Fastbrowse.keepTarget", json!({"targetId": target_id}), None).await;
             }
@@ -1142,9 +1145,8 @@ impl BrowserSession {
         Ok(self.0.connection.foreground)
     }
 
-    /// Whether the browser is reached through the fastbrowse extension rather than a DevTools endpoint.
-    pub(crate) fn over_extension(&self) -> bool {
-        self.0.connection.cdp_url.starts_with(crate::extension::SCHEME)
+    fn capabilities(&self) -> Capabilities {
+        self.0.state.lock().unwrap().capabilities
     }
 
     /// Have a tab that joins the run render: in front of its window, or behind it and kept painting.
@@ -1157,9 +1159,9 @@ impl BrowserSession {
         // a cast too small and too sparse to cost anything runs on a session of its own, where the casts that deliver
         // live frames and recordings cannot replace it. A start can go unanswered while a tab swaps renderer, and a
         // tab without the cast is only slower to capture, so it is bounded and never fails the run.
-        if self.over_extension() {
-            // `chrome.debugger` gives a tab one session, so the cast runs on the tab's own. A live-frame cast or a
-            // recording there keeps the tab painting already, and a second cast would replace theirs.
+        if self.capabilities().one_session_per_tab {
+            // The cast runs on the tab's own session. A live-frame cast or a recording there keeps the tab painting
+            // already, and a second cast would replace theirs.
             let session = {
                 let state = self.0.state.lock().unwrap();
                 let casting = self.0.on_frame.is_some() || state.frame_tap.is_some();
@@ -1209,8 +1211,8 @@ impl BrowserSession {
         }
         let keeper = {
             let state = self.0.state.lock().unwrap();
-            // Over the extension the keeper is the tab's own session, where a recording may have started since.
-            let replaced = self.over_extension() && state.frame_tap.is_some();
+            // With one session per tab the keeper is the tab's own, where a recording may have started since.
+            let replaced = state.capabilities.one_session_per_tab && state.frame_tap.is_some();
             state.keepers.get(&active).cloned().filter(|_| !replaced)
         };
         if let Some(keeper) = keeper {
@@ -1450,7 +1452,8 @@ impl BrowserSession {
         // before it can open a native picker in the person's browser.
         commands.push(Box::pin(async move {
             if let Err(error) = self.send("Page.setInterceptFileChooserDialog", json!({"enabled": true}), s).await
-                && self.0.require_chooser_interception
+                && self.0.has_attachments
+                && self.capabilities().picker_in_persons_browser
             {
                 return Err(BrowserError::Unavailable(format!(
                     "The fastbrowse extension could not intercept the file chooser: {error}. Update the extension, \
@@ -2312,10 +2315,11 @@ async fn release_popup(
     let session = shared.session();
     let (owned, keeper) = {
         let mut state = shared.state.lock().unwrap();
-        (state.owned.contains(target_id), state.keepers.remove(target_id))
+        // With one session per tab the keeper is the tab's own session, which is not the run's to detach.
+        let own_session = state.capabilities.one_session_per_tab;
+        (state.owned.contains(target_id), state.keepers.remove(target_id).filter(|_| !own_session))
     };
-    // Over the extension the keeper is the tab's own session, which is not the run's to detach.
-    if let Some(keeper) = keeper.filter(|_| !session.over_extension()) {
+    if let Some(keeper) = keeper {
         let _ = session.send("Target.detachFromTarget", json!({"sessionId": keeper}), None).await;
     }
     // The error's message may carry page text, so only its kind is named.

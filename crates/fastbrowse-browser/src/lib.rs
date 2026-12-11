@@ -1,7 +1,8 @@
 //! fastbrowse's browser layer: the CDP connection, the session and page on it, and the adapters that supply a browser.
 //!
-//! CDP goes over a raw websocket ([ADR 0003](../../../docs/adr/0003-cdp-over-raw-websocket.md)): one reader task
-//! routes replies by id and events by method and session. `session` holds `BrowserSession`, `page` holds
+//! CDP goes over a raw websocket ([ADR 0003](../../../docs/adr/0003-cdp-over-raw-websocket.md)) or the fastbrowse
+//! extension's relay, each an endpoint of CDP text: one reader task routes replies by id and events by method and
+//! session. `session` holds `BrowserSession`, `page` holds
 //! `CdpPage`, and the page scripts (`snapshot.js`, `capture.js`, autoconsent) live in `js/`.
 
 pub mod adapters;

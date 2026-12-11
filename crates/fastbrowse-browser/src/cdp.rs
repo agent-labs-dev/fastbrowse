@@ -1,12 +1,13 @@
-//! The CDP connection: one reader task owns the websocket's read half, one writer task its write half, and
-//! commands use a liveness probe and deadlines to detect an unresponsive browser.
+//! The CDP connection over an [`Endpoint`]: whatever hosts the browser (a DevTools websocket, the fastbrowse
+//! extension's relay) gives it CDP text in each direction and says what it can do. One reader task routes what the
+//! endpoint sends, and commands use a liveness probe and deadlines to detect an unresponsive browser.
 //!
 //! Replies route to callers by id through oneshot channels, so any number of calls are in flight at once. Events
-//! go to handlers synchronously and in socket order, so a handler sees every event before the reply that follows
-//! it on the socket is delivered: state a handler keeps (frames, dialogs, tabs) is current by the time a caller
+//! go to handlers synchronously and in endpoint order, so a handler sees every event before the reply that follows
+//! it on the endpoint is delivered: state a handler keeps (frames, dialogs, tabs) is current by the time a caller
 //! wakes.
 //!
-//! Dropping a `call` future removes its pending entry, so a late reply is read and discarded. When the socket
+//! Dropping a `call` future removes its pending entry, so a late reply is read and discarded. When the endpoint
 //! closes, every pending call and every later one fails with `CdpError::Closed`.
 
 use std::collections::HashMap;
@@ -16,16 +17,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
-use tokio_tungstenite::tungstenite::error::ProtocolError;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::error::{BrowserError, Failure};
+
+mod websocket;
 
 /// How long an ordinary CDP command waits before the browser is asked whether it is still there. A cloud browser's
 /// proxy can keep the socket open, answering pings, after losing the browser behind it, and a run with no wall-clock
@@ -57,12 +56,6 @@ pub const SESSION_NOT_FOUND: i64 = -32001;
 const APPROVAL_HINT: &str = "If this is a Chrome you started yourself, it may be waiting for you to approve remote \
                              debugging, or the address may be stale; check the browser window and the address, then \
                              retry.";
-/// websockets' handshake deadline, which cdp-use connects with.
-const OPEN_SECONDS: f64 = 10.0;
-/// websockets' keepalive: a ping every 20 seconds, and the connection is dropped when one goes 20 seconds unanswered.
-const PING_SECONDS: f64 = 20.0;
-/// cdp-use's frame bound: a full-page screenshot or a large document's evaluation fits under it.
-const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 /// Transient response statuses permit retrying a failed handshake or cloud browser request.
 pub const RETRYABLE_STATUS: [u16; 12] = [408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529];
 
@@ -113,6 +106,39 @@ impl ProtocolFailure {
     }
 }
 
+/// One thing a browser host sends the connection, in the order it sent it. The end is its own item rather than a
+/// line of JSON, so no reply or event a page shaped can end the connection.
+#[derive(Debug)]
+pub enum Frame {
+    /// A CDP reply or event, as JSON text.
+    Text(String),
+    /// The host is gone, and why. Nothing after it is read.
+    Closed(Arc<str>),
+}
+
+/// A browser host as the connection sees it: CDP JSON goes into `commands`, and replies and events come out of
+/// `frames`, ending with one `Frame::Closed`.
+pub struct Endpoint {
+    pub commands: mpsc::UnboundedSender<String>,
+    pub frames: mpsc::UnboundedReceiver<Frame>,
+    pub capabilities: Capabilities,
+}
+
+/// What the session does differently for a host, named for the behaviour rather than the host. The default is a
+/// DevTools socket's.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Capabilities {
+    /// The host gives a tab one session and refuses a second attach to it, as `chrome.debugger` does, so the cast
+    /// that keeps a background tab painting runs on the tab's own session instead of one of its own.
+    pub one_session_per_tab: bool,
+    /// The host closes every tab a run opened when the run lets go of it, so a tab handed over to a person is named
+    /// to it with `Fastbrowse.keepTarget` first.
+    pub closes_run_tabs_on_release: bool,
+    /// The browser is the person's own, where a file chooser the run fails to intercept opens a native picker in
+    /// front of them: a run with files stops when interception is refused rather than carrying on without it.
+    pub picker_in_persons_browser: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Event {
     pub method: String,
@@ -135,20 +161,6 @@ struct Incoming {
     error: Option<RemoteError>,
 }
 
-impl Incoming {
-    /// An event with no session.
-    fn event(method: &str, params: Value) -> Incoming {
-        Incoming {
-            id: None,
-            method: Some(method.to_owned()),
-            session_id: None,
-            params,
-            result: Value::Null,
-            error: None,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct RemoteError {
     code: i64,
@@ -163,17 +175,13 @@ struct RemoteError {
 type Reply = Result<Value, CdpError>;
 pub type Handler = Box<dyn Fn(&Event) + Send + Sync>;
 
-enum Outgoing {
-    Text(String),
-    Ping,
-    Close,
-}
-
 #[derive(Default)]
 struct State {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     closed: Option<Arc<str>>,
+    /// The endpoint's command side, until the connection closes: dropping it tells the host to let go.
+    out: Option<mpsc::UnboundedSender<String>>,
 }
 
 /// A call waiting for its reply, and the session it addressed.
@@ -186,7 +194,6 @@ struct Inner {
     state: Mutex<State>,
     /// Separate from `state` so a handler can call, or spawn work that calls, without deadlocking the reader.
     handlers: Mutex<Vec<Arc<Handler>>>,
-    out: mpsc::UnboundedSender<Outgoing>,
     /// Whether the browser has replied to anything on this connection. Chrome can accept the socket and then hold
     /// every command while its remote debugging approval prompt waits, which would otherwise read as a lost browser
     /// only after `CDP_REPLY_SECONDS`.
@@ -195,210 +202,74 @@ struct Inner {
     /// carries every target the run attached, third-party frames and workers included, and one of those hanging says
     /// nothing about the tab the run drives. A child target's deadline must not prevent commands to an answering tab.
     deadlines: Mutex<HashMap<String, u32>>,
-    pong: AtomicBool,
+    capabilities: Capabilities,
 }
 
 #[derive(Clone)]
 pub struct Cdp(Arc<Inner>);
 
-/// `_unreachable`: a connection the browser's endpoint dropped or refused for now, as a cloud browser still starting
-/// does. A malformed reply, such as a proxy's bare 401, and a TLS failure both need the configuration changed.
-fn unreachable(error: &WsError) -> bool {
-    match error {
-        WsError::Http(response) => RETRYABLE_STATUS.contains(&response.status().as_u16()),
-        WsError::Io(io) => !tls_failure(io),
-        // A handshake the endpoint closed before its status line is Python's `InvalidMessage` from an EOF.
-        WsError::Protocol(ProtocolError::HandshakeIncomplete) => true,
-        WsError::ConnectionClosed | WsError::AlreadyClosed => true,
-        _ => false,
-    }
-}
-
-/// rustls reports a refused certificate through the stream as an I/O error carrying its own error.
-fn tls_failure(io: &std::io::Error) -> bool {
-    io.get_ref().is_some_and(|inner| inner.downcast_ref::<rustls::Error>().is_some())
-}
-
-/// The exception class name Python reports for a handshake failure; its text can carry the credential in the URL.
-fn handshake_detail(error: &WsError) -> &'static str {
-    match error {
-        WsError::Http(_) => "InvalidStatus",
-        WsError::Io(io) if tls_failure(io) => "SSLError",
-        WsError::Io(io) => match io.kind() {
-            std::io::ErrorKind::ConnectionRefused => "ConnectionRefusedError",
-            std::io::ErrorKind::ConnectionReset => "ConnectionResetError",
-            std::io::ErrorKind::TimedOut => "TimeoutError",
-            _ => "OSError",
-        },
-        WsError::Tls(_) => "SSLError",
-        WsError::Url(_) => "InvalidURI",
-        WsError::ConnectionClosed | WsError::AlreadyClosed => "ConnectionClosed",
-        _ => "InvalidMessage",
-    }
-}
-
 impl Cdp {
-    /// `_BrowserClient.start`: open the DevTools socket.
-    /// `trace` records the extension relay's traffic; a DevTools socket records nothing to it.
+    /// `_BrowserClient.start`: reach the browser `url` names, a DevTools websocket or, under
+    /// [`crate::extension::SCHEME`], the fastbrowse extension. `trace` records the extension relay's traffic; a
+    /// DevTools socket records nothing to it.
     pub async fn connect(url: &str, trace: &fastbrowse_core::telemetry::Trace) -> Result<Self, BrowserError> {
-        if let Some(record) = url.strip_prefix(crate::extension::SCHEME) {
-            return Self::connect_extension(record, trace).await;
-        }
-        // The websocket's TLS provider for wss:// (cloud browsers); a second install is refused and harmless.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut config = WebSocketConfig::default();
-        config.max_message_size = Some(MAX_MESSAGE_BYTES);
-        config.max_frame_size = Some(MAX_MESSAGE_BYTES);
-        // Nagle's algorithm holds a command written while an earlier one is unacknowledged, so the second and third
-        // of a burst sent together waited a whole round trip more: 210ms, not 105, to a cloud browser.
-        let connecting = tokio_tungstenite::connect_async_with_config(url, Some(config), true);
-        let ws = match timeout(secs(OPEN_SECONDS), connecting).await {
-            Ok(Ok((ws, _))) => ws,
-            Ok(Err(error)) if unreachable(&error) => {
-                return Err(BrowserError::BrowserUnresponsive(format!(
-                    "CDP.start failed ({}): the browser did not complete the DevTools handshake. {APPROVAL_HINT}",
-                    handshake_detail(&error)
-                )));
-            }
-            Ok(Err(error)) => {
-                return Err(BrowserError::failed(
-                    "CDP.start/handshake",
-                    format!("CDP.start failed ({})", handshake_detail(&error)),
-                ));
-            }
-            Err(_) => {
-                return Err(BrowserError::BrowserUnresponsive(format!(
-                    "CDP.start failed (TimeoutError): the browser did not complete the DevTools handshake. \
-                     {APPROVAL_HINT}"
-                )));
-            }
+        let endpoint = match url.strip_prefix(crate::extension::SCHEME) {
+            Some(record) => Self::extension_endpoint(record, trace).await?,
+            None => websocket::connect(url).await?,
         };
-        let (mut sink, mut stream) = ws.split();
-        let (out, mut outgoing) = mpsc::unbounded_channel::<Outgoing>();
-        let inner = Arc::new(Inner {
-            state: Mutex::default(),
-            handlers: Mutex::default(),
-            out,
-            answered: AtomicBool::new(false),
-            deadlines: Mutex::default(),
-            pong: AtomicBool::new(true),
-        });
-        // Sending is a synchronous push onto this queue, so a dropped caller can never leave half a frame written.
-        tokio::spawn(async move {
-            while let Some(message) = outgoing.recv().await {
-                let sent = match message {
-                    Outgoing::Text(text) => sink.send(Message::text(text)).await,
-                    Outgoing::Ping => sink.send(Message::Ping(Vec::new().into())).await,
-                    Outgoing::Close => break,
-                };
-                if sent.is_err() {
-                    return;
-                }
-            }
-            let _ = sink.close().await;
-        });
-        let weak = Arc::downgrade(&inner);
-        tokio::spawn(async move {
-            let why: Arc<str> = loop {
-                let text = match stream.next().await {
-                    Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Pong(_))) => {
-                        if let Some(inner) = weak.upgrade() {
-                            inner.pong.store(true, Ordering::Relaxed);
-                        }
-                        continue;
-                    }
-                    Some(Ok(Message::Close(_))) | None => break "ConnectionClosed".into(),
-                    Some(Err(_)) => break "ConnectionClosed".into(),
-                    Some(Ok(_)) => continue,
-                };
-                let Some(inner) = weak.upgrade() else { return };
-                if let Ok(message) = serde_json::from_str::<Incoming>(&text) {
-                    inner.dispatch(message);
-                }
-            };
-            if let Some(inner) = weak.upgrade() {
-                inner.close(why);
-            }
-        });
-        let weak = Arc::downgrade(&inner);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(secs(PING_SECONDS)).await;
-                let Some(inner) = weak.upgrade() else { return };
-                if inner.state.lock().unwrap().closed.is_some() {
-                    return;
-                }
-                if !inner.pong.swap(false, Ordering::Relaxed) {
-                    // websockets drops a connection whose keepalive went unanswered; a dead route is found here.
-                    let _ = inner.out.send(Outgoing::Close);
-                    inner.close("ConnectionClosed".into());
-                    return;
-                }
-                let _ = inner.out.send(Outgoing::Ping);
-            }
-        });
-        Ok(Self(inner))
+        Ok(Self::open(endpoint))
     }
 
-    /// Reach a browser through the fastbrowse extension: `record` is the path of its host's record, optionally
-    /// followed by `#` and the run's task, which names the run's tab group.
-    async fn connect_extension(record: &str, trace: &fastbrowse_core::telemetry::Trace) -> Result<Self, BrowserError> {
+    /// The fastbrowse extension's endpoint: `record` is the path of its host's record, optionally followed by `#` and
+    /// the run's task, which names the run's tab group.
+    async fn extension_endpoint(
+        record: &str,
+        trace: &fastbrowse_core::telemetry::Trace,
+    ) -> Result<Endpoint, BrowserError> {
         let (path, task) = record.split_once('#').unwrap_or((record, ""));
         let text = std::fs::read_to_string(path).map_err(|_| {
             BrowserError::Unavailable("the fastbrowse extension is no longer connected: open the browser".into())
         })?;
         let host: crate::extension::protocol::HostRecord = serde_json::from_str(&text)
             .map_err(|_| BrowserError::Unavailable(format!("{path} is not a fastbrowse host record")))?;
-        let endpoint = crate::extension::shim::connect(&host, task, trace.clone()).await?;
-        let (out, mut outgoing) = mpsc::unbounded_channel::<Outgoing>();
+        Ok(crate::extension::shim::connect(&host, task, trace.clone()).await?.endpoint)
+    }
+
+    /// A connection over `endpoint`, whatever hosts the browser behind it.
+    pub fn open(endpoint: Endpoint) -> Self {
+        let Endpoint { commands, mut frames, capabilities } = endpoint;
         let inner = Arc::new(Inner {
-            state: Mutex::default(),
+            state: Mutex::new(State { out: Some(commands), ..State::default() }),
             handlers: Mutex::default(),
-            out,
             answered: AtomicBool::new(false),
             deadlines: Mutex::default(),
-            pong: AtomicBool::new(true),
-        });
-        let commands = endpoint.commands;
-        tokio::spawn(async move {
-            // Liveness is checked by `Browser.getVersion`, which the shim answers with a round trip to the extension.
-            while let Some(message) = outgoing.recv().await {
-                match message {
-                    Outgoing::Text(text) => {
-                        if commands.send(text).is_err() {
-                            return;
-                        }
-                    }
-                    Outgoing::Ping => {}
-                    Outgoing::Close => return,
-                }
-            }
+            capabilities,
         });
         let weak = Arc::downgrade(&inner);
-        let mut replies = endpoint.replies;
         tokio::spawn(async move {
             let why: Arc<str> = loop {
-                let Some(text) = replies.recv().await else { break "ConnectionClosed".into() };
+                let frame = frames.recv().await;
                 let Some(inner) = weak.upgrade() else { return };
-                if let Ok(closed) = serde_json::from_str::<Value>(&text)
-                    && let Some(why) = closed["closed"].as_str()
-                {
-                    if why == crate::extension::shim::CANCELLED {
-                        let by = json!({"by": closed["by"]});
-                        inner.dispatch(Incoming::event(crate::extension::STOPPED_EVENT, by));
+                match frame {
+                    Some(Frame::Text(text)) => {
+                        if let Ok(message) = serde_json::from_str::<Incoming>(&text) {
+                            inner.dispatch(message);
+                        }
                     }
-                    break why.into();
-                }
-                if let Ok(message) = serde_json::from_str::<Incoming>(&text) {
-                    inner.dispatch(message);
+                    Some(Frame::Closed(why)) => break why,
+                    None => break "ConnectionClosed".into(),
                 }
             };
             if let Some(inner) = weak.upgrade() {
                 inner.close(why);
             }
         });
-        Ok(Self(inner))
+        Self(inner)
+    }
+
+    /// What the host behind this connection does differently from a DevTools socket.
+    pub fn capabilities(&self) -> Capabilities {
+        self.0.capabilities
     }
 
     /// One command with no deadline of its own: the reply, or why there is none.
@@ -420,7 +291,12 @@ impl Cdp {
         if let Some(session) = session {
             message["sessionId"] = session.into();
         }
-        if self.0.out.send(Outgoing::Text(message.to_string())).is_err() {
+        // Sending is a synchronous push onto the endpoint's queue, so a dropped caller can never leave half a
+        // message written.
+        // Serialized before the lock: the reader takes it for every reply and event, and a command can be large.
+        let text = message.to_string();
+        let sent = self.0.state.lock().unwrap().out.as_ref().is_some_and(|out| out.send(text).is_ok());
+        if !sent {
             return Err(self.0.closed_error());
         }
         rx.await.unwrap_or_else(|_| Err(self.0.closed_error()))
@@ -578,9 +454,8 @@ impl Cdp {
         self.0.state.lock().unwrap().pending.len()
     }
 
-    /// `_BrowserClient.stop`: close the socket; every call still pending fails, and so does every later one.
+    /// `_BrowserClient.stop`: let go of the endpoint; every call still pending fails, and so does every later one.
     pub fn close(&self) {
-        let _ = self.0.out.send(Outgoing::Close);
         self.0.close("ConnectionError".into());
         self.0.handlers.lock().unwrap().clear();
     }
@@ -659,6 +534,7 @@ impl Inner {
         if state.closed.is_none() {
             state.closed = Some(why.clone());
         }
+        state.out = None;
         for (_, Pending { tx, .. }) in state.pending.drain() {
             let _ = tx.send(Err(CdpError::Closed(why.clone())));
         }
@@ -687,20 +563,43 @@ mod tests {
     /// The error a browser reply with this body becomes.
     async fn error_of(response: serde_json::Value) -> CdpError {
         let (tx, rx) = oneshot::channel();
-        let (out, _) = mpsc::unbounded_channel();
         let inner = Inner {
             state: Mutex::new(State {
                 pending: HashMap::from([(7, Pending { session: None, tx })]),
                 ..Default::default()
             }),
             handlers: Default::default(),
-            out,
             answered: false.into(),
             deadlines: Default::default(),
-            pong: false.into(),
+            capabilities: Capabilities::default(),
         };
         inner.dispatch(serde_json::from_value(response).unwrap());
         rx.await.unwrap().unwrap_err()
+    }
+
+    /// Any host's frames reach handlers in order and its closing reason fails what was owed: the extension's stop
+    /// event must be seen before its calls fail, or a stopped run reads as a lost browser.
+    #[tokio::test]
+    async fn an_endpoint_delivers_its_frames_before_its_end() {
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let (host, frames) = mpsc::unbounded_channel();
+        let capabilities = Capabilities { one_session_per_tab: true, ..Capabilities::default() };
+        let cdp = Cdp::open(Endpoint { commands, frames, capabilities });
+        assert!(cdp.capabilities().one_session_per_tab);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handled = Arc::clone(&seen);
+        cdp.on_event(Box::new(move |event: &Event| handled.lock().unwrap().push(event.method.clone())));
+        let owed = tokio::spawn({
+            let cdp = cdp.clone();
+            async move { cdp.call("Browser.getVersion", json!({}), None).await }
+        });
+        assert!(sent.recv().await.unwrap().contains("Browser.getVersion"));
+        host.send(Frame::Text(json!({"method": "Fastbrowse.stoppedByUser", "params": {}}).to_string())).unwrap();
+        host.send(Frame::Closed("CancelledByUser".into())).unwrap();
+        let Err(CdpError::Closed(why)) = owed.await.unwrap() else { panic!("the owed call did not fail closed") };
+        assert_eq!(&*why, "CancelledByUser");
+        assert_eq!(*seen.lock().unwrap(), ["Fastbrowse.stoppedByUser"]);
+        assert!(sent.recv().await.is_none(), "the connection kept the host's command side after it closed");
     }
 
     /// A frame removed from its page detaches its session, and Chrome drops what that session owed: a wait's hold on it
@@ -709,7 +608,6 @@ mod tests {
     async fn a_detached_session_refuses_what_it_owed_and_only_that() {
         let (gone, owed) = oneshot::channel();
         let (kept, other) = oneshot::channel();
-        let (out, _) = mpsc::unbounded_channel();
         let pending = HashMap::from([
             (7, Pending { session: Some("frame".into()), tx: gone }),
             (8, Pending { session: Some("tab".into()), tx: kept }),
@@ -717,10 +615,9 @@ mod tests {
         let inner = Inner {
             state: Mutex::new(State { pending, ..Default::default() }),
             handlers: Default::default(),
-            out,
             answered: false.into(),
             deadlines: Default::default(),
-            pong: false.into(),
+            capabilities: Capabilities::default(),
         };
         inner.deadlines.lock().unwrap().extend([("frame".to_owned(), 2), ("tab".to_owned(), 1)]);
         // Handlers clear what they keep of the session first: a caller woken before them would find it still there.
@@ -730,7 +627,8 @@ mod tests {
         inner.handlers.lock().unwrap().push(Arc::new(Box::new(move |_: &Event| {
             *handled.lock().unwrap() = Some(reply.lock().unwrap().try_recv().is_err());
         })));
-        inner.dispatch(Incoming::event("Target.detachedFromTarget", serde_json::json!({"sessionId": "frame"})));
+        let detached = serde_json::json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "frame"}});
+        inner.dispatch(serde_json::from_value(detached).unwrap());
         assert_eq!(*seen.lock().unwrap(), Some(true), "a caller was woken before the handlers ran");
         let refused = owed.lock().unwrap().try_recv().unwrap();
         assert!(matches!(refused, Err(CdpError::Protocol { code: SESSION_NOT_FOUND, .. })));
@@ -784,17 +682,15 @@ mod tests {
         // -32000)", so twelve runs in a row failed with nothing saying why.
         for (reason, reported) in [(Some("Cannot attach to this target"), true), (None, false)] {
             let (tx, rx) = oneshot::channel();
-            let (out, _) = mpsc::unbounded_channel();
             let inner = Inner {
                 state: Mutex::new(State {
                     pending: HashMap::from([(7, Pending { session: None, tx })]),
                     ..Default::default()
                 }),
                 handlers: Default::default(),
-                out,
                 answered: false.into(),
                 deadlines: Default::default(),
-                pong: false.into(),
+                capabilities: Capabilities::default(),
             };
             let mut response = serde_json::json!({"id": 7, "error": {"code": -32000, "message": "private page text"}});
             if let Some(reason) = reason {

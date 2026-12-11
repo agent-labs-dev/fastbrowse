@@ -60,7 +60,12 @@ pub async fn upload(
     let snapshot = SnapshotScript::new(&py_json(&json!(origins)));
     let state = {
         let state = shared.state.lock().unwrap();
-        State { tabs: state.tabs.clone(), active_target_id: state.active_target_id.clone(), ..State::default() }
+        State {
+            tabs: state.tabs.clone(),
+            active_target_id: state.active_target_id.clone(),
+            capabilities: state.capabilities,
+            ..State::default()
+        }
     };
     let mut connection = shared.connection.clone();
     connection.allowed_origins = Some(grant.clone());
@@ -72,7 +77,7 @@ pub async fn upload(
         artifact_sink: shared.artifact_sink.clone(),
         max_download_bytes: shared.max_download_bytes,
         new_document_scripts: vec![],
-        require_chooser_interception: false,
+        has_attachments: false,
         on_frame: None,
         on_stop: None,
         on_warning: None,
