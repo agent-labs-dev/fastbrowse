@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use fastbrowse_cli::embed::{Embedded, Host as EmbeddedHost, HostCall, HostResolve};
 use fastbrowse_cli::runner::Cancel;
+use fastbrowse_core::models::Steering;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::{citations, origins};
 use napi::bindgen_prelude::*;
@@ -27,6 +28,11 @@ pub struct RunHost {
     pub on_frame: Option<HostFn<Buffer>>,
     /// `run/until`: called with the final URL, answers a boolean. Needed when the params set `until`.
     pub until: Option<HostFn<String>>,
+    /// `run/authorize`: called with the held step as JSON, answers a boolean. A throw or another answer denies the
+    /// step. Needed when the params set `authorize`.
+    pub approve: Option<HostFn<String>>,
+    /// `run/steer`: the person's text for this run, sent through the handle's `send`.
+    pub steer: Option<Reference<RunSteer>>,
     /// `secrets/resolve`: called with `[name, origin]` as JSON, answers a string or null. Needed when the params name
     /// secrets.
     pub resolve_secret: Option<HostFn<String>>,
@@ -50,6 +56,27 @@ impl RunCancel {
     #[napi]
     pub fn cancel(&self) {
         self.inner.trip();
+    }
+}
+
+/// Where a person's text for one run is sent while it runs: the run reads it at the driver's next turn.
+#[napi]
+pub struct RunSteer {
+    inner: Steering,
+}
+
+#[napi]
+impl RunSteer {
+    #[napi(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        RunSteer { inner: Steering::default() }
+    }
+
+    /// Queue `text` under `steerId`. False once the run has ended.
+    #[napi]
+    pub fn send(&self, steer_id: String, text: String) -> bool {
+        self.inner.send(steer_id, text)
     }
 }
 
@@ -114,6 +141,11 @@ impl RunHost {
             on_event,
             on_frame,
             until: self.until.map(|function| host_call(function, boolean)),
+            approve: self.approve.map(|function| {
+                let call = host_call(function, boolean);
+                Arc::new(move |request: Value| call(request.to_string())) as HostCall<Value, bool>
+            }),
+            steer: self.steer.map(|steer| steer.inner.inbox()),
             resolve_secret,
         }
     }

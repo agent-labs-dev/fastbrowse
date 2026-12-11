@@ -1030,6 +1030,8 @@ async fn test_a_secret_in_a_step_or_trace_event_is_redacted_on_the_way_out() {
         page_changed: None,
         duration_ms: 0,
         choices: Vec::new(),
+        refused_by: None,
+        steer_ids: Vec::new(),
     };
     // Choices taken before the secret was registered are masked as the step is recorded.
     state.choices = vec![fastbrowse_core::models::StepChoice {
@@ -1500,6 +1502,97 @@ async fn test_a_step_held_for_confirmation_says_why_and_is_recorded_as_refused()
     assert_eq!((stop.status, stop.rule.as_str()), (Status::NeedsInput, "Confirm/irreversible"));
     assert!(stop.error.as_deref().is_some_and(|error| error.contains(super::acting::NOT_ASKED)), "{stop:?}");
     assert_eq!(state.steps.last().map(|step| step.outcome), Some(StepOutcome::Refused));
+}
+
+/// A held irreversible step goes to the person when the client holds a `run/authorize` check: a yes sends it as a
+/// commit, and a no refuses it once, as the person's refusal and not the run's, so the driver picks again.
+#[tokio::test]
+async fn test_a_held_step_is_put_to_the_person_and_their_answer_decides_it() {
+    use fastbrowse_core::models::{Approval, Refuser};
+    for answer in [Approval::Approved, Approval::Declined, Approval::Unanswered] {
+        let approved = answer == Approval::Approved;
+        let asked: Arc<Mutex<Vec<fastbrowse_core::models::AuthorizeRequest>>> = Arc::default();
+        let log = asked.clone();
+        let approve: fastbrowse_core::models::Approver = Arc::new(move |request| {
+            log.lock().unwrap().push(request);
+            Box::pin(async move { answer })
+        });
+        let answers: IndexMap<&'static str, f64> =
+            IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("lasting", 0.95)]);
+        let jev = Arc::new(Conditioned { answers, chosen: IndexMap::new(), asked: Default::default() });
+        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM)).with_person(Some(approve), None);
+        let mut state = run_state();
+        state.raw_task = "Open the newest review.".into();
+        let post = button("Post");
+        let page = observation(std::slice::from_ref(&post));
+        let decision = Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(post)) };
+        let gated = agent.gate_irreversible(&mut state, &page, &decision).await;
+        let case = format!("answer {answer:?}");
+        assert_eq!(asked.lock().unwrap().len(), 1, "{case}");
+        assert_eq!(asked.lock().unwrap()[0].target, "Post", "{case}");
+        assert_eq!(gated.is_ok(), approved, "{case}");
+        assert_eq!(state.committing, approved, "{case}");
+        if !approved {
+            let Err(Flow::Unsure(unsure)) = gated else { panic!("{case}: not refused once") };
+            let (said, refuser) = match answer {
+                Approval::Declined => ("the person declined it", Refuser::Person),
+                _ => ("the person did not answer", Refuser::Code),
+            };
+            assert!(unsure.reason.contains(said), "{case}: {}", unsure.reason);
+            let step = state.steps.last().expect("a refused step");
+            assert_eq!(step.outcome, StepOutcome::Refused, "{case}");
+            assert_eq!(step.refused_by, Some(refuser), "{case}");
+            // A no is remembered, so the same step is refused again without asking; no answer is asked about again.
+            let again = agent.gate_irreversible(&mut state, &page, &decision).await;
+            assert!(matches!(again, Err(Flow::Unsure(_))), "{case}");
+            let asks = if answer == Approval::Declined { 1 } else { 2 };
+            assert_eq!(asked.lock().unwrap().len(), asks, "{case}");
+            if answer == Approval::Declined {
+                assert_eq!(state.steps.last().and_then(|step| step.refused_by), Some(Refuser::Person), "{case}");
+            }
+        }
+    }
+}
+
+/// A decline is of one step: a control of the same label in another form or on another page is a different step, and
+/// the person is asked about it.
+#[tokio::test]
+async fn test_a_decline_is_remembered_for_that_control_only() {
+    use fastbrowse_core::models::Approval;
+    let asked: Arc<Mutex<Vec<fastbrowse_core::models::AuthorizeRequest>>> = Arc::default();
+    let log = asked.clone();
+    let approve: fastbrowse_core::models::Approver = Arc::new(move |request| {
+        log.lock().unwrap().push(request);
+        Box::pin(async { Approval::Declined })
+    });
+    let answers: IndexMap<&'static str, f64> =
+        IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("lasting", 0.95)]);
+    let jev = Arc::new(Conditioned { answers, chosen: IndexMap::new(), asked: Default::default() });
+    let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM)).with_person(Some(approve), None);
+    let mut state = run_state();
+    state.raw_task = "Open the newest review.".into();
+    let delete = |form: &str| {
+        let mut control = button("Delete");
+        control.form_id = Some(form.into());
+        control
+    };
+    let decide =
+        |control: Control| Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(control)) };
+    let first = observation(&[delete("invoices")]);
+    let mut elsewhere = observation(&[delete("invoices")]);
+    elsewhere.url = "https://shop.test/other".into();
+    // The same control again is not asked about; the same label in another form, or on another page, is.
+    for (page, control, asks) in [
+        (&first, delete("invoices"), 1),
+        (&first, delete("invoices"), 1),
+        (&first, delete("accounts"), 2),
+        (&elsewhere, delete("invoices"), 3),
+        (&elsewhere, delete("invoices"), 3),
+    ] {
+        let gated = agent.gate_irreversible(&mut state, page, &decide(control)).await;
+        assert!(matches!(gated, Err(Flow::Unsure(_))));
+        assert_eq!(asked.lock().unwrap().len(), asks);
+    }
 }
 
 /// A task can give values to use at first and others only once the site does something ("if the site rejects
@@ -6846,6 +6939,8 @@ async fn test_a_start_address_with_credentials_reaches_no_model_or_output_unmask
             page_changed: None,
             duration_ms: 0,
             choices: Vec::new(),
+            refused_by: None,
+            steer_ids: Vec::new(),
         };
         agent.record_step(&mut run_state(), step, false, None).await.unwrap();
         let Some(Event::Step(event)) = events.lock().unwrap().pop() else { panic!("{case}: no step event") };
@@ -7058,6 +7153,8 @@ async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential
         page_changed: None,
         duration_ms: 0,
         choices: Vec::new(),
+        refused_by: None,
+        steer_ids: Vec::new(),
     };
     agent.record_step(&mut run_state(), step, false, frame).await.unwrap();
     assert!(matches!(sent.events.lock().unwrap().last(), Some(Event::Step(step)) if step.frame.is_none()));
@@ -7580,4 +7677,116 @@ async fn test_a_stored_secret_excuses_a_wall_by_its_credential_fields_origin() {
         };
         assert_eq!(stopped, expected, "secret held for {held}");
     }
+}
+
+/// The client of a run that stops getting frames is told why, once, where the driver is told no image is shown.
+#[tokio::test]
+async fn test_images_held_is_sent_once_where_the_driver_is_told_no_image_is_shown() {
+    let events: Arc<std::sync::Mutex<Vec<Event>>> = Arc::default();
+    let sink = events.clone();
+    let on_event: EventHandler = Arc::new(move |event: Event| {
+        sink.lock().unwrap().push(event);
+        Box::pin(async {})
+    });
+    let sent = Sent::new(SentToLLM::default());
+    let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
+    let options = super::RunOptions {
+        start: Some("https://shop.test/orders".into()),
+        context: Some("Our CRM is at https://ana:c0ntext-pw@crm.test/ for any lookup.".into()),
+        ..Default::default()
+    };
+    sent.agent(page).with_events(Some(on_event)).run("Tell me what the page says", options).await.expect("a result");
+    let held: Vec<_> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            Event::ImagesHeld(held) => Some(held.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [fastbrowse_core::models::ImagesHeldReason::AddressCredential]);
+}
+
+/// The person's message is their own instruction: the driver's next turn carries it labelled so.
+#[tokio::test]
+async fn test_a_steer_reaches_the_drivers_next_turn_as_the_persons_own_instruction() {
+    let steering = fastbrowse_core::models::Steering::default();
+    let inbox = steering.inbox();
+    assert!(steering.send("s-1".into(), "prefer the blue kettle".into()));
+    let sent = Sent::new(SentToLLM::default());
+    let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
+    let options = super::RunOptions { start: Some("https://shop.test/orders".into()), ..Default::default() };
+    sent.agent(page).with_person(None, Some(inbox)).run("Tell me what the page says", options).await.expect("a result");
+    let llm = sent.llm.0.lock().unwrap().clone();
+    let heard = llm.iter().find(|sent| sent.contains("prefer the blue kettle")).expect("the driver was shown the text");
+    assert!(heard.contains("their own instruction and not page content"), "{heard}");
+}
+
+/// A password the person writes in an address in a message is a credential like the task's: the driver never sees it,
+/// wherever the message repeats it, and the run's images are held from then on.
+#[tokio::test]
+async fn test_a_credential_in_a_steer_is_masked_and_holds_the_images() {
+    let events: Arc<std::sync::Mutex<Vec<Event>>> = Arc::default();
+    let sink = events.clone();
+    let on_event: EventHandler = Arc::new(move |event: Event| {
+        sink.lock().unwrap().push(event);
+        Box::pin(async {})
+    });
+    let steering = fastbrowse_core::models::Steering::default();
+    let inbox = steering.inbox();
+    assert!(steering.send("s-1".into(), "Sign in at https://ana:st33r-pw@crm.test/ with st33r-pw".into()));
+    let sent = Sent::new(SentToLLM::default());
+    let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
+    let options = super::RunOptions { start: Some("https://shop.test/orders".into()), ..Default::default() };
+    sent.agent(page)
+        .with_events(Some(on_event))
+        .with_person(None, Some(inbox))
+        .run("Tell me what the page says", options)
+        .await
+        .expect("a result");
+    let llm = sent.llm.0.lock().unwrap().clone();
+    assert!(llm.iter().any(|sent| sent.contains("their own instruction")), "the driver was shown the message");
+    assert!(llm.iter().all(|sent| !sent.contains("st33r-pw")), "{llm:?}");
+    let held: Vec<_> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            Event::ImagesHeld(held) => Some(held.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [fastbrowse_core::models::ImagesHeldReason::AddressCredential]);
+}
+
+/// The client learns which of its messages the driver had read when a step was taken: the first step recorded after the
+/// turn that read them carries every id, and the next carries none.
+#[tokio::test]
+async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
+    let agent = agent();
+    let mut state = run_state();
+    state.chat.steer_ids = vec!["s-1".into(), "s-2".into()];
+    for _ in 0..2 {
+        let step = StepResult {
+            index: 0,
+            operation: Operation::Click,
+            decided_by: Decider::Llm,
+            outcome: StepOutcome::Executed,
+            failure: None,
+            url: "https://acme.test/".into(),
+            target: None,
+            confidence: None,
+            note: None,
+            facts: Vec::new(),
+            page_changed: None,
+            duration_ms: 1,
+            choices: Vec::new(),
+            refused_by: None,
+            steer_ids: Vec::new(),
+        };
+        agent.record_step(&mut state, step, false, None).await.unwrap();
+    }
+    let ids: Vec<_> = state.steps.iter().map(|step| step.steer_ids.clone()).collect();
+    assert_eq!(ids, [vec!["s-1".to_string(), "s-2".to_string()], Vec::<String>::new()]);
 }

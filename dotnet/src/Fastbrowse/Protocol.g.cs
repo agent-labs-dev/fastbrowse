@@ -418,6 +418,35 @@ public enum FactReader
 }
 
 /// <summary>
+/// Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+/// of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+/// the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+/// hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.
+/// </summary>
+public sealed record ImagesHeldEvent
+{
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("reason")]
+    public required ImagesHeldReason Reason { get; init; }
+}
+
+/// <summary>
+/// Why no image of the page leaves the run from now on.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ImagesHeldReason>))]
+public enum ImagesHeldReason
+{
+    [JsonStringEnumMemberName("address_credential")]
+    AddressCredential,
+    [JsonStringEnumMemberName("secret_typed")]
+    SecretTyped,
+    [JsonStringEnumMemberName("start_secret")]
+    StartSecret,
+}
+
+/// <summary>
 /// The client's side of the handshake.
 ///
 /// Unknown fields are allowed here and nowhere else: a client on a later protocol may send some, and it has to
@@ -583,6 +612,18 @@ public enum Operation
 }
 
 /// <summary>
+/// Who refused a step the run did not take: a rule in code, or the person the client asked.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<Refuser>))]
+public enum Refuser
+{
+    [JsonStringEnumMemberName("code")]
+    Code,
+    [JsonStringEnumMemberName("person")]
+    Person,
+}
+
+/// <summary>
 /// An <c>Attachment</c> as it travels: JSON has no bytes, so the content is base64.
 /// </summary>
 public sealed record RunAttachment
@@ -595,6 +636,32 @@ public sealed record RunAttachment
 
     [JsonPropertyName("content")]
     public required byte[] Content { get; init; }
+}
+
+/// <summary>
+/// The params of <c>run/authorize</c>: an irreversible step the run holds for the person. The reply is a boolean:
+/// true lets the step go ahead and false declines it for good. An error or any other reply is no answer: the step is
+/// refused once, and the driver picks another step. Sent only to a run that set <c>authorize</c>.
+/// </summary>
+public sealed record RunAuthorizeParams
+{
+    [JsonPropertyName("run_id")]
+    public required string RunId { get; init; }
+
+    [JsonPropertyName("operation")]
+    public required Operation Operation { get; init; }
+
+    [JsonPropertyName("target")]
+    public required string Target { get; init; }
+
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+
+    [JsonPropertyName("irreversible")]
+    public double? Irreversible { get; init; }
+
+    [JsonPropertyName("requested")]
+    public double? Requested { get; init; }
 }
 
 /// <summary>
@@ -652,6 +719,9 @@ public sealed record RunParams
 
     [JsonPropertyName("until")]
     public bool? Until { get; init; }
+
+    [JsonPropertyName("authorize")]
+    public bool? Authorize { get; init; }
 
     [JsonPropertyName("task")]
     public required string Task { get; init; }
@@ -810,6 +880,28 @@ public sealed record RunResult
     /// </summary>
     [JsonPropertyName("retryable")]
     public required bool Retryable { get; init; }
+}
+
+/// <summary>
+/// The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
+/// and the first step recorded after that turn lists <c>steer_id</c> in its <c>steer_ids</c>. A steer whose id appears on no
+/// step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
+///
+/// The reply says only that the request was read. A run that is not active is refused.
+/// </summary>
+public sealed record RunSteerParams
+{
+    [JsonPropertyName("run_id")]
+    public required string RunId { get; init; }
+
+    /// <summary>
+    /// Chosen by the client; the first step recorded after the turn that read <c>text</c> lists it in <c>steer_ids</c>.
+    /// </summary>
+    [JsonPropertyName("steer_id")]
+    public required string SteerId { get; init; }
+
+    [JsonPropertyName("text")]
+    public required string Text { get; init; }
 }
 
 /// <summary>
@@ -1038,6 +1130,21 @@ public sealed record StepResult
     /// </summary>
     [JsonPropertyName("choices")]
     public IReadOnlyList<StepChoice>? Choices { get; init; }
+
+    /// <summary>
+    /// Who refused the step, on a <c>refused</c> outcome: code's gate, or the person a client with <c>authorize</c> was
+    /// asked.
+    /// </summary>
+    [JsonPropertyName("refused_by")]
+    public Refuser? RefusedBy { get; init; }
+
+    /// <summary>
+    /// The <c>steer_id</c> of every steer the driver read at the turn before this step, on the first step recorded after
+    /// that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+    /// ended it, before any step: the run's end is the signal.
+    /// </summary>
+    [JsonPropertyName("steer_ids")]
+    public IReadOnlyList<string>? SteerIds { get; init; }
 }
 
 /// <summary>
@@ -1089,13 +1196,15 @@ public enum WallKind
 public static class ProtocolConstants
 {
     /// <summary>The version of the wire format this client speaks.</summary>
-    public const int Version = 9;
+    public const int Version = 10;
 
     public const string MethodInitialize = "initialize";
     public const string MethodRun = "run";
     public const string MethodRunCancel = "run/cancel";
+    public const string MethodRunSteer = "run/steer";
     public const string MethodShutdown = "shutdown";
 
+    public const string ServerMethodRunAuthorize = "run/authorize";
     public const string ServerMethodRunEvent = "run/event";
     public const string ServerMethodRunFrame = "run/frame";
     public const string ServerMethodRunUntil = "run/until";

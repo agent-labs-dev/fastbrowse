@@ -49,6 +49,7 @@ run, plus allowed origins to restrict which sites a run may open.
 - `on_frame`, in Python, streams JPEG frames of the active tab.
 - A secret resolver supplies a value only at the moment it is typed, on its own origin.
 - `until` checks the final address in your code before the run counts as complete.
+- `approve` (`authorize` over serve) asks your code about an irreversible step the task did not ask for, and a no refuses it and is remembered, while a throw or an unusable reply is no answer and refuses it once. A steer sends the person's own text to the driver's next turn, and the first step after that turn lists its id in `steer_ids`; a steer whose id appears on no step was not read before the run ended.
 - `check_access`, in Python, is awaited before the browser starts and before every read and action.
 
 **Every run ends with a status your code can act on.** The CLI also exits with the code in brackets. See

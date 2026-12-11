@@ -48,12 +48,12 @@ fn what_the_client_sends_keeps_its_defaults_optional() {
 #[test]
 fn the_version_the_codes_and_the_method_names_are_beside_the_models() {
     let constants = &schema()["constants"];
-    assert_eq!(constants["PROTOCOL_VERSION"], 9);
+    assert_eq!(constants["PROTOCOL_VERSION"], 10);
     assert_eq!(constants["ErrorCode"]["CANCELLED"], -32002);
     assert_eq!(constants["ErrorCode"]["UNSUPPORTED_SCHEMA"], -32004);
     assert_eq!(
         constants["Method"],
-        serde_json::json!({"INITIALIZE": "initialize", "RUN": "run", "RUN_CANCEL": "run/cancel", "SHUTDOWN": "shutdown"})
+        serde_json::json!({"INITIALIZE": "initialize", "RUN": "run", "RUN_CANCEL": "run/cancel", "RUN_STEER": "run/steer", "SHUTDOWN": "shutdown"})
     );
     assert_eq!(constants["ServerMethod"]["SECRETS_RESOLVE"], "secrets/resolve");
 }
