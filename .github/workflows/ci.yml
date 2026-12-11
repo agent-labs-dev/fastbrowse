@@ -348,6 +348,24 @@ jobs:
         with: {node-version: "20", package-manager-cache: false}
       - run: node packages/sdk/test/node_floor.mjs .venv/bin/fastbrowse
 
+  # The desktop app (docs/adr/0006): its relay and wiring against fakes, then the built app started headless.
+  desktop:
+    needs: [plan, carry]
+    if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
+    runs-on: ubuntu-24.04
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: {node-version: "22"}
+      - run: npm ci --ignore-scripts
+      - run: npm --prefix packages/sdk run build
+      - run: npm --prefix apps/desktop ci
+      - run: npm run check:desktop
+      - run: npm --prefix apps/desktop run build
+      - run: FASTBROWSE_APP_SMOKE=1 xvfb-run -a apps/desktop/node_modules/.bin/electron apps/desktop --no-sandbox --disable-gpu
+
   # The Rust core (docs/adr/0001): its own checks, then the Node addon against cases taken from its suites. The
   # Python suites, which reach the core through the package, run in `gate`.
   rust:
@@ -547,7 +565,7 @@ jobs:
   check:
     name: ${{ github.event_name && 'check' }}
     runs-on: ubuntu-24.04
-    needs: [plan, carry, lint, quick, gate, evals, sdk, rust, changes, replay, binaries, aur]
+    needs: [plan, carry, lint, quick, gate, evals, sdk, desktop, rust, changes, replay, binaries, aur]
     if: ${{ always() && (needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' || needs.plan.outputs.relabel == 'true') }}
     permissions: {}
     steps:
@@ -558,6 +576,7 @@ jobs:
           GATE_RESULT: ${{ needs.gate.result }}
           EVALS_RESULT: ${{ needs.evals.result }}
           SDK_RESULT: ${{ needs.sdk.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           REPLAY_RESULT: ${{ needs.replay.result }}
@@ -567,7 +586,7 @@ jobs:
           # A relabel run repeats the verdict `plan` read on this head; it ran none of the jobs below.
           test "$RELABEL" = true && exit 0
           ok=ok
-          for result in "$LINT_RESULT" "$QUICK_RESULT" "$GATE_RESULT" "$EVALS_RESULT" "$SDK_RESULT" \
+          for result in "$LINT_RESULT" "$QUICK_RESULT" "$GATE_RESULT" "$EVALS_RESULT" "$SDK_RESULT" "$DESKTOP_RESULT" \
             "$RUST_RESULT" "$CHANGES_RESULT" "$REPLAY_RESULT"; do
             test "$result" = success || ok=fail
           done

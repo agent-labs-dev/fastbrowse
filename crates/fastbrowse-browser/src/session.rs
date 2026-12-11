@@ -621,6 +621,7 @@ impl BrowserSession {
         if let Some(cast) = cast {
             self.screencast_command("Page.stopScreencast", json!({}), Some(&cast)).await;
         }
+        let keeps_run_tabs = self.capabilities().keeps_run_tabs;
         if self.0.grant.is_some() {
             let kept: Vec<String> = {
                 let state = self.0.state.lock().unwrap();
@@ -633,6 +634,7 @@ impl BrowserSession {
                             tab.session_id == root
                                 && state.owned.contains(&tab.target_id)
                                 && !state.handed_over.contains(&tab.target_id)
+                                && !keeps_run_tabs
                         })
                     })
                     .cloned()
@@ -660,15 +662,22 @@ impl BrowserSession {
             let _ = timeout(secs(FRAME_RELEASE_SECONDS), self.send("Runtime.evaluate", params, Some(session_id))).await;
         }))
         .await;
-        // Removing a scope gate before closing an owned tab could let its pending navigation escape the grant.
-        for target_id in owned {
-            // Best-effort teardown; the browser may already be gone.
-            let _ = self.send("Target.closeTarget", json!({"targetId": target_id}), None).await;
-        }
-        if self.capabilities().closes_run_tabs_on_release {
-            // The host closes a run's tabs itself when the run lets go of it, so a tab handed over is named to it.
-            for target_id in handed_over {
+        // Removing a scope gate before closing an owned tab could let its pending navigation escape the grant. A host
+        // that keeps run tabs closes none, so its tabs are restored above like a handed-over one and released below.
+        if keeps_run_tabs {
+            for target_id in owned.iter().chain(&handed_over) {
                 let _ = self.send("Fastbrowse.keepTarget", json!({"targetId": target_id}), None).await;
+            }
+        } else {
+            for target_id in owned {
+                // Best-effort teardown; the browser may already be gone.
+                let _ = self.send("Target.closeTarget", json!({"targetId": target_id}), None).await;
+            }
+            if self.capabilities().closes_run_tabs_on_release {
+                // The host closes a run's tabs itself when the run lets go of it, so a tab handed over is named to it.
+                for target_id in handed_over {
+                    let _ = self.send("Fastbrowse.keepTarget", json!({"targetId": target_id}), None).await;
+                }
             }
         }
         // Socket close is queued: Fetch can pause the owner's next navigation after our handlers stop. Disable

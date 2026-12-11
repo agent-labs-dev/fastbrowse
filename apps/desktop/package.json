@@ -1,0 +1,26 @@
+{
+  "name": "fastbrowse-desktop",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The fastbrowse desktop app: an Electron window that watches, steers and approves a run, over fastbrowse serve.",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\"",
+    "start": "npm run build && electron ."
+  },
+  "dependencies": {
+    "fastbrowse": "file:../../packages/sdk"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "electron": "45.7.0",
+    "typescript": "7.0.2"
+  }
+}
