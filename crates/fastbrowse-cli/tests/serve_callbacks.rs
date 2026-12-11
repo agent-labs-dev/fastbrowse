@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{Call, browser_event, result, run_params, runner, serving, settings};
 use fastbrowse_cli::runner::{RunError, Runner};
-use fastbrowse_core::models::{RunResult, SecretResolver, Status};
+use fastbrowse_core::models::{Approval, AuthorizeRequest, Operation, RunResult, SecretResolver, Status};
 use fastbrowse_core::py::base64;
 use serde_json::{Value, json};
 
@@ -269,4 +269,82 @@ async fn test_a_reply_with_both_members_and_a_null_error_is_read_as_its_result()
     let asked = client.asked("run/until").await;
     client.send(json!({"jsonrpc": "2.0", "id": asked["id"], "result": true, "error": null}));
     assert_eq!(client.reply(run).await["result"]["status"], "complete");
+}
+
+/// Stands where the agent does when its gate holds a step: it asks the host's approver, and ends `complete` only
+/// when the person said yes.
+fn holding() -> Arc<dyn Runner> {
+    runner(|args: Call| async move {
+        let held = AuthorizeRequest {
+            operation: Operation::Click,
+            target: "Place order".into(),
+            reason: "the click cannot be undone".into(),
+            irreversible: Some(0.9),
+            requested: Some(0.4),
+        };
+        let answer = match &args.host.approve {
+            Some(approve) => Some(args.host.cancel.guard(approve(held)).await?),
+            None => None,
+        };
+        if args.host.cancel.is_tripped() {
+            return Err(RunError::Cancelled(Default::default()));
+        }
+        // The status stands for what the agent would do: a no declines, no answer is a refusal by code.
+        Ok(result(match answer {
+            Some(Approval::Approved) => Status::Complete,
+            Some(Approval::Unanswered) => Status::Blocked,
+            Some(Approval::Declined) | None => Status::NeedsInput,
+        }))
+    })
+}
+
+#[tokio::test]
+async fn test_a_held_step_is_put_to_the_client_and_its_yes_lets_the_run_complete() {
+    let mut client = serving(holding(), settings());
+    let run = client.call("run", Some(run_params("run-9", json!({"authorize": true}))));
+    let asked = client.asked("run/authorize").await;
+    client.respond(&asked, json!(true));
+    let reply = client.reply(run).await;
+    assert_eq!(
+        asked["params"],
+        json!({
+            "run_id": "run-9", "operation": "click", "target": "Place order",
+            "reason": "the click cannot be undone", "irreversible": 0.9, "requested": 0.4,
+        })
+    );
+    assert_eq!(reply["result"]["status"], "complete");
+}
+
+#[tokio::test]
+async fn test_a_no_declines_and_an_error_or_an_unusable_reply_leaves_a_held_step_unanswered() {
+    for (answer, status) in [(Some(json!(false)), "needs_input"), (Some(json!("yes")), "blocked"), (None, "blocked")] {
+        let mut client = serving(holding(), settings());
+        let run = client.call("run", Some(run_params("run-1", json!({"authorize": true}))));
+        let asked = client.asked("run/authorize").await;
+        match answer {
+            Some(answer) => client.respond(&asked, answer),
+            None => client.refuse(&asked, -32000, "the person closed the dialog"),
+        }
+        let reply = client.reply(run).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(reply["result"]["status"], status);
+    }
+}
+
+#[tokio::test]
+async fn test_a_run_without_the_flag_is_given_no_approver_and_never_asks() {
+    let mut client = serving(holding(), settings());
+    let response = client.request("run", Some(run_params("run-1", json!({})))).await;
+    assert_eq!(response["result"]["status"], "needs_input");
+    assert!(client.inbox.iter().all(|message| message["method"] != "run/authorize"));
+}
+
+#[tokio::test]
+async fn test_cancelling_a_run_that_waits_on_the_person_stops_it() {
+    let mut client = serving(holding(), settings());
+    let run = client.call("run", Some(run_params("run-1", json!({"authorize": true}))));
+    client.asked("run/authorize").await;
+    client.result("run/cancel", Some(json!({"run_id": "run-1"}))).await;
+    let reply = client.reply(run).await;
+    assert_eq!(reply["error"]["code"], -32002, "{reply}");
 }

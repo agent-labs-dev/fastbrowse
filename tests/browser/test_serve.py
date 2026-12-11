@@ -228,8 +228,9 @@ def test_one_run_types_a_secret_the_client_holds_and_leaves_no_chrome_behind(
     assert {message["method"] for message in notifications} == {"run/event"}
     assert {message["params"]["run_id"] for message in notifications} == {"run-1"}
     events = [message["params"]["event"] for message in notifications]
-    assert [event["type"] for event in events] == ["browser", "step", "step"]
-    steps = [event["step"] for event in events[1:]]
+    assert [event["type"] for event in events] == ["browser", "images_held", "step", "step"]
+    assert events[1]["reason"] == "secret_typed"
+    steps = [event["step"] for event in events[2:]]
     assert [(step["index"], step["operation"], step["outcome"]) for step in steps] == [
         (0, "fill", "executed"),
         (1, "click", "executed"),

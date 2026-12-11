@@ -6,7 +6,8 @@ use std::time::Instant;
 use fastbrowse_core::decision::{EVEN_ODDS, jev_takes_png};
 use fastbrowse_core::effects::{Effect, SETTING_ROLES, Setting, effect, state_key};
 use fastbrowse_core::models::{
-    Decider, Event, Image, Operation, StepChoice, StepEvent, StepFailure, StepOutcome, StepResult,
+    Decider, Event, Image, ImagesHeldEvent, ImagesHeldReason, Operation, Refuser, StepChoice, StepEvent, StepFailure,
+    StepOutcome, StepResult,
 };
 use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
@@ -274,6 +275,7 @@ impl Agent {
             // Held from the keystrokes on: a page may mirror the value, and only the next reading shows it.
             self.page.withhold_frames(true);
             self.seen().secret_typed = true;
+            self.tell_images_held(state, ImagesHeldReason::SecretTyped).await;
         }
         let raw = self.raw().unwrap_or_else(|| observation.clone());
         let acted = {
@@ -487,6 +489,8 @@ impl Agent {
             page_changed: Some(changed),
             duration_ms: started.elapsed().as_millis() as i64,
             choices: Vec::new(),
+            refused_by: None,
+            steer_ids: Vec::new(),
         };
         self.record_step(state, step, false, frame).await?;
         if act.outcome == StepOutcome::Covered
@@ -538,6 +542,8 @@ impl Agent {
             facts: Vec::new(),
             duration_ms: started.elapsed().as_millis() as i64,
             choices: Vec::new(),
+            refused_by: None,
+            steer_ids: Vec::new(),
         };
         self.record_step(state, step, false, frame).await?;
         self.page.navigate(&url, None).await?;
@@ -859,6 +865,17 @@ impl Agent {
         Ok(self.image(Shot::Model).await?.into_iter().collect())
     }
 
+    /// Tells the client, once per run, that no image of the page leaves the run from now on, so a viewer that has stopped
+    /// getting frames can say why instead of showing a stalled picture.
+    pub(super) async fn tell_images_held(&self, state: &mut RunState, reason: ImagesHeldReason) {
+        if std::mem::replace(&mut state.chat.images_held_told, true) {
+            return;
+        }
+        if let Some(on_event) = &self.on_event {
+            on_event(Event::ImagesHeld(ImagesHeldEvent { kind: Default::default(), reason })).await;
+        }
+    }
+
     /// Whether no image of the page may leave the run: from the first address credential it learns to its end, as
     /// its live frames and recording are held (`learn_credentials`). A page can paint its own address, the password
     /// in it, on a canvas, where no text reading finds it.
@@ -908,6 +925,7 @@ impl Agent {
         // The step is what a caller replays the run from, as the result's steps and as the step event, so a secret a
         // step's builder did not think to redact is caught on its way out.
         let step = StepResult {
+            steer_ids: std::mem::take(&mut state.chat.steer_ids),
             url: self.redact(&step.url),
             target: step.target.as_deref().map(|target| self.redact(target)),
             note: step.note.as_deref().map(|note| self.redact(note)),
@@ -947,7 +965,7 @@ impl Agent {
         decided_by: Decider,
     ) -> Step {
         let step = (operation, reason, target, confidence, page_changed, decided_by);
-        self.record_undone(state, observation, StepOutcome::Failed, step).await
+        self.record_undone(state, observation, StepOutcome::Failed, step, None).await
     }
 
     /// Record a step the authorization gate did not take. Recorded as failed with no failure named, a Post held for
@@ -959,6 +977,7 @@ impl Agent {
         decision: &Decision,
         reason: &str,
         label: &str,
+        refuser: Refuser,
     ) -> Step {
         let decided_by = Decider::Llm;
         let step = (
@@ -969,7 +988,7 @@ impl Agent {
             Some(false),
             decided_by,
         );
-        self.record_undone(state, observation, StepOutcome::Refused, step).await
+        self.record_undone(state, observation, StepOutcome::Refused, step, Some(refuser)).await
     }
 
     async fn record_undone(
@@ -985,6 +1004,7 @@ impl Agent {
             Option<bool>,
             Decider,
         ),
+        refused_by: Option<Refuser>,
     ) -> Step {
         let step = StepResult {
             index: state.steps.len() as i64,
@@ -1000,6 +1020,8 @@ impl Agent {
             page_changed,
             duration_ms: 0,
             choices: Vec::new(),
+            refused_by,
+            steer_ids: Vec::new(),
         };
         self.record_step(state, step, true, None).await
     }

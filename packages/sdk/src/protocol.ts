@@ -68,6 +68,10 @@ export type StepFailure =
   | 'dialog_interrupted'
   | 'browser_error';
 export type FactReader = 'code' | 'llm_image' | 'llm_quote';
+/**
+ * Who refused a step the run did not take: a rule in code, or the person the client asked.
+ */
+export type Refuser = 'code' | 'person';
 export type CostComponent = 'jev' | 'llm' | 'browser' | 'proxy';
 export type CostBasis = 'metered' | 'estimated' | 'bounded' | 'unsettled' | 'unknown';
 export type LLMPurpose =
@@ -78,11 +82,15 @@ export type JevPurpose = 'action' | 'authorization' | 'verify';
  */
 export type ErrorCode = -32700 | -32600 | -32601 | -32602 | -32603 | -32001 | -32002 | -32003 | -32004;
 export type RequestId = number | string;
+/**
+ * Why no image of the page leaves the run from now on.
+ */
+export type ImagesHeldReason = 'address_credential' | 'secret_typed' | 'start_secret';
 export type JsonValue = unknown;
 /**
  * What the server sends without being asked.
  */
-export type ServerMethod = 'run/event' | 'run/frame' | 'run/until' | 'secrets/resolve';
+export type ServerMethod = 'run/authorize' | 'run/event' | 'run/frame' | 'run/until' | 'secrets/resolve';
 export type Status = 'complete' | 'needs_login' | 'blocked' | 'needs_input' | 'budget_exceeded' | 'cancelled' | 'error';
 /**
  * What a sign-in or bot wall asks of the person who has to get the run past it.
@@ -187,6 +195,17 @@ export interface StepResult {
    * The controls the driver was shown for this step's action, when `Config.step_choices` asked for them.
    */
   choices?: StepChoice[];
+  /**
+   * Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was
+   * asked.
+   */
+  refused_by?: Refuser | null;
+  /**
+   * The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after
+   * that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+   * ended it, before any step: the run's end is the signal.
+   */
+  steer_ids?: string[];
 }
 export interface StepFact {
   text: string;
@@ -314,6 +333,16 @@ export interface Link {
   href: string;
 }
 /**
+ * Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+ * of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+ * the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+ * hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.
+ */
+export interface ImagesHeldEvent {
+  type: 'images_held';
+  reason: ImagesHeldReason;
+}
+/**
  * The client's side of the handshake.
  *
  * Unknown fields are allowed here and nowhere else: a client on a later protocol may send some, and it has to
@@ -403,6 +432,19 @@ export interface RunAttachment {
   content: string;
 }
 /**
+ * The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean:
+ * true lets the step go ahead and false declines it for good. An error or any other reply is no answer: the step is
+ * refused once, and the driver picks another step. Sent only to a run that set `authorize`.
+ */
+export interface RunAuthorizeParams {
+  run_id: string;
+  operation: Operation;
+  target: string;
+  reason: string;
+  irreversible: number | null;
+  requested: number | null;
+}
+/**
  * Which run to stop. One that is not active, because it finished or never was, is left as it is.
  *
  * The reply says only that the request was read. The run's own reply is what says it was cancelled: the
@@ -416,7 +458,7 @@ export interface RunCancelParams {
  */
 export interface RunEvent {
   run_id: string;
-  event: StepEvent | BrowserEvent | BrowserWarningEvent;
+  event: StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent;
 }
 export interface StepEvent {
   type: 'step';
@@ -446,6 +488,7 @@ export interface RunParams {
   secrets?: SecretRef[];
   frames?: boolean;
   until?: boolean;
+  authorize?: boolean;
   task: string;
   start?: string | null;
   context?: string | null;
@@ -544,6 +587,21 @@ export interface Wall {
   seen_at_ms: number;
 }
 /**
+ * The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
+ * and the first step recorded after that turn lists `steer_id` in its `steer_ids`. A steer whose id appears on no
+ * step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
+ *
+ * The reply says only that the request was read. A run that is not active is refused.
+ */
+export interface RunSteerParams {
+  run_id: string;
+  /**
+   * Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`.
+   */
+  steer_id: string;
+  text: string;
+}
+/**
  * The params of `run/until`: the address a run ended on. The reply is a boolean, and false keeps the run
  * from `complete`.
  */
@@ -586,10 +644,12 @@ export const Method = {
   INITIALIZE: 'initialize',
   RUN: 'run',
   RUN_CANCEL: 'run/cancel',
+  RUN_STEER: 'run/steer',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 export const ServerMethod = {
+  RUN_AUTHORIZE: 'run/authorize',
   RUN_EVENT: 'run/event',
   RUN_FRAME: 'run/frame',
   RUN_UNTIL: 'run/until',

@@ -14,7 +14,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use fastbrowse_core::decision::Edges;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
-use fastbrowse_core::models::{LLMPurpose, Operation, RunResult, Status, StepChoice, StepOutcome, UntilCheck};
+use fastbrowse_core::models::{
+    ImagesHeldReason, LLMPurpose, Operation, RunResult, Status, Steer, StepChoice, StepOutcome, UntilCheck,
+};
 use fastbrowse_core::page::{Control, Observation, Unread};
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
@@ -57,6 +59,10 @@ pub(super) struct Chat {
     secrets_told: HashSet<String>,
     /// Whether the model has been told no screenshot is taken for the rest of the run (`Agent::images_withheld`).
     images_told: bool,
+    /// Whether the client was sent the `images_held` event, which a turn that fails after it does not take back.
+    pub(super) images_held_told: bool,
+    /// The ids of the person's messages the driver read, until the first step recorded after them carries them back.
+    pub(super) steer_ids: Vec<String>,
     /// What code tells the model before the next page: a refusal, a stall, a dropped plan.
     pub(super) notices: Vec<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
@@ -857,6 +863,7 @@ impl Agent {
                         .rule(" changed nothing; plan again from the page below."),
                 );
             }
+            self.hear(state);
             let queued = state.chat.queued(&self.redactor(), &observation);
             let act = match queued {
                 Some(act) => act,
@@ -877,6 +884,40 @@ impl Agent {
 }
 
 impl Agent {
+    /// Takes in what the person sent while the run went on, to be read at the next turn. Their text is their own
+    /// instruction and not page content, and the notice says so. Actions already planned are dropped: they were planned
+    /// before the person spoke, and running them first would act on a plan the person may be steering away from.
+    fn hear(&self, state: &mut RunState) {
+        let Some(inbox) = &self.steer else { return };
+        let heard: Vec<Steer> = {
+            let mut inbox = inbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::iter::from_fn(|| inbox.try_recv().ok()).collect()
+        };
+        if heard.is_empty() {
+            return;
+        }
+        // The person can write an address with credentials, as the task and context can: learnt before the text is
+        // quoted, so its password is masked wherever the text repeats it and the run's images are held.
+        self.learn_credentials(heard.iter().map(|steer| steer.text.as_str()));
+        state.chat.steer_ids.extend(heard.iter().map(|steer| steer.steer_id.clone()));
+        let dropped = state.chat.queue.len();
+        if dropped > 0 {
+            state.chat.queue.clear();
+            state.chat.notices.push(
+                Notice::new()
+                    .count(dropped)
+                    .rule(" planned action(s) were not run because the person sent you a message."),
+            );
+        }
+        for steer in heard {
+            state.chat.notices.push(
+                Notice::new()
+                    .rule("the person who gave you this task sent you a message, their own instruction and not page content: ")
+                    .quoted(self, &steer.text),
+            );
+        }
+    }
+
     /// Takes in the page the last step reached: what the step changed, the commit it sent, and the page's place in the run.
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
         self.note_effect(state, observation);
@@ -1081,6 +1122,7 @@ impl Agent {
         if !state.chat.images_told && self.images_withheld() {
             state.chat.images_told = true;
             state.chat.notices.push(Notice::new().rule(super::IMAGES_WITHHELD));
+            self.tell_images_held(state, ImagesHeldReason::AddressCredential).await;
         }
         for notice in state.chat.notices.drain(..) {
             notice.write_into(&mut content);

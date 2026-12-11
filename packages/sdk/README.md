@@ -126,7 +126,7 @@ programs only by the team that signed them refuses. The Windows binary is not si
 ## The rest
 
 [Use it from JavaScript](https://github.com/agent-labs-dev/fastbrowse#use-it-from-javascript) in the repository
-README has a fuller example: output typed by a Zod schema, secrets your own code resolves, the `until` check,
+README has a fuller example: output typed by a Zod schema, secrets your own code resolves, the `until` check, `approve` for held steps, `steering` for text sent mid-run,
 step events and stopping a run with an `AbortSignal`.
 
 MIT licence.

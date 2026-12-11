@@ -1037,7 +1037,7 @@ impl McpServer {
                             );
                             outbox(notification("notifications/progress", Value::Object(params)));
                         }
-                        Event::BrowserWarning(_) => {}
+                        Event::BrowserWarning(_) | Event::ImagesHeld(_) => {}
                     }
                 }) as fastbrowse_core::BoxFuture<'static, ()>
             })

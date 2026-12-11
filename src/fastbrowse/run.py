@@ -9,6 +9,7 @@ every path out.
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 from pydantic import BaseModel
@@ -18,6 +19,7 @@ from fastbrowse.config import Config
 from fastbrowse.jev import JevClient
 from fastbrowse.llm import LLMClient
 from fastbrowse.models import (
+    ApproveCheck,
     ArtifactSink,
     Attachment,
     Authorization,
@@ -123,6 +125,8 @@ async def run_task(
     on_event: EventHandler | None = None,
     on_frame: FrameHandler | None = None,
     until: UntilCheck | None = None,
+    approve: ApproveCheck | None = None,
+    steer: Any = None,
     config: Config | None = None,
     http: httpx.AsyncClient | None = None,
     record: Path | None = None,
@@ -191,6 +195,15 @@ async def run_task(
     `check_access` is awaited before browser startup and every observation, capture, screenshot, address, navigation
     and action, scoped or not. If it raises, `run_task` returns a `RunResult` with status `error` and `connect_cdp`
     raises a `BrowserError`; either error names only the exception's type, and its text is not kept.
+
+    `approve` is awaited with an `AuthorizeRequest` for an irreversible step the task did not ask for: True
+    sends it, and False declines it as the person's refusal, remembered so the run does not ask again about that
+    step. A raise or a reply that is not a bool is no answer: the step is refused once by the run's own gate, with the
+    reason that the person did not answer, and may be asked about again. Without it that step ends the run as
+    `needs_input`. `steer` is a `fastbrowse._native.Steer`: its `send(steer_id, text)` hands the run the person's own
+    text, which the driver reads at its next turn, and the first step it records after that lists the `steer_id` in
+    its `steer_ids`. A steer whose id appears on no step was not read before the run ended: the run's end is the
+    signal.
 
     Files the run downloads are discarded unless `downloads` names a directory to keep them in. `record` saves
     an MP4 of the tab, ending on the answer; it needs ffmpeg, and shows whatever the pages showed.

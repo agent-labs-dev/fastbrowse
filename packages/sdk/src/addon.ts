@@ -18,7 +18,13 @@ interface AddonHost {
   onEvent?: HostFunction<string>;
   onFrame?: HostFunction<Buffer>;
   until?: HostFunction<string>;
+  approve?: HostFunction<string>;
+  steer?: AddonSteer;
   resolveSecret?: HostFunction<string>;
+}
+
+interface AddonSteer {
+  send(steerId: string, text: string): boolean;
 }
 
 interface AddonCancel {
@@ -34,6 +40,7 @@ export interface Addon {
     runTask(params: string, host?: AddonHost, cancel?: AddonCancel): Promise<string>;
   };
   RunCancel: new () => AddonCancel;
+  RunSteer: new () => AddonSteer;
   version(): string;
   protocolVersion(): number;
   /**
@@ -102,6 +109,12 @@ export class InProcess {
     };
     if (params.frames) host.onFrame = frame => answered(() => this.#callbacks.frame(runId, Uint8Array.from(frame)));
     if (params.until) host.until = url => answered(() => this.#callbacks.until(runId, url));
+    if (params.authorize) {
+      host.approve = asked => answered(() => this.#callbacks.approve(runId, JSON.parse(asked)));
+    }
+    if (options.steering) {
+      host.steer = new this.#addon.RunSteer();
+    }
     if (params.secrets?.length) {
       host.resolveSecret = asked =>
         answered(() => {
@@ -116,10 +129,17 @@ export class InProcess {
       }
       const done = this.#core.runTask(JSON.stringify(params), host, cancel);
       this.#active = { runId, cancel, done };
+      const steer = host.steer;
+      const detach =
+        steer &&
+        options.steering?.attach((steerId, text) => {
+          if (!steer.send(steerId, text)) throw new FastbrowseError(`run '${runId}' is not active`);
+        });
       let reply: { result?: RunResult; error?: WireError };
       try {
         reply = JSON.parse(await done);
       } finally {
+        detach?.();
         this.#active = undefined;
       }
       if (reply.error) throw new RpcError(reply.error.code, reply.error.message, reply.error.data ?? undefined);

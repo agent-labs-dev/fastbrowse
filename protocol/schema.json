@@ -726,6 +726,37 @@
       "title": "FactReader",
       "type": "string"
     },
+    "ImagesHeldEvent": {
+      "additionalProperties": false,
+      "description": "Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end\nof the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of\nthe page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a\nhold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.",
+      "properties": {
+        "type": {
+          "const": "images_held",
+          "default": "images_held",
+          "title": "Type",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImagesHeldReason"
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "title": "ImagesHeldEvent",
+      "type": "object"
+    },
+    "ImagesHeldReason": {
+      "description": "Why no image of the page leaves the run from now on.",
+      "enum": [
+        "address_credential",
+        "secret_typed",
+        "start_secret"
+      ],
+      "title": "ImagesHeldReason",
+      "type": "string"
+    },
     "InitializeParams": {
       "description": "The client's side of the handshake.\n\nUnknown fields are allowed here and nowhere else: a client on a later protocol may send some, and it has to\nget the server's version back to report the mismatch, which a refusal of its params would hide.",
       "properties": {
@@ -991,6 +1022,15 @@
       "title": "Params",
       "type": "object"
     },
+    "Refuser": {
+      "description": "Who refused a step the run did not take: a rule in code, or the person the client asked.",
+      "enum": [
+        "code",
+        "person"
+      ],
+      "title": "Refuser",
+      "type": "string"
+    },
     "Request": {
       "description": "A call in either direction. One without an id is a notification and gets no reply.",
       "properties": {
@@ -1101,6 +1141,58 @@
       "title": "RunAttachment",
       "type": "object"
     },
+    "RunAuthorizeParams": {
+      "description": "The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean:\ntrue lets the step go ahead and false declines it for good. An error or any other reply is no answer: the step is\nrefused once, and the driver picks another step. Sent only to a run that set `authorize`.",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "irreversible": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Irreversible"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Requested"
+        }
+      },
+      "required": [
+        "run_id",
+        "operation",
+        "target",
+        "reason",
+        "irreversible",
+        "requested"
+      ],
+      "title": "RunAuthorizeParams",
+      "type": "object"
+    },
     "RunCancelParams": {
       "additionalProperties": false,
       "description": "Which run to stop. One that is not active, because it finished or never was, is left as it is.\n\nThe reply says only that the request was read. The run's own reply is what says it was cancelled: the\n`cancelled` error, written after its browser has closed.",
@@ -1133,6 +1225,9 @@
             },
             {
               "$ref": "#/$defs/BrowserWarningEvent"
+            },
+            {
+              "$ref": "#/$defs/ImagesHeldEvent"
             }
           ],
           "title": "Event"
@@ -1189,6 +1284,11 @@
         "until": {
           "default": false,
           "title": "Until",
+          "type": "boolean"
+        },
+        "authorize": {
+          "default": false,
+          "title": "Authorize",
           "type": "boolean"
         },
         "task": {
@@ -1676,6 +1776,32 @@
       "title": "RunResult",
       "type": "object"
     },
+    "RunSteerParams": {
+      "additionalProperties": false,
+      "description": "The person's words for a running run. The driver reads them at its next turn, as the person's instruction,\nand the first step recorded after that turn lists `steer_id` in its `steer_ids`. A steer whose id appears on no\nstep was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.\n\nThe reply says only that the request was read. A run that is not active is refused.",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "steer_id": {
+          "description": "Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`.",
+          "title": "Steer Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "steer_id",
+        "text"
+      ],
+      "title": "RunSteerParams",
+      "type": "object"
+    },
     "RunUntilParams": {
       "description": "The params of `run/until`: the address a run ended on. The reply is a boolean, and false keeps the run\nfrom `complete`.",
       "properties": {
@@ -1745,6 +1871,7 @@
     "ServerMethod": {
       "description": "What the server sends without being asked.",
       "enum": [
+        "run/authorize",
         "run/event",
         "run/frame",
         "run/until",
@@ -2103,6 +2230,27 @@
           },
           "title": "Choices",
           "type": "array"
+        },
+        "refused_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refuser"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was\nasked."
+        },
+        "steer_ids": {
+          "default": [],
+          "description": "The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after\nthat turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that\nended it, before any step: the run's end is the signal.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Steer Ids",
+          "type": "array"
         }
       },
       "required": [
@@ -2186,10 +2334,12 @@
       "INITIALIZE": "initialize",
       "RUN": "run",
       "RUN_CANCEL": "run/cancel",
+      "RUN_STEER": "run/steer",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 9,
+    "PROTOCOL_VERSION": 10,
     "ServerMethod": {
+      "RUN_AUTHORIZE": "run/authorize",
       "RUN_EVENT": "run/event",
       "RUN_FRAME": "run/frame",
       "RUN_UNTIL": "run/until",

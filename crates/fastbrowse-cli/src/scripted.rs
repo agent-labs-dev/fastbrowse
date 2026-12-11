@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{
-    BrowserEvent, BrowserTag, Decider, Event, Operation, RunResult, Status, StepEvent, StepOutcome, StepResult, StepTag,
+    Approval, AuthorizeRequest, BrowserEvent, BrowserTag, Decider, Event, Operation, RunResult, Status, StepEvent,
+    StepOutcome, StepResult, StepTag,
 };
 use fastbrowse_core::protocol::CancellationReceipt;
 use fastbrowse_core::safety::{origin_of, resolve_secret};
@@ -52,6 +53,8 @@ fn step(index: i64) -> Event {
             page_changed: None,
             duration_ms: 1,
             choices: Vec::new(),
+            refused_by: None,
+            steer_ids: Vec::new(),
         },
         frame: None,
     })
@@ -197,6 +200,44 @@ async fn run(name: &str, task: RunTask, host: Host, requests: Requests) -> Outco
             emit(&host, step(0)).await;
             Ok(RunResult { data: json!(2), ..result(Status::Complete) })
         }
+        // Puts one held click to the person and ends with what they said: `approved`, `declined` or `unanswered`.
+        "scripted_run:asks_approval" => {
+            let approve = host.approve.clone().ok_or_else(|| RunError::Invalid("no approver".into()))?;
+            let request = AuthorizeRequest {
+                operation: Operation::Click,
+                target: "Place order".into(),
+                reason: "the click cannot be undone".into(),
+                irreversible: Some(0.9),
+                requested: Some(0.4),
+            };
+            let said = host.cancel.guard(approve(request)).await?;
+            let said = match said {
+                Approval::Approved => "approved",
+                Approval::Declined => "declined",
+                Approval::Unanswered => "unanswered",
+            };
+            Ok(RunResult { data: json!(said), ..result(Status::Complete) })
+        }
+        // Waits for the person's text, then reports the first step after reading it with the steer's id, as a driver
+        // does, and ends with the text.
+        "scripted_run:reads_a_steer" => {
+            let inbox = host.steer.clone().ok_or_else(|| RunError::Invalid("no steer inbox".into()))?;
+            emit(&host, browser(None, None)).await;
+            let steer = loop {
+                let heard = inbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).try_recv();
+                if let Ok(steer) = heard {
+                    break steer;
+                }
+                if host.cancel.is_tripped() {
+                    return Err(RunError::Cancelled(Default::default()));
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let Event::Step(mut event) = step(0) else { unreachable!("step() makes a step event") };
+            event.step.steer_ids = vec![steer.steer_id];
+            emit(&host, Event::Step(event)).await;
+            Ok(RunResult { data: json!(steer.text), ..result(Status::Complete) })
+        }
         // `run_task` on a real browser, the script in the task standing where the models do. The binary's smoke run, which has no model keys, is this.
         "fastbrowse.scripted:run_task" => {
             let script =
@@ -236,7 +277,9 @@ fn parsed<T: serde::de::DeserializeOwned>(value: Value) -> T {
 fn mcp_result() -> RunResult {
     let steps = (0..2).map(|index| match mcp_step(index) {
         Event::Step(event) => event.step,
-        Event::Browser(_) | Event::BrowserWarning(_) => unreachable!("mcp_step() makes a step event"),
+        Event::Browser(_) | Event::BrowserWarning(_) | Event::ImagesHeld(_) => {
+            unreachable!("mcp_step() makes a step event")
+        }
     });
     RunResult {
         answer: Some("The backpack costs $29.99.".into()),
@@ -259,7 +302,7 @@ fn mcp_result() -> RunResult {
     }
 }
 
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 19] = [
     "tests.test_mcp_server:Recorder",
     "fastbrowse.scripted:run_task",
     "tests.serve_scripts:echo",
@@ -277,6 +320,8 @@ const NAMES: [&str; 17] = [
     "scripted_run:types_secrets",
     "scripted_run:ends_on_an_order",
     "scripted_run:two_frames",
+    "scripted_run:asks_approval",
+    "scripted_run:reads_a_steer",
 ];
 
 /// The run `name` stands for, as `--run-task` names it.
