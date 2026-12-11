@@ -293,7 +293,9 @@ impl Cdp {
         }
         // Sending is a synchronous push onto the endpoint's queue, so a dropped caller can never leave half a
         // message written.
-        let sent = self.0.state.lock().unwrap().out.as_ref().is_some_and(|out| out.send(message.to_string()).is_ok());
+        // Serialized before the lock: the reader takes it for every reply and event, and a command can be large.
+        let text = message.to_string();
+        let sent = self.0.state.lock().unwrap().out.as_ref().is_some_and(|out| out.send(text).is_ok());
         if !sent {
             return Err(self.0.closed_error());
         }
@@ -575,8 +577,6 @@ mod tests {
         rx.await.unwrap().unwrap_err()
     }
 
-    /// A frame removed from its page detaches its session, and Chrome drops what that session owed: a wait's hold on it
-    /// hung, while one sent a moment later was refused and ended the wait.
     /// Any host's frames reach handlers in order and its closing reason fails what was owed: the extension's stop
     /// event must be seen before its calls fail, or a stopped run reads as a lost browser.
     #[tokio::test]
@@ -602,6 +602,8 @@ mod tests {
         assert!(sent.recv().await.is_none(), "the connection kept the host's command side after it closed");
     }
 
+    /// A frame removed from its page detaches its session, and Chrome drops what that session owed: a wait's hold on it
+    /// hung, while one sent a moment later was refused and ended the wait.
     #[tokio::test]
     async fn a_detached_session_refuses_what_it_owed_and_only_that() {
         let (gone, owed) = oneshot::channel();
