@@ -31,33 +31,48 @@ jobs:
   #     `check`. A fork's PR gets only the cheap checks until a maintainer labels it.
   #   push to `main`: `cheap` and `pack`, the post-merge set.
   #   `build-binaries` label alone: `pack`.
-  # A label other than `full-ci` and `build-binaries` runs nothing, and a real-site dispatch (`task`) none of this.
+  #   any other label: `relabel`, which only repeats the head's `check` verdict (see below).
+  # A real-site dispatch (`task`) runs none of this.
+  #
+  # Any other label still starts a run, since `on:` cannot filter labels, and that run becomes the head's newest CI
+  # suite. With every job skipped, the ruleset then read the required `check` as missing and refused the merge of a
+  # green PR (#1689). So when the head's last `check` passed, the run posts `check` again with the same verdict.
   plan:
-    if: ${{ github.event.pull_request.draft != true && (github.event_name != 'pull_request' || contains(fromJSON('["opened","reopened","synchronize","ready_for_review"]'), github.event.action) || github.event.action == 'labeled' && contains(fromJSON('["full-ci","build-binaries"]'), github.event.label.name)) }}
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-24.04
+    permissions: {checks: read}
     outputs:
       cheap: ${{ steps.plan.outputs.cheap }}
       heavy: ${{ steps.plan.outputs.heavy }}
       pack: ${{ steps.plan.outputs.pack }}
+      relabel: ${{ steps.plan.outputs.relabel }}
     steps:
       - id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
           TASK: ${{ inputs.task }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
-          cheap=false heavy=false pack=false
+          cheap=false heavy=false pack=false relabel=false
           if [ -n "$TASK" ]; then :
           elif [ "$EVENT" = push ]; then cheap=true pack=true
           elif [ "$EVENT" != pull_request ]; then cheap=true heavy=true pack=true
           elif [ "$ACTION" = labeled ] && [ "$LABEL" = build-binaries ]; then pack=true
+          elif [ "$ACTION" = labeled ] && [ "$LABEL" != full-ci ]; then
+            last=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=check&per_page=100" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions" and .status == "completed") | [.id, .conclusion] | @tsv' \
+              | sort -n | tail -n 1 | cut -f2) || last=""
+            if [ "$last" = success ]; then relabel=true; fi
           else
             cheap=true
             if [ "$FULL_CI" = true ]; then heavy=true pack=true; fi
           fi
-          printf '%s\n' "cheap=$cheap" "heavy=$heavy" "pack=$pack" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "cheap=$cheap" "heavy=$heavy" "pack=$pack" "relabel=$relabel" >> "$GITHUB_OUTPUT"
 
   # A heavy run is a verdict on one head, and a required check belongs to one head's sha, so a push that changes
   # nothing the suites read would run them again for the same answer. A labeled PR's head can move without its content
@@ -399,8 +414,10 @@ jobs:
       - run: test -z "$(gofmt -l go)" && go -C go vet ./...
       - run: FASTBROWSE_TEST_BINARY="$PWD/target/debug/fastbrowse" go -C go test -race ./...
       # The Java client against the same binary. Its types are written from protocol/schema.json and committed too.
+      # Maven Central answers a shared runner's IP with 429s, which failed `check` on green tests; the cache keeps a
+      # warm run off Central.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: {distribution: temurin, java-version: "17"}
+        with: {distribution: temurin, java-version: "17", cache: maven, cache-dependency-path: java/pom.xml}
       - run: python3 scripts/java_types.py && git diff --exit-code -- java && test -z "$(git status --porcelain -- java)"
       - run: FASTBROWSE_TEST_BINARY="$PWD/target/debug/fastbrowse" mvn -B -f java/pom.xml verify
       # The .NET client against the same binary, its types written from protocol/schema.json and committed too.
@@ -526,10 +543,11 @@ jobs:
     name: ${{ github.event_name && 'check' }}
     runs-on: ubuntu-24.04
     needs: [plan, carry, lint, quick, gate, evals, sdk, rust, changes, replay, binaries, aur]
-    if: ${{ always() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
+    if: ${{ always() && (needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' || needs.plan.outputs.relabel == 'true') }}
     permissions: {}
     steps:
       - env:
+          RELABEL: ${{ needs.plan.outputs.relabel }}
           LINT_RESULT: ${{ needs.lint.result }}
           QUICK_RESULT: ${{ needs.quick.result }}
           GATE_RESULT: ${{ needs.gate.result }}
@@ -541,6 +559,8 @@ jobs:
           BINARIES_RESULT: ${{ needs.binaries.result }}
           AUR_RESULT: ${{ needs.aur.result }}
         run: |
+          # A relabel run repeats the verdict `plan` read on this head; it ran none of the jobs below.
+          test "$RELABEL" = true && exit 0
           ok=ok
           for result in "$LINT_RESULT" "$QUICK_RESULT" "$GATE_RESULT" "$EVALS_RESULT" "$SDK_RESULT" \
             "$RUST_RESULT" "$CHANGES_RESULT" "$REPLAY_RESULT"; do
