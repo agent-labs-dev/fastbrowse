@@ -32,6 +32,11 @@ pub struct Host {
     pub on_frame: Option<HostCall<Vec<u8>, ()>>,
     /// `run/until`. Needed when the params set `until`.
     pub until: Option<HostCall<String, bool>>,
+    /// `run/authorize`: the held step as the JSON that message carries, to whether the person approves it. An `Err`
+    /// is a denial, as a failed `run/authorize` is over `serve`. Needed when the params set `authorize`.
+    pub approve: Option<HostCall<Value, bool>>,
+    /// Where the person's text for the run arrives, as `run/steer` delivers it over `serve`.
+    pub steer: Option<fastbrowse_core::models::SteerInbox>,
     /// `secrets/resolve`, asked only for an origin the ref covers. Needed when the params name secrets. What it fails
     /// with is never repeated, since it may quote the value.
     pub resolve_secret: Option<HostResolve>,
@@ -111,6 +116,9 @@ impl Embedded {
         if params.until && host.until.is_none() {
             return Err(refusal("run: until is set and no until callback was given".into()));
         }
+        if params.authorize && host.approve.is_none() {
+            return Err(refusal("run: authorize is set and no approve callback was given".into()));
+        }
         if !params.secrets.is_empty() && host.resolve_secret.is_none() {
             return Err(refusal("run: secrets are named and no resolver was given".into()));
         }
@@ -148,7 +156,7 @@ impl Failed {
 }
 
 fn callbacks(host: Host, failed: &Failed) -> Callbacks {
-    let Host { on_event, on_frame, until, resolve_secret } = host;
+    let Host { on_event, on_frame, until, approve, steer, resolve_secret } = host;
     let events = failed.clone();
     let frames = failed.clone();
     let checks = failed.clone();
@@ -183,6 +191,16 @@ fn callbacks(host: Host, failed: &Failed) -> Callbacks {
                 })
             })
         }),
+        approve: approve.map(|approve| -> fastbrowse_core::models::Approver {
+            Arc::new(move |request: fastbrowse_core::models::AuthorizeRequest| {
+                let approve = approve.clone();
+                Box::pin(async move {
+                    let request = serde_json::to_value(request).unwrap_or(Value::Null);
+                    approve(request).await.unwrap_or(false)
+                })
+            })
+        }),
+        steer,
         resolve: resolve_secret.map(|resolve| -> crate::serve::Resolve {
             Arc::new(move |name: String, origin: String| {
                 let (resolve, failed) = (resolve.clone(), secrets.clone());

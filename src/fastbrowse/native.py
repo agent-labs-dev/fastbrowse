@@ -39,9 +39,11 @@ from fastbrowse.jev import (
 )
 from fastbrowse.llm import LLMClient, LLMError, LLMRetriesExhausted, Message
 from fastbrowse.models import (
+    ApproveCheck,
     Artifact,
     ArtifactKind,
     ArtifactSink,
+    AuthorizeRequest,
     BrowserEvent,
     BrowserWarningEvent,
     BudgetStop,
@@ -54,6 +56,7 @@ from fastbrowse.models import (
     CostLine,
     EventHandler,
     FrameHandler,
+    ImagesHeldEvent,
     Limits,
     LLMPurpose,
     RecordingError,
@@ -82,8 +85,8 @@ from fastbrowse.page import (
 from fastbrowse.protocol import CancellationReceipt
 from fastbrowse.telemetry import BudgetExceeded, collecting
 
-Event = StepEvent | BrowserEvent | BrowserWarningEvent
-_EVENT: TypeAdapter[Event] = TypeAdapter(StepEvent | BrowserEvent | BrowserWarningEvent)
+Event = StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent
+_EVENT: TypeAdapter[Event] = TypeAdapter(StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent)
 _QUESTIONS: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
 _JSON: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 
@@ -155,7 +158,7 @@ class _Raised:
         return called
 
 
-def _event(payload: str) -> StepEvent | BrowserEvent | BrowserWarningEvent:
+def _event(payload: str) -> StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent:
     event = json.loads(payload)
     # JSON carries the step's PNG as base64, which the model's bytes field would read as text.
     if isinstance(event.get("frame"), str):
@@ -528,6 +531,18 @@ def _http(client: httpx.AsyncClient) -> Callable[..., Awaitable[_Sent]]:
     return send
 
 
+def _approver(approve: ApproveCheck) -> Callable[[str], Awaitable[bool]]:
+    """`approve` as the core calls it, with the held step as JSON. A raise is the person's no, not a failed run."""
+
+    async def ask(request: str) -> bool:
+        try:
+            return await approve(AuthorizeRequest.model_validate_json(request))
+        except Exception:
+            return False
+
+    return ask
+
+
 def _check(check_access: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[str | None]]:
     async def checked() -> str | None:
         try:
@@ -549,6 +564,7 @@ async def run(task: str, arguments: dict[str, Any]) -> RunResult:
     on_event: EventHandler | None = arguments["on_event"]
     on_frame: FrameHandler | None = arguments["on_frame"]
     until: UntilCheck | None = arguments["until"]
+    approve: ApproveCheck | None = arguments["approve"]
     secrets: SecretResolver | None = arguments["secrets"]
     check_access: Callable[[], Awaitable[None]] | None = arguments["check_access"]
     open_browser: Callable[[], Awaitable[str]] | None = arguments["open_browser"]
@@ -577,6 +593,8 @@ async def run(task: str, arguments: dict[str, Any]) -> RunResult:
             on_event=None if on_event is None else raised.wrap(event),
             on_frame=None if on_frame is None else raised.wrap(on_frame),
             until=None if until is None else raised.wrap(until),
+            approve=None if approve is None else _approver(approve),
+            steer=arguments["steer"],
             resolve_secret=None if secrets is None else raised.wrap(secrets.resolve),
             check_access=None if check_access is None else _check(check_access),
             open_browser=None if open_browser is None else raised.wrap(open_browser),

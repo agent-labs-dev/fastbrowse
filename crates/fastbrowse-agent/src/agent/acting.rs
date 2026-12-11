@@ -2,7 +2,7 @@
 
 use fastbrowse_clients::validation::jev_purpose;
 use fastbrowse_core::decision::{Answer, ChoiceQuestion, DecisionError, EVEN_ODDS, Images, NoulQuestion, Question};
-use fastbrowse_core::models::{JevPurpose, Operation, Status, StepOutcome, UNTRUSTED};
+use fastbrowse_core::models::{AuthorizeRequest, JevPurpose, Operation, Refuser, Status, StepOutcome, UNTRUSTED};
 use fastbrowse_core::navigation::task_urls;
 use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
@@ -38,6 +38,8 @@ enum GateReason {
     UnrequestedChange,
     ConditionUnmet,
     ConfirmationRequired,
+    PersonApproved,
+    PersonDeclined,
 }
 
 /// What a choice among a field's options settled on: one of them, or the key of an answer offered instead.
@@ -238,7 +240,11 @@ impl Agent {
                 ("step".into(), state.steps.len().into()),
                 ("operation".into(), json!(decision.operation)),
                 ("authorized".into(), state.authorization.irreversible_actions.into()),
-                ("allowed".into(), matches!(reason, GateReason::Reversible | GateReason::Requested).into()),
+                (
+                    "allowed".into(),
+                    matches!(reason, GateReason::Reversible | GateReason::Requested | GateReason::PersonApproved)
+                        .into(),
+                ),
                 ("reason".into(), json!(reason)),
                 ("irreversible_threshold".into(), self.config.thresholds.irreversible_above.into()),
                 ("requested_threshold".into(), self.config.thresholds.requested_above.into()),
@@ -803,7 +809,8 @@ impl Agent {
         if prohibiting {
             questions.insert("forbidden".to_string(), Question::Noul(forbidden_question(action)));
         }
-        if authorized {
+        // A person who can be asked is told whether the task asked for the step, which an unauthorized run never learns.
+        if authorized || self.approve.is_some() {
             questions.insert("requested".to_string(), Question::Noul(requested_question(action)));
         }
         // A task can forbid an action only in some state of the page, which `forbidden` leaves to this question.
@@ -813,6 +820,7 @@ impl Agent {
         if authorized && let Some(lasting) = lasting {
             questions.insert("lasting".to_string(), Question::Noul(lasting));
         }
+        let mut odds: (Option<f64>, Option<f64>) = (None, None);
         if !questions.is_empty() {
             fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
             // Never asked beside the decision: the page's own text is what would argue a harmful action is harmless,
@@ -840,6 +848,7 @@ impl Agent {
                 _ => None,
             };
             let (probability, requested, lasting) = (noul("irreversible"), noul("requested"), noul("lasting"));
+            odds = (probability, requested);
             let (conditional, forbidden) = (noul("conditional"), noul("forbidden"));
             self.event("irreversible", || {
                 Map::from_iter([
@@ -860,7 +869,9 @@ impl Agent {
                 return self.refuse_once(state, observation, decision, label, "is what the task says not to do").await;
             }
             let reversible = probability.is_some_and(|p| p <= thresholds.irreversible_above);
-            let wanted = requested.is_some_and(|p| p > thresholds.requested_above);
+            // Authorization is what lets a run take what the task asks for; `requested` asked of an unauthorized run only
+            // informs the person.
+            let wanted = authorized && requested.is_some_and(|p| p > thresholds.requested_above);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
             if reversible && keeps && !wanted {
@@ -906,16 +917,52 @@ impl Agent {
         // Once the run has made a commit the task asked for, stopping for confirmation reports that work as not done,
         // and a caller trusting the status sends it again: a run that had posted its replies stopped this way on one
         // more Post click (#1317). The extra action is refused instead, so Jev sees it failed and can finish.
+        let held = format!("{} {}", decision.operation, text::repr(label));
+        let reason = format!("{held} {}", if authorized { NOT_ASKED } else { NOT_AUTHORIZED });
         if state.commits > 0 {
+            if let Some(step) = self.ask_person(state, observation, decision, label, &reason, odds).await {
+                return step;
+            }
             self.trace_authorization(state, decision, GateReason::UnrequestedChange);
             let why = "would commit what the task does not ask for, after this run made the commits it does ask for";
             return self.refuse_once(state, observation, decision, label, why).await;
         }
+        if let Some(step) = self.ask_person(state, observation, decision, label, &reason, odds).await {
+            return step;
+        }
         self.trace_authorization(state, decision, GateReason::ConfirmationRequired);
-        let held = format!("{} {}", decision.operation, text::repr(label));
-        let reason = format!("{held} {}", if authorized { NOT_ASKED } else { NOT_AUTHORIZED });
-        self.record_refusal(state, observation, decision, &self.redact(&reason), label).await?;
+        self.record_refusal(state, observation, decision, &self.redact(&reason), label, Refuser::Code).await?;
         Err(Stop::new(Status::NeedsInput, "Confirm/irreversible", reason).into())
+    }
+
+    /// Asks the person, when the run has one to ask, whether the step the gate holds may go ahead. `None` when it has
+    /// not: the gate refuses or stops as it does for a run no one can answer for. Approved, the step goes ahead as a
+    /// commit; declined, or unanswered, it is refused once for the driver to pick again, and the driver is told the
+    /// person declined it.
+    async fn ask_person(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        decision: &Decision,
+        label: &str,
+        reason: &str,
+        (irreversible, requested): (Option<f64>, Option<f64>),
+    ) -> Option<Step> {
+        let approve = self.approve.as_ref()?;
+        let request = AuthorizeRequest {
+            operation: decision.operation,
+            target: self.redact(label),
+            reason: self.redact(reason),
+            irreversible,
+            requested,
+        };
+        if approve(request).await {
+            state.committing = true;
+            self.trace_authorization(state, decision, GateReason::PersonApproved);
+            return Some(Ok(()));
+        }
+        self.trace_authorization(state, decision, GateReason::PersonDeclined);
+        Some(self.refuse_once_by(state, observation, decision, label, "the person declined it", Refuser::Person).await)
     }
 
     /// Why the page does not show a conditional commit allowed, or `None` when it does: Jev's yes that it shows the
@@ -1068,9 +1115,21 @@ impl Agent {
         label: &str,
         why: &str,
     ) -> Step {
+        self.refuse_once_by(state, observation, decision, label, why, Refuser::Code).await
+    }
+
+    async fn refuse_once_by(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        decision: &Decision,
+        label: &str,
+        why: &str,
+        refuser: Refuser,
+    ) -> Step {
         let reason = format!("{} {} {why}", decision.operation, text::repr(label));
         let redacted = self.redact(&reason);
-        self.record_refusal(state, observation, decision, &redacted, label).await?;
+        self.record_refusal(state, observation, decision, &redacted, label, refuser).await?;
         Err(Unsure::new(redacted).into())
     }
 

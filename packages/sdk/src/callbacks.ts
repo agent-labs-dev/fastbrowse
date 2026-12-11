@@ -4,6 +4,8 @@ import { FastbrowseError, messageOf, RpcError } from './errors.ts';
 import {
   type BrowserEvent,
   type BrowserWarningEvent,
+  type ImagesHeldEvent,
+  type RunAuthorizeParams,
   type CancellationReceipt,
   ErrorCode,
   type RunEvent,
@@ -15,7 +17,7 @@ import {
   type StepEvent,
 } from './protocol.ts';
 import type { Connection } from './rpc.ts';
-import type { RunOptions } from './run.ts';
+import type { AuthorizeRequest, RunOptions } from './run.ts';
 
 /** A run that is waiting on its reply. */
 interface Served {
@@ -45,13 +47,17 @@ export class Callbacks {
       const { run_id: runId, url } = params as unknown as RunUntilParams;
       return this.until(runId, url);
     });
+    connection.onRequest(ServerMethod.RUN_AUTHORIZE, params => {
+      const { run_id: runId, ...request } = params as unknown as RunAuthorizeParams;
+      return this.approve(runId, request);
+    });
     connection.onRequest(ServerMethod.SECRETS_RESOLVE, params => {
       const { run_id: runId, name, origin } = params as unknown as SecretsResolveParams;
       return this.resolve(runId, name, origin);
     });
   }
 
-  event(runId: string, event: StepEvent | BrowserEvent | BrowserWarningEvent): void {
+  event(runId: string, event: StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent): void {
     this.#tell(runId, ServerMethod.RUN_EVENT, options => options.onEvent?.(event));
   }
 
@@ -63,6 +69,11 @@ export class Callbacks {
     // The server ends the run as an error on any reply but a boolean, and a check in plain JavaScript can
     // return anything.
     return (await this.#asked(runId, 'until')(url)) === true;
+  }
+
+  async approve(runId: string, request: AuthorizeRequest): Promise<boolean> {
+    // Only a true goes ahead: the run reads anything else as the person's no.
+    return (await this.#asked(runId, 'approve')(request)) === true;
   }
 
   async resolve(runId: string, name: string, origin: string): Promise<string | null> {
@@ -124,7 +135,7 @@ export class Callbacks {
     }
   }
 
-  #asked<Name extends 'until' | 'secrets'>(runId: string, name: Name): NonNullable<RunOptions[Name]> {
+  #asked<Name extends 'until' | 'secrets' | 'approve'>(runId: string, name: Name): NonNullable<RunOptions[Name]> {
     const callback = this.#runs.get(runId)?.options[name];
     if (!callback) throw new FastbrowseError(`run '${runId}' has no ${name} callback waiting`);
     return callback;

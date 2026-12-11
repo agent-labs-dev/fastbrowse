@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   type BrowserEvent,
   type BrowserWarningEvent,
+  type ImagesHeldEvent,
   Fastbrowse,
   FastbrowseError,
   ProcessExitedError,
@@ -234,7 +235,7 @@ test('an attachment passed as bytes arrives intact', async () => {
 
 test('onEvent receives the browser event and every step event, in order and before run resolves', async () => {
   await withServer(scriptedRun('three_events'), async fb => {
-    const events: (StepEvent | BrowserEvent | BrowserWarningEvent)[] = [];
+    const events: (StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent)[] = [];
     await fb.run('Add the kettle to the cart', { ...ownBrowser, onEvent: event => events.push(event) });
     assert.deepEqual(
       events.map(event =>

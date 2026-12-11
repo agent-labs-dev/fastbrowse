@@ -16,8 +16,8 @@ use fastbrowse_cli::embed::{HostCall, HostResolve};
 use fastbrowse_clients::environment::Settings;
 use fastbrowse_clients::http::{Http, Request, Response};
 use fastbrowse_core::config::Config;
-use fastbrowse_core::models::Event;
 use fastbrowse_core::models::SecretRef;
+use fastbrowse_core::models::{AuthorizeRequest, Event, Steering};
 use fastbrowse_core::protocol::CancellationReceipt;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::telemetry::Trace;
@@ -70,6 +70,26 @@ fn resolver(event_loop: Arc<Py<PyAny>>, function: Py<PyAny>) -> HostResolve {
         |answer| answer.extract::<Option<String>>(),
     );
     Arc::new(move |name: String, origin: String| call((name, origin)))
+}
+
+/// Where a person's text for one run is sent while it runs. Pass it to `run_task(steer=...)`; the run reads what was
+/// sent at the driver's next turn.
+#[pyclass(frozen)]
+struct Steer {
+    inner: Steering,
+}
+
+#[pymethods]
+impl Steer {
+    #[new]
+    fn new() -> Self {
+        Steer { inner: Steering::default() }
+    }
+
+    /// Queue `text` under `steer_id`. False once the run has ended.
+    fn send(&self, steer_id: String, text: String) -> bool {
+        self.inner.send(steer_id, text)
+    }
 }
 
 /// A run under way. Awaiting it gives the `RunResult` as JSON and its final frame's bytes (or None); cancelling the
@@ -171,7 +191,7 @@ fn refused(kind: &str, message: String) -> PyErr {
 #[pyfunction]
 #[pyo3(signature = (
     task, *, browser_api_key=None, secrets=None, config=None, settings=None, on_event=None, on_frame=None, until=None,
-    resolve_secret=None, check_access=None, open_browser=None, page_ready=None, jev=None, llm=None, http=None, trace=false,
+    approve=None, steer=None, resolve_secret=None, check_access=None, open_browser=None, page_ready=None, jev=None, llm=None, http=None, trace=false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_task(
@@ -184,6 +204,8 @@ fn run_task(
     on_event: Option<Py<PyAny>>,
     on_frame: Option<Py<PyAny>>,
     until: Option<Py<PyAny>>,
+    approve: Option<Py<PyAny>>,
+    steer: Option<Py<Steer>>,
     resolve_secret: Option<Py<PyAny>>,
     check_access: Option<Py<PyAny>>,
     open_browser: Option<Py<PyAny>>,
@@ -264,6 +286,19 @@ fn run_task(
             })
         }));
     }
+    if let Some(function) = approve {
+        // A raise or an answer that is not a bool is the person's no: the driver picks another step, so a callback that
+        // fails does not end the run as an event callback's failure does.
+        let call = host_call(event_loop.clone(), function, json_argument, strict_bool);
+        run.approve = Some(Arc::new(move |request: AuthorizeRequest| {
+            let call = call.clone();
+            Box::pin(async move {
+                let request = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
+                call(request).await.unwrap_or(false)
+            })
+        }));
+    }
+    run.steer = steer.map(|steer| steer.get().inner.inbox());
     match (refs, resolve_secret) {
         (None, _) => {}
         (Some(refs), Some(function)) => {
@@ -518,6 +553,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     if let Ok(Some(command)) = pdf_helper(m.py()) {
         fastbrowse_browser::helper::register(command);
     }
+    m.add_class::<Steer>()?;
     m.add_function(wrap_pyfunction!(run_task, m)?)?;
     m.add_function(wrap_pyfunction!(connect_cdp, m)?)?;
     m.add_function(wrap_pyfunction!(cloud::open_cloud_browser, m)?)?;

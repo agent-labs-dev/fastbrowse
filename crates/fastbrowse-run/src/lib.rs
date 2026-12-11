@@ -29,10 +29,10 @@ use fastbrowse_core::config::Config;
 use fastbrowse_core::decision::DecisionClient;
 use fastbrowse_core::llm::LLMClient;
 use fastbrowse_core::models::{
-    ArtifactSink, Attachment, BrowserConnection, BrowserEvent, BrowserUsed, BrowserVia, BrowserWarningEvent,
+    Approver, ArtifactSink, Attachment, BrowserConnection, BrowserEvent, BrowserUsed, BrowserVia, BrowserWarningEvent,
     BudgetResource, BudgetStop, Bytes, CostBasis, CostBreakdown, CostComponent, CostLine, Event, EventHandler,
-    FailureKind, FrameHandler, Limits, LocalChrome, RunResult, SecretRef, SecretResolver, Status, StepResult,
-    UntilCheck, WallKind,
+    FailureKind, FrameHandler, Limits, LocalChrome, RunResult, SecretRef, SecretResolver, Status, SteerInbox,
+    StepResult, UntilCheck, WallKind,
 };
 use fastbrowse_core::origins::parse_origins;
 use fastbrowse_core::output_schema::{OutputModel, output_model};
@@ -144,6 +144,10 @@ pub struct Host {
     pub on_event: Option<EventHandler>,
     pub on_frame: Option<FrameHandler>,
     pub until: Option<UntilCheck>,
+    /// Asks the person about an irreversible step the gate holds, instead of the run stopping `needs_input`.
+    pub approve: Option<Approver>,
+    /// The person's text for the driver, sent while the run goes on.
+    pub steer: Option<SteerInbox>,
     /// The caller's browser, opened only if the run reaches a step that needs one: it answers the address to attach
     /// to, and the caller closes it after the run.
     pub open_browser: Option<OpenBrowser>,
@@ -1534,6 +1538,8 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             .with_redactor(http.trace.redactor().unwrap_or_default())
             .with_config(config.clone())
             .with_secrets(host.secrets.clone())
+            .with_person(host.approve.clone(), host.steer.clone())
+            .with_person(host.approve.clone(), host.steer.clone())
             .with_trace(http.trace.clone())
             .with_events(Some(noting(captioned(host.on_event.clone(), &recording), &told)))
             .with_page_ready(host.page_ready.clone());

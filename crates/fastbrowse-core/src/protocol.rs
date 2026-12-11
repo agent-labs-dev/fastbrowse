@@ -10,14 +10,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::models::{
-    Authorization, BrowserUsed, CostBreakdown, Event, Image, Limits, LocalChrome, RunResult, SecretRef, StepResult,
+    Authorization, BrowserUsed, CostBreakdown, Event, Image, Limits, LocalChrome, Operation, RunResult, SecretRef,
+    StepResult,
 };
 use crate::py::{base64, lax};
 use crate::schema::{Field, Mode, ModelTy, Schema, Ty, definitions};
 
 /// Changes only when the wire format does, so it is not the package version: a release that leaves the messages alone
 /// leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-pub const PROTOCOL_VERSION: i64 = 9;
+pub const PROTOCOL_VERSION: i64 = 10;
 
 /// `StrictInt | StrictStr`. Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request
 /// nobody sent.
@@ -52,6 +53,7 @@ str_enum! {
         Initialize = "initialize",
         Run = "run",
         RunCancel = "run/cancel",
+        RunSteer = "run/steer",
         Shutdown = "shutdown",
     }
 }
@@ -60,6 +62,7 @@ str_enum! {
     /// What the server sends without being asked.
     doc: "What the server sends without being asked.";
     pub enum ServerMethod {
+        RunAuthorize = "run/authorize",
         RunEvent = "run/event",
         RunFrame = "run/frame",
         RunUntil = "run/until",
@@ -395,6 +398,9 @@ pub struct RunParams {
     pub frames: bool,
     /// Whether the client holds a check of its own. The check stays there: the server asks it with `run/until`.
     pub until: bool,
+    /// Whether the client can answer for the person: a held irreversible step is asked with `run/authorize` instead of
+    /// stopping the run.
+    pub authorize: bool,
     #[serde(flatten)]
     pub run: RunTask,
 }
@@ -411,6 +417,8 @@ struct Envelope {
     frames: bool,
     #[serde(default)]
     until: bool,
+    #[serde(default)]
+    authorize: bool,
 }
 
 /// `value` read as `T`, its error naming the field at fault, since the caller's own path ends at this map.
@@ -425,7 +433,7 @@ impl<'de> Deserialize<'de> for RunParams {
     /// Split by hand, since a flattened struct accepts any field: a misspelled option must be refused, not dropped.
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let mut run = serde_json::Map::<String, Value>::deserialize(d)?;
-        let envelope: serde_json::Map<String, Value> = ["run_id", "secrets", "frames", "until"]
+        let envelope: serde_json::Map<String, Value> = ["run_id", "secrets", "frames", "until", "authorize"]
             .into_iter()
             .filter_map(|key| run.remove(key).map(|value| (key.to_string(), value)))
             .collect();
@@ -436,6 +444,7 @@ impl<'de> Deserialize<'de> for RunParams {
             secrets: envelope.secrets,
             frames: envelope.frames,
             until: envelope.until,
+            authorize: envelope.authorize,
             run,
         })
     }
@@ -446,6 +455,17 @@ impl<'de> Deserialize<'de> for RunParams {
 #[serde(deny_unknown_fields)]
 pub struct RunCancelParams {
     pub run_id: String,
+}
+
+/// The person's words for a running run. The driver reads them at its next turn, as the person's instruction, and the
+/// first step recorded after that turn carries `steer_id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunSteerParams {
+    pub run_id: String,
+    /// Chosen by the client; the step that follows the driver's reading of `text` carries it back.
+    pub steer_id: String,
+    pub text: String,
 }
 
 /// The params of `run/event`: one thing a run did, written before that run's reply.
@@ -501,6 +521,23 @@ pub struct SecretsResolveParams {
 pub struct RunUntilParams {
     pub run_id: String,
     pub url: String,
+}
+
+/// The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean: true lets
+/// the step go ahead, and false, an error or no answer refuses it, so the driver picks another step. Sent only to a
+/// run that set `authorize`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunAuthorizeParams {
+    pub run_id: String,
+    pub operation: Operation,
+    /// The control's label, as the run redacts what it shows a model.
+    pub target: String,
+    /// Why the run holds it, in the words the driver is told.
+    pub reason: String,
+    /// Jev's probability that the step cannot be undone.
+    pub irreversible: Option<f64>,
+    /// Jev's probability that the task asks for the step.
+    pub requested: Option<f64>,
 }
 
 /// A model of this module that ignores a field it does not know. Its fields have no descriptions: Python's protocol
@@ -707,6 +744,7 @@ impl Schema for RunParams {
             Field::default("secrets", Ty::list(SecretRef::ty()), Value::Array(vec![])),
             Field::default("frames", Ty::Bool, false),
             Field::default("until", Ty::Bool, false),
+            Field::default("authorize", Ty::Bool, false),
         ];
         fields.extend(run_task_fields());
         params(
@@ -728,6 +766,25 @@ impl Schema for RunCancelParams {
                 "Which run to stop. One that is not active, because it finished or never was, is left as it is.\n\nThe reply says only that the request was read. The run's own reply is what says it was cancelled: the\n`cancelled` error, written after its browser has closed.",
             ),
             vec![Field::required("run_id", Ty::Str)],
+        )
+        .ty()
+    }
+}
+
+impl Schema for RunSteerParams {
+    fn ty() -> Ty {
+        params(
+            "RunSteerParams",
+            Some(
+                "The person's words for a running run. The driver reads them at its next turn, as the person's instruction,\nand the first step recorded after that turn carries `steer_id`.\n\nThe reply says only that the request was read. A run that is not active is refused.",
+            ),
+            vec![
+                Field::required("run_id", Ty::Str),
+                Field::required("steer_id", Ty::Str).doc(
+                    "Chosen by the client; the step that follows the driver's reading of `text` carries it back.",
+                ),
+                Field::required("text", Ty::Str),
+            ],
         )
         .ty()
     }
@@ -818,6 +875,26 @@ impl Schema for RunUntilParams {
     }
 }
 
+impl Schema for RunAuthorizeParams {
+    fn ty() -> Ty {
+        message(
+            "RunAuthorizeParams",
+            Some(
+                "The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean:\ntrue lets the step go ahead, and false, an error or no answer refuses it, so the driver picks another step.\nSent only to a run that set `authorize`.",
+            ),
+            vec![
+                Field::required("run_id", Ty::Str),
+                Field::required("operation", Operation::ty()),
+                Field::required("target", Ty::Str),
+                Field::required("reason", Ty::Str),
+                Field::required("irreversible", Ty::optional(Ty::Float)),
+                Field::required("requested", Ty::optional(Ty::Float)),
+            ],
+        )
+        .ty()
+    }
+}
+
 /// `SCREAMING_SNAKE` of a variant's Rust name, the name the member had in Python.
 fn member_name(variant: impl std::fmt::Debug) -> String {
     let mut name = String::new();
@@ -851,6 +928,7 @@ pub fn schema() -> Value {
         read(RunAttachment::ty()),
         read(RunParams::ty()),
         read(RunCancelParams::ty()),
+        read(RunSteerParams::ty()),
         written(Request::ty()),
         written(Response::ty()),
         written(Error::ty()),
@@ -864,6 +942,7 @@ pub fn schema() -> Value {
         written(ServerRequest::ty()),
         written(SecretsResolveParams::ty()),
         written(RunUntilParams::ty()),
+        written(RunAuthorizeParams::ty()),
         written(RunResult::ty()),
     ]);
     let members = |pairs: Vec<(String, Value)>| Value::Object(pairs.into_iter().collect());

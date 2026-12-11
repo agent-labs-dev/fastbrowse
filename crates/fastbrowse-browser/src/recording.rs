@@ -1056,6 +1056,8 @@ mod tests {
             page_changed: None,
             duration_ms: 10,
             choices: Vec::new(),
+            refused_by: None,
+            steer_id: None,
         };
         assert_eq!(describe(&step), "switch tab Docs \u{b7} picked by Jev");
     }

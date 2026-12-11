@@ -52,6 +52,8 @@ fn step(index: i64) -> Event {
             page_changed: None,
             duration_ms: 1,
             choices: Vec::new(),
+            refused_by: None,
+            steer_id: None,
         },
         frame: None,
     })
@@ -236,7 +238,9 @@ fn parsed<T: serde::de::DeserializeOwned>(value: Value) -> T {
 fn mcp_result() -> RunResult {
     let steps = (0..2).map(|index| match mcp_step(index) {
         Event::Step(event) => event.step,
-        Event::Browser(_) | Event::BrowserWarning(_) => unreachable!("mcp_step() makes a step event"),
+        Event::Browser(_) | Event::BrowserWarning(_) | Event::ImagesHeld(_) => {
+            unreachable!("mcp_step() makes a step event")
+        }
     });
     RunResult {
         answer: Some("The backpack costs $29.99.".into()),

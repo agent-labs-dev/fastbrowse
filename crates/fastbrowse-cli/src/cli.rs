@@ -489,7 +489,7 @@ fn progress(streams: Streams, steps: Arc<std::sync::atomic::AtomicUsize>) -> fas
                     let label = options::step_label(step);
                     streams.eprint(&format!("  {:>2} {label} -> {}", step.index, step.outcome.as_str()));
                 }
-                Event::BrowserWarning(_) => {}
+                Event::BrowserWarning(_) | Event::ImagesHeld(_) => {}
             }
         })
     })

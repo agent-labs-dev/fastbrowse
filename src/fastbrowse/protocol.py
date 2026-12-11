@@ -17,8 +17,10 @@ from fastbrowse.models import (
     BrowserWarningEvent,
     CostBreakdown,
     Image,
+    ImagesHeldEvent,
     Limits,
     LocalChrome,
+    Operation,
     SecretRef,
     StepEvent,
     StepResult,
@@ -26,7 +28,7 @@ from fastbrowse.models import (
 
 # Changes only when the wire format does, so it is not the package version: a release that leaves the
 # messages alone leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 
 # Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request nobody sent.
 type RequestId = StrictInt | StrictStr
@@ -38,12 +40,14 @@ class Method(StrEnum):
     INITIALIZE = "initialize"
     RUN = "run"
     RUN_CANCEL = "run/cancel"
+    RUN_STEER = "run/steer"
     SHUTDOWN = "shutdown"
 
 
 class ServerMethod(StrEnum):
     """What the server sends without being asked."""
 
+    RUN_AUTHORIZE = "run/authorize"
     RUN_EVENT = "run/event"
     RUN_FRAME = "run/frame"
     RUN_UNTIL = "run/until"
@@ -165,6 +169,9 @@ class RunParams(Params):
     """Send the active tab as `run/frame` notifications while the run goes on. Off, the page is never filmed."""
     until: bool = False
     """Whether the client holds a check of its own. The check stays there: the server asks it with `run/until`."""
+    authorize: bool = False
+    """Whether the client can answer for a step the run holds: the server asks it with `run/authorize`, and a yes sends
+    the step. Off, a held step ends the run as `needs_input`."""
     task: str
     start: str | None = None
     context: str | None = None
@@ -228,7 +235,7 @@ class RunEvent(BaseModel):
     """The params of `run/event`: one thing a run did, written before that run's reply."""
 
     run_id: str
-    event: StepEvent | BrowserEvent | BrowserWarningEvent
+    event: StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent
 
 
 class RunFrame(BaseModel):
@@ -275,3 +282,31 @@ class RunUntilParams(BaseModel):
 
     run_id: str
     url: str
+
+
+class RunSteerParams(Params):
+    """The params of `run/steer`: text the person sent while the run goes on. The driver reads it at its next turn as
+    the person's own instruction, and the first step recorded after that turn carries `steer_id`. The reply is null; a
+    run that is not the active one is refused."""
+
+    run_id: str = Field(min_length=1)
+    steer_id: str = Field(min_length=1)
+    """Chosen by the client, and echoed on the step that follows the turn that read the text."""
+    text: str
+
+
+class RunAuthorizeParams(BaseModel):
+    """The params of `run/authorize`: a step the run holds because it cannot be undone and the task did not
+    ask for it. The reply is a boolean: true sends the step, and false, an error or no answer declines it, so the
+    driver picks another step."""
+
+    run_id: str
+    operation: Operation
+    target: str
+    """The label of the control the step acts on."""
+    reason: str
+    """Why the step is held, in the words the driver is told."""
+    irreversible: float | None = None
+    """The decision model's probability that the step cannot be undone."""
+    requested: float | None = None
+    """The decision model's probability that the task asks for the step."""

@@ -153,6 +153,15 @@ impl FakeClient {
         }
     }
 
+    /// Wait for the run's first event, the proof that it is under way.
+    pub async fn asked_event(&mut self) {
+        loop {
+            if self.receive().await.get("method") == Some(&json!("run/event")) {
+                return;
+            }
+        }
+    }
+
     /// The server's next request of `method`, left unanswered.
     pub async fn asked(&mut self, method: &str) -> Value {
         loop {
@@ -242,6 +251,8 @@ pub fn step(index: i64) -> StepResult {
         page_changed: None,
         duration_ms: 5,
         choices: Vec::new(),
+        refused_by: None,
+        steer_id: None,
     }
 }
 

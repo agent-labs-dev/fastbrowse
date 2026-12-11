@@ -6,12 +6,19 @@ import type {
   Authorization,
   BrowserEvent,
   BrowserWarningEvent,
+  ImagesHeldEvent,
   Limits,
   LocalChrome,
+  RunAuthorizeParams,
   RunParams,
   SecretRef,
   StepEvent,
 } from './protocol.ts';
+
+import type { Steering } from './steering.ts';
+
+/** A step the run holds for the person: what it would do, and why it is held. */
+export type AuthorizeRequest = Omit<RunAuthorizeParams, 'run_id'>;
 
 type Camel<Name extends string> = Name extends `${infer Head}_${infer Tail}`
   ? `${Head}${Capitalize<Camel<Tail>>}`
@@ -116,11 +123,19 @@ export interface RunOptions extends PerRun<BrowserOptions> {
   /** Called with the address the run ended on. Anything but true keeps the run from `complete`. */
   until?: (url: string) => MaybePromise<boolean>;
   /**
+   * Called with an irreversible step the run holds because the task did not ask for it, to ask the person.
+   * True lets the step go ahead. False, a throw or a reply that is not a boolean refuses it once as the person's
+   * refusal, and the run picks another step. Without it a held step ends the run as `needs_input`.
+   */
+  approve?: (request: AuthorizeRequest) => MaybePromise<boolean>;
+  /** Where the person's text for this run is sent while it goes on; see `Steering`. */
+  steering?: Steering;
+  /**
    * Called with the browser event, step events, and typed browser warnings. Warning codes contain no page
    * content or transport error text. Like any callback here, one that throws or rejects ends the run with
    * status `error`.
    */
-  onEvent?: (event: StepEvent | BrowserEvent | BrowserWarningEvent) => void;
+  onEvent?: (event: StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent) => void;
   /** Called with JPEG frames of the active tab while the run goes on. Without it the page is never filmed. */
   onFrame?: (frame: Uint8Array) => void;
   /**
@@ -203,6 +218,7 @@ export function runParams(runId: string, task: string, defaults: Partial<RunPara
       // The wire carries whether a callback is held, and the callback stays here.
       frames: options.onFrame && true,
       until: options.until && true,
+      authorize: options.approve && true,
     }),
     run_id: runId,
     task,

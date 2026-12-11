@@ -143,6 +143,15 @@ str_enum! {
 }
 
 str_enum! {
+    /// Who refused a step the run did not take. `decided_by` names who chose a step; nothing named who turned one down.
+    doc: "Who refused a step the run did not take: a rule in code, or the person the client asked.";
+    pub enum Refuser {
+        Code = "code",
+        Person = "person",
+    }
+}
+
+str_enum! {
     /// A closed reason for a failed browser step. The diagnostic note remains free text for debugging.
     doc: "A closed reason for a failed browser step; ``note`` remains diagnostic text.";
     pub enum StepFailure {
@@ -714,6 +723,13 @@ pub struct StepResult {
     // Left out of the output when empty, so a run that did not ask reports what it always has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<StepChoice>,
+    /// Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_by: Option<Refuser>,
+    /// The `steer_id` of the person's text the driver read just before choosing this step, on the first step recorded
+    /// after that turn. It tells the client its steer arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer_id: Option<String>,
 }
 
 impl Schema for StepResult {
@@ -738,6 +754,12 @@ impl Schema for StepResult {
                 Field::required("duration_ms", Ty::Int.ge(0)),
                 Field::default("choices", Ty::list(StepChoice::ty()), Value::Array(vec![])).omitted_when_empty().doc(
                     "The controls the driver was shown for this step's action, when `Config.step_choices` asked for them.",
+                ),
+                Field::default("refused_by", Ty::optional(Refuser::ty()), Value::Null).omitted_when_empty().doc(
+                    "Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was\nasked.",
+                ),
+                Field::default("steer_id", Ty::optional(Ty::Str), Value::Null).omitted_when_empty().doc(
+                    "The `steer_id` of the person's text the driver read just before choosing this step, on the first step\nrecorded after that turn. It tells the client its steer arrived.",
                 ),
             ],
         )
@@ -1283,6 +1305,42 @@ impl<'de> Deserialize<'de> for Image {
 literal_tag!(StepTag = "step");
 literal_tag!(BrowserTag = "browser");
 literal_tag!(BrowserWarningTag = "browser_warning");
+literal_tag!(ImagesHeldTag = "images_held");
+
+str_enum! {
+    /// Why no image of the page leaves the run from now on.
+    doc: "Why no image of the page leaves the run from now on.";
+    pub enum ImagesHeldReason {
+        /// The run learnt an address with a credential: a page can paint it where no text check sees it.
+        AddressCredential = "address_credential",
+        /// A declared secret was typed: a page may echo it as pixels after the reading that last found it clean.
+        SecretTyped = "secret_typed",
+    }
+}
+
+/// Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a client
+/// is sent no frame, step frame or recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagesHeldEvent {
+    #[serde(default, rename = "type")]
+    pub kind: ImagesHeldTag,
+    pub reason: ImagesHeldReason,
+}
+
+impl Schema for ImagesHeldEvent {
+    fn ty() -> Ty {
+        ModelTy::frozen(
+            "ImagesHeldEvent",
+            vec![
+                Field::default("type", ImagesHeldTag::ty(), "images_held"),
+                Field::required("reason", ImagesHeldReason::ty()),
+            ],
+        )
+        .doc("Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a\nclient is sent no frame, step frame or recording.")
+        .ty()
+    }
+}
 
 str_enum! {
     pub enum BrowserWarningOperation {
@@ -1404,18 +1462,19 @@ impl Schema for BrowserEvent {
     }
 }
 
-/// `StepEvent | BrowserEvent`, told apart by `type`.
+/// `StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent`, told apart by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Event {
     Step(StepEvent),
     Browser(BrowserEvent),
     BrowserWarning(BrowserWarningEvent),
+    ImagesHeld(ImagesHeldEvent),
 }
 
 impl Schema for Event {
     fn ty() -> Ty {
-        Ty::Union(vec![StepEvent::ty(), BrowserEvent::ty(), BrowserWarningEvent::ty()])
+        Ty::Union(vec![StepEvent::ty(), BrowserEvent::ty(), BrowserWarningEvent::ty(), ImagesHeldEvent::ty()])
     }
 }
 
@@ -1423,6 +1482,59 @@ pub type EventHandler = Arc<dyn Fn(Event) -> BoxFuture<'static, ()> + Send + Syn
 pub type FrameHandler = Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, ()> + Send + Sync>;
 /// Caller assertion over the final page URL; COMPLETE requires it to return true when supplied.
 pub type UntilCheck = Arc<dyn Fn(String) -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// A step the gate holds, as the person is asked about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuthorizeRequest {
+    /// The operation held, such as `click`.
+    pub operation: Operation,
+    /// The label of the control it acts on, redacted.
+    pub target: String,
+    /// Why the gate holds it, in the words the driver is told.
+    pub reason: String,
+    /// Jev's probability that the step cannot be undone.
+    pub irreversible: Option<f64>,
+    /// Jev's probability that the task asks for the step.
+    pub requested: Option<f64>,
+}
+
+/// Asks the person whether a held irreversible step may go ahead. False, or no answer, is a denial.
+pub type Approver = Arc<dyn Fn(AuthorizeRequest) -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// The person's text for the driver, as the client sent it: `steer_id` comes back on the step that follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Steer {
+    pub steer_id: String,
+    pub text: String,
+}
+
+/// Where a run reads the steers its client sends while it runs. Shared and drained at the driver's turn.
+pub type SteerInbox = Arc<std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Steer>>>;
+
+/// The person's side of a run's steer inbox, for an embedder that holds the run in its own process: it sends text and
+/// the run it was handed to reads it at the driver's next turn, as `run/steer` does over `serve`.
+pub struct Steering {
+    sender: tokio::sync::mpsc::UnboundedSender<Steer>,
+    inbox: SteerInbox,
+}
+
+impl Default for Steering {
+    fn default() -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        Steering { sender, inbox: Arc::new(std::sync::Mutex::new(receiver)) }
+    }
+}
+
+impl Steering {
+    /// Queues `text`; false once the run has ended and nothing will read it.
+    pub fn send(&self, steer_id: String, text: String) -> bool {
+        self.sender.send(Steer { steer_id, text }).is_ok()
+    }
+
+    pub fn inbox(&self) -> SteerInbox {
+        self.inbox.clone()
+    }
+}
 
 #[cfg(test)]
 mod tests {
