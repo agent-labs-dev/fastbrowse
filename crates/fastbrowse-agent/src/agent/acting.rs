@@ -923,9 +923,6 @@ impl Agent {
         let held = format!("{} {}", decision.operation, text::repr(label));
         let reason = format!("{held} {}", if authorized { NOT_ASKED } else { NOT_AUTHORIZED });
         if state.commits > 0 {
-            if let Some(step) = self.ask_person(state, observation, decision, label, &reason, odds).await {
-                return step;
-            }
             self.trace_authorization(state, decision, GateReason::UnrequestedChange);
             let why = "would commit what the task does not ask for, after this run made the commits it does ask for";
             return self.refuse_once(state, observation, decision, label, why).await;

@@ -1765,6 +1765,7 @@ async fn fetched(
         .with_redactor(redactor)
         .with_config(config.clone())
         .with_secrets(host.secrets.clone())
+        .with_person(host.approve.clone(), host.steer.clone())
         .with_trace(trace)
         .with_events(Some(on_event));
     let run = RunOptions {

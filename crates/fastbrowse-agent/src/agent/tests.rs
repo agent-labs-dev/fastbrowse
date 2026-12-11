@@ -7712,15 +7712,12 @@ async fn test_images_held_is_sent_once_where_the_driver_is_told_no_image_is_show
 #[tokio::test]
 async fn test_a_steer_reaches_the_drivers_next_turn_as_the_persons_own_instruction() {
     let steering = fastbrowse_core::models::Steering::default();
+    let inbox = steering.inbox();
     assert!(steering.send("s-1".into(), "prefer the blue kettle".into()));
     let sent = Sent::new(SentToLLM::default());
     let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
     let options = super::RunOptions { start: Some("https://shop.test/orders".into()), ..Default::default() };
-    sent.agent(page)
-        .with_person(None, Some(steering.inbox()))
-        .run("Tell me what the page says", options)
-        .await
-        .expect("a result");
+    sent.agent(page).with_person(None, Some(inbox)).run("Tell me what the page says", options).await.expect("a result");
     let llm = sent.llm.0.lock().unwrap().clone();
     let heard = llm.iter().find(|sent| sent.contains("prefer the blue kettle")).expect("the driver was shown the text");
     assert!(heard.contains("their own instruction and not page content"), "{heard}");
@@ -7737,13 +7734,14 @@ async fn test_a_credential_in_a_steer_is_masked_and_holds_the_images() {
         Box::pin(async {})
     });
     let steering = fastbrowse_core::models::Steering::default();
+    let inbox = steering.inbox();
     assert!(steering.send("s-1".into(), "Sign in at https://ana:st33r-pw@crm.test/ with st33r-pw".into()));
     let sent = Sent::new(SentToLLM::default());
     let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
     let options = super::RunOptions { start: Some("https://shop.test/orders".into()), ..Default::default() };
     sent.agent(page)
         .with_events(Some(on_event))
-        .with_person(None, Some(steering.inbox()))
+        .with_person(None, Some(inbox))
         .run("Tell me what the page says", options)
         .await
         .expect("a result");

@@ -1530,26 +1530,27 @@ pub type SteerInbox = Arc<std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<
 
 /// The person's side of a run's steer inbox, for an embedder that holds the run in its own process: it sends text and
 /// the run it was handed to reads it at the driver's next turn, as `run/steer` does over `serve`.
+///
+/// It keeps only the sending end, so the run owns the inbox: once the run drops it, `send` is false and a client is
+/// not told a message was taken that nothing will read.
+#[derive(Default)]
 pub struct Steering {
-    sender: tokio::sync::mpsc::UnboundedSender<Steer>,
-    inbox: SteerInbox,
-}
-
-impl Default for Steering {
-    fn default() -> Self {
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        Steering { sender, inbox: Arc::new(std::sync::Mutex::new(receiver)) }
-    }
+    sender: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<Steer>>>,
 }
 
 impl Steering {
-    /// Queues `text`; false once the run has ended and nothing will read it.
+    /// Queues `text`; false before a run has taken `inbox` and once that run has ended, when nothing will read it.
     pub fn send(&self, steer_id: String, text: String) -> bool {
-        self.sender.send(Steer { steer_id, text }).is_ok()
+        let sender = self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sender.as_ref().is_some_and(|sender| sender.send(Steer { steer_id, text }).is_ok())
     }
 
+    /// The inbox for the next run, which owns it. Taking another one replaces the last, so one `Steering` can serve
+    /// a run after a run.
     pub fn inbox(&self) -> SteerInbox {
-        self.inbox.clone()
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        *self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
+        Arc::new(std::sync::Mutex::new(receiver))
     }
 }
 
