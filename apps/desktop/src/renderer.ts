@@ -75,8 +75,7 @@ function stepItem(step: StepLine): HTMLElement {
   const why = [step.note, step.outcome === 'executed' ? null : step.outcome].filter(Boolean).join(' - ');
   if (why) body.append(el('div', 'why', why));
   if (step.outcome === 'refused' && step.refusedBy) {
-    const by =
-      step.refusedBy === 'person' ? 'Refused by you.' : 'Refused by the gate: the run is not authorized for it.';
+    const by = step.refusedBy === 'person' ? 'Refused by you.' : 'Refused by the gate.';
     body.append(el('div', 'why', by));
   }
   for (const text of step.followed) body.append(el('div', 'followed', `Followed your note: ${text}`));
@@ -209,31 +208,56 @@ app.onPanel(message => {
   draw();
 });
 
+/** Say why a call to the main process was rejected, so the person is not left thinking it went through. */
+function notice(error: unknown): void {
+  const box = $('notice');
+  // Electron wraps a rejection as "Error invoking remote method 'x': Error: why"; only the why is the person's.
+  box.textContent = (error instanceof Error ? error.message : String(error)).replace(
+    /^Error invoking remote method '[^']*': (Error: )?/,
+    '',
+  );
+  box.hidden = false;
+}
+const clearNotice = () => ($('notice').hidden = true);
+
 $('new').addEventListener('submit', event => {
   event.preventDefault();
-  void app.start({
-    task: $<HTMLTextAreaElement>('newTask').value,
-    profile: $<HTMLInputElement>('newProfile').value,
-    authorizeIrreversible: $<HTMLInputElement>('newAuthorize').checked,
-    ...($<HTMLInputElement>('newStart').value.trim() ? { start: $<HTMLInputElement>('newStart').value } : {}),
-  });
+  clearNotice();
+  app
+    .start({
+      task: $<HTMLTextAreaElement>('newTask').value,
+      profile: $<HTMLInputElement>('newProfile').value,
+      authorizeIrreversible: $<HTMLInputElement>('newAuthorize').checked,
+      ...($<HTMLInputElement>('newStart').value.trim() ? { start: $<HTMLInputElement>('newStart').value } : {}),
+    })
+    .catch(notice);
 });
-$('stop').onclick = () => void app.stop();
+$('stop').onclick = () => void app.stop().catch(notice);
 $('steerForm').addEventListener('submit', event => {
   event.preventDefault();
   const input = $<HTMLInputElement>('steerInput');
   const text = input.value.trim();
   if (text === '') return;
-  input.value = '';
-  void app.steer(text);
+  clearNotice();
+  // The text stays until the main process says the agent was told, so a rejected note is not lost.
+  app
+    .steer(text)
+    .then(() => {
+      if (input.value.trim() === text) input.value = '';
+    })
+    .catch(notice);
 });
 $('secretForm').addEventListener('submit', event => {
   event.preventDefault();
   const [name, origin, value] = ['secretName', 'secretOrigin', 'secretValue'].map(id => $<HTMLInputElement>(id));
-  void app.setSecret(name!.value, [origin!.value], value!.value).then(() => {
-    for (const input of [name!, origin!, value!]) input.value = '';
-    return drawSecrets();
-  });
+  clearNotice();
+  app
+    .setSecret(name!.value, [origin!.value], value!.value)
+    .then(() => {
+      for (const input of [name!, origin!, value!]) input.value = '';
+      return drawSecrets();
+    })
+    .catch(notice);
 });
 void drawSecrets();
 draw();

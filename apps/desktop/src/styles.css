@@ -72,3 +72,5 @@ input, textarea, select { font: inherit; color: var(--ink); background: var(--ra
 .secrets ul { margin: 0; padding: 0 12px 6px 28px; }
 .secrets form { display: flex; flex-direction: column; gap: 6px; padding: 0 12px; }
 .secrets p { padding: 0 12px 8px; margin: 6px 0 0; }
+
+.notice { margin: 8px 12px; padding: 6px 10px; border-radius: 6px; font-size: 12px; background: var(--ember-tint); color: var(--ember-deep); }

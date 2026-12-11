@@ -95,12 +95,26 @@ test('debugger messages reach the run tagged with the tab and session', async ()
 test('release leaves the run tabs open for the person and detaches the debugger', async () => {
   const { surface, relay, call, run } = setup();
   const { tabId } = (await call('newTab'))!.result;
-  await call('release');
+  run.close();
   assert.deepEqual(surface.removed, []);
   assert.equal(surface.contents.get(tabId)!.debugger.attached, false);
   assert.equal(relay.tabs().length, 1);
+});
+
+test('a run whose socket closes while its tab loads leaves no attached tab and loads nothing', async () => {
+  const { surface, relay, sent, run } = setup();
+  let finish!: () => void;
+  surface.loadGate = new Promise(resolve => (finish = resolve));
+  const opening = run.receive({ id: 1, op: 'newTab', url: 'https://example.org/' });
   run.close();
-  assert.equal(relay.tabs().length, 1);
+  finish();
+  await opening;
+  assert.match(sent.find(message => message.id === 1)?.error, /ended before its tab opened/);
+  assert.equal(relay.tabs().length, 0);
+  for (const wc of surface.contents.values()) {
+    assert.equal(wc.debugger.attached, false);
+    assert.deepEqual(wc.loads, ['about:blank']);
+  }
 });
 
 test('closeTab destroys the tab, and another run cannot touch it', async () => {
@@ -143,7 +157,7 @@ test('the person closing the last run tab stops the run; an earlier one does not
   assert.equal(sent.find(message => message.event === 'stop')?.by, 'last_tab_closed');
 });
 
-test('release and taken send no reply, and an unknown op is an error', async () => {
+test('taken sends no reply, and an unknown op is an error', async () => {
   const { call } = setup();
   assert.equal(await call('taken'), null);
   assert.match((await call('nope'))?.error, /unknown operation/);

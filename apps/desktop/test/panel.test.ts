@@ -51,7 +51,7 @@ test('images held and each ending are kept as what they are', () => {
   const state = run([
     { type: 'started', task: 't', profile: 'p' },
     { type: 'event', event: { type: 'images_held', reason: 'secret_typed' } as never },
-    { type: 'ended', ending: { status: 'needs_input', message: 'which one?', retryable: false, steps: 3 } },
+    { type: 'ended', ending: { status: 'needs_input', message: 'which one?', retryable: false } },
   ]);
   assert.equal(state.imagesHeld, 'secret_typed');
   assert.equal(state.ending?.status, 'needs_input');

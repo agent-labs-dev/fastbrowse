@@ -53,8 +53,6 @@ export interface Ending {
   /** The answer, or the question or reason the run stopped with. */
   message: string | null;
   retryable: boolean;
-  /** The steps the run recorded, so a cancelled run that has no result still shows its count. */
-  steps: number;
 }
 
 export type RunEventPayload = StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent;

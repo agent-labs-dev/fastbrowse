@@ -26,6 +26,8 @@ export class FakeContents extends EventEmitter implements WebContentsLike {
   title = '';
   destroyed = false;
   readonly loads: string[] = [];
+  /** Held until a test lets the load finish, to close a run's socket while its tab loads. */
+  loadGate: Promise<void> | undefined;
   openHandler: ((details: { url: string }) => { action: 'deny' }) | undefined;
   getURL(): string {
     return this.url;
@@ -34,6 +36,7 @@ export class FakeContents extends EventEmitter implements WebContentsLike {
     return this.title;
   }
   async loadURL(url: string): Promise<void> {
+    await this.loadGate;
     this.loads.push(url);
     this.url = url;
   }
@@ -54,9 +57,11 @@ export class FakeSurface implements Surface {
   readonly removed: number[] = [];
   readonly shown: number[] = [];
   readonly backgrounds: boolean[] = [];
+  loadGate: Promise<void> | undefined;
   open(tabId: number, partition: string, background: boolean): WebContentsLike {
     this.backgrounds.push(background);
     const wc = new FakeContents();
+    wc.loadGate = this.loadGate;
     this.contents.set(tabId, wc);
     this.partitions.set(tabId, partition);
     return wc;

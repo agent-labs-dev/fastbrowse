@@ -5,13 +5,14 @@
 
 import {
   AbortError,
+  ProcessExitedError,
   type AuthorizeRequest,
   type RunOptions,
   type RunResult,
-  type StepEvent,
   Steering,
 } from 'fastbrowse';
 
+import { partitionFor } from './relay.ts';
 import type { Ending, PanelMessage, StartRequest } from './ipc.ts';
 import type { SecretStore } from './secrets.ts';
 
@@ -23,6 +24,8 @@ export interface ServeClient {
 export interface RunControllerOptions {
   /** The serve client, started on first use so an app that never runs a task starts no sidecar. */
   client: () => Promise<ServeClient>;
+  /** Called when the serve process is gone, so the next run starts another rather than reuse a dead client. */
+  dropClient: (reason: string) => void;
   secrets: SecretStore;
   /** The label the app's host record carries, which the run names as its extension browser. */
   browserLabel: string;
@@ -32,23 +35,12 @@ export interface RunControllerOptions {
   newId?: () => string;
 }
 
-/** A profile name as a partition: persistent, one per name, and no character a partition cannot hold. */
-export function partitionFor(profile: string): string {
-  const name = profile
-    .trim()
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9._-]+/g, '-')
-    .replaceAll(/^-+|-+$/g, '');
-  return `persist:fastbrowse-${name === '' ? 'default' : name}`;
-}
-
 function endingOf(result: RunResult): Ending {
   const parts = [result.answer, result.error].filter((part): part is string => part !== null && part !== '');
   return {
     status: result.status,
     message: parts.length === 0 ? null : parts.join('\n\n'),
     retryable: result.retryable,
-    steps: result.steps.length,
   };
 }
 
@@ -62,10 +54,6 @@ export class RunController {
     this.#options = options;
   }
 
-  get running(): boolean {
-    return this.#active !== undefined;
-  }
-
   /** Run a task to its end. It resolves when the run has ended, whatever its status: the panel is told, not this. */
   async start(request: StartRequest): Promise<void> {
     if (this.#active) throw new Error('a run is already under way');
@@ -73,7 +61,6 @@ export class RunController {
     const steering = new Steering();
     this.#active = { abort, steering };
     const { emit, secrets } = this.#options;
-    let steps = 0;
     try {
       this.#options.useProfile(partitionFor(request.profile));
       emit({ type: 'started', task: request.task, profile: request.profile });
@@ -85,7 +72,6 @@ export class RunController {
         signal: abort.signal,
         approve: askedOf => this.#ask(askedOf),
         onEvent: event => {
-          if (event.type === 'step') steps = (event as StepEvent).step.index;
           emit({ type: 'event', event });
         },
       };
@@ -98,10 +84,11 @@ export class RunController {
       // A stop is an ending the person asked for. Anything else the SDK rejects with, such as a server that refused the
       // run before it began, is an error and says why.
       if (error instanceof AbortError) {
-        emit({ type: 'ended', ending: { status: 'cancelled', message: null, retryable: false, steps } });
+        emit({ type: 'ended', ending: { status: 'cancelled', message: null, retryable: false } });
       } else {
         const message = error instanceof Error ? error.message : String(error);
-        emit({ type: 'ended', ending: { status: 'error', message, retryable: false, steps } });
+        if (error instanceof ProcessExitedError) this.#options.dropClient(message);
+        emit({ type: 'ended', ending: { status: 'error', message, retryable: false } });
       }
     } finally {
       this.#active = undefined;

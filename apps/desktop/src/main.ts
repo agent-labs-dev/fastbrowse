@@ -51,22 +51,41 @@ async function main(): Promise<void> {
   relay.onChange(tabs);
   const host = await startHost(hostDir, identity, relay);
 
+  // One sidecar at a time, started on a run's first use. A start that fails, or a process that later exits, is dropped
+  // so the next run spawns another; the panel is told each change once.
   let client: Promise<Fastbrowse> | undefined;
   const sidecar = () => {
-    client ??= Fastbrowse.start({
+    if (client) return client;
+    const started = Fastbrowse.start({
       ...(process.env.FASTBROWSE_BINARY ? { binaryPath: process.env.FASTBROWSE_BINARY } : {}),
       env: { FASTBROWSE_EXTENSION_DIR: hostDir },
     });
-    client.then(
+    client = started;
+    started.then(
       () => emit({ type: 'sidecar', state: 'ready', message: null }),
-      (error: Error) => emit({ type: 'sidecar', state: 'failed', message: error.message }),
+      (error: Error) => {
+        if (client === started) client = undefined;
+        emit({ type: 'sidecar', state: 'failed', message: error.message });
+      },
     );
-    return client;
+    return started;
+  };
+  const dropSidecar = (reason: string) => {
+    const dead = client;
+    client = undefined;
+    emit({ type: 'sidecar', state: 'failed', message: reason });
+    void dead
+      ?.then(
+        fastbrowse => fastbrowse.close(),
+        () => {},
+      )
+      .catch(() => {});
   };
 
   const secrets = new SecretStore(join(app.getPath('userData'), 'secrets.json'), safeStorage);
   const controller = new RunController({
     client: sidecar,
+    dropClient: dropSidecar,
     secrets,
     browserLabel: LABEL,
     useProfile: partition => relay.useProfile(partition),

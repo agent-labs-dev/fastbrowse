@@ -84,12 +84,20 @@ interface Run {
   tabs: Set<number>;
 }
 
+/**
+ * A profile name as a partition: persistent, one per name. The name is hex-encoded, not cleaned, so two names that
+ * differ in case or punctuation never share cookies; an empty name is the default profile.
+ */
+export function partitionFor(profile: string): string {
+  return `persist:fastbrowse-${Buffer.from(profile.trim() || 'default').toString('hex')}`;
+}
+
 export class Relay {
   readonly #options: RelayOptions;
   readonly #tabs = new Map<number, Tab>();
   readonly #runs = new Map<number, Run>();
   readonly #listeners = new Set<() => void>();
-  #partition = 'persist:fastbrowse-default';
+  #partition = partitionFor('');
   #nextTab = 1;
   #nextConn = 1;
 
@@ -205,10 +213,6 @@ export class Relay {
         unknown
       >;
     },
-    release: async run => {
-      this.#release(run.conn);
-      return null;
-    },
     // Only the extension's popup shows why a run lost a tab to another extension's frame; the app has none.
     taken: async () => null,
   };
@@ -239,6 +243,9 @@ export class Relay {
     try {
       await wc.loadURL('about:blank');
       if (wc.isDestroyed()) throw new Error('the tab was closed before it loaded');
+      // The run's socket may have closed during the load: the tab is then the person's, with no run to relay for.
+      if (tab.conn !== run.conn || this.#runs.get(run.conn) !== run)
+        throw new Error('the run ended before its tab opened');
       wc.debugger.attach('1.3');
     } catch (error) {
       this.#destroy(tab);

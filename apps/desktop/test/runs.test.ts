@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { AbortError, type AuthorizeRequest, type RunOptions, type RunResult } from 'fastbrowse';
+import { AbortError, ProcessExitedError, type AuthorizeRequest, type RunOptions, type RunResult } from 'fastbrowse';
 
 import type { PanelMessage } from '../src/ipc.ts';
-import { partitionFor, RunController, type ServeClient } from '../src/runs.ts';
+import { partitionFor } from '../src/relay.ts';
+import { RunController, type ServeClient } from '../src/runs.ts';
 import { SecretStore } from '../src/secrets.ts';
 
 const result = (status: RunResult['status'], over: Partial<RunResult> = {}) =>
@@ -24,6 +25,7 @@ function setup(run: (task: string, options: RunOptions) => Promise<RunResult>) {
   const dir = mkdtempSync(join(tmpdir(), 'fbr-'));
   const messages: PanelMessage[] = [];
   const profiles: string[] = [];
+  const dropped: string[] = [];
   const secrets = new SecretStore(join(dir, 's.json'), {
     isEncryptionAvailable: () => true,
     encryptString: plain => Buffer.from(plain),
@@ -31,24 +33,35 @@ function setup(run: (task: string, options: RunOptions) => Promise<RunResult>) {
   });
   const controller = new RunController({
     client: async () => ({ run }) as ServeClient,
+    dropClient: reason => void dropped.push(reason),
     secrets,
     browserLabel: 'Fastbrowse App',
     useProfile: partition => void profiles.push(partition),
     emit: message => void messages.push(message),
   });
-  return { controller, messages, profiles, secrets, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return {
+    controller,
+    messages,
+    profiles,
+    dropped,
+    secrets,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
 }
 
 test('a profile name is one persistent partition', () => {
-  assert.equal(partitionFor('Work Account!'), 'persist:fastbrowse-work-account');
-  assert.equal(partitionFor('  '), 'persist:fastbrowse-default');
+  assert.equal(partitionFor('work'), partitionFor(' work '));
+  assert.equal(partitionFor(''), partitionFor('default'));
+  const names = ['a b', 'a-b', 'a_b', 'A b', 'a%20b', 'a b!'];
+  assert.equal(new Set(names.map(partitionFor)).size, names.length);
+  assert.match(partitionFor('a b!'), /^persist:fastbrowse-[0-9a-f]+$/);
 });
 
 test('a run names the app as its browser, in the profile, and ends as the core says', async () => {
   let seen: RunOptions | undefined;
   const { controller, messages, profiles, cleanup } = setup(async (_task, options) => {
     seen = options;
-    return result('needs_login', { error: 'sign in', steps: [{}, {}] as never });
+    return result('needs_login', { error: 'sign in' });
   });
   await controller.start({
     task: 'look',
@@ -59,15 +72,13 @@ test('a run names the app as its browser, in the profile, and ends as the core s
   assert.equal(seen?.extensionBrowser, 'Fastbrowse App');
   assert.equal(seen?.start, 'https://news.ycombinator.com');
   assert.equal(seen?.authorization, undefined);
-  assert.deepEqual(profiles, ['persist:fastbrowse-work']);
+  assert.deepEqual(profiles, [partitionFor('work')]);
   const ended = messages.find(message => message.type === 'ended');
   assert.deepEqual(ended?.type === 'ended' && ended.ending, {
     status: 'needs_login',
     message: 'sign in',
     retryable: false,
-    steps: 2,
   });
-  assert.equal(controller.running, false);
   cleanup();
 });
 
@@ -159,5 +170,16 @@ test('saved secrets reach serve by name and origin, and resolve through the stor
   await controller.start({ task: 't', profile: 'p', authorizeIrreversible: false });
   assert.deepEqual(seen?.secrets?.refs, [{ name: 'password', origins: ['https://site.com'] }]);
   assert.equal(await seen?.secrets?.resolve('password', 'https://site.com'), 'hunter2');
+  cleanup();
+});
+
+test('a serve process that exited is dropped, so the next run starts another', async () => {
+  const { controller, messages, dropped, cleanup } = setup(async () => {
+    throw new ProcessExitedError(1, null);
+  });
+  await controller.start({ task: 't', profile: 'p', authorizeIrreversible: false });
+  assert.equal(dropped.length, 1);
+  const ended = messages.find(message => message.type === 'ended');
+  assert.equal(ended?.type === 'ended' && ended.ending.status, 'error');
   cleanup();
 });
