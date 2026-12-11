@@ -1554,6 +1554,47 @@ async fn test_a_held_step_is_put_to_the_person_and_their_answer_decides_it() {
     }
 }
 
+/// A decline is of one step: a control of the same label in another form or on another page is a different step, and
+/// the person is asked about it.
+#[tokio::test]
+async fn test_a_decline_is_remembered_for_that_control_only() {
+    use fastbrowse_core::models::Approval;
+    let asked: Arc<Mutex<Vec<fastbrowse_core::models::AuthorizeRequest>>> = Arc::default();
+    let log = asked.clone();
+    let approve: fastbrowse_core::models::Approver = Arc::new(move |request| {
+        log.lock().unwrap().push(request);
+        Box::pin(async { Approval::Declined })
+    });
+    let answers: IndexMap<&'static str, f64> =
+        IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("lasting", 0.95)]);
+    let jev = Arc::new(Conditioned { answers, chosen: IndexMap::new(), asked: Default::default() });
+    let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM)).with_person(Some(approve), None);
+    let mut state = run_state();
+    state.raw_task = "Open the newest review.".into();
+    let delete = |form: &str| {
+        let mut control = button("Delete");
+        control.form_id = Some(form.into());
+        control
+    };
+    let decide =
+        |control: Control| Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(control)) };
+    let first = observation(&[delete("invoices")]);
+    let mut elsewhere = observation(&[delete("invoices")]);
+    elsewhere.url = "https://shop.test/other".into();
+    // The same control again is not asked about; the same label in another form, or on another page, is.
+    for (page, control, asks) in [
+        (&first, delete("invoices"), 1),
+        (&first, delete("invoices"), 1),
+        (&first, delete("accounts"), 2),
+        (&elsewhere, delete("invoices"), 3),
+        (&elsewhere, delete("invoices"), 3),
+    ] {
+        let gated = agent.gate_irreversible(&mut state, page, &decide(control)).await;
+        assert!(matches!(gated, Err(Flow::Unsure(_))));
+        assert_eq!(asked.lock().unwrap().len(), asks);
+    }
+}
+
 /// A task can give values to use at first and others only once the site does something ("if the site rejects
 /// anything, place the order using SW1A 1AA"). Jev judged the corrected order asked for on a page that never showed a
 /// rejection (#872), so a commit with the later values also needs Jev's word that the site has responded the way they
@@ -7683,6 +7724,42 @@ async fn test_a_steer_reaches_the_drivers_next_turn_as_the_persons_own_instructi
     let llm = sent.llm.0.lock().unwrap().clone();
     let heard = llm.iter().find(|sent| sent.contains("prefer the blue kettle")).expect("the driver was shown the text");
     assert!(heard.contains("their own instruction and not page content"), "{heard}");
+}
+
+/// A password the person writes in an address in a message is a credential like the task's: the driver never sees it,
+/// wherever the message repeats it, and the run's images are held from then on.
+#[tokio::test]
+async fn test_a_credential_in_a_steer_is_masked_and_holds_the_images() {
+    let events: Arc<std::sync::Mutex<Vec<Event>>> = Arc::default();
+    let sink = events.clone();
+    let on_event: EventHandler = Arc::new(move |event: Event| {
+        sink.lock().unwrap().push(event);
+        Box::pin(async {})
+    });
+    let steering = fastbrowse_core::models::Steering::default();
+    assert!(steering.send("s-1".into(), "Sign in at https://ana:st33r-pw@crm.test/ with st33r-pw".into()));
+    let sent = Sent::new(SentToLLM::default());
+    let page = Arc::new(Redirecting { landed: "https://shop.test/orders", ..Default::default() });
+    let options = super::RunOptions { start: Some("https://shop.test/orders".into()), ..Default::default() };
+    sent.agent(page)
+        .with_events(Some(on_event))
+        .with_person(None, Some(steering.inbox()))
+        .run("Tell me what the page says", options)
+        .await
+        .expect("a result");
+    let llm = sent.llm.0.lock().unwrap().clone();
+    assert!(llm.iter().any(|sent| sent.contains("their own instruction")), "the driver was shown the message");
+    assert!(llm.iter().all(|sent| !sent.contains("st33r-pw")), "{llm:?}");
+    let held: Vec<_> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            Event::ImagesHeld(held) => Some(held.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(held, [fastbrowse_core::models::ImagesHeldReason::AddressCredential]);
 }
 
 /// The client learns which of its messages the driver had read when a step was taken: the first step recorded after the

@@ -23,7 +23,7 @@ use super::Agent;
 use super::driving::require;
 use super::helpers::{caller_link, describe, dialog_question, earlier_text_fact, navigation_question};
 use super::seeing::cards;
-use super::state::{Edits, Flow, OutputIntent, RunState, Step, Stop, Unsure};
+use super::state::{Edits, Flow, Held, OutputIntent, RunState, Step, Stop, Unsure};
 use crate::memory::Notes;
 use crate::policy::{Decision, Given, HistoryEntry, screenshot_reference};
 use crate::verification::{page_state, page_verdict_state};
@@ -959,7 +959,17 @@ impl Agent {
             irreversible,
             requested,
         };
-        let key = (decision.operation, label.to_string());
+        let target = decision.target.as_ref();
+        let key = Held {
+            operation: decision.operation,
+            page: observation.url.clone(),
+            label: label.to_string(),
+            context: target.and_then(|control| control.context.clone()),
+            form: target.and_then(|control| control.form_id.clone()),
+            frame_origin: target.and_then(|control| control.frame_origin.clone()),
+            href: target.and_then(|control| control.href.clone()),
+            address: decision.url.clone(),
+        };
         if state.declined.contains(&key) {
             // The person has said no to this step; asking again would put the same question to them on every retry.
             self.trace_authorization(state, decision, GateReason::PersonDeclined);

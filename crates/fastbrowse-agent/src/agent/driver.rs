@@ -896,6 +896,9 @@ impl Agent {
         if heard.is_empty() {
             return;
         }
+        // The person can write an address with credentials, as the task and context can: learnt before the text is
+        // quoted, so its password is masked wherever the text repeats it and the run's images are held.
+        self.learn_credentials(heard.iter().map(|steer| steer.text.as_str()));
         state.chat.steer_ids.extend(heard.iter().map(|steer| steer.steer_id.clone()));
         let dropped = state.chat.queue.len();
         if dropped > 0 {
