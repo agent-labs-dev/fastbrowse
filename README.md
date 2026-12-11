@@ -220,6 +220,16 @@ the refusal. Chrome shows a debugging bar while fastbrowse works.
 The [setup and usage guide](docs/cli.md#your-own-chrome) covers signed-in tasks, browser selection,
 permissions and stopping a run.
 
+## Desktop app
+
+`apps/desktop` is an Electron app that runs a task in its own window and shows the run beside the page: the step
+timeline, a card that holds an irreversible step for your approval, a box to steer the run, and each ending (`needs_login`,
+`needs_input` and the rest) as what it is. It starts `fastbrowse serve` as a sidecar through the [TypeScript
+SDK](packages/sdk/README.md) and plays the extension's part of the relay over `webContents.debugger`, so the same shim
+drives its tabs. Each named profile keeps its own sign-ins between runs, and secrets you save are kept in the system
+keychain and typed only on the origin you give. Gates stay in the core: the app carries your answer to `run/authorize`
+and decides nothing itself. It runs on macOS and Linux; see [apps/desktop/README.md](apps/desktop/README.md).
+
 ## How it compares
 
 | | Browser Use agent (hosted) and BU Ultrafast | fastbrowse |

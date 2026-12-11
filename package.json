@@ -4,6 +4,7 @@
   "scripts": {
     "check:browser": "biome ci crates/fastbrowse-browser/js/capture.js crates/fastbrowse-browser/js/snapshot.js",
     "generate:sdk": "node packages/sdk/scripts/generate-types.ts",
+    "check:desktop": "biome ci apps/desktop && npm --prefix apps/desktop run typecheck && npm --prefix apps/desktop test",
     "check:sdk": "biome ci packages/sdk && npm --prefix packages/sdk run typecheck && npm --prefix packages/sdk test"
   },
   "devDependencies": {

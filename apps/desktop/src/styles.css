@@ -1,0 +1,74 @@
+
+@font-face { font-family: Archivo; src: url(assets/Archivo-Variable.woff2) format("woff2"); font-weight: 100 900; }
+@font-face { font-family: Plex; src: url(assets/IBM-Plex-Mono-400.woff2) format("woff2"); }
+:root {
+  --paper:#f6f3ed; --raised:#fbf9f5; --sunk:#ede8df; --rule:#d9d2c5; --rule-strong:#bfb6a4;
+  --ink:#17150f; --muted:#4a453a; --faint:#696253; --ember:#c4451b; --ember-deep:#93320f; --ember-tint:#f6e3d8;
+  --moss:#4c6b2f; --moss-tint:#e4ebd6; --jev:#3f5fa8;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --paper:#14120e; --raised:#1c1915; --sunk:#0e0c09; --rule:#2c2821; --rule-strong:#403a2f;
+  --ink:#f2eee4; --muted:#b8b0a0; --faint:#a69b89; --ember:#e8683a; --ember-deep:#f58a5f; --ember-tint:#2a1a12;
+  --moss:#8fb65c; --moss-tint:#1b2312; --jev:#8fa8e8;
+} }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.45 Archivo, system-ui, sans-serif; background: var(--paper); color: var(--ink); display: flex; flex-direction: column; }
+code, .mono { font-family: Plex, ui-monospace, monospace; font-size: 12.5px; }
+button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--raised); color: var(--ink); padding: 6px 12px; }
+button.primary { background: var(--ember); border-color: var(--ember); color: #fff; font-weight: 600; }
+button.quiet { border-color: transparent; background: transparent; color: var(--muted); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--jev); outline-offset: 2px; }
+input, textarea, select { font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--rule-strong); border-radius: 6px; padding: 6px 8px; }
+
+
+.titlebar { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 12px; border-bottom: 1px solid var(--rule); background: var(--raised); }
+.titlebar img { border-radius: 5px; }
+.task { flex: 1; display: flex; min-width: 0; }
+.task .text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.status { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--sunk); color: var(--muted); white-space: nowrap; }
+.status.wait { background: var(--ember-tint); color: var(--ember-deep); }
+.status.done { background: var(--moss-tint); color: var(--moss); }
+.tabs { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 10px; border-bottom: 1px solid var(--rule); background: var(--sunk); }
+.chips { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+.chip { display: flex; align-items: center; gap: 4px; max-width: 180px; padding: 2px 4px 2px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--raised); font-size: 12.5px; }
+.chip.active { border-color: var(--rule-strong); font-weight: 600; }
+.chip button { padding: 0 4px; border: 0; background: transparent; color: var(--faint); }
+.chip .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 0; padding: 0; color: inherit; font: inherit; }
+.url { flex: 1; min-width: 0; text-align: right; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.main { flex: 1; display: flex; min-height: 0; }
+/* The native tab views are laid over this: the window places them at the pane's bounds. */
+.pane { flex: 1; min-width: 0; background: var(--sunk); }
+.panel { width: 400px; border-left: 1px solid var(--rule); background: var(--raised); display: flex; flex-direction: column; min-height: 0; }
+.held { padding: 6px 12px; font-size: 12.5px; background: var(--jev); color: #fff; }
+.timeline { flex: 1; overflow: auto; padding: 8px 12px; list-style: none; margin: 0; }
+.timeline li { display: grid; grid-template-columns: 26px 1fr; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.timeline .n { color: var(--faint); font-size: 12px; padding-top: 1px; }
+.timeline .op { font-weight: 600; }
+.timeline .why { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.timeline .followed { color: var(--jev); font-size: 12.5px; }
+.timeline .refused .op { color: var(--ember-deep); }
+.timeline .you .op { color: var(--jev); }
+.timeline .pending { color: var(--faint); font-style: italic; }
+.steer { display: flex; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--rule); }
+.steer input { flex: 1; }
+.new { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+.new label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.new label.check { flex-direction: row; align-items: center; gap: 8px; }
+.ask-slot:empty { display: none; }
+.ask { margin: 10px 12px; padding: 12px; border-radius: 8px; border: 1px solid var(--ember); background: var(--ember-tint); }
+.ask.info { border-color: var(--rule-strong); background: var(--sunk); }
+.ask.done { border-color: var(--moss); background: var(--moss-tint); }
+.ask h3 { margin: 0 0 6px; font-size: 15px; }
+.ask p { margin: 4px 0; overflow-wrap: anywhere; }
+.ask dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 8px 0; font-size: 12.5px; }
+.ask dt { color: var(--faint); }
+.ask dd { margin: 0; overflow-wrap: anywhere; }
+.ask .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.fine { font-size: 12px; color: var(--muted); }
+.secrets { border-top: 1px solid var(--rule); background: var(--sunk); font-size: 12.5px; }
+.secrets summary { padding: 6px 12px; cursor: pointer; color: var(--muted); }
+.secrets ul { margin: 0; padding: 0 12px 6px 28px; }
+.secrets form { display: flex; flex-direction: column; gap: 6px; padding: 0 12px; }
+.secrets p { padding: 0 12px 8px; margin: 6px 0 0; }

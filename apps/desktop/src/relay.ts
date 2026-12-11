@@ -1,0 +1,327 @@
+// The extension's half of the relay protocol, played by the app's main process (crates/fastbrowse-browser/src/
+// extension/protocol.rs). The core's extension shim dials the host socket and sends tab operations and CDP commands;
+// this maps them onto the app's tabs and their `webContents.debugger`, so the shim drives the app unchanged under
+// the same allowed methods. It decides nothing about authorization or secrets: those gates stay in the core.
+
+/** The relay contract's version, which the core compares in `hello`. */
+export const RELAY_PROTOCOL = 1;
+
+/**
+ * Never forwarded, whatever the allowed list says. On an Electron tab it lists the app's own window and its panel
+ * as targets a run could attach to; the shim answers it itself from the run's tabs.
+ */
+const NEVER_RELAYED = new Set(['Target.getTargets']);
+
+/** An event emitter, as far as the relay listens. Electron types each event's arguments on its own, so a listener's are not. */
+type Listener = (...args: any[]) => void;
+export interface Emitter {
+  on(event: string, listener: Listener): unknown;
+}
+
+/** The part of Electron's `webContents.debugger` the relay uses. */
+export interface DebuggerLike extends Emitter {
+  attach(protocolVersion?: string): void;
+  detach(): void;
+  isAttached(): boolean;
+  sendCommand(method: string, params?: object, sessionId?: string): Promise<unknown>;
+}
+
+/** The part of Electron's `WebContents` the relay uses. */
+export interface WebContentsLike extends Emitter {
+  debugger: DebuggerLike;
+  getURL(): string;
+  getTitle(): string;
+  loadURL(url: string): Promise<void>;
+  setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' }): void;
+  isDestroyed(): boolean;
+  close(): void;
+}
+
+/** Where the app's tabs live: the window that shows them. */
+export interface Surface {
+  /** Make a tab in the window, in the persistent partition `partition`, and return its page. */
+  open(tabId: number, partition: string, background: boolean): WebContentsLike;
+  /** Bring a tab to the front of the window. */
+  show(tabId: number): void;
+  /** Take a tab off the window and destroy it. */
+  remove(tabId: number): void;
+}
+
+export interface TabSummary {
+  tabId: number;
+  url: string;
+  title: string;
+  openerTabId?: number;
+}
+
+export interface RelayOptions {
+  surface: Surface;
+  /** The CDP methods the relay passes on: the extension's `allowed-methods.json`. */
+  allowed: ReadonlySet<string>;
+  /** Identifies this app to the core, as the extension's popup label does. */
+  identity: { browserId: string; label: string; browser: string; version: string; userAgent: string };
+  appVersion: string;
+}
+
+type Message = Record<string, unknown> & { id?: number; op?: string };
+export type Send = (message: Record<string, unknown>) => void;
+
+interface Tab {
+  id: number;
+  wc: WebContentsLike;
+  /** The run that owns the tab, until it ends. A tab no run owns is the person's: nothing from it is relayed. */
+  conn: number | undefined;
+  opener: number | undefined;
+  /** Whether the debugger is attached, so that `detached` is sent once for an attachment that ended. */
+  attached: boolean;
+  /** The request interception a run enabled, copied to a popup the tab opens as the extension does. */
+  fetch: object | undefined;
+}
+
+interface Run {
+  conn: number;
+  send: Send;
+  tabs: Set<number>;
+}
+
+export class Relay {
+  readonly #options: RelayOptions;
+  readonly #tabs = new Map<number, Tab>();
+  readonly #runs = new Map<number, Run>();
+  readonly #listeners = new Set<() => void>();
+  #partition = 'persist:fastbrowse-default';
+  #nextTab = 1;
+  #nextConn = 1;
+
+  constructor(options: RelayOptions) {
+    this.#options = options;
+  }
+
+  /** The persistent partition tabs open in from now on: one named profile per run. */
+  useProfile(partition: string): void {
+    this.#partition = partition;
+  }
+
+  /** Be told when the set of tabs, or one tab's address or title, changes. */
+  onChange(listener: () => void): void {
+    this.#listeners.add(listener);
+  }
+
+  tabs(): TabSummary[] {
+    return [...this.#tabs.values()].map(tab => this.#summary(tab));
+  }
+
+  /** A run's connection. `receive` takes each message the run sends; `close` is its socket ending. */
+  connect(send: Send): { receive: (message: unknown) => Promise<void>; close: () => void } {
+    const conn = this.#nextConn++;
+    this.#runs.set(conn, { conn, send, tabs: new Set() });
+    return {
+      receive: message => this.#receive(conn, message as Message),
+      close: () => this.#release(conn),
+    };
+  }
+
+  /** The person picked a tab. */
+  show(tabId: number): void {
+    if (this.#tabs.has(tabId)) this.#options.surface.show(tabId);
+  }
+
+  /**
+   * The person closed a tab. The run is told as the extension tells it, and when that was the run's last tab the
+   * run is stopped, as closing a run's last tab stops it in Chrome.
+   */
+  personClosed(tabId: number): void {
+    const tab = this.#tabs.get(tabId);
+    if (!tab) return;
+    const run = tab.conn === undefined ? undefined : this.#runs.get(tab.conn);
+    this.#destroy(tab);
+    if (!run) return;
+    run.send({ conn: run.conn, event: 'tabRemoved', tabId });
+    if (run.tabs.size === 0) run.send({ conn: run.conn, event: 'stop', by: 'last_tab_closed' });
+  }
+
+  async #receive(conn: number, message: Message): Promise<void> {
+    const run = this.#runs.get(conn);
+    if (!run) return;
+    try {
+      const handler = this.#ops[message.op ?? ''];
+      if (!handler) throw new Error(`unknown operation ${message.op}`);
+      const result = await handler(run, message);
+      if (result !== null) run.send({ id: message.id, conn, result });
+    } catch (error) {
+      run.send({ id: message.id, conn, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  readonly #ops: Record<string, (run: Run, message: Message) => Promise<Record<string, unknown> | null>> = {
+    hello: async () => ({
+      protocol: RELAY_PROTOCOL,
+      extensionVersion: this.#options.appVersion,
+      methods: [...this.#options.allowed],
+      ...this.#options.identity,
+    }),
+    ping: async () => ({}),
+    newTab: async (run, { url, background }) => {
+      const tab = await this.#open(run, undefined, background === true);
+      // The core reads the page through CDP events, so a load that is cut short (a redirect, a download) is its news
+      // and not this call's.
+      if (typeof url === 'string' && url !== 'about:blank') tab.wc.loadURL(url).catch(() => {});
+      return { tabId: tab.id };
+    },
+    adopt: async () => {
+      throw new Error('the fastbrowse app has no tabs of the person to adopt');
+    },
+    listTabs: async (run, { all }) => ({
+      tabs: [...this.#tabs.values()]
+        .filter(tab => all === true || tab.conn === run.conn)
+        .map(tab => this.#summary(tab)),
+    }),
+    getTab: async (run, { tabId }) => ({ ...this.#summary(this.#owned(run, tabId)) }),
+    closeTab: async (run, { tabId }) => {
+      const tab = this.#owned(run, tabId);
+      this.#destroy(tab);
+      return {};
+    },
+    // A tab the run hands to the person stays open, as every tab does when the run ends.
+    keepTab: async (run, { tabId }) => {
+      this.#owned(run, tabId);
+      return {};
+    },
+    activate: async (run, { tabId }) => {
+      this.#options.surface.show(this.#owned(run, tabId).id);
+      return {};
+    },
+    cdp: async (run, { tabId, sessionId, method, params }) => {
+      const tab = this.#owned(run, tabId);
+      if (typeof method !== 'string' || NEVER_RELAYED.has(method) || !this.#options.allowed.has(method)) {
+        throw new Error(`${method} is not relayed by the fastbrowse app`);
+      }
+      if (!tab.attached) throw new Error(`tab ${tab.id} is detached`);
+      const session = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined;
+      if (session === undefined && method === 'Fetch.enable') tab.fetch = (params ?? {}) as object;
+      if (session === undefined && method === 'Fetch.disable') tab.fetch = undefined;
+      return ((await tab.wc.debugger.sendCommand(method, (params ?? {}) as object, session)) ?? {}) as Record<
+        string,
+        unknown
+      >;
+    },
+    release: async run => {
+      this.#release(run.conn);
+      return null;
+    },
+    // Only the extension's popup shows why a run lost a tab to another extension's frame; the app has none.
+    taken: async () => null,
+  };
+
+  #owned(run: Run, tabId: unknown): Tab {
+    const tab = typeof tabId === 'number' ? this.#tabs.get(tabId) : undefined;
+    if (!tab || tab.conn !== run.conn) throw new Error(`tab ${String(tabId)} does not belong to this run`);
+    return tab;
+  }
+
+  #summary(tab: Tab): TabSummary {
+    const summary: TabSummary = { tabId: tab.id, url: tab.wc.getURL(), title: tab.wc.getTitle() };
+    if (tab.opener !== undefined) summary.openerTabId = tab.opener;
+    return summary;
+  }
+
+  /** Make a tab, load a blank page, and only then attach: a view with no renderer answers no renderer command. */
+  async #open(run: Run, opener: number | undefined, background: boolean): Promise<Tab> {
+    const id = this.#nextTab++;
+    const wc = this.#options.surface.open(id, this.#partition, background);
+    const tab: Tab = { id, wc, conn: run.conn, opener, attached: false, fetch: undefined };
+    this.#tabs.set(id, tab);
+    run.tabs.add(id);
+    this.#watch(tab);
+    this.#changed();
+    try {
+      await wc.loadURL('about:blank');
+      if (wc.isDestroyed()) throw new Error('the tab was closed before it loaded');
+      wc.debugger.attach('1.3');
+    } catch (error) {
+      this.#destroy(tab);
+      throw error;
+    }
+    tab.attached = true;
+    return tab;
+  }
+
+  #watch(tab: Tab): void {
+    const { wc } = tab;
+    wc.debugger.on('message', (_event: unknown, method: string, params: unknown, sessionId: string) => {
+      this.#tell(tab, { event: 'cdp', tabId: tab.id, sessionId: sessionId || undefined, method, params });
+    });
+    // Electron words a reason as "target closed"; the shim matches Chrome's "target_closed".
+    wc.debugger.on('detach', (_event: unknown, reason: string) => this.#detached(tab, reason.replaceAll(' ', '_')));
+    // A crashed renderer sends no detach, so the run would wait on a tab that cannot answer.
+    wc.on('render-process-gone', () => this.#detached(tab, 'target_closed'));
+    const updated = () => {
+      this.#tell(tab, { event: 'tabUpdated', tabId: tab.id, url: wc.getURL(), title: wc.getTitle() });
+      this.#changed();
+    };
+    wc.on('did-navigate', updated);
+    wc.on('did-navigate-in-page', updated);
+    wc.on('page-title-updated', updated);
+    // A page that opens a window gets a tab the app makes, since a WebContents cannot adopt a native popup. As in the
+    // extension it is attached, and given the opener's request interception, before the run hears of it.
+    wc.setWindowOpenHandler(({ url }) => {
+      this.#popup(tab, url).catch(() => {});
+      return { action: 'deny' };
+    });
+  }
+
+  async #popup(opener: Tab, url: string): Promise<void> {
+    const run = opener.conn === undefined ? undefined : this.#runs.get(opener.conn);
+    if (!run) return;
+    const tab = await this.#open(run, opener.id, false);
+    if (opener.fetch) {
+      await tab.wc.debugger.sendCommand('Fetch.enable', opener.fetch);
+      tab.fetch = opener.fetch;
+    }
+    run.send({ conn: run.conn, event: 'popup', tabId: tab.id, openerTabId: opener.id, url });
+    tab.wc.loadURL(url).catch(() => {});
+  }
+
+  #detached(tab: Tab, reason: string): void {
+    if (!tab.attached) return;
+    tab.attached = false;
+    this.#tell(tab, { event: 'detached', tabId: tab.id, reason });
+  }
+
+  #tell(tab: Tab, message: Record<string, unknown>): void {
+    const run = tab.conn === undefined ? undefined : this.#runs.get(tab.conn);
+    run?.send({ conn: run.conn, ...message });
+  }
+
+  #destroy(tab: Tab): void {
+    tab.attached = false;
+    this.#tabs.delete(tab.id);
+    if (tab.conn !== undefined) this.#runs.get(tab.conn)?.tabs.delete(tab.id);
+    tab.conn = undefined;
+    this.#options.surface.remove(tab.id);
+    this.#changed();
+  }
+
+  /**
+   * A run's end, or its socket's. The tabs stay open for the person, who may be reading the answer's page or finishing
+   * a sign-in, but nothing from them is relayed and the debugger lets go.
+   */
+  #release(conn: number): void {
+    const run = this.#runs.get(conn);
+    if (!run) return;
+    this.#runs.delete(conn);
+    for (const id of run.tabs) {
+      const tab = this.#tabs.get(id);
+      if (!tab) continue;
+      tab.conn = undefined;
+      tab.attached = false;
+      tab.fetch = undefined;
+      if (!tab.wc.isDestroyed() && tab.wc.debugger.isAttached()) tab.wc.debugger.detach();
+    }
+    run.tabs.clear();
+  }
+
+  #changed(): void {
+    for (const listener of this.#listeners) listener();
+  }
+}
