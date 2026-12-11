@@ -72,6 +72,8 @@ interface Tab {
   /** The run that owns the tab, until it ends. A tab no run owns is the person's: nothing from it is relayed. */
   conn: number | undefined;
   opener: number | undefined;
+  /** The profile partition the tab was opened in, so a window it opens is in the same profile. */
+  partition: string;
   /** Whether the debugger is attached, so that `detached` is sent once for an attachment that ended. */
   attached: boolean;
   /** The request interception a run enabled, copied to a popup the tab opens as the extension does. */
@@ -229,17 +231,24 @@ export class Relay {
     return summary;
   }
 
-  /** Make a tab, load a blank page, and only then attach: a view with no renderer answers no renderer command. */
-  async #open(run: Run, opener: number | undefined, background: boolean): Promise<Tab> {
+  /** A tab and its view, owned by a run or, with no `conn`, by the person. */
+  #create(conn: number | undefined, opener: number | undefined, partition: string, background: boolean): Tab {
     const id = this.#nextTab++;
-    // A hidden view is not rendered, so a run that sees no page cannot read it. The run's first tab is always shown,
-    // whatever tab of an earlier run the person left in front; a later background tab stays behind the one on show.
-    const wc = this.#options.surface.open(id, this.#partition, background && run.tabs.size > 0);
-    const tab: Tab = { id, wc, conn: run.conn, opener, attached: false, fetch: undefined };
+    const wc = this.#options.surface.open(id, partition, background);
+    const tab: Tab = { id, wc, conn, opener, partition, attached: false, fetch: undefined };
     this.#tabs.set(id, tab);
-    run.tabs.add(id);
     this.#watch(tab);
     this.#changed();
+    return tab;
+  }
+
+  /** Make a tab, load a blank page, and only then attach: a view with no renderer answers no renderer command. */
+  async #open(run: Run, opener: number | undefined, background: boolean): Promise<Tab> {
+    // A hidden view is not rendered, so a run that sees no page cannot read it. The run's first tab is always shown,
+    // whatever tab of an earlier run the person left in front; a later background tab stays behind the one on show.
+    const tab = this.#create(run.conn, opener, this.#partition, background && run.tabs.size > 0);
+    const { wc } = tab;
+    run.tabs.add(tab.id);
     try {
       await wc.loadURL('about:blank');
       if (wc.isDestroyed()) throw new Error('the tab was closed before it loaded');
@@ -281,7 +290,14 @@ export class Relay {
 
   async #popup(opener: Tab, url: string): Promise<void> {
     const run = opener.conn === undefined ? undefined : this.#runs.get(opener.conn);
-    if (!run) return;
+    if (!run) {
+      // A tab the person has, such as a sign-in page a run handed over, opens windows as a browser does: another tab of
+      // the person's in the same profile, with nothing attached and nothing relayed.
+      this.#create(undefined, opener.id, opener.partition, false)
+        .wc.loadURL(url)
+        .catch(() => {});
+      return;
+    }
     const tab = await this.#open(run, opener.id, false);
     if (opener.fetch) {
       await tab.wc.debugger.sendCommand('Fetch.enable', opener.fetch);

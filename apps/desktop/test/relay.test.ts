@@ -146,6 +146,25 @@ test('a popup becomes an attached tab that copies Fetch.enable, announced to the
   assert.equal(popupContents.debugger.sent[0]?.method, 'Fetch.enable');
 });
 
+test('a tab handed to the person opens windows as the person own tabs in its profile, unattached', async () => {
+  const { surface, relay, sent, call, run } = setup();
+  relay.useProfile('persist:fastbrowse-work');
+  const { tabId } = (await call('newTab'))!.result;
+  relay.useProfile('persist:fastbrowse-other');
+  run.close();
+  const before = sent.length;
+  assert.deepEqual(surface.contents.get(tabId)!.openHandler?.({ url: 'https://example.org/sign-in' }), {
+    action: 'deny',
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const [opened] = relay.tabs().filter(tab => tab.tabId !== tabId);
+  assert.equal(surface.partitions.get(opened!.tabId), 'persist:fastbrowse-work');
+  const contents = surface.contents.get(opened!.tabId)!;
+  assert.deepEqual(contents.loads, ['https://example.org/sign-in']);
+  assert.equal(contents.debugger.attached, false);
+  assert.equal(sent.length, before);
+});
+
 test('the person closing the last run tab stops the run; an earlier one does not', async () => {
   const { relay, sent, call } = setup();
   const first = (await call('newTab'))!.result.tabId;

@@ -228,7 +228,7 @@ timeline, a card that holds an irreversible step for your approval, a box to ste
 SDK](packages/sdk/README.md) and plays the extension's part of the relay over `webContents.debugger`, so the same shim
 drives its tabs. Each named profile keeps its own sign-ins between runs, and secrets you save are kept in the system
 keychain and typed only on the origin you give. Gates stay in the core: the app carries your answer to `run/authorize`
-and decides nothing itself. It runs on macOS and Linux; see [apps/desktop/README.md](apps/desktop/README.md).
+and decides nothing itself. It runs on macOS and Linux; see the [desktop app guide](docs/desktop.md).
 
 ## How it compares
 
