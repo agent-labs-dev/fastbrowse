@@ -30,7 +30,7 @@ jobs:
   #   PR labeled `full-ci`, a dispatch: `heavy` too, the suites, SDK, Rust, replay, evals, binaries and the required
   #     `check`. A fork's PR gets only the cheap checks until a maintainer labels it.
   #   push to `main`: `cheap` and `pack`, the post-merge set.
-  #   `build-binaries` label alone: `pack`.
+  #   `build-binaries` label: `pack`, and `relabel` as for any other label.
   #   any other label: `relabel`, which only repeats the head's `check` verdict (see below).
   # A real-site dispatch (`task`) runs none of this.
   #
@@ -40,7 +40,7 @@ jobs:
   plan:
     if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-24.04
-    permissions: {checks: read}
+    permissions: {checks: read, actions: read}
     outputs:
       cheap: ${{ steps.plan.outputs.cheap }}
       heavy: ${{ steps.plan.outputs.heavy }}
@@ -62,12 +62,16 @@ jobs:
           if [ -n "$TASK" ]; then :
           elif [ "$EVENT" = push ]; then cheap=true pack=true
           elif [ "$EVENT" != pull_request ]; then cheap=true heavy=true pack=true
-          elif [ "$ACTION" = labeled ] && [ "$LABEL" = build-binaries ]; then pack=true
           elif [ "$ACTION" = labeled ] && [ "$LABEL" != full-ci ]; then
+            if [ "$LABEL" = build-binaries ]; then pack=true; fi
+            # Repeat only a settled verdict: while another run's `check` is still going, its own result must be the
+            # newest, so a pass read here must not land after it.
+            own=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .check_suite_id) || own=""
             last=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=check&per_page=100" \
-              --jq '.check_runs[] | select(.app.slug == "github-actions" and .status == "completed") | [.id, .conclusion] | @tsv' \
-              | sort -n | tail -n 1 | cut -f2) || last=""
-            if [ "$last" = success ]; then relabel=true; fi
+              --jq ".check_runs[] | select(.app.slug == \"github-actions\" and .check_suite.id != ${own:-0}) | [.id, .status, .conclusion] | @tsv" \
+              | sort -n) || last=""
+            verdict=$(awk -F '\t' '$2 != "completed" { open = 1 } END { if (!open) print $3 }' <<< "$last")
+            if [ -n "$own" ] && [ "$verdict" = success ]; then relabel=true; fi
           else
             cheap=true
             if [ "$FULL_CI" = true ]; then heavy=true pack=true; fi
