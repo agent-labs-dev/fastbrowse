@@ -279,6 +279,20 @@ fn executed(operation: Option<Operation>, target: Option<&str>, page_changed: bo
     HistoryEntry::new(operation, target, StepOutcome::Executed, page_changed)
 }
 
+/// A one-character secret blanks what the steps quote and none of the words code wrote around it (#1631).
+#[test]
+fn test_the_steps_taken_keep_their_words_under_a_one_character_secret() {
+    let mut redactor = fastbrowse_core::safety::Redactor::new();
+    redactor.register("pin", "e", None);
+    let history = [executed(Some(Operation::Click), Some("Delete"), true)];
+    let steps = super::acting::steps_taken(&history).map_plain(|quoted| redactor.redact(quoted));
+    let masked = redactor.mask_text(&steps);
+    assert_eq!(
+        masked,
+        "The steps this run has already taken, in order:\n- click 'D[secret:pin]l[secret:pin]t[secret:pin]'\n"
+    );
+}
+
 /// A reply posted on a page the site redraws only on a load left the sent text absent, and Jev, told only what changed,
 /// chose done 5 times in 5 (#1458). The step's effect says the page was not loaded since, and what it sent is missing.
 #[tokio::test]

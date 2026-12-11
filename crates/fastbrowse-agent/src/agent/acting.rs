@@ -968,7 +968,7 @@ impl Agent {
         // The page cannot show a dialog that was opened and cancelled or a form that was posted and cleared, so the
         // steps the run took are stated beside the page (#1006).
         let mut action = action.clone();
-        action.push_plain(&self.redact(&steps_taken(&state.history)));
+        action.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
         let action = &action;
         let questions = IndexMap::from([
             (
@@ -1478,25 +1478,29 @@ impl Agent {
 
 /// The steps a run took, in order, as the facts a condition is judged against: a task says "then" of steps whose
 /// effect the page no longer shows. Empty when the run took none. A secret's value is never named.
-fn steps_taken(history: &[HistoryEntry]) -> String {
-    let steps: Vec<String> = history
-        .iter()
-        .filter(|entry| entry.outcome == StepOutcome::Executed)
-        .filter_map(|entry| {
-            // Back, Escape and a wait have no target, and are the steps the page shows no trace of.
-            let operation = entry.operation?;
-            let typed = entry.text.as_deref().filter(|text| *text != "<secret>");
-            Some(match (entry.target.as_deref(), typed) {
-                (Some(target), Some(text)) => {
-                    format!("- {operation} {} with {}\n", text::repr(target), text::repr(text))
-                }
-                (Some(target), None) => format!("- {operation} {}\n", text::repr(target)),
-                (None, _) => format!("- {operation}\n"),
-            })
-        })
-        .collect();
-    if steps.is_empty() {
-        return String::new();
+///
+/// Each line's words are code's and what it quotes is the page's or the caller's, so a one-character secret blanks
+/// none of the words (#1631).
+pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
+    let mut steps = Text::default();
+    for entry in history.iter().filter(|entry| entry.outcome == StepOutcome::Executed) {
+        // Back, Escape and a wait have no target, and are the steps the page shows no trace of.
+        let Some(operation) = entry.operation else { continue };
+        let typed = entry.text.as_deref().filter(|text| *text != "<secret>");
+        steps.push_rule("- ");
+        steps.push_rule(operation.as_str());
+        if let Some(target) = entry.target.as_deref() {
+            steps.push_rule(" ");
+            steps.push_plain(&text::repr(target));
+            if let Some(text) = typed {
+                steps.push_rule(" with ");
+                steps.push_plain(&text::repr(text));
+            }
+        }
+        steps.push_rule("\n");
     }
-    format!("The steps this run has already taken, in order:\n{}", steps.concat())
+    if steps.is_empty() {
+        return steps;
+    }
+    Text::default().rule("The steps this run has already taken, in order:\n").then(&steps)
 }

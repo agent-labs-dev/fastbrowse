@@ -106,7 +106,10 @@ pub fn wire_questions(questions: &IndexMap<String, Question>, gateway: bool) -> 
             Question::Score(q) => {
                 body.insert("instructions".into(), q.instructions.as_str().into());
                 body.insert("type".into(), "score".into());
-                body.insert("criteria".into(), q.criteria.clone().into());
+                body.insert(
+                    "criteria".into(),
+                    q.criteria.iter().map(|level| level.as_str()).collect::<Vec<_>>().into(),
+                );
             }
             Question::Box(q) => {
                 body.insert("instructions".into(), q.instructions.as_str().into());
