@@ -46,6 +46,7 @@ mod lifecycle_support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fastbrowse_browser::cdp::Capabilities;
 use fastbrowse_browser::error::BrowserError;
 use fastbrowse_browser::extension::shim;
 use fastbrowse_browser::page::CdpPage;
@@ -587,6 +588,27 @@ async fn an_older_extension_refusing_fetch_disable_still_closes() {
         assert!(!script.calls.iter().any(|method| method == "Target.closeTarget"));
     }
     source.close().await.unwrap();
+}
+
+/// A host that keeps run tabs for the person is told of every owned tab and closes none; the extension, which closes
+/// a run's tabs itself, still has them closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_keeps_run_tabs_is_never_asked_to_close_them() {
+    for (keeps, closes) in [(true, false), (false, true)] {
+        let fake = FakeChrome::start().await;
+        let source = fake.session(fake.connection()).await;
+        let session = fake.new_session(fake.connection(), SessionOptions::default());
+        let capabilities = Capabilities { keeps_run_tabs: keeps, ..shim::CAPABILITIES };
+        testing::open_owned_tab_with_client(&session, &source, capabilities, "https://example.test/").await.unwrap();
+        session.close().await.unwrap();
+        fake.stopped().await;
+        {
+            let script = fake.script();
+            assert_eq!(script.count("Fastbrowse.keepTarget"), usize::from(keeps));
+            assert_eq!(script.count("Target.closeTarget"), usize::from(closes));
+        }
+        source.close().await.unwrap();
+    }
 }
 
 /// Chrome saves a `blob:` or `data:` download without a response for `Fetch` to pause, so only

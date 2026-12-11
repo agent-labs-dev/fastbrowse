@@ -49,6 +49,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     one_session_per_tab: true,
     // The extension closes a run's tab group when the run disconnects.
     closes_run_tabs_on_release: true,
+    // Only a host that says so in its hello keeps them: the extension's does not.
+    keeps_run_tabs: false,
     // The extension drives the person's own Chrome.
     picker_in_persons_browser: true,
 };
@@ -630,7 +632,8 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Co
             });
         }
     });
-    Ok(Connection { endpoint: Endpoint { commands, frames, capabilities: CAPABILITIES }, hello })
+    let capabilities = Capabilities { keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true), ..CAPABILITIES };
+    Ok(Connection { endpoint: Endpoint { commands, frames, capabilities }, hello })
 }
 
 fn unavailable(message: &str) -> BrowserError {

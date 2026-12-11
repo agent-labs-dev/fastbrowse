@@ -7,7 +7,12 @@
       "crates/fastbrowse-browser/extension/*.js",
       "packages/sdk/**/*.ts",
       "!packages/sdk/dist",
-      "!packages/sdk/src/protocol.ts"
+      "!packages/sdk/src/protocol.ts",
+      "apps/desktop/**/*.ts",
+      "apps/desktop/**/*.cts",
+      "apps/desktop/**/*.mjs",
+      "!apps/desktop/dist",
+      "!apps/desktop/node_modules"
     ]
   },
   "formatter": {
