@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fastbrowse</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="titlebar">
+  <img src="assets/logo.svg" alt="fastbrowse" width="22" height="22">
+  <div class="task"><span class="text" id="task">No run yet</span></div>
+  <span class="status" id="status" role="status">Ready</span>
+  <button class="quiet" id="stop" hidden>Stop</button>
+</header>
+<nav class="tabs" aria-label="Tabs">
+  <div class="chips" id="chips"></div>
+  <span class="url mono" id="url"></span>
+</nav>
+<div class="main">
+  <section class="pane" aria-label="Live page"></section>
+  <aside class="panel" aria-label="Run">
+    <div id="held" class="held" hidden></div>
+    <div class="ask-slot" id="ask" aria-live="assertive"></div>
+    <ol class="timeline" id="timeline" aria-live="polite"></ol>
+    <p class="notice" id="notice" role="alert" hidden></p>
+    <form class="new" id="new" hidden>
+      <label>Task<textarea id="newTask" rows="3" required placeholder="What should the agent do?"></textarea></label>
+      <label>Start address <span class="fine">(optional)</span><input id="newStart" inputmode="url" placeholder="https://"></label>
+      <label>Profile <span class="fine">(its sign-ins stay between runs)</span><input id="newProfile" value="default" required></label>
+      <label class="check"><input type="checkbox" id="newAuthorize"> Authorize irreversible steps the task asks for</label>
+      <button class="primary">Start the run</button>
+    </form>
+    <form class="steer" id="steerForm" hidden>
+      <input id="steerInput" aria-label="Tell the agent something" placeholder="Tell the agent something">
+      <button>Send</button>
+    </form>
+    <details class="secrets" id="secretsBox">
+      <summary>Saved secrets</summary>
+      <ul id="secretList"></ul>
+      <form id="secretForm">
+        <input id="secretName" aria-label="Secret name" placeholder="Name, such as password" required>
+        <input id="secretOrigin" aria-label="Origin it may be typed on" placeholder="https://site.com" required>
+        <input id="secretValue" type="password" aria-label="Value" placeholder="Value" required autocomplete="off">
+        <button>Save to the keychain</button>
+      </form>
+      <p class="fine">Kept in the system keychain. The agent sees only the name, and the value is typed only on that origin.</p>
+    </details>
+  </aside>
+</div>
+<script type="module" src="renderer.js"></script>
+</body>
+</html>
