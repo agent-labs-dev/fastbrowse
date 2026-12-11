@@ -3,7 +3,7 @@
 //! endpoint sends, and commands use a liveness probe and deadlines to detect an unresponsive browser.
 //!
 //! Replies route to callers by id through oneshot channels, so any number of calls are in flight at once. Events
-//! go to handlers synchronously and in socket order, so a handler sees every event before the reply that follows
+//! go to handlers synchronously and in endpoint order, so a handler sees every event before the reply that follows
 //! it on the endpoint is delivered: state a handler keeps (frames, dialogs, tabs) is current by the time a caller
 //! wakes.
 //!
@@ -577,6 +577,31 @@ mod tests {
 
     /// A frame removed from its page detaches its session, and Chrome drops what that session owed: a wait's hold on it
     /// hung, while one sent a moment later was refused and ended the wait.
+    /// Any host's frames reach handlers in order and its closing reason fails what was owed: the extension's stop
+    /// event must be seen before its calls fail, or a stopped run reads as a lost browser.
+    #[tokio::test]
+    async fn an_endpoint_delivers_its_frames_before_its_end() {
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        let (host, frames) = mpsc::unbounded_channel();
+        let capabilities = Capabilities { one_session_per_tab: true, ..Capabilities::default() };
+        let cdp = Cdp::open(Endpoint { commands, frames, capabilities });
+        assert!(cdp.capabilities().one_session_per_tab);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handled = Arc::clone(&seen);
+        cdp.on_event(Box::new(move |event: &Event| handled.lock().unwrap().push(event.method.clone())));
+        let owed = tokio::spawn({
+            let cdp = cdp.clone();
+            async move { cdp.call("Browser.getVersion", json!({}), None).await }
+        });
+        assert!(sent.recv().await.unwrap().contains("Browser.getVersion"));
+        host.send(Frame::Text(json!({"method": "Fastbrowse.stoppedByUser", "params": {}}).to_string())).unwrap();
+        host.send(Frame::Closed("CancelledByUser".into())).unwrap();
+        let Err(CdpError::Closed(why)) = owed.await.unwrap() else { panic!("the owed call did not fail closed") };
+        assert_eq!(&*why, "CancelledByUser");
+        assert_eq!(*seen.lock().unwrap(), ["Fastbrowse.stoppedByUser"]);
+        assert!(sent.recv().await.is_none(), "the connection kept the host's command side after it closed");
+    }
+
     #[tokio::test]
     async fn a_detached_session_refuses_what_it_owed_and_only_that() {
         let (gone, owed) = oneshot::channel();

@@ -41,7 +41,7 @@ pub const ANSWERED: [&str; 11] = [
 ];
 
 /// Why the connection to the extension ended because the user stopped the run from the browser.
-pub const CANCELLED: &str = "CancelledByUser";
+const CANCELLED: &str = "CancelledByUser";
 
 /// What a run over the extension does differently from one over a DevTools socket.
 pub const CAPABILITIES: Capabilities = Capabilities {
@@ -612,11 +612,11 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Co
                 _ => break "ConnectionClosed".to_owned(),
             }
         };
-        reader.pending.lock().unwrap().clear();
         if let Some(by) = stopped {
-            // Commands fail from here on; this event, sent ahead of the end, says why.
+            // Commands fail from here on; this event, sent ahead of their failures and the end, says why.
             reader.emit(super::STOPPED_EVENT, json!({"by": by}), None);
         }
+        reader.pending.lock().unwrap().clear();
         let _ = reader.to_cdp.send(Frame::Closed(why.into()));
     });
     tokio::spawn(async move {
