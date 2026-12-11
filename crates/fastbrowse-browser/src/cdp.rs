@@ -126,7 +126,7 @@ pub struct Endpoint {
 
 /// What the session does differently for a host, named for the behaviour rather than the host. The default is a
 /// DevTools socket's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Capabilities {
     /// The host gives a tab one session and refuses a second attach to it, as `chrome.debugger` does, so the cast
     /// that keeps a background tab painting runs on the tab's own session instead of one of its own.
