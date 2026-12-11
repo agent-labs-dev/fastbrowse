@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fastbrowse desktop: approval and steering (prototype)</title>
+<!--
+  Throwaway prototype for agent-labs-dev/fastbrowse#1681. Illustrative only: no real run drives it.
+  ?layout=side|dock|overlay picks the layout, ?scene=<id> the starting state. Every panel state is drawn
+  from serve protocol messages (run/event, run/frame, run/authorize, run/steer, the run result); the
+  "Protocol" drawer lists each message the current state reads, and flags the ones the protocol lacks.
+-->
+<style>
+@font-face { font-family: Archivo; src: url(Archivo-Variable.woff2) format("woff2"); font-weight: 100 900; }
+@font-face { font-family: Plex; src: url(IBM-Plex-Mono-400.woff2) format("woff2"); }
+:root {
+  --paper:#f6f3ed; --raised:#fbf9f5; --sunk:#ede8df; --rule:#d9d2c5; --rule-strong:#bfb6a4;
+  --ink:#17150f; --muted:#4a453a; --faint:#696253; --ember:#c4451b; --ember-deep:#93320f; --ember-tint:#f6e3d8;
+  --moss:#4c6b2f; --moss-tint:#e4ebd6; --jev:#3f5fa8;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --paper:#14120e; --raised:#1c1915; --sunk:#0e0c09; --rule:#2c2821; --rule-strong:#403a2f;
+  --ink:#f2eee4; --muted:#b8b0a0; --faint:#a69b89; --ember:#e8683a; --ember-deep:#f58a5f; --ember-tint:#2a1a12;
+  --moss:#8fb65c; --moss-tint:#1b2312; --jev:#8fa8e8;
+} }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.45 Archivo, system-ui, sans-serif; background: var(--paper); color: var(--ink); display: flex; flex-direction: column; }
+code, .mono { font-family: Plex, ui-monospace, monospace; font-size: 12.5px; }
+button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--raised); color: var(--ink); padding: 6px 12px; }
+button.primary { background: var(--ember); border-color: var(--ember); color: #fff; font-weight: 600; }
+button.quiet { border-color: transparent; background: transparent; color: var(--muted); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--jev); outline-offset: 2px; }
+input, textarea, select { font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--rule-strong); border-radius: 6px; padding: 6px 8px; }
+
+/* Prototype chrome: not part of the app. */
+.proto { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 6px 12px; background: var(--sunk); border-bottom: 1px dashed var(--rule-strong); font-size: 12px; color: var(--faint); }
+.proto b { color: var(--muted); }
+
+/* App window */
+.titlebar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--raised); }
+.titlebar svg { width: 22px; height: 22px; border-radius: 5px; }
+.task { flex: 1; display: flex; gap: 8px; align-items: center; min-width: 0; }
+.task .text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.status { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--sunk); color: var(--muted); white-space: nowrap; }
+.status.wait { background: var(--ember-tint); color: var(--ember-deep); }
+.status.done { background: var(--moss-tint); color: var(--moss); }
+.main { flex: 1; display: flex; min-height: 0; }
+.layout-dock .main { flex-direction: column; }
+
+/* The live pane (a WebContentsView in the app; a drawing here). */
+.pane { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.urlbar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--rule); font-size: 12.5px; color: var(--faint); }
+.urlbar .lock { color: var(--moss); }
+.page { flex: 1; background: #fff; color: #222; padding: 28px 36px; overflow: auto; position: relative; }
+.page h2 { margin: 0 0 4px; font-size: 20px; }
+.page .sub { color: #666; margin-bottom: 18px; font-size: 13px; }
+.page .row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #eee; max-width: 420px; }
+.page .field { display: block; margin: 10px 0; max-width: 300px; }
+.page .field input { width: 100%; background: #fff; color: #222; border-color: #bbb; }
+.page .btn { display: inline-block; margin-top: 16px; padding: 9px 18px; background: #3a7d44; color: #fff; border-radius: 4px; font-weight: 600; position: relative; }
+.page .target { outline: 3px solid var(--ember); outline-offset: 3px; }
+.page .tag { position: absolute; left: 0; top: -28px; white-space: nowrap; font: 600 11px Archivo, sans-serif; background: var(--ember); color: #fff; padding: 2px 6px; border-radius: 4px; }
+.illus { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: #999; }
+.held { display: flex; gap: 8px; align-items: center; padding: 6px 10px; font-size: 12.5px; background: var(--jev); color: #fff; }
+.handback { position: absolute; inset: auto 16px 16px 16px; display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 8px; background: var(--raised); color: var(--ink); border: 1px solid var(--rule-strong); box-shadow: 0 6px 18px rgb(0 0 0 / .15); }
+
+/* The run panel */
+.panel { width: 380px; border-left: 1px solid var(--rule); background: var(--raised); display: flex; flex-direction: column; min-height: 0; }
+.layout-dock .panel { width: auto; height: 300px; border-left: 0; border-top: 1px solid var(--rule); flex-direction: row; }
+.layout-dock .panel > .ask-slot { width: 420px; border-right: 1px solid var(--rule); overflow: auto; }
+.layout-dock .panel > .timeline-wrap { flex: 1; }
+.layout-overlay .panel { position: absolute; right: 16px; top: 120px; width: 360px; max-height: calc(100% - 140px); border: 1px solid var(--rule-strong); border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / .18); z-index: 5; }
+.layout-overlay .panel.collapsed .timeline-wrap { display: none; }
+.timeline-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.timeline { flex: 1; overflow: auto; padding: 8px 12px; list-style: none; margin: 0; }
+.timeline li { display: grid; grid-template-columns: 26px 1fr; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.timeline .n { color: var(--faint); font-size: 12px; padding-top: 1px; }
+.timeline .op { font-weight: 600; }
+.timeline .why { color: var(--muted); font-size: 12.5px; }
+.timeline .refused .op { color: var(--ember-deep); }
+.timeline .you .op { color: var(--jev); }
+.timeline .pending { color: var(--faint); font-style: italic; }
+.steer { display: flex; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--rule); }
+.steer input { flex: 1; }
+.ask-slot:empty { display: none; }
+.ask { margin: 10px 12px; padding: 12px; border-radius: 8px; border: 1px solid var(--ember); background: var(--ember-tint); }
+.ask.info { border-color: var(--rule-strong); background: var(--sunk); }
+.ask h3 { margin: 0 0 6px; font-size: 15px; }
+.ask dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 8px 0; font-size: 12.5px; }
+.ask dt { color: var(--faint); }
+.ask dd { margin: 0; }
+.ask .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.ask .fine { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.ask textarea { width: 100%; min-height: 54px; margin-top: 6px; }
+
+/* Protocol drawer */
+details.wire { border-top: 1px solid var(--rule); background: var(--sunk); font-size: 12px; }
+details.wire summary { padding: 6px 12px; cursor: pointer; color: var(--muted); }
+details.wire ul { margin: 0; padding: 0 12px 8px 28px; }
+details.wire .gap { color: var(--ember-deep); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="proto" role="region" aria-label="Prototype controls">
+  <span><b>Prototype</b>, illustrative only: a scripted mock, not a tested capture.</span>
+  <label>Layout <select id="layout"><option value="side">Side panel</option><option value="dock">Bottom dock</option><option value="overlay">Floating card</option></select></label>
+  <label>State <select id="scene"></select></label>
+  <span>Keys: <code>[</code> <code>]</code> step through states.</span>
+</div>
+
+<header class="titlebar">
+  <svg viewBox="0 0 512 512" aria-label="fastbrowse"><rect width="512" height="512" fill="#17150f"/><path d="M205.849609375 395.0H174.86328125V122.98828125H208.26171875V220.029296875Q229.4140625 193.49609375 262.255859375 193.49609375Q280.439453125 193.49609375 296.6748046875 200.8251953125Q312.91015625 208.154296875 323.3935546875 221.4208984375Q333.876953125 234.6875 339.814453125 253.427734375Q345.751953125 272.16796875 345.751953125 293.505859375Q345.751953125 344.16015625 320.703125 371.806640625Q295.654296875 399.453125 260.5859375 399.453125Q225.703125 399.453125 205.849609375 370.322265625ZM205.478515625 294.990234375Q205.478515625 330.4296875 215.126953125 346.201171875Q230.8984375 371.9921875 257.802734375 371.9921875Q279.697265625 371.9921875 295.654296875 352.9736328125Q311.611328125 333.955078125 311.611328125 296.2890625Q311.611328125 257.6953125 296.3037109375 239.326171875Q280.99609375 220.95703125 259.287109375 220.95703125Q237.392578125 220.95703125 221.435546875 239.9755859375Q205.478515625 258.994140625 205.478515625 294.990234375Z" fill="#fff"/></svg>
+  <div class="task"><span class="text" id="task"></span></div>
+  <span class="status" id="status" role="status"></span>
+  <button class="quiet" id="stop" title="Sends run/cancel">Stop</button>
+</header>
+
+<div class="main">
+  <section class="pane" aria-label="Live page">
+    <div class="urlbar"><span class="lock" aria-hidden="true">&#9679;</span><span id="url" class="mono"></span></div>
+    <div id="held" class="held" hidden><span aria-hidden="true">&#9673;</span><span id="heldText"></span></div>
+    <div class="page" id="page"></div>
+  </section>
+  <aside class="panel" id="panel" aria-label="Run">
+    <div class="ask-slot" id="ask" aria-live="assertive"></div>
+    <div class="timeline-wrap">
+      <ol class="timeline" id="timeline" aria-live="polite"></ol>
+      <form class="steer" id="steerForm">
+        <input id="steerInput" aria-label="Tell the agent something" placeholder="Tell the agent something (sent as run/steer)">
+        <button>Send</button>
+      </form>
+      <details class="wire" id="wire"><summary>Protocol this state reads</summary><ul id="wireList"></ul></details>
+    </div>
+  </aside>
+</div>
+
+<script>
+// A step line is drawn from a run/event StepEvent: step.index, step.operation, step.target, step.note, step.outcome.
+const steps = [
+  { index: 1, operation: "goto", target: "https://shop.example/cart", note: "Open the cart the task names.", outcome: "ok" },
+  { index: 2, operation: "click", target: "Proceed to checkout", note: "Cart holds the bike light; checkout is next.", outcome: "ok" },
+  { index: 3, operation: "type", target: "Postcode", note: "Postcode from the task's inputs.", outcome: "ok" },
+  { index: 4, operation: "click", target: "Standard delivery", note: "Task asks for the cheapest delivery: 3.99 vs 7.99.", outcome: "ok" },
+];
+
+const pages = {
+  checkout: (target) => `
+    <h2>Checkout</h2><div class="sub">Review your order</div>
+    <div class="row"><span>Bike light, rear</span><span>18.00</span></div>
+    <div class="row"><span>Standard delivery</span><span>3.99</span></div>
+    <div class="row"><b>Total</b><b>21.99</b></div>
+    <span class="btn ${target ? "target" : ""}">Place order${target ? '<span class="tag">Waiting for you</span>' : ""}</span>`,
+  login: (typing) => `
+    <h2>Sign in</h2><div class="sub">shop.example account</div>
+    <label class="field">Email<input value="you@example.com" readonly></label>
+    <label class="field">Password<input type="password" value="${typing ? "•••••••••" : ""}" readonly></label>
+    <span class="btn">Sign in</span>`,
+  code: () => `
+    <h2>Enter the code we sent</h2><div class="sub">A 6-digit code was sent to your phone.</div>
+    <label class="field">Code<input value="" readonly></label><span class="btn">Verify</span>`,
+  question: () => `
+    <h2>Delivery details</h2><div class="sub">Which address should we use?</div>
+    <div class="row"><span>Home, 12 Elm Road</span></div><div class="row"><span>Work, 4 Dock Street</span></div>`,
+};
+
+const TASK = "Buy the rear bike light in my cart with the cheapest delivery. You may place the order.";
+
+// Each scene is one panel state. `wire` lists the protocol messages it reads; a `gap` is one serve does not have yet.
+const scenes = [
+  { id: "running", label: "Running", status: "Step 4", url: "https://shop.example/checkout", page: pages.checkout(false), shown: 4,
+    pending: "Choosing the next step",
+    wire: [["run/event", "StepEvent per step: index, operation, target, note, outcome"], ["run/frame", "not used: the pane is the live tab"],
+           ["gap", "no event says the driver is thinking; \"Choosing the next step\" is inferred from the last StepEvent"]] },
+  { id: "approve", label: "Approval: irreversible click", status: "Needs you", wait: true, url: "https://shop.example/checkout", page: pages.checkout(true), shown: 4,
+    ask: () => `<div class="ask" role="alertdialog" aria-labelledby="askT">
+      <h3 id="askT">Allow this step?</h3>
+      <div>The agent wants to click <b>Place order</b>. This places an order and cannot be undone.</div>
+      <dl><dt>Page</dt><dd class="mono">https://shop.example</dd><dt>Action</dt><dd>click, submits the order form</dd><dt>Task asked</dt><dd>yes: "You may place the order"</dd></dl>
+      <div class="actions"><button class="primary" data-go="allowed">Allow once</button><button data-go="refused">Refuse</button></div>
+      <div class="fine">Allowing covers this one step. The run is not authorized for any other irreversible step.</div></div>`,
+    wire: [["run/authorize", "server to client: step as classified (operation, target label, origin, why irreversible)"], ["reply", "true or false"],
+           ["gap", "Jev's \"task asked for it\" answer is not in run/authorize as proposed in #1682; the card shows it, so the message needs it"]] },
+  { id: "allowed", label: "Allowed, run completes", status: "Complete", done: true, url: "https://shop.example/order/8841", shown: 6,
+    page: `<h2>Thank you</h2><div class="sub">Order 8841 is confirmed.</div><div class="row"><span>Total paid</span><span>21.99</span></div>`,
+    extra: [{ index: 5, operation: "click", target: "Place order", note: "Allowed by you.", outcome: "ok" },
+            { index: 6, operation: "done", target: "", note: "Order 8841 placed, total 21.99. Quote: \"Order 8841 is confirmed.\"", outcome: "complete" }],
+    wire: [["run/event", "StepEvent 5 and 6"], ["result", "status complete, answer with its quote"]] },
+  { id: "refused", label: "Refused step", status: "Step 6", url: "https://shop.example/checkout", page: pages.checkout(false), shown: 4,
+    extra: [{ index: 5, operation: "click", target: "Place order", refused: true, note: "Refused by you. Told the agent: the person refused this irreversible step; do not retry it.", outcome: "refused" }],
+    pending: "Choosing the next step",
+    wire: [["run/authorize", "reply false"], ["run/event", "StepEvent 5 with outcome refused and the rule the driver was told"],
+           ["gap", "StepEvent has no field naming who refused (the person, or the gate with no authorization); the line needs it"]] },
+  { id: "secret", label: "Secret typed, images held", status: "Step 3", url: "https://shop.example/login", page: pages.login(true), shown: 2,
+    extra: [{ index: 3, operation: "type", target: "Password", note: "Typed the secret named password. The agent sees the name only.", outcome: "ok" }],
+    held: "Images held until this run ends: a secret was typed. The agent reads the page as text; no screenshot, step frame or recording is taken.",
+    wire: [["secrets/resolve", "server to client: name and origin; the app answers from the keychain"], ["run/event", "StepEvent 3"],
+           ["gap", "no event says images are now held; the banner needs one (sent when the gate closes)"]] },
+  { id: "needs_login", label: "Needs login (handed back)", status: "Needs login", wait: true, url: "https://shop.example/login", page: pages.code(), shown: 4,
+    handback: "Finish signing in here, then continue. The agent will pick up on this tab.",
+    ask: () => `<div class="ask info"><h3>Sign-in needs you</h3>
+      <div>The site asked for a one-time code. The run stopped with <code>needs_login</code> and left this tab open.</div>
+      <div class="actions"><button class="primary" data-go="running">I'm signed in, continue</button><button>Save a secret for shop.example</button></div>
+      <div class="fine">Continue starts a new run on this tab with the same task.</div></div>`,
+    wire: [["result", "status needs_login, message describing the wall"], ["run", "a new run attached to the same tab"]] },
+  { id: "needs_input", label: "Needs input (question)", status: "Needs input", wait: true, url: "https://shop.example/checkout/address", page: pages.question(), shown: 4,
+    ask: () => `<div class="ask info"><h3>The agent has a question</h3>
+      <div>"The account has two saved addresses, Home and Work. The task does not say which. Which should the order go to?"</div>
+      <textarea aria-label="Your answer">Home</textarea>
+      <div class="actions"><button class="primary" data-go="running">Answer and continue</button></div>
+      <div class="fine">Your answer is added to the task for a new run on this tab.</div></div>`,
+    wire: [["result", "status needs_input, the question"], ["run", "a new run on this tab, task plus the answer"]] },
+  { id: "steer", label: "Steer typed mid-run", status: "Step 5", url: "https://shop.example/checkout", page: pages.checkout(false), shown: 4,
+    extra: [{ you: true, operation: "You", note: "Use the gift card on file first." },
+            { index: 5, operation: "click", target: "Apply gift card", note: "The person asked to use the gift card first.", outcome: "ok" }],
+    pending: "Choosing the next step",
+    wire: [["run/steer", "client to server: the person's text, read at the driver's next turn"], ["run/event", "StepEvent 5"],
+           ["gap", "nothing tells the app the driver has read the steer; the line shows it sent, not read"]] },
+];
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+let layout = ["side", "dock", "overlay"].includes(params.get("layout")) ? params.get("layout") : "side";
+let current = Math.max(0, scenes.findIndex((s) => s.id === params.get("scene")));
+
+scenes.forEach((s, i) => $("scene").add(new Option(s.label, s.id)));
+
+function stepItem(s) {
+  const li = document.createElement("li");
+  if (s.refused) li.className = "refused";
+  if (s.you) li.className = "you";
+  li.innerHTML = `<span class="n">${s.index ?? ""}</span><div><span class="op">${s.operation}</span>${s.target ? ` <span>${s.target}</span>` : ""}<div class="why">${s.note}</div></div>`;
+  return li;
+}
+
+function render() {
+  const s = scenes[current];
+  document.body.className = `layout-${layout}`;
+  $("layout").value = layout; $("scene").value = s.id;
+  history.replaceState(null, "", `?layout=${layout}&scene=${s.id}`);
+  $("task").textContent = TASK;
+  $("status").textContent = s.status;
+  $("status").className = "status" + (s.wait ? " wait" : s.done ? " done" : "");
+  $("url").textContent = s.url;
+  $("page").innerHTML = s.page + '<span class="illus">illustrative page</span>' +
+    (s.handback ? `<div class="handback"><b>You have the page.</b> ${s.handback}</div>` : "");
+  $("held").hidden = !s.held; $("heldText").textContent = s.held || "";
+  $("ask").innerHTML = s.ask ? s.ask() : "";
+  const tl = $("timeline"); tl.replaceChildren();
+  steps.slice(0, s.shown).forEach((x) => tl.append(stepItem(x)));
+  (s.extra || []).forEach((x) => tl.append(stepItem(x)));
+  if (s.pending) { const li = document.createElement("li"); li.innerHTML = `<span class="n"></span><span class="pending">${s.pending}</span>`; tl.append(li); }
+  tl.scrollTop = tl.scrollHeight;
+  $("panel").classList.toggle("collapsed", layout === "overlay" && !s.ask);
+  $("wireList").innerHTML = s.wire.map(([m, d]) => m === "gap" ? `<li><span class="gap">Missing:</span> ${d}</li>` : `<li><code>${m}</code> ${d}</li>`).join("");
+  $("stop").disabled = !!s.done;
+}
+
+document.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-go]");
+  if (go) { current = scenes.findIndex((s) => s.id === go.dataset.go); render(); }
+});
+$("layout").onchange = (e) => { layout = e.target.value; render(); };
+$("scene").onchange = (e) => { current = scenes.findIndex((s) => s.id === e.target.value); render(); };
+$("steerForm").onsubmit = (e) => { e.preventDefault(); current = scenes.findIndex((s) => s.id === "steer"); $("steerInput").value = ""; render(); };
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, textarea, select")) return;
+  if (e.key === "]") { current = (current + 1) % scenes.length; render(); }
+  if (e.key === "[") { current = (current - 1 + scenes.length) % scenes.length; render(); }
+});
+render();
+</script>
+</body>
+</html>
