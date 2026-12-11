@@ -46,12 +46,21 @@ fn report(lines: &[(Level, String)]) -> (String, i32) {
 
 /// `fastbrowse doctor` extension-host lines: the live connection and the installer registration, separately.
 /// A connected browser is what a run needs; a missing registration record only matters when nothing is connected.
-fn extension_host_lines(registered: bool, connected: usize) -> Vec<(Level, String)> {
+fn extension_host_lines(registered: bool, connected: usize, unreachable: &[String]) -> Vec<(Level, String)> {
     let mut lines = Vec::new();
     if connected > 0 {
         lines.push((
             Level::Ok,
             format!("extension host: connected ({} browser{})", connected, if connected == 1 { "" } else { "s" }),
+        ));
+    } else if !unreachable.is_empty() {
+        // A sandbox that hides the host directory or refuses its socket is not fixed by reinstalling the extension.
+        lines.push((
+            Level::Fail,
+            format!(
+                "extension host: not reachable from this process ({}); a sandbox around it must let it read the host directory and connect to its sockets",
+                unreachable.join("; ")
+            ),
         ));
     } else {
         lines.push((Level::Fail, "extension host: not connected; run `fastbrowse extension install`, add the extension in Chrome, and keep that Chrome open".into()));
@@ -95,7 +104,12 @@ pub async fn command(build: &Build, settings: &Settings, program: &str) -> (Stri
         let parsed: serde_json::Value = serde_json::from_str(&status).unwrap_or(serde_json::Value::Null);
         let registered = parsed.get("registered").and_then(|v| v.as_bool()).unwrap_or(false);
         let connected = parsed.get("connected").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
-        lines.extend(extension_host_lines(registered, connected));
+        let unreachable: Vec<String> = parsed
+            .get("unreachable")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|u| u.get("reason").and_then(|r| r.as_str()).map(String::from)).collect())
+            .unwrap_or_default();
+        lines.extend(extension_host_lines(registered, connected, &unreachable));
     }
 
     lines.push(temp_space());
@@ -421,7 +435,7 @@ mod tests {
     }
     #[test]
     fn extension_host_lines_treat_connected_unregistered_as_usable() {
-        let lines = extension_host_lines(false, 1);
+        let lines = extension_host_lines(false, 1, &[]);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].0, Level::Ok);
         assert!(lines[0].1.contains("connected"), "{}", lines[0].1);
@@ -431,7 +445,7 @@ mod tests {
 
     #[test]
     fn extension_host_lines_fail_when_nothing_is_connected() {
-        let lines = extension_host_lines(false, 0);
+        let lines = extension_host_lines(false, 0, &[]);
         assert_eq!(lines[0].0, Level::Fail);
         assert_eq!(lines[1].0, Level::Fail);
         let (text, code) = report(&lines);
@@ -439,8 +453,16 @@ mod tests {
     }
 
     #[test]
+    fn extension_host_lines_name_an_unreachable_host_instead_of_prescribing_a_reinstall() {
+        let lines = extension_host_lines(true, 0, &["cannot read /d: denied".to_string()]);
+        assert_eq!(lines[0].0, Level::Fail);
+        assert!(lines[0].1.contains("cannot read /d: denied"), "{}", lines[0].1);
+        assert!(!lines[0].1.contains("extension install"), "{}", lines[0].1);
+    }
+
+    #[test]
     fn extension_host_lines_pass_when_registered_and_connected() {
-        let lines = extension_host_lines(true, 2);
+        let lines = extension_host_lines(true, 2, &[]);
         assert!(lines.iter().all(|(level, _)| *level == Level::Ok), "{lines:?}");
         let (_, code) = report(&lines);
         assert_eq!(code, 0);

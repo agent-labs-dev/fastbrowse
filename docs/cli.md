@@ -452,7 +452,7 @@ Another installer, or one that left no record, gets the [PyPI page](https://pypi
 
 `fastbrowse doctor` checks what a run needs and prints one line per check, each prefixed `ok`, `FAIL` or `skip`, then
 exits 1 when any check failed: the model keys (named by variable, never by value), the Chrome binary and its version,
-the extension host registration, and whether the temporary directory is writable. Memory is reported where the kernel
+the extension host (a browser connected to it, which a run needs, and separately whether `fastbrowse extension install` left a registration, which fails only when nothing is connected; a host this process cannot reach is reported with the reason instead), and whether the temporary directory is writable. Memory is reported where the kernel
 offers it. It is the first thing to run when a setup problem surfaces as a bare CDP error.
 
 `fastbrowse stats` summarises an opt-in local run log. Set `FASTBROWSE_STATS` to a JSON Lines file, in the environment
