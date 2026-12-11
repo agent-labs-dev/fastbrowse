@@ -2,6 +2,7 @@
 // extension/protocol.rs). The core's extension shim dials the host socket and sends tab operations and CDP commands;
 // this maps them onto the app's tabs and their `webContents.debugger`, so the shim drives the app unchanged under
 // the same allowed methods. It decides nothing about authorization or secrets: those gates stay in the core.
+import type { LoadURLOptions, PostBody } from 'electron';
 
 /** The relay contract's version, which the core compares in `hello`. */
 export const RELAY_PROTOCOL = 1;
@@ -27,12 +28,25 @@ export interface DebuggerLike extends Emitter {
 }
 
 /** The part of Electron's `WebContents` the relay uses. */
+/** What a page's request for a window carries: the address, and the form it submitted when it targeted the window. */
+export interface WindowOpen {
+  url: string;
+  postBody?: PostBody;
+}
+
+/** How a form that targets a new window loads there: the fields it posted, under the content type it was sent with. */
+function loadOptions(postBody: PostBody | undefined): LoadURLOptions | undefined {
+  if (!postBody) return undefined;
+  const type = postBody.boundary ? `${postBody.contentType}; boundary=${postBody.boundary}` : postBody.contentType;
+  return { postData: postBody.data, extraHeaders: `Content-Type: ${type}` };
+}
+
 export interface WebContentsLike extends Emitter {
   debugger: DebuggerLike;
   getURL(): string;
   getTitle(): string;
-  loadURL(url: string): Promise<void>;
-  setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' }): void;
+  loadURL(url: string, options?: LoadURLOptions): Promise<void>;
+  setWindowOpenHandler(handler: (details: WindowOpen) => { action: 'deny' }): void;
   isDestroyed(): boolean;
   close(): void;
 }
@@ -284,19 +298,19 @@ export class Relay {
     wc.on('page-title-updated', updated);
     // A page that opens a window gets a tab the app makes, since a WebContents cannot adopt a native popup. As in the
     // extension it is attached, and given the opener's request interception, before the run hears of it.
-    wc.setWindowOpenHandler(({ url }) => {
-      this.#popup(tab, url).catch(() => {});
+    wc.setWindowOpenHandler(open => {
+      this.#popup(tab, open).catch(() => {});
       return { action: 'deny' };
     });
   }
 
-  async #popup(opener: Tab, url: string): Promise<void> {
+  async #popup(opener: Tab, { url, postBody }: WindowOpen): Promise<void> {
     const run = opener.conn === undefined ? undefined : this.#runs.get(opener.conn);
     if (!run) {
       // A tab the person has, such as a sign-in page a run handed over, opens windows as a browser does: another tab of
       // the person's in the same profile, with nothing attached and nothing relayed.
       this.#create(undefined, opener.id, opener.partition, false)
-        .wc.loadURL(url)
+        .wc.loadURL(url, loadOptions(postBody))
         .catch(() => {});
       return;
     }
@@ -306,7 +320,7 @@ export class Relay {
       tab.fetch = opener.fetch;
     }
     run.send({ conn: run.conn, event: 'popup', tabId: tab.id, openerTabId: opener.id, url });
-    tab.wc.loadURL(url).catch(() => {});
+    tab.wc.loadURL(url, loadOptions(postBody)).catch(() => {});
   }
 
   #detached(tab: Tab, reason: string): void {

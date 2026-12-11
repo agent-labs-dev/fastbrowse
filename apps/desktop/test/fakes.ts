@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 
-import type { DebuggerLike, Surface, WebContentsLike } from '../src/relay.ts';
+import type { LoadURLOptions } from 'electron';
+
+import type { DebuggerLike, Surface, WebContentsLike, WindowOpen } from '../src/relay.ts';
 
 export class FakeDebugger extends EventEmitter implements DebuggerLike {
   attached = false;
@@ -26,21 +28,23 @@ export class FakeContents extends EventEmitter implements WebContentsLike {
   title = '';
   destroyed = false;
   readonly loads: string[] = [];
+  readonly loadOptions: (LoadURLOptions | undefined)[] = [];
   /** Held until a test lets the load finish, to close a run's socket while its tab loads. */
   loadGate: Promise<void> | undefined;
-  openHandler: ((details: { url: string }) => { action: 'deny' }) | undefined;
+  openHandler: ((details: WindowOpen) => { action: 'deny' }) | undefined;
   getURL(): string {
     return this.url;
   }
   getTitle(): string {
     return this.title;
   }
-  async loadURL(url: string): Promise<void> {
+  async loadURL(url: string, options?: LoadURLOptions): Promise<void> {
     await this.loadGate;
     this.loads.push(url);
+    this.loadOptions.push(options);
     this.url = url;
   }
-  setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' }): void {
+  setWindowOpenHandler(handler: (details: WindowOpen) => { action: 'deny' }): void {
     this.openHandler = handler;
   }
   isDestroyed(): boolean {

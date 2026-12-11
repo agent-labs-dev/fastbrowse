@@ -147,6 +147,32 @@ test('a popup becomes an attached tab that copies Fetch.enable, announced to the
   assert.equal(popupContents.debugger.sent[0]?.method, 'Fetch.enable');
 });
 
+test('a form that targets a new window keeps its fields, in a run and after handover', async () => {
+  const { surface, sent, call, run } = setup();
+  const { tabId } = (await call('newTab'))!.result;
+  const postBody = {
+    contentType: 'multipart/form-data',
+    boundary: 'xyz',
+    data: [{ type: 'rawData' as const, bytes: Buffer.from('a=1') }],
+  };
+  const opener = surface.contents.get(tabId)!;
+  opener.openHandler?.({ url: 'https://example.org/post', postBody });
+  await new Promise(resolve => setImmediate(resolve));
+  const popup = surface.contents.get(sent.find(message => message.event === 'popup')?.tabId)!;
+  assert.deepEqual(popup.loadOptions.at(-1), {
+    postData: postBody.data,
+    extraHeaders: 'Content-Type: multipart/form-data; boundary=xyz',
+  });
+  run.close();
+  opener.openHandler?.({
+    url: 'https://example.org/after',
+    postBody: { contentType: 'application/x-www-form-urlencoded', data: postBody.data },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const last = [...surface.contents.values()].at(-1)!;
+  assert.deepEqual(last.loadOptions.at(-1)?.extraHeaders, 'Content-Type: application/x-www-form-urlencoded');
+});
+
 test('a tab handed to the person opens windows as the person own tabs in its profile, unattached', async () => {
   const { surface, relay, sent, call, run } = setup();
   relay.useProfile('persist:fastbrowse-work');

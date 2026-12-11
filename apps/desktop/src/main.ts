@@ -15,6 +15,7 @@ import { Channel, type AppApi, type PanelMessage, registerIpc } from './ipc.ts';
 import { Relay } from './relay.ts';
 import { RunController } from './runs.ts';
 import { SecretStore } from './secrets.ts';
+import { startOptions } from './sidecar.ts';
 import { AppWindow } from './window.ts';
 
 const LABEL = 'Fastbrowse App';
@@ -56,10 +57,7 @@ async function main(): Promise<void> {
   let client: Promise<Fastbrowse> | undefined;
   const sidecar = () => {
     if (client) return client;
-    const started = Fastbrowse.start({
-      ...(process.env.FASTBROWSE_BINARY ? { binaryPath: process.env.FASTBROWSE_BINARY } : {}),
-      env: { FASTBROWSE_EXTENSION_DIR: hostDir },
-    });
+    const started = Fastbrowse.start(startOptions(process.env, hostDir));
     client = started;
     started.then(
       () => emit({ type: 'sidecar', state: 'ready', message: null }),
