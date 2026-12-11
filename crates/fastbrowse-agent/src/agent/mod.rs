@@ -34,9 +34,9 @@ use fastbrowse_core::config::Config;
 use fastbrowse_core::decision::DecisionClient;
 use fastbrowse_core::llm::LLMClient;
 use fastbrowse_core::models::{
-    Artifact, Attachment, Authorization, BudgetResource, BudgetStop, Citation, CostBreakdown, CostLine, EventHandler,
-    Evidence, FailureKind, Limits, MaybeUnavailable, Operation, RunResult, SecretResolver, Status, StepFact,
-    StepOutcome, UntilCheck, Wall, WallKind,
+    Approver, Artifact, Attachment, Authorization, BudgetResource, BudgetStop, Citation, CostBreakdown, CostLine,
+    EventHandler, Evidence, FailureKind, Limits, MaybeUnavailable, Operation, RunResult, SecretResolver, Status,
+    SteerInbox, StepFact, StepOutcome, UntilCheck, Wall, WallKind,
 };
 use fastbrowse_core::page::{BrowserError, Control, Observation, Page};
 use fastbrowse_core::safety::{CredentialField, Redactor, credential_field, origin_of, secret_allowed, wall_kind};
@@ -117,6 +117,9 @@ pub struct Agent {
     clients: (Arc<dyn DecisionClient>, Arc<dyn LLMClient>),
     config: Config,
     secrets: Option<Arc<dyn SecretResolver>>,
+    /// The person the run can ask about a held irreversible step, and the text they send it as it goes.
+    approve: Option<Approver>,
+    steer: Option<SteerInbox>,
     on_event: Option<EventHandler>,
     page_ready: Option<PageReady>,
     trace: Trace,
@@ -136,6 +139,8 @@ impl Agent {
             clients: (jev, llm),
             config,
             secrets: None,
+            approve: None,
+            steer: None,
             on_event: None,
             page_ready: None,
             trace: Trace::disabled().redacting(Arc::clone(&redactor)),
@@ -152,6 +157,13 @@ impl Agent {
 
     pub fn with_secrets(mut self, secrets: Option<Arc<dyn SecretResolver>>) -> Agent {
         self.secrets = secrets;
+        self
+    }
+
+    /// Lets a person in on the run: asked about an irreversible step the gate holds, and heard through `steer`.
+    pub fn with_person(mut self, approve: Option<Approver>, steer: Option<SteerInbox>) -> Agent {
+        self.approve = approve;
+        self.steer = steer;
         self
     }
 

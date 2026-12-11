@@ -100,6 +100,13 @@ class Decider(StrEnum):
     CODE = "code"
 
 
+class Refuser(StrEnum):
+    """Who refused a step the run did not take: a rule in code, or the person the client asked."""
+
+    CODE = "code"
+    PERSON = "person"
+
+
 class StepFailure(StrEnum):
     """A closed reason for a failed browser step; ``note`` remains diagnostic text."""
 
@@ -329,6 +336,13 @@ class StepResult(Frozen):
     duration_ms: int = Field(ge=0)
     choices: tuple[StepChoice, ...] = Field(default=(), exclude_if=lambda choices: not choices)
     """The controls the driver was shown for this step's action, when `Config.step_choices` asked for them."""
+    refused_by: Refuser | None = Field(default=None, exclude_if=lambda refuser: refuser is None)
+    """Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was
+    asked."""
+    steer_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda steer_ids: not steer_ids)
+    """The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after
+    that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+    ended it, before any step: the run's end is the signal."""
 
 
 class BudgetStop(Frozen):
@@ -578,7 +592,45 @@ class BrowserWarningEvent(Frozen):
     failure: BrowserWarningFailure
 
 
-type EventHandler = Callable[[StepEvent | BrowserEvent | BrowserWarningEvent], Awaitable[None]]
+class ImagesHeldReason(StrEnum):
+    """Why no image of the page leaves the run from now on."""
+
+    ADDRESS_CREDENTIAL = "address_credential"
+    """The run learnt an address with a credential: a page can paint it where no text check sees it."""
+    SECRET_TYPED = "secret_typed"
+    """A declared secret was typed: a page may echo it as pixels after the reading that last found it clean."""
+    START_SECRET = "start_secret"
+    """The start shows a declared secret: frames are held from the first one until a reading of the page shows it
+    gone, and nothing announces that release."""
+
+
+class ImagesHeldEvent(Frozen):
+    """Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+    of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+    the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+    hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording."""
+
+    type: Literal["images_held"] = "images_held"
+    reason: ImagesHeldReason
+
+
+class AuthorizeRequest(Frozen):
+    """A step the run holds because it cannot be undone and the task did not ask for it."""
+
+    operation: Operation
+    target: str
+    """The label of the control the step acts on."""
+    reason: str
+    """Why the step is held, in the words the driver is told."""
+    irreversible: float | None = None
+    """The decision model's probability that the step cannot be undone."""
+    requested: float | None = None
+    """The decision model's probability that the task asks for the step."""
+
+
+type ApproveCheck = Callable[[AuthorizeRequest], Awaitable[bool]]
+"""Asked about a held step: True sends it, and False or a raise declines it once, so the driver picks another step."""
+type EventHandler = Callable[[StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent], Awaitable[None]]
 type FrameHandler = Callable[[bytes], Awaitable[None]]
 """Receives the active tab's JPEG bytes on the caller's event loop. A handler must honour cancellation: one that
 swallows `CancelledError` keeps that loop alive, so `asyncio.run` waits for it at shutdown."""

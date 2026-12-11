@@ -476,7 +476,7 @@ address masked rather than as the page has it, the trace and the HTTP trace, eve
 the errors a run raises, whatever caller text they repeat. Serve's JSON-RPC and MCP over stdio and HTTP learn every
 string of every message a client sends, keys included, each as one whole address, before anything settles or quotes
 it, whatever the message is (a request, a notification, a reply to a callback, an error reply, an answer to
-`secrets/resolve` or `run/until`), and keep it for the life of the connection or session; MCP over HTTP learns the
+`secrets/resolve`, `run/until` or `run/authorize`), and keep it for the life of the connection or session; MCP over HTTP learns the
 header values it may quote too. Every binary entry (the CLI, `fastbrowse serve`, `fastbrowse-mcp` and the
 subcommands) learns its arguments and the environment and `.env` values it may quote through one path before it
 reports anything. Python and the Rust `Agent` learn the run's arguments, and the address a host's `open_browser`

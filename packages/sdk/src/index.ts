@@ -22,6 +22,8 @@ export type {
   CostLine,
   ErrorCode,
   Evidence,
+  ImagesHeldEvent,
+  Refuser,
   RunResult,
   SecretRef,
   Status,
@@ -30,4 +32,5 @@ export type {
   StepFact,
   StepResult,
 } from './protocol.ts';
-export type { Attachment, BrowserOptions, RunOptions, Secrets } from './run.ts';
+export type { Attachment, AuthorizeRequest, BrowserOptions, RunOptions, Secrets } from './run.ts';
+export { Steering } from './steering.ts';

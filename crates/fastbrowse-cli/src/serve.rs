@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex};
 use fastbrowse_clients::environment::{ConfigurationError, Settings};
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{
-    Event, EventHandler, FailureKind, FrameHandler, Image, RunResult, SecretRef, SecretResolver, UntilCheck,
+    Approval, Approver, AuthorizeRequest, Event, EventHandler, FailureKind, FrameHandler, Image, RunResult, SecretRef,
+    SecretResolver, Steer, SteerInbox, UntilCheck,
 };
 use fastbrowse_core::protocol::{
     CancellationReceipt, Error, ErrorCode, ErrorResponse, InitializeParams, InitializeResult, JsonRpc, Method,
-    NoParams, Notification, PROTOCOL_VERSION, Request, RequestId, Response, RunCancelParams, RunEvent, RunFrame,
-    RunParams, RunUntilParams, SecretsResolveParams, ServerMethod, ServerRequest,
+    NoParams, Notification, PROTOCOL_VERSION, Request, RequestId, Response, RunAuthorizeParams, RunCancelParams,
+    RunEvent, RunFrame, RunParams, RunSteerParams, RunUntilParams, SecretsResolveParams, ServerMethod, ServerRequest,
 };
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text::repr;
@@ -170,6 +171,8 @@ struct State {
     // One run at a time: a caller that wants more starts more processes.
     active: Option<String>,
     running: Option<Cancel>,
+    /// Where `run/steer` text goes: the active run reads it at its driver's next turn.
+    steering: Option<mpsc::UnboundedSender<Steer>>,
     answering: Vec<JoinHandle<()>>,
     last_request_id: i64,
     pending: HashMap<i64, Question>,
@@ -288,7 +291,7 @@ impl Server {
         let checked = match known {
             Method::Initialize => read::<InitializeParams>(known, params.clone()).map(drop),
             Method::Shutdown => read::<NoParams>(known, params.clone()).map(drop),
-            Method::RunCancel | Method::Run => Ok(()),
+            Method::RunCancel | Method::RunSteer | Method::Run => Ok(()),
         };
         if let Err(refusal) = checked {
             return self.refuse(id.as_ref(), refusal).await;
@@ -312,6 +315,10 @@ impl Server {
                     }
                     self.respond(id.as_ref(), Value::Null).await;
                 }
+                Err(refusal) => self.refuse(id.as_ref(), refusal).await,
+            },
+            Method::RunSteer => match read::<RunSteerParams>(known, params) {
+                Ok(steer) => self.steer_run(id, steer).await,
                 Err(refusal) => self.refuse(id.as_ref(), refusal).await,
             },
             Method::Run => match read::<RunParams>(known, params) {
@@ -355,6 +362,7 @@ impl Server {
             return self.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
         }
         let cancel = Cancel::default();
+        let (steering, inbox) = mpsc::unbounded_channel();
         let busy = {
             let mut state = self.state();
             match &state.active {
@@ -362,6 +370,7 @@ impl Server {
                 None => {
                     state.active = Some(params.run_id.clone());
                     state.running = Some(cancel.clone());
+                    state.steering = Some(steering);
                     None
                 }
             }
@@ -376,7 +385,7 @@ impl Server {
             failure: Arc::default(),
         };
         let run_id = params.run_id.clone();
-        let arguments = match self.arguments(params, &context) {
+        let arguments = match self.arguments(params, &context, inbox) {
             Ok(arguments) => arguments,
             Err(refusal) => {
                 self.finish_run();
@@ -405,6 +414,26 @@ impl Server {
         let mut state = self.state();
         state.active = None;
         state.running = None;
+        state.steering = None;
+    }
+
+    /// Hand the person's text to the run it is for. A run that is not active has no driver to read it, and a client
+    /// that was told it was read would wait for a `steer_id` that never comes.
+    async fn steer_run(&self, id: Option<RequestId>, steer: RunSteerParams) {
+        let sent = {
+            let state = self.state();
+            match (&state.active, &state.steering) {
+                (Some(active), Some(steering)) if *active == steer.run_id => {
+                    steering.send(Steer { steer_id: steer.steer_id, text: steer.text }).is_ok()
+                }
+                _ => false,
+            }
+        };
+        if sent {
+            return self.respond(id.as_ref(), Value::Null).await;
+        }
+        let message = format!("run/steer: run {} is not active", repr(&steer.run_id));
+        self.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
     }
 
     fn cancel_run(&self) {
@@ -416,8 +445,14 @@ impl Server {
     }
 
     /// The callbacks a run of this server reaches its client through, and the run's arguments with them.
-    fn arguments(&self, params: RunParams, context: &RunContext) -> Result<(RunTask, Host), Refused> {
+    fn arguments(
+        &self,
+        params: RunParams,
+        context: &RunContext,
+        steer: mpsc::UnboundedReceiver<Steer>,
+    ) -> Result<(RunTask, Host), Refused> {
         let (events, frames, checks, secrets) = (context.clone(), context.clone(), context.clone(), context.clone());
+        let approvals = context.clone();
         let callbacks = Callbacks {
             cancel: context.cancel.clone(),
             on_event: Arc::new(move |event: Event| {
@@ -448,6 +483,30 @@ impl Server {
                     }
                 })
             })),
+            approve: Some(Arc::new(move |request: AuthorizeRequest| {
+                let context = approvals.clone();
+                Box::pin(async move {
+                    let question = RunAuthorizeParams {
+                        run_id: context.run_id.clone(),
+                        operation: request.operation,
+                        target: request.target,
+                        reason: request.reason,
+                        irreversible: request.irreversible,
+                        requested: request.requested,
+                    };
+                    // A client that fails the question or cannot be reached does not end the run: the driver can pick
+                    // around a step the person did not answer. Only a true lets the step go ahead.
+                    match context.ask(ServerMethod::RunAuthorize, question.dump(), None).await {
+                        Some(Ok(Value::Bool(true))) => Approval::Approved,
+                        Some(Ok(Value::Bool(false))) => Approval::Declined,
+                        // A run stopped while it waited ends as cancelled: no refusal is recorded for a question
+                        // nobody was left to answer, so this never returns and the run's cancel guard ends it.
+                        None if context.cancel.is_tripped() => std::future::pending().await,
+                        _ => Approval::Unanswered,
+                    }
+                })
+            })),
+            steer: Some(Arc::new(Mutex::new(steer))),
             resolve: Some(Arc::new(move |name: String, origin: String| {
                 let context = secrets.clone();
                 Box::pin(async move {
@@ -529,7 +588,7 @@ pub fn arguments(
     settings: &SettingsSource,
     callbacks: Callbacks,
 ) -> Result<(RunTask, Host), Refused> {
-    let RunParams { secrets, frames, until, run: mut task, .. } = params;
+    let RunParams { secrets, frames, until, authorize, run: mut task, .. } = params;
     let settings = settings()?;
     if !task.fetch {
         let local = task.chrome.clone().unwrap_or_default();
@@ -553,6 +612,8 @@ pub fn arguments(
         // A run with no frame handler starts no screencast, so a client that reads no frames pays for none.
         on_frame: callbacks.on_frame.filter(|_| frames),
         until: callbacks.until.filter(|_| until),
+        approve: callbacks.approve.filter(|_| authorize),
+        steer: callbacks.steer,
         ..Host::default()
     };
     Ok((task, host))
@@ -566,6 +627,10 @@ pub struct Callbacks {
     pub on_frame: Option<FrameHandler>,
     /// Used only by a run whose params set `until`.
     pub until: Option<UntilCheck>,
+    /// Used only by a run whose params set `authorize`.
+    pub approve: Option<Approver>,
+    /// Where the person's text for the run arrives.
+    pub steer: Option<SteerInbox>,
     /// Asked for a secret's value once the origin rule has let the question through.
     pub resolve: Option<Resolve>,
 }

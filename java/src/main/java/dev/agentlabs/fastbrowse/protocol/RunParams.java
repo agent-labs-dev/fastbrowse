@@ -18,6 +18,7 @@ public record RunParams(
     @JsonProperty("secrets") List<SecretRef> secrets,
     @JsonProperty("frames") Boolean frames,
     @JsonProperty("until") Boolean until,
+    @JsonProperty("authorize") Boolean authorize,
     @JsonProperty("task") String task,
     @JsonProperty("start") String start,
     @JsonProperty("context") String context,
@@ -49,7 +50,11 @@ public record RunParams(
     @JsonProperty("extension_browser") String extensionBrowser) {
 
     public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
-        this(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+        this(runId, secrets, frames, until, null, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+    }
+
+    public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, Boolean launch, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
+        this(runId, secrets, frames, until, null, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
     }
 
     /** A builder for a {@code RunParams}, every field unset. */
@@ -63,6 +68,7 @@ public record RunParams(
         private List<SecretRef> secrets;
         private Boolean frames;
         private Boolean until;
+        private Boolean authorize;
         private String task;
         private String start;
         private String context;
@@ -112,6 +118,11 @@ public record RunParams(
 
         public Builder until(Boolean until) {
             this.until = until;
+            return this;
+        }
+
+        public Builder authorize(Boolean authorize) {
+            this.authorize = authorize;
             return this;
         }
 
@@ -261,7 +272,7 @@ public record RunParams(
         }
 
         public RunParams build() {
-            return new RunParams(runId, secrets, frames, until, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+            return new RunParams(runId, secrets, frames, until, authorize, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
         }
     }
 }

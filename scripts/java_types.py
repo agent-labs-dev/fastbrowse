@@ -41,7 +41,8 @@ BOXED = {"long": "Long", "double": "Double", "boolean": "Boolean"}
 # the shape before it is added as a set of its own, so no published constructor goes away.
 PUBLISHED_SHAPES = {
     "RunParams": [
-        {"launch"},
+        {"launch", "authorize"},
+        {"authorize"},
     ],
     "CostLine": [
         {"images", "cache_read_tokens", "cache_write_tokens", "model"},
