@@ -532,13 +532,10 @@ def _http(client: httpx.AsyncClient) -> Callable[..., Awaitable[_Sent]]:
 
 
 def _approver(approve: ApproveCheck) -> Callable[[str], Awaitable[bool]]:
-    """`approve` as the core calls it, with the held step as JSON. A raise is the person's no, not a failed run."""
+    """`approve` as the core calls it, with the held step as JSON. A raise is no answer, not a failed run."""
 
     async def ask(request: str) -> bool:
-        try:
-            return await approve(AuthorizeRequest.model_validate_json(request))
-        except Exception:
-            return False
+        return await approve(AuthorizeRequest.model_validate_json(request))
 
     return ask
 

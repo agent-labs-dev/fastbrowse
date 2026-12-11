@@ -249,8 +249,10 @@ const (
 	FactReaderLLMQuote FactReader = "llm_quote"
 )
 
-// Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a
-// client is sent no frame, step frame or recording.
+// Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+// of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+// the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+// hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.
 type ImagesHeldEvent struct {
 	Type   string           `json:"type"`
 	Reason ImagesHeldReason `json:"reason"`
@@ -262,6 +264,7 @@ type ImagesHeldReason string
 const (
 	ImagesHeldReasonAddressCredential ImagesHeldReason = "address_credential"
 	ImagesHeldReasonSecretTyped       ImagesHeldReason = "secret_typed"
+	ImagesHeldReasonStartSecret       ImagesHeldReason = "start_secret"
 )
 
 // The client's side of the handshake.
@@ -497,12 +500,13 @@ type RunResult struct {
 }
 
 // The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
-// and the first step recorded after that turn carries `steer_id`.
+// and the first step recorded after that turn lists `steer_id` in its `steer_ids`. A steer whose id appears on no
+// step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
 //
 // The reply says only that the request was read. A run that is not active is refused.
 type RunSteerParams struct {
 	RunID string `json:"run_id"`
-	// Chosen by the client; the step that follows the driver's reading of `text` carries it back.
+	// Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`.
 	SteerID string `json:"steer_id"`
 	Text    string `json:"text"`
 }
@@ -640,9 +644,10 @@ type StepResult struct {
 	// Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was
 	// asked.
 	RefusedBy *Refuser `json:"refused_by,omitempty"`
-	// The `steer_id` of the person's text the driver read just before choosing this step, on the first step
-	// recorded after that turn. It tells the client its steer arrived.
-	SteerID *string `json:"steer_id,omitempty"`
+	// The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after
+	// that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+	// ended it, before any step: the run's end is the signal.
+	SteerIds []string `json:"steer_ids,omitempty"`
 }
 
 // The wall a `needs_login` or `blocked` run stopped at, typed so a caller can route it without parsing `error`.

@@ -726,10 +726,11 @@ pub struct StepResult {
     /// Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_by: Option<Refuser>,
-    /// The `steer_id` of the person's text the driver read just before choosing this step, on the first step recorded
-    /// after that turn. It tells the client its steer arrived.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub steer_id: Option<String>,
+    /// The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after
+    /// that turn. A step the client's steer never appears on was not read before the run ended, or was read by the
+    /// turn that ended it, so the run's end is the signal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steer_ids: Vec<String>,
 }
 
 impl Schema for StepResult {
@@ -758,8 +759,8 @@ impl Schema for StepResult {
                 Field::default("refused_by", Ty::optional(Refuser::ty()), Value::Null).omitted_when_empty().doc(
                     "Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was\nasked.",
                 ),
-                Field::default("steer_id", Ty::optional(Ty::Str), Value::Null).omitted_when_empty().doc(
-                    "The `steer_id` of the person's text the driver read just before choosing this step, on the first step\nrecorded after that turn. It tells the client its steer arrived.",
+                Field::default("steer_ids", Ty::list(Ty::Str), Value::Array(vec![])).omitted_when_empty().doc(
+                    "The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after\nthat turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that\nended it, before any step: the run's end is the signal.",
                 ),
             ],
         )
@@ -1315,11 +1316,16 @@ str_enum! {
         AddressCredential = "address_credential",
         /// A declared secret was typed: a page may echo it as pixels after the reading that last found it clean.
         SecretTyped = "secret_typed",
+        /// The start shows a declared secret: frames are held from the first one until a reading of the page shows it
+        /// gone, and nothing announces that release.
+        StartSecret = "start_secret",
     }
 }
 
-/// Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a client
-/// is sent no frame, step frame or recording.
+/// Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end of
+/// the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of the page
+/// shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a hold lasts a
+/// model is shown no screenshot, and a client is sent no frame, step frame or recording.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImagesHeldEvent {
@@ -1337,7 +1343,7 @@ impl Schema for ImagesHeldEvent {
                 Field::required("reason", ImagesHeldReason::ty()),
             ],
         )
-        .doc("Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a\nclient is sent no frame, step frame or recording.")
+        .doc("Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end\nof the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of\nthe page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a\nhold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.")
         .ty()
     }
 }
@@ -1498,10 +1504,21 @@ pub struct AuthorizeRequest {
     pub requested: Option<f64>,
 }
 
-/// Asks the person whether a held irreversible step may go ahead. False, or no answer, is a denial.
-pub type Approver = Arc<dyn Fn(AuthorizeRequest) -> BoxFuture<'static, bool> + Send + Sync>;
+/// What the person said about a held step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    Approved,
+    /// The person said no.
+    Declined,
+    /// No answer came: the client failed the question, sent a reply that is not a yes or no, or could not be reached.
+    Unanswered,
+}
 
-/// The person's text for the driver, as the client sent it: `steer_id` comes back on the step that follows.
+/// Asks the person whether a held irreversible step may go ahead.
+pub type Approver = Arc<dyn Fn(AuthorizeRequest) -> BoxFuture<'static, Approval> + Send + Sync>;
+
+/// The person's text for the driver, as the client sent it: `steer_id` comes back on the step that follows the turn that
+/// read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Steer {
     pub steer_id: String,

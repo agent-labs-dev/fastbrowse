@@ -11,7 +11,7 @@ import java.util.List;
  * @param pageChanged Whether the page's fingerprint changed; None for steps that do not act (read).
  * @param choices The controls the driver was shown for this step's action, when {@code Config.step_choices} asked for them.
  * @param refusedBy Who refused the step, on a {@code refused} outcome: code's gate, or the person a client with {@code authorize} was asked.
- * @param steerId The {@code steer_id} of the person's text the driver read just before choosing this step, on the first step recorded after that turn. It tells the client its steer arrived.
+ * @param steerIds The {@code steer_id} of every steer the driver read at the turn before this step, on the first step recorded after that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that ended it, before any step: the run's end is the signal.
  */
 public record StepResult(
     @JsonProperty("index") long index,
@@ -28,7 +28,7 @@ public record StepResult(
     @JsonProperty("duration_ms") long durationMs,
     @JsonProperty("choices") List<StepChoice> choices,
     @JsonProperty("refused_by") Refuser refusedBy,
-    @JsonProperty("steer_id") String steerId) {
+    @JsonProperty("steer_ids") List<String> steerIds) {
 
     /** A builder for a {@code StepResult}, every field unset. */
     public static Builder builder() {
@@ -51,7 +51,7 @@ public record StepResult(
         private long durationMs;
         private List<StepChoice> choices;
         private Refuser refusedBy;
-        private String steerId;
+        private List<String> steerIds;
 
         private Builder() {}
 
@@ -125,13 +125,13 @@ public record StepResult(
             return this;
         }
 
-        public Builder steerId(String steerId) {
-            this.steerId = steerId;
+        public Builder steerIds(List<String> steerIds) {
+            this.steerIds = steerIds;
             return this;
         }
 
         public StepResult build() {
-            return new StepResult(index, operation, decidedBy, outcome, failure, url, target, confidence, note, facts, pageChanged, durationMs, choices, refusedBy, steerId);
+            return new StepResult(index, operation, decidedBy, outcome, failure, url, target, confidence, note, facts, pageChanged, durationMs, choices, refusedBy, steerIds);
         }
     }
 }

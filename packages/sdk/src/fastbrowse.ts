@@ -195,11 +195,16 @@ class Subprocess implements Backend {
     // The reply says only that the request was read, and a process that has gone rejects the run itself.
     const cancel = () =>
       void connection.request(Method.RUN_CANCEL, { run_id: runId } satisfies RunCancelParams).catch(() => {});
-    const send = () => connection.request(Method.RUN, params) as Promise<RunResult>;
-    // The server refuses text for a run that is not the active one, which is how a steer after the end is told.
-    const detach = options.steering?.attach(async (steerId, text) => {
-      await connection.request(Method.RUN_STEER, { run_id: runId, steer_id: steerId, text } satisfies RunSteerParams);
-    });
+    let detach: (() => void) | undefined;
+    const send = () => {
+      const reply = connection.request(Method.RUN, params) as Promise<RunResult>;
+      // Attached once the request is written, so a steer sent at once follows it on the wire; the server refuses text
+      // for a run that is not the active one, which is how a steer after the end is told.
+      detach = options.steering?.attach(async (steerId, text) => {
+        await connection.request(Method.RUN_STEER, { run_id: runId, steer_id: steerId, text } satisfies RunSteerParams);
+      });
+      return reply;
+    };
     return this.#callbacks
       .during(runId, options, cancel, () => abortable(options.signal, send, cancel))
       .finally(() => detach?.());

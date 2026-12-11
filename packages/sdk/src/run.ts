@@ -124,11 +124,13 @@ export interface RunOptions extends PerRun<BrowserOptions> {
   until?: (url: string) => MaybePromise<boolean>;
   /**
    * Called with an irreversible step the run holds because the task did not ask for it, to ask the person.
-   * True lets the step go ahead. False, a throw or a reply that is not a boolean refuses it once as the person's
-   * refusal, and the run picks another step. Without it a held step ends the run as `needs_input`.
+   * True lets the step go ahead. False refuses it once as the person's decline, remembered for that step, and the run
+   * picks another step. A throw or a reply that is not a boolean is no answer: the step is refused once, by the run's
+   * own gate, with the reason that the person did not answer, and may be asked about again. Without it a held step
+   * ends the run as `needs_input`.
    */
   approve?: (request: AuthorizeRequest) => MaybePromise<boolean>;
-  /** Where the person's text for this run is sent while it goes on; see `Steering`. */
+  /** Where the person's text for this run is sent while it goes on; see `Steering`. Its ids come back on steps' `steer_ids`. */
   steering?: Steering;
   /**
    * Called with the browser event, step events, and typed browser warnings. Warning codes contain no page

@@ -85,7 +85,7 @@ export type RequestId = number | string;
 /**
  * Why no image of the page leaves the run from now on.
  */
-export type ImagesHeldReason = 'address_credential' | 'secret_typed';
+export type ImagesHeldReason = 'address_credential' | 'secret_typed' | 'start_secret';
 export type JsonValue = unknown;
 /**
  * What the server sends without being asked.
@@ -201,10 +201,11 @@ export interface StepResult {
    */
   refused_by?: Refuser | null;
   /**
-   * The `steer_id` of the person's text the driver read just before choosing this step, on the first step
-   * recorded after that turn. It tells the client its steer arrived.
+   * The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after
+   * that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+   * ended it, before any step: the run's end is the signal.
    */
-  steer_id?: string | null;
+  steer_ids?: string[];
 }
 export interface StepFact {
   text: string;
@@ -332,8 +333,10 @@ export interface Link {
   href: string;
 }
 /**
- * Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a
- * client is sent no frame, step frame or recording.
+ * Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+ * of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+ * the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+ * hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.
  */
 export interface ImagesHeldEvent {
   type: 'images_held';
@@ -585,14 +588,15 @@ export interface Wall {
 }
 /**
  * The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
- * and the first step recorded after that turn carries `steer_id`.
+ * and the first step recorded after that turn lists `steer_id` in its `steer_ids`. A steer whose id appears on no
+ * step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
  *
  * The reply says only that the request was read. A run that is not active is refused.
  */
 export interface RunSteerParams {
   run_id: string;
   /**
-   * Chosen by the client; the step that follows the driver's reading of `text` carries it back.
+   * Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`.
    */
   steer_id: string;
   text: string;

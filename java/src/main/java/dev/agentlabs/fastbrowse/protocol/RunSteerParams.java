@@ -6,11 +6,12 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
- * and the first step recorded after that turn carries {@code steer_id}.
+ * and the first step recorded after that turn lists {@code steer_id} in its {@code steer_ids}. A steer whose id appears on no
+ * step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
  *
  * The reply says only that the request was read. A run that is not active is refused.
  *
- * @param steerId Chosen by the client; the step that follows the driver's reading of {@code text} carries it back.
+ * @param steerId Chosen by the client; the first step recorded after the turn that read {@code text} lists it in {@code steer_ids}.
  */
 public record RunSteerParams(
     @JsonProperty("run_id") String runId,

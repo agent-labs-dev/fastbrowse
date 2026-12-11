@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use fastbrowse_clients::environment::{ConfigurationError, Settings};
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{
-    Approver, AuthorizeRequest, Event, EventHandler, FailureKind, FrameHandler, Image, RunResult, SecretRef,
+    Approval, Approver, AuthorizeRequest, Event, EventHandler, FailureKind, FrameHandler, Image, RunResult, SecretRef,
     SecretResolver, Steer, SteerInbox, UntilCheck,
 };
 use fastbrowse_core::protocol::{
@@ -494,12 +494,16 @@ impl Server {
                         irreversible: request.irreversible,
                         requested: request.requested,
                     };
-                    // The person's no is a refusal the driver can pick around, so a client that fails the question or
-                    // cannot be reached does not end the run: only a true lets the step go ahead.
-                    matches!(
-                        context.ask(ServerMethod::RunAuthorize, question.dump(), None).await,
-                        Some(Ok(Value::Bool(true)))
-                    )
+                    // A client that fails the question or cannot be reached does not end the run: the driver can pick
+                    // around a step the person did not answer. Only a true lets the step go ahead.
+                    match context.ask(ServerMethod::RunAuthorize, question.dump(), None).await {
+                        Some(Ok(Value::Bool(true))) => Approval::Approved,
+                        Some(Ok(Value::Bool(false))) => Approval::Declined,
+                        // A run stopped while it waited ends as cancelled: no refusal is recorded for a question
+                        // nobody was left to answer, so this never returns and the run's cancel guard ends it.
+                        None if context.cancel.is_tripped() => std::future::pending().await,
+                        _ => Approval::Unanswered,
+                    }
                 })
             })),
             steer: Some(Arc::new(Mutex::new(steer))),

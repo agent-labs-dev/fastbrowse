@@ -418,8 +418,10 @@ public enum FactReader
 }
 
 /// <summary>
-/// Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a
-/// client is sent no frame, step frame or recording.
+/// Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+/// of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+/// the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+/// hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.
 /// </summary>
 public sealed record ImagesHeldEvent
 {
@@ -440,6 +442,8 @@ public enum ImagesHeldReason
     AddressCredential,
     [JsonStringEnumMemberName("secret_typed")]
     SecretTyped,
+    [JsonStringEnumMemberName("start_secret")]
+    StartSecret,
 }
 
 /// <summary>
@@ -880,7 +884,8 @@ public sealed record RunResult
 
 /// <summary>
 /// The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
-/// and the first step recorded after that turn carries <c>steer_id</c>.
+/// and the first step recorded after that turn lists <c>steer_id</c> in its <c>steer_ids</c>. A steer whose id appears on no
+/// step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
 ///
 /// The reply says only that the request was read. A run that is not active is refused.
 /// </summary>
@@ -890,7 +895,7 @@ public sealed record RunSteerParams
     public required string RunId { get; init; }
 
     /// <summary>
-    /// Chosen by the client; the step that follows the driver's reading of <c>text</c> carries it back.
+    /// Chosen by the client; the first step recorded after the turn that read <c>text</c> lists it in <c>steer_ids</c>.
     /// </summary>
     [JsonPropertyName("steer_id")]
     public required string SteerId { get; init; }
@@ -1134,11 +1139,12 @@ public sealed record StepResult
     public Refuser? RefusedBy { get; init; }
 
     /// <summary>
-    /// The <c>steer_id</c> of the person's text the driver read just before choosing this step, on the first step
-    /// recorded after that turn. It tells the client its steer arrived.
+    /// The <c>steer_id</c> of every steer the driver read at the turn before this step, on the first step recorded after
+    /// that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+    /// ended it, before any step: the run's end is the signal.
     /// </summary>
-    [JsonPropertyName("steer_id")]
-    public string? SteerId { get; init; }
+    [JsonPropertyName("steer_ids")]
+    public IReadOnlyList<string>? SteerIds { get; init; }
 }
 
 /// <summary>

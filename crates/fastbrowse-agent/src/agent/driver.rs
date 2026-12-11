@@ -61,8 +61,8 @@ pub(super) struct Chat {
     images_told: bool,
     /// Whether the client was sent the `images_held` event, which a turn that fails after it does not take back.
     pub(super) images_held_told: bool,
-    /// The last person's message the driver read, until the first step recorded after it carries the id back.
-    pub(super) steer_id: Option<String>,
+    /// The ids of the person's messages the driver read, until the first step recorded after them carries them back.
+    pub(super) steer_ids: Vec<String>,
     /// What code tells the model before the next page: a refusal, a stall, a dropped plan.
     pub(super) notices: Vec<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
@@ -893,8 +893,10 @@ impl Agent {
             let mut inbox = inbox.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             std::iter::from_fn(|| inbox.try_recv().ok()).collect()
         };
-        let Some(last) = heard.last() else { return };
-        state.chat.steer_id = Some(last.steer_id.clone());
+        if heard.is_empty() {
+            return;
+        }
+        state.chat.steer_ids.extend(heard.iter().map(|steer| steer.steer_id.clone()));
         let dropped = state.chat.queue.len();
         if dropped > 0 {
             state.chat.queue.clear();

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use fastbrowse_clients::environment::Settings;
 use fastbrowse_core::BoxFuture;
-use fastbrowse_core::models::{Event, RunResult};
+use fastbrowse_core::models::{Approval, Event, RunResult};
 use fastbrowse_core::protocol::{ErrorCode, Method, RunParams, ServerMethod};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::safety::learnt;
@@ -33,7 +33,7 @@ pub struct Host {
     /// `run/until`. Needed when the params set `until`.
     pub until: Option<HostCall<String, bool>>,
     /// `run/authorize`: the held step as the JSON that message carries, to whether the person approves it. An `Err`
-    /// is a denial, as a failed `run/authorize` is over `serve`. Needed when the params set `authorize`.
+    /// is no answer, as a failed `run/authorize` is over `serve`. Needed when the params set `authorize`.
     pub approve: Option<HostCall<Value, bool>>,
     /// Where the person's text for the run arrives, as `run/steer` delivers it over `serve`.
     pub steer: Option<fastbrowse_core::models::SteerInbox>,
@@ -196,7 +196,11 @@ fn callbacks(host: Host, failed: &Failed) -> Callbacks {
                 let approve = approve.clone();
                 Box::pin(async move {
                     let request = serde_json::to_value(request).unwrap_or(Value::Null);
-                    approve(request).await.unwrap_or(false)
+                    match approve(request).await {
+                        Ok(true) => Approval::Approved,
+                        Ok(false) => Approval::Declined,
+                        Err(_) => Approval::Unanswered,
+                    }
                 })
             })
         }),

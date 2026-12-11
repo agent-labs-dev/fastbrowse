@@ -126,6 +126,8 @@ def test_every_run_task_argument_crosses() -> None:
         "on_event",
         "on_frame",
         "until",
+        "approve",
+        "steer",
         "check_access",
         "open_browser",
         "page_ready",

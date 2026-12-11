@@ -17,7 +17,7 @@ use fastbrowse_clients::environment::Settings;
 use fastbrowse_clients::http::{Http, Request, Response};
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::SecretRef;
-use fastbrowse_core::models::{AuthorizeRequest, Event, Steering};
+use fastbrowse_core::models::{Approval, AuthorizeRequest, Event, Steering};
 use fastbrowse_core::protocol::CancellationReceipt;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::telemetry::Trace;
@@ -287,14 +287,18 @@ fn run_task(
         }));
     }
     if let Some(function) = approve {
-        // A raise or an answer that is not a bool is the person's no: the driver picks another step, so a callback that
-        // fails does not end the run as an event callback's failure does.
+        // A raise or an answer that is not a bool is no answer: the driver picks another step, so a callback that fails
+        // does not end the run as an event callback's failure does.
         let call = host_call(event_loop.clone(), function, json_argument, strict_bool);
         run.approve = Some(Arc::new(move |request: AuthorizeRequest| {
             let call = call.clone();
             Box::pin(async move {
                 let request = serde_json::to_value(request).unwrap_or(serde_json::Value::Null);
-                call(request).await.unwrap_or(false)
+                match call(request).await {
+                    Ok(true) => Approval::Approved,
+                    Ok(false) => Approval::Declined,
+                    Err(_) => Approval::Unanswered,
+                }
             })
         }));
     }

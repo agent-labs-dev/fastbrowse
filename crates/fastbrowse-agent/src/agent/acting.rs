@@ -2,7 +2,9 @@
 
 use fastbrowse_clients::validation::jev_purpose;
 use fastbrowse_core::decision::{Answer, ChoiceQuestion, DecisionError, EVEN_ODDS, Images, NoulQuestion, Question};
-use fastbrowse_core::models::{AuthorizeRequest, JevPurpose, Operation, Refuser, Status, StepOutcome, UNTRUSTED};
+use fastbrowse_core::models::{
+    Approval, AuthorizeRequest, JevPurpose, Operation, Refuser, Status, StepOutcome, UNTRUSTED,
+};
 use fastbrowse_core::navigation::task_urls;
 use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
@@ -40,6 +42,7 @@ enum GateReason {
     ConfirmationRequired,
     PersonApproved,
     PersonDeclined,
+    PersonUnanswered,
 }
 
 /// What a choice among a field's options settled on: one of them, or the key of an answer offered instead.
@@ -956,13 +959,32 @@ impl Agent {
             irreversible,
             requested,
         };
-        if approve(request).await {
-            state.committing = true;
-            self.trace_authorization(state, decision, GateReason::PersonApproved);
-            return Some(Ok(()));
+        let key = (decision.operation, label.to_string());
+        if state.declined.contains(&key) {
+            // The person has said no to this step; asking again would put the same question to them on every retry.
+            self.trace_authorization(state, decision, GateReason::PersonDeclined);
+            let why = "the person already declined it, and is not asked again";
+            return Some(self.refuse_once_by(state, observation, decision, label, why, Refuser::Person).await);
         }
-        self.trace_authorization(state, decision, GateReason::PersonDeclined);
-        Some(self.refuse_once_by(state, observation, decision, label, "the person declined it", Refuser::Person).await)
+        match approve(request).await {
+            Approval::Approved => {
+                state.committing = true;
+                self.trace_authorization(state, decision, GateReason::PersonApproved);
+                Some(Ok(()))
+            }
+            Approval::Declined => {
+                state.declined.insert(key);
+                self.trace_authorization(state, decision, GateReason::PersonDeclined);
+                let why = "the person declined it";
+                Some(self.refuse_once_by(state, observation, decision, label, why, Refuser::Person).await)
+            }
+            Approval::Unanswered => {
+                // No answer is not a decline: the person has not said no, so the step may be asked about again.
+                self.trace_authorization(state, decision, GateReason::PersonUnanswered);
+                let why = "was held for the person to decide, and the person did not answer";
+                Some(self.refuse_once_by(state, observation, decision, label, why, Refuser::Code).await)
+            }
+        }
     }
 
     /// Why the page does not show a conditional commit allowed, or `None` when it does: Jev's yes that it shows the

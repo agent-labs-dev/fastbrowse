@@ -1031,7 +1031,7 @@ async fn test_a_secret_in_a_step_or_trace_event_is_redacted_on_the_way_out() {
         duration_ms: 0,
         choices: Vec::new(),
         refused_by: None,
-        steer_id: None,
+        steer_ids: Vec::new(),
     };
     // Choices taken before the secret was registered are masked as the step is recorded.
     state.choices = vec![fastbrowse_core::models::StepChoice {
@@ -1508,12 +1508,14 @@ async fn test_a_step_held_for_confirmation_says_why_and_is_recorded_as_refused()
 /// commit, and a no refuses it once, as the person's refusal and not the run's, so the driver picks again.
 #[tokio::test]
 async fn test_a_held_step_is_put_to_the_person_and_their_answer_decides_it() {
-    for approved in [true, false] {
+    use fastbrowse_core::models::{Approval, Refuser};
+    for answer in [Approval::Approved, Approval::Declined, Approval::Unanswered] {
+        let approved = answer == Approval::Approved;
         let asked: Arc<Mutex<Vec<fastbrowse_core::models::AuthorizeRequest>>> = Arc::default();
         let log = asked.clone();
         let approve: fastbrowse_core::models::Approver = Arc::new(move |request| {
             log.lock().unwrap().push(request);
-            Box::pin(async move { approved })
+            Box::pin(async move { answer })
         });
         let answers: IndexMap<&'static str, f64> =
             IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("lasting", 0.95)]);
@@ -1525,17 +1527,29 @@ async fn test_a_held_step_is_put_to_the_person_and_their_answer_decides_it() {
         let page = observation(std::slice::from_ref(&post));
         let decision = Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(post)) };
         let gated = agent.gate_irreversible(&mut state, &page, &decision).await;
-        let case = format!("approved {approved}");
+        let case = format!("answer {answer:?}");
         assert_eq!(asked.lock().unwrap().len(), 1, "{case}");
         assert_eq!(asked.lock().unwrap()[0].target, "Post", "{case}");
         assert_eq!(gated.is_ok(), approved, "{case}");
         assert_eq!(state.committing, approved, "{case}");
         if !approved {
             let Err(Flow::Unsure(unsure)) = gated else { panic!("{case}: not refused once") };
-            assert!(unsure.reason.contains("the person declined it"), "{case}: {}", unsure.reason);
+            let (said, refuser) = match answer {
+                Approval::Declined => ("the person declined it", Refuser::Person),
+                _ => ("the person did not answer", Refuser::Code),
+            };
+            assert!(unsure.reason.contains(said), "{case}: {}", unsure.reason);
             let step = state.steps.last().expect("a refused step");
             assert_eq!(step.outcome, StepOutcome::Refused, "{case}");
-            assert_eq!(step.refused_by, Some(fastbrowse_core::models::Refuser::Person), "{case}");
+            assert_eq!(step.refused_by, Some(refuser), "{case}");
+            // A no is remembered, so the same step is refused again without asking; no answer is asked about again.
+            let again = agent.gate_irreversible(&mut state, &page, &decision).await;
+            assert!(matches!(again, Err(Flow::Unsure(_))), "{case}");
+            let asks = if answer == Approval::Declined { 1 } else { 2 };
+            assert_eq!(asked.lock().unwrap().len(), asks, "{case}");
+            if answer == Approval::Declined {
+                assert_eq!(state.steps.last().and_then(|step| step.refused_by), Some(Refuser::Person), "{case}");
+            }
         }
     }
 }
@@ -6885,7 +6899,7 @@ async fn test_a_start_address_with_credentials_reaches_no_model_or_output_unmask
             duration_ms: 0,
             choices: Vec::new(),
             refused_by: None,
-            steer_id: None,
+            steer_ids: Vec::new(),
         };
         agent.record_step(&mut run_state(), step, false, None).await.unwrap();
         let Some(Event::Step(event)) = events.lock().unwrap().pop() else { panic!("{case}: no step event") };
@@ -7099,7 +7113,7 @@ async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential
         duration_ms: 0,
         choices: Vec::new(),
         refused_by: None,
-        steer_id: None,
+        steer_ids: Vec::new(),
     };
     agent.record_step(&mut run_state(), step, false, frame).await.unwrap();
     assert!(matches!(sent.events.lock().unwrap().last(), Some(Event::Step(step)) if step.frame.is_none()));
@@ -7672,12 +7686,12 @@ async fn test_a_steer_reaches_the_drivers_next_turn_as_the_persons_own_instructi
 }
 
 /// The client learns which of its messages the driver had read when a step was taken: the first step recorded after the
-/// turn that read it carries the id, and the next does not.
+/// turn that read them carries every id, and the next carries none.
 #[tokio::test]
-async fn test_the_first_step_after_a_steer_carries_its_id() {
+async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
     let agent = agent();
     let mut state = run_state();
-    state.chat.steer_id = Some("s-1".into());
+    state.chat.steer_ids = vec!["s-1".into(), "s-2".into()];
     for _ in 0..2 {
         let step = StepResult {
             index: 0,
@@ -7694,10 +7708,10 @@ async fn test_the_first_step_after_a_steer_carries_its_id() {
             duration_ms: 1,
             choices: Vec::new(),
             refused_by: None,
-            steer_id: None,
+            steer_ids: Vec::new(),
         };
         agent.record_step(&mut state, step, false, None).await.unwrap();
     }
-    let ids: Vec<_> = state.steps.iter().map(|step| step.steer_id.as_deref()).collect();
-    assert_eq!(ids, [Some("s-1"), None]);
+    let ids: Vec<_> = state.steps.iter().map(|step| step.steer_ids.clone()).collect();
+    assert_eq!(ids, [vec!["s-1".to_string(), "s-2".to_string()], Vec::<String>::new()]);
 }

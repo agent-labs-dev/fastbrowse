@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{Call, browser_event, result, run_params, runner, serving, settings};
 use fastbrowse_cli::runner::{RunError, Runner};
-use fastbrowse_core::models::{AuthorizeRequest, Operation, RunResult, SecretResolver, Status};
+use fastbrowse_core::models::{Approval, AuthorizeRequest, Operation, RunResult, SecretResolver, Status};
 use fastbrowse_core::py::base64;
 use serde_json::{Value, json};
 
@@ -282,14 +282,19 @@ fn holding() -> Arc<dyn Runner> {
             irreversible: Some(0.9),
             requested: Some(0.4),
         };
-        let approved = match &args.host.approve {
-            Some(approve) => args.host.cancel.guard(approve(held)).await?,
-            None => false,
+        let answer = match &args.host.approve {
+            Some(approve) => Some(args.host.cancel.guard(approve(held)).await?),
+            None => None,
         };
         if args.host.cancel.is_tripped() {
             return Err(RunError::Cancelled(Default::default()));
         }
-        Ok(result(if approved { Status::Complete } else { Status::NeedsInput }))
+        // The status stands for what the agent would do: a no declines, no answer is a refusal by code.
+        Ok(result(match answer {
+            Some(Approval::Approved) => Status::Complete,
+            Some(Approval::Unanswered) => Status::Blocked,
+            Some(Approval::Declined) | None => Status::NeedsInput,
+        }))
     })
 }
 
@@ -311,8 +316,8 @@ async fn test_a_held_step_is_put_to_the_client_and_its_yes_lets_the_run_complete
 }
 
 #[tokio::test]
-async fn test_a_no_an_error_or_an_unusable_reply_to_a_held_step_declines_it_without_ending_the_run() {
-    for answer in [Some(json!(false)), Some(json!("yes")), None] {
+async fn test_a_no_declines_and_an_error_or_an_unusable_reply_leaves_a_held_step_unanswered() {
+    for (answer, status) in [(Some(json!(false)), "needs_input"), (Some(json!("yes")), "blocked"), (None, "blocked")] {
         let mut client = serving(holding(), settings());
         let run = client.call("run", Some(run_params("run-1", json!({"authorize": true}))));
         let asked = client.asked("run/authorize").await;
@@ -322,7 +327,7 @@ async fn test_a_no_an_error_or_an_unusable_reply_to_a_held_step_declines_it_with
         }
         let reply = client.reply(run).await;
         assert!(reply.get("error").is_none(), "{reply}");
-        assert_eq!(reply["result"]["status"], "needs_input");
+        assert_eq!(reply["result"]["status"], status);
     }
 }
 

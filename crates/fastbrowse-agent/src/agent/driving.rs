@@ -490,7 +490,7 @@ impl Agent {
             duration_ms: started.elapsed().as_millis() as i64,
             choices: Vec::new(),
             refused_by: None,
-            steer_id: None,
+            steer_ids: Vec::new(),
         };
         self.record_step(state, step, false, frame).await?;
         if act.outcome == StepOutcome::Covered
@@ -543,7 +543,7 @@ impl Agent {
             duration_ms: started.elapsed().as_millis() as i64,
             choices: Vec::new(),
             refused_by: None,
-            steer_id: None,
+            steer_ids: Vec::new(),
         };
         self.record_step(state, step, false, frame).await?;
         self.page.navigate(&url, None).await?;
@@ -925,7 +925,7 @@ impl Agent {
         // The step is what a caller replays the run from, as the result's steps and as the step event, so a secret a
         // step's builder did not think to redact is caught on its way out.
         let step = StepResult {
-            steer_id: state.chat.steer_id.take(),
+            steer_ids: std::mem::take(&mut state.chat.steer_ids),
             url: self.redact(&step.url),
             target: step.target.as_deref().map(|target| self.redact(target)),
             note: step.note.as_deref().map(|note| self.redact(note)),
@@ -1021,7 +1021,7 @@ impl Agent {
             duration_ms: 0,
             choices: Vec::new(),
             refused_by,
-            steer_id: None,
+            steer_ids: Vec::new(),
         };
         self.record_step(state, step, true, None).await
     }

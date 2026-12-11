@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use fastbrowse_core::decision::{Answer, DecisionError};
 use fastbrowse_core::llm::LLMError;
-use fastbrowse_core::models::{Attachment, Authorization, Evidence, Status, StepChoice, StepResult, WallKind};
+use fastbrowse_core::models::{
+    Attachment, Authorization, Evidence, Operation, Status, StepChoice, StepResult, WallKind,
+};
 use fastbrowse_core::page::{BrowserError, Capture, Observation};
 use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
 use indexmap::IndexMap;
@@ -284,6 +286,8 @@ pub(crate) struct RunState {
     pub fetched: HashSet<String>,
     /// The action being taken commits, by Jev's judgement, so a failure it lands on must not be retried.
     pub committing: bool,
+    /// The steps the person declined, by operation and target: a repeat is refused without asking again.
+    pub declined: HashSet<(Operation, String)>,
     /// A dialog has no target control, so its acceptance needs the form of the action that opened it.
     pub dialog_form: Option<Form>,
     /// Commits this run has carried out, each counted once the page after it did not fail. A later commit is checked
@@ -437,6 +441,7 @@ impl RunState {
             followed: None,
             changed_page: None,
             committing: false,
+            declined: HashSet::new(),
             dialog_form: None,
             commits: 0,
             redecided: false,
@@ -486,6 +491,7 @@ impl RunState {
             appearance: false,
             fetched: HashSet::new(),
             committing: false,
+            declined: HashSet::new(),
             dialog_form: None,
             commits: 0,
             read_urls: HashSet::new(),

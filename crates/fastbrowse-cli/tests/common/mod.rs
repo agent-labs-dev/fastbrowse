@@ -252,7 +252,7 @@ pub fn step(index: i64) -> StepResult {
         duration_ms: 5,
         choices: Vec::new(),
         refused_by: None,
-        steer_id: None,
+        steer_ids: Vec::new(),
     }
 }
 

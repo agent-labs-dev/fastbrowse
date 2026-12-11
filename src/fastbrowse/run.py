@@ -197,10 +197,13 @@ async def run_task(
     raises a `BrowserError`; either error names only the exception's type, and its text is not kept.
 
     `approve` is awaited with an `AuthorizeRequest` for an irreversible step the task did not ask for: True
-    sends it, and False or a raise declines it once as the person's refusal, so the run picks another step. Without it
-    that step ends the run as `needs_input`. `steer` is a `fastbrowse._native.Steer`: its `send(steer_id, text)` hands
-    the run the person's own text, which the driver reads at its next turn, and the first step it records after that
-    carries `steer_id`.
+    sends it, and False declines it as the person's refusal, remembered so the run does not ask again about that
+    step. A raise or a reply that is not a bool is no answer: the step is refused once by the run's own gate, with the
+    reason that the person did not answer, and may be asked about again. Without it that step ends the run as
+    `needs_input`. `steer` is a `fastbrowse._native.Steer`: its `send(steer_id, text)` hands the run the person's own
+    text, which the driver reads at its next turn, and the first step it records after that lists the `steer_id` in
+    its `steer_ids`. A steer whose id appears on no step was not read before the run ended: the run's end is the
+    signal.
 
     Files the run downloads are discarded unless `downloads` names a directory to keep them in. `record` saves
     an MP4 of the tab, ending on the answer; it needs ffmpeg, and shows whatever the pages showed.

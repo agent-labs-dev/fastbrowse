@@ -458,12 +458,12 @@ pub struct RunCancelParams {
 }
 
 /// The person's words for a running run. The driver reads them at its next turn, as the person's instruction, and the
-/// first step recorded after that turn carries `steer_id`.
+/// first step recorded after that turn carries `steer_id` in its `steer_ids`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSteerParams {
     pub run_id: String,
-    /// Chosen by the client; the step that follows the driver's reading of `text` carries it back.
+    /// Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`.
     pub steer_id: String,
     pub text: String,
 }
@@ -776,12 +776,12 @@ impl Schema for RunSteerParams {
         params(
             "RunSteerParams",
             Some(
-                "The person's words for a running run. The driver reads them at its next turn, as the person's instruction,\nand the first step recorded after that turn carries `steer_id`.\n\nThe reply says only that the request was read. A run that is not active is refused.",
+                "The person's words for a running run. The driver reads them at its next turn, as the person's instruction,\nand the first step recorded after that turn lists `steer_id` in its `steer_ids`. A steer whose id appears on no\nstep was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.\n\nThe reply says only that the request was read. A run that is not active is refused.",
             ),
             vec![
                 Field::required("run_id", Ty::Str),
                 Field::required("steer_id", Ty::Str).doc(
-                    "Chosen by the client; the step that follows the driver's reading of `text` carries it back.",
+                    "Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`.",
                 ),
                 Field::required("text", Ty::Str),
             ],

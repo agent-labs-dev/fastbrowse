@@ -31,8 +31,8 @@ use fastbrowse_core::llm::LLMClient;
 use fastbrowse_core::models::{
     Approver, ArtifactSink, Attachment, BrowserConnection, BrowserEvent, BrowserUsed, BrowserVia, BrowserWarningEvent,
     BudgetResource, BudgetStop, Bytes, CostBasis, CostBreakdown, CostComponent, CostLine, Event, EventHandler,
-    FailureKind, FrameHandler, Limits, LocalChrome, RunResult, SecretRef, SecretResolver, Status, SteerInbox,
-    StepResult, UntilCheck, WallKind,
+    FailureKind, FrameHandler, ImagesHeldEvent, ImagesHeldReason, Limits, LocalChrome, RunResult, SecretRef,
+    SecretResolver, Status, SteerInbox, StepResult, UntilCheck, WallKind,
 };
 use fastbrowse_core::origins::parse_origins;
 use fastbrowse_core::output_schema::{OutputModel, output_model};
@@ -1509,6 +1509,12 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             opened.hold_images();
         } else if images_held {
             opened.set_frames_withheld(true);
+            // The credential case is announced where the driver is told, which is the same moment; a declared secret in
+            // the start is held before any step, so the client is told here.
+            if let Some(on_event) = &host.on_event {
+                let held = ImagesHeldEvent { kind: Default::default(), reason: ImagesHeldReason::StartSecret };
+                on_event(Event::ImagesHeld(held)).await;
+            }
         }
         opened.open().await?;
         // The cursor is drawn wherever someone can see the page: the user's own Chrome, a headed or attached local
@@ -1538,7 +1544,6 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             .with_redactor(http.trace.redactor().unwrap_or_default())
             .with_config(config.clone())
             .with_secrets(host.secrets.clone())
-            .with_person(host.approve.clone(), host.steer.clone())
             .with_person(host.approve.clone(), host.steer.clone())
             .with_trace(http.trace.clone())
             .with_events(Some(noting(captioned(host.on_event.clone(), &recording), &told)))

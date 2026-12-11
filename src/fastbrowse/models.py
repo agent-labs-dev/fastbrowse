@@ -339,9 +339,10 @@ class StepResult(Frozen):
     refused_by: Refuser | None = Field(default=None, exclude_if=lambda refuser: refuser is None)
     """Who refused the step, on a `refused` outcome: code's gate, or the person a client with `authorize` was
     asked."""
-    steer_id: str | None = Field(default=None, exclude_if=lambda steer_id: steer_id is None)
-    """The `steer_id` of the person's text the driver read just before choosing this step, on the first step
-    recorded after that turn. It tells the client its steer arrived."""
+    steer_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda steer_ids: not steer_ids)
+    """The `steer_id` of every steer the driver read at the turn before this step, on the first step recorded after
+    that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
+    ended it, before any step: the run's end is the signal."""
 
 
 class BudgetStop(Frozen):
@@ -598,11 +599,16 @@ class ImagesHeldReason(StrEnum):
     """The run learnt an address with a credential: a page can paint it where no text check sees it."""
     SECRET_TYPED = "secret_typed"
     """A declared secret was typed: a page may echo it as pixels after the reading that last found it clean."""
+    START_SECRET = "start_secret"
+    """The start shows a declared secret: frames are held from the first one until a reading of the page shows it
+    gone, and nothing announces that release."""
 
 
 class ImagesHeldEvent(Frozen):
-    """Sent once, when the run starts holding its images back. From then on a model is shown no screenshot, and a
-    client is sent no frame, step frame or recording."""
+    """Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
+    of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of the
+    page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a hold
+    lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording."""
 
     type: Literal["images_held"] = "images_held"
     reason: ImagesHeldReason

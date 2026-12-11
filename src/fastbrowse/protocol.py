@@ -286,12 +286,13 @@ class RunUntilParams(BaseModel):
 
 class RunSteerParams(Params):
     """The params of `run/steer`: text the person sent while the run goes on. The driver reads it at its next turn as
-    the person's own instruction, and the first step recorded after that turn carries `steer_id`. The reply is null; a
-    run that is not the active one is refused."""
+    the person's own instruction, and the first step recorded after that turn lists `steer_id` in its `steer_ids`.
+    A steer whose id appears on no step was not read before the run ended, or was read by the turn that ended it: the
+    run's end is the signal. The reply is null; a run that is not the active one is refused."""
 
     run_id: str = Field(min_length=1)
     steer_id: str = Field(min_length=1)
-    """Chosen by the client, and echoed on the step that follows the turn that read the text."""
+    """Chosen by the client; the first step recorded after the turn that read the text lists it in `steer_ids`."""
     text: str
 
 

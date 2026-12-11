@@ -11,5 +11,7 @@ public enum ImagesHeldReason {
     @JsonProperty("address_credential")
     ADDRESS_CREDENTIAL,
     @JsonProperty("secret_typed")
-    SECRET_TYPED
+    SECRET_TYPED,
+    @JsonProperty("start_secret")
+    START_SECRET
 }

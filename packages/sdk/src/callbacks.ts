@@ -72,8 +72,11 @@ export class Callbacks {
   }
 
   async approve(runId: string, request: AuthorizeRequest): Promise<boolean> {
-    // Only a true goes ahead: the run reads anything else as the person's no.
-    return (await this.#asked(runId, 'approve')(request)) === true;
+    // True and false are the person's yes and no. Anything else is no answer, and so is a throw: the callback's error
+    // reaches the run as an error reply, which it treats as a question left unanswered, not as a no.
+    const answer = await this.#asked(runId, 'approve')(request);
+    if (typeof answer !== 'boolean') throw new FastbrowseError('approve must return true or false');
+    return answer;
   }
 
   async resolve(runId: string, name: string, origin: string): Promise<string | null> {
