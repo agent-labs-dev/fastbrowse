@@ -524,8 +524,8 @@ pub struct RunUntilParams {
 }
 
 /// The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean: true lets
-/// the step go ahead, and false, an error or no answer refuses it, so the driver picks another step. Sent only to a
-/// run that set `authorize`.
+/// the step go ahead and false declines it for good. An error or any other reply is no answer: the step is refused
+/// once, and the driver picks another step. Sent only to a run that set `authorize`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunAuthorizeParams {
     pub run_id: String,
@@ -880,7 +880,7 @@ impl Schema for RunAuthorizeParams {
         message(
             "RunAuthorizeParams",
             Some(
-                "The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean:\ntrue lets the step go ahead, and false, an error or no answer refuses it, so the driver picks another step.\nSent only to a run that set `authorize`.",
+                "The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean:\ntrue lets the step go ahead and false declines it for good. An error or any other reply is no answer: the step is\nrefused once, and the driver picks another step. Sent only to a run that set `authorize`.",
             ),
             vec![
                 Field::required("run_id", Ty::Str),

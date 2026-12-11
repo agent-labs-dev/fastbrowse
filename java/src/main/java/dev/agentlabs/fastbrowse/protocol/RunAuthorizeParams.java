@@ -6,8 +6,8 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * The params of {@code run/authorize}: an irreversible step the run holds for the person. The reply is a boolean:
- * true lets the step go ahead, and false, an error or no answer refuses it, so the driver picks another step.
- * Sent only to a run that set {@code authorize}.
+ * true lets the step go ahead and false declines it for good. An error or any other reply is no answer: the step is
+ * refused once, and the driver picks another step. Sent only to a run that set {@code authorize}.
  */
 public record RunAuthorizeParams(
     @JsonProperty("run_id") String runId,

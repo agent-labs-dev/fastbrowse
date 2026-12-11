@@ -285,21 +285,25 @@ class RunUntilParams(BaseModel):
 
 
 class RunSteerParams(Params):
-    """The params of `run/steer`: text the person sent while the run goes on. The driver reads it at its next turn as
-    the person's own instruction, and the first step recorded after that turn lists `steer_id` in its `steer_ids`.
-    A steer whose id appears on no step was not read before the run ended, or was read by the turn that ended it: the
-    run's end is the signal. The reply is null; a run that is not the active one is refused."""
+    """The person's words for a running run. The driver reads them at its next turn, as the person's instruction,
+    and the first step recorded after that turn lists `steer_id` in its `steer_ids`. A steer whose id appears on no
+    step was not read before the run ended, or was read by the turn that ended it: the run's end is the signal.
 
-    run_id: str = Field(min_length=1)
-    steer_id: str = Field(min_length=1)
-    """Chosen by the client; the first step recorded after the turn that read the text lists it in `steer_ids`."""
+    The reply says only that the request was read. A run that is not active is refused."""
+
+    run_id: str
+    steer_id: str = Field(
+        description=(
+            "Chosen by the client; the first step recorded after the turn that read `text` lists it in `steer_ids`."
+        )
+    )
     text: str
 
 
 class RunAuthorizeParams(BaseModel):
-    """The params of `run/authorize`: a step the run holds because it cannot be undone and the task did not
-    ask for it. The reply is a boolean: true sends the step, and false, an error or no answer declines it, so the
-    driver picks another step."""
+    """The params of `run/authorize`: an irreversible step the run holds for the person. The reply is a boolean:
+    true lets the step go ahead and false declines it for good. An error or any other reply is no answer: the step is
+    refused once, and the driver picks another step. Sent only to a run that set `authorize`."""
 
     run_id: str
     operation: Operation
@@ -307,7 +311,7 @@ class RunAuthorizeParams(BaseModel):
     """The label of the control the step acts on."""
     reason: str
     """Why the step is held, in the words the driver is told."""
-    irreversible: float | None = None
+    irreversible: float | None
     """The decision model's probability that the step cannot be undone."""
-    requested: float | None = None
+    requested: float | None
     """The decision model's probability that the task asks for the step."""

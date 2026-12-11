@@ -3,9 +3,9 @@ title: How to verify browser agent results
 description: What each fastbrowse run status and exit code means, how citations back an answer, and what to do when a run does not complete.
 topic: Results and cost
 published: 2026-10-31
-updated: 2026-12-08
+updated: 2026-12-11
 verifiedAgainst: v0.12.2
-verifiedOn: 2026-12-08
+verifiedOn: 2026-12-11
 ---
 
 fastbrowse ends a run `complete` only when the answer the driver gave is backed by quotes from the pages the run read. A `done` whose answer the pages do not back goes back to the driver with the reason, and the run goes on. A caller that checks the exit code never mistakes a guess for a result.

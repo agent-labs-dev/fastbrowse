@@ -606,9 +606,9 @@ class ImagesHeldReason(StrEnum):
 
 class ImagesHeldEvent(Frozen):
     """Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
-    of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of the
-    page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a hold
-    lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording."""
+    of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
+    the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
+    hold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording."""
 
     type: Literal["images_held"] = "images_held"
     reason: ImagesHeldReason
