@@ -68,7 +68,7 @@ let state: PanelState = initial;
 
 function stepItem(step: StepLine): HTMLElement {
   const item = el('li', step.outcome === 'refused' ? 'refused' : '');
-  item.append(el('span', 'n', String(step.index)));
+  item.append(el('span', 'n', String(step.index + 1)));
   const body = el('div');
   const target = step.target ? ` ${step.target}` : '';
   body.append(el('span', 'op', step.operation), el('span', '', target));

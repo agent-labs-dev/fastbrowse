@@ -148,3 +148,10 @@ test('release and taken send no reply, and an unknown op is an error', async () 
   assert.equal(await call('taken'), null);
   assert.match((await call('nope'))?.error, /unknown operation/);
 });
+
+test("a run's first tab is shown even when the shim asks for it in the background", async () => {
+  const { surface, call } = setup();
+  await call('newTab', { background: true });
+  await call('newTab', { background: true });
+  assert.deepEqual(surface.backgrounds, [false, true]);
+});

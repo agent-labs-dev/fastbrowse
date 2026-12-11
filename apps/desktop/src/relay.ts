@@ -228,7 +228,9 @@ export class Relay {
   /** Make a tab, load a blank page, and only then attach: a view with no renderer answers no renderer command. */
   async #open(run: Run, opener: number | undefined, background: boolean): Promise<Tab> {
     const id = this.#nextTab++;
-    const wc = this.#options.surface.open(id, this.#partition, background);
+    // A hidden view is not rendered, so a run that sees no page cannot read it. The run's first tab is always shown,
+    // whatever tab of an earlier run the person left in front; a later background tab stays behind the one on show.
+    const wc = this.#options.surface.open(id, this.#partition, background && run.tabs.size > 0);
     const tab: Tab = { id, wc, conn: run.conn, opener, attached: false, fetch: undefined };
     this.#tabs.set(id, tab);
     run.tabs.add(id);

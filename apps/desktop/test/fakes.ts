@@ -53,7 +53,9 @@ export class FakeSurface implements Surface {
   readonly partitions = new Map<number, string>();
   readonly removed: number[] = [];
   readonly shown: number[] = [];
-  open(tabId: number, partition: string): WebContentsLike {
+  readonly backgrounds: boolean[] = [];
+  open(tabId: number, partition: string, background: boolean): WebContentsLike {
+    this.backgrounds.push(background);
     const wc = new FakeContents();
     this.contents.set(tabId, wc);
     this.partitions.set(tabId, partition);
