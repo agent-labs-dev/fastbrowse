@@ -143,7 +143,7 @@ enable **Developer mode**, choose **Load unpacked** and select the printed folde
 
    Every fastbrowse that runs `install`, such as an app's bundled copy and your own, stays registered. The extension
    starts the newest one still present, judged by the version each reports now, and `fastbrowse extension status`
-   lists them in that order. `fastbrowse extension status --json` prints the same installs with the browsers whose
+   lists them in that order. `fastbrowse extension status --json` prints the same installs (or `registrationError` when the registry cannot be read, which does not stop the connection scan) with the browsers whose
    extension is connected (by the label `--extension-browser` takes) and the hosts it could not reach; the
    TypeScript SDK's `extensionStatus()` returns that without starting a run.
 3. [Add fastbrowse to Chrome](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop).
