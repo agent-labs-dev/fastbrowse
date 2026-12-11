@@ -93,7 +93,7 @@ sig = "197e44c632d5a4e8"
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"
 target = "crates/fastbrowse-cli/src/extension.rs"
-sig = "5cd36f91204f02c9"
+sig = "dc2bb74a8cc0bb10"
 
 [[bindings]]
 doc = "blog/verify-browser-agent-results.md"
