@@ -47,6 +47,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastbrowse_browser::error::BrowserError;
+use fastbrowse_browser::extension::shim;
 use fastbrowse_browser::page::CdpPage;
 use fastbrowse_browser::session::{BrowserSession, SessionOptions};
 use fastbrowse_browser::testing;
@@ -133,17 +134,18 @@ async fn test_a_new_background_extension_tab_starts_its_paint_keeper() {
     let fake = FakeChrome::start().await;
     let source = fake.session(fake.background()).await;
     let casts_before = fake.script().requested("Page.startScreencast", &keep_painting(), Some("session"));
-    let mut connection = fake.background();
-    connection.cdp_url = "fastbrowse-extension:test".into();
-    let session = fake.new_session(connection, SessionOptions::default());
+    let attaches_before = fake.script().params_of("Target.attachToTarget").len();
+    let session = fake.new_session(fake.background(), SessionOptions::default());
 
-    testing::open_owned_tab_with_client(&session, &source, "https://example.com/").await.unwrap();
+    testing::open_owned_tab_with_client(&session, &source, shim::CAPABILITIES, "https://example.com/").await.unwrap();
 
     {
         let script = fake.script();
         assert!(!script.calls.iter().any(|method| method == "Target.activateTarget"));
         assert_eq!(script.requested("Page.startScreencast", &keep_painting(), Some("session")), casts_before + 1);
         assert_eq!(testing::keepers(&session), vec![("owned".to_owned(), "session".to_owned())]);
+        // The tab's own attach is the only one: a host with one session per tab refuses a second for the keeper.
+        assert_eq!(script.params_of("Target.attachToTarget").len(), attaches_before + 1);
     }
     session.close().await.unwrap();
 }
@@ -572,10 +574,8 @@ async fn owned_frames_keep_service_worker_bypass_until_their_tab_closes() {
 async fn an_older_extension_refusing_fetch_disable_still_closes() {
     let fake = FakeChrome::start().await;
     let source = fake.session(fake.connection()).await;
-    let mut connection = fake.connection();
-    connection.cdp_url = "fastbrowse-extension:test".into();
-    let session = fake.new_session(connection, SessionOptions::default());
-    testing::open_owned_tab_with_client(&session, &source, "https://example.test/").await.unwrap();
+    let session = fake.new_session(fake.connection(), SessionOptions::default());
+    testing::open_owned_tab_with_client(&session, &source, shim::CAPABILITIES, "https://example.test/").await.unwrap();
     session.hand_over_active_tab();
     fake.fail("Fetch.disable", Reply::Error(-32601));
     session.close().await.unwrap();

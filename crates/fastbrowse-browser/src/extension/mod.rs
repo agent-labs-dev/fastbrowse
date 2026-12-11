@@ -3,8 +3,9 @@
 //!
 //! Three processes take part. The extension runs in the user's browser. `fastbrowse native-host` is started by
 //! Chrome over stdio when the extension connects, and listens on a per-user local socket ([`host`]). A run dials
-//! that socket, and [`shim`] presents the extension to [`crate::cdp::Cdp`] as an ordinary browser-level CDP
-//! endpoint, so the session code has one path for both backends.
+//! that socket, and [`shim`] presents the extension to [`crate::cdp::Cdp`] as a browser-level CDP
+//! [`crate::cdp::Endpoint`], so the session code has one path for both backends and reads what differs from
+//! a DevTools socket in [`shim::CAPABILITIES`].
 
 pub mod host;
 pub mod protocol;

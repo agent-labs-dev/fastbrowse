@@ -90,13 +90,16 @@ pub async fn open_owned_tab(session: &BrowserSession, url: &str) -> Result<(), B
     session.open_owned_tab(url).await
 }
 
-/// Reuse a connected test client while selecting the extension lifecycle branch.
+/// Reuse a connected test client as if its host had `capabilities`, so a fake DevTools socket drives the branches
+/// another host's capabilities select.
 pub async fn open_owned_tab_with_client(
     session: &BrowserSession,
     client_source: &BrowserSession,
+    capabilities: crate::cdp::Capabilities,
     url: &str,
 ) -> Result<(), BrowserError> {
     *shared(session).client.lock().unwrap() = Some(client_source.client()?);
+    shared(session).state.lock().unwrap().capabilities = capabilities;
     session.open_owned_tab(url).await
 }
 

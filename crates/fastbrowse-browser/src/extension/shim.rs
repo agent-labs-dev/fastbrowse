@@ -4,8 +4,8 @@
 //! answers those browser-level calls itself with tab operations the extension can do (`chrome.tabs`,
 //! `chrome.debugger.attach`), gives each tab a synthetic flat session, and forwards everything else to the tab with
 //! `chrome.debugger.sendCommand`. Child sessions (frames and workers that a tab's own `Target.setAutoAttach` reports)
-//! keep their real ids. Replies and events come back as CDP JSON, so [`crate::cdp::Cdp`] and the session code see
-//! one kind of browser.
+//! keep their real ids. Replies and events come back as CDP JSON over a [`crate::cdp::Endpoint`], so
+//! [`crate::cdp::Cdp`] and the session code see one kind of browser, told apart only by [`CAPABILITIES`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::protocol::{EXTENSION_IDS, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
+use crate::cdp::{Capabilities, Endpoint, Frame};
 use crate::error::BrowserError;
 
 /// Domains the session enables with `<Domain>.enable`, which the extension must relay.
@@ -41,6 +42,16 @@ pub const ANSWERED: [&str; 11] = [
 
 /// Why the connection to the extension ended because the user stopped the run from the browser.
 pub const CANCELLED: &str = "CancelledByUser";
+
+/// What a run over the extension does differently from one over a DevTools socket.
+pub const CAPABILITIES: Capabilities = Capabilities {
+    // `chrome.debugger` attaches a tab once, and the run's attachment is that one.
+    one_session_per_tab: true,
+    // The extension closes a run's tab group when the run disconnects.
+    closes_run_tabs_on_release: true,
+    // The extension drives the person's own Chrome.
+    picker_in_persons_browser: true,
+};
 
 const SERVER_ERROR: i64 = -32000;
 
@@ -112,7 +123,7 @@ struct Relay {
     next: Mutex<u64>,
     tabs: Mutex<Tabs>,
     /// CDP JSON for the reader: replies and events.
-    to_cdp: mpsc::UnboundedSender<String>,
+    to_cdp: mpsc::UnboundedSender<Frame>,
     hello: Value,
     trace: Trace,
 }
@@ -201,7 +212,7 @@ impl Relay {
         if let Some(session) = session {
             event["sessionId"] = session.into();
         }
-        let _ = self.to_cdp.send(event.to_string());
+        let _ = self.to_cdp.send(Frame::Text(event.to_string()));
     }
 
     fn route(&self, session: Option<&str>) -> Result<Route, String> {
@@ -519,16 +530,14 @@ fn tab_info(tab: &Value) -> TabInfo {
     }
 }
 
-/// A connected extension, presented as a CDP endpoint: CDP JSON goes into `commands`, replies and events come out of
-/// `replies`. `replies` ends with the reason the connection closed, as a final `{"closed": reason}` line.
-pub struct Endpoint {
-    pub commands: mpsc::UnboundedSender<String>,
-    pub replies: mpsc::UnboundedReceiver<String>,
+/// A connected extension: its CDP endpoint, and the hello it agreed on the protocol with.
+pub struct Connection {
+    pub endpoint: Endpoint,
     pub hello: Value,
 }
 
 /// Dial the host listening at `record.socket` and agree on the protocol.
-pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Endpoint, BrowserError> {
+pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Connection, BrowserError> {
     let stream = dial(&record.socket).await?;
     let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read).lines();
@@ -561,7 +570,7 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<En
     }
     let hello = hello["result"].clone();
     validate_hello(&hello)?;
-    let (to_cdp, replies) = mpsc::unbounded_channel();
+    let (to_cdp, frames) = mpsc::unbounded_channel();
     let (commands, mut incoming) = mpsc::unbounded_channel::<String>();
     let relay = Arc::new(Relay {
         out,
@@ -574,14 +583,15 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<En
     });
     let reader = Arc::clone(&relay);
     tokio::spawn(async move {
-        let mut by = Value::Null;
+        // What the extension said stopped the run, when the person stopped it.
+        let mut stopped = None;
         let why = loop {
             match lines.next_line().await {
                 Ok(Some(line)) => {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
                     trace_message(&reader.trace, "from_extension", &message);
                     if message["event"] == "stop" {
-                        by = message["by"].clone();
+                        stopped = Some(message["by"].clone());
                         break CANCELLED.to_owned();
                     }
                     if message["event"].is_string() {
@@ -603,7 +613,11 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<En
             }
         };
         reader.pending.lock().unwrap().clear();
-        let _ = reader.to_cdp.send(json!({"closed": why, "by": by}).to_string());
+        if let Some(by) = stopped {
+            // Commands fail from here on; this event, sent ahead of the end, says why.
+            reader.emit(super::STOPPED_EVENT, json!({"by": by}), None);
+        }
+        let _ = reader.to_cdp.send(Frame::Closed(why.into()));
     });
     tokio::spawn(async move {
         // Each command on its own task: a hung one must not hold back a liveness probe or a resume.
@@ -612,11 +626,11 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<En
             let relay = Arc::clone(&relay);
             tokio::spawn(async move {
                 let reply = Arc::clone(&relay).command(message).await;
-                let _ = relay.to_cdp.send(reply.to_string());
+                let _ = relay.to_cdp.send(Frame::Text(reply.to_string()));
             });
         }
     });
-    Ok(Endpoint { commands, replies, hello })
+    Ok(Connection { endpoint: Endpoint { commands, frames, capabilities: CAPABILITIES }, hello })
 }
 
 fn unavailable(message: &str) -> BrowserError {
