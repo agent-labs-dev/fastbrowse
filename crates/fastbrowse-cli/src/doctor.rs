@@ -44,6 +44,28 @@ fn report(lines: &[(Level, String)]) -> (String, i32) {
     (out, i32::from(failed))
 }
 
+/// `fastbrowse doctor` extension-host lines: the live connection and the installer registration, separately.
+/// A connected browser is what a run needs; a missing registration record only matters when nothing is connected.
+fn extension_host_lines(registered: bool, connected: usize) -> Vec<(Level, String)> {
+    let mut lines = Vec::new();
+    if connected > 0 {
+        lines.push((
+            Level::Ok,
+            format!("extension host: connected ({} browser{})", connected, if connected == 1 { "" } else { "s" }),
+        ));
+    } else {
+        lines.push((Level::Fail, "extension host: not connected; run `fastbrowse extension install`, add the extension in Chrome, and keep that Chrome open".into()));
+    }
+    if registered {
+        lines.push((Level::Ok, "extension registration: present".into()));
+    } else if connected > 0 {
+        lines.push((Level::Ok, "extension registration: none, but a connected host is usable (run `fastbrowse extension install` to record it)".into()));
+    } else {
+        lines.push((Level::Fail, "extension registration: none".into()));
+    }
+    lines
+}
+
 /// `fastbrowse doctor`: build the checks, run them, and report. `program` is the command this install runs as, which
 /// the extension host registration is keyed on.
 pub async fn command(build: &Build, settings: &Settings, program: &str) -> (String, i32) {
@@ -63,14 +85,17 @@ pub async fn command(build: &Build, settings: &Settings, program: &str) -> (Stri
         None => lines.push((Level::Fail, "chrome: not found; install Chrome, or name it in FASTBROWSE_CHROME".into())),
     }
 
-    // The extension's host, as `fastbrowse extension status` reports it. Registration is what a bare CDP error is
-    // usually missing; the check reuses that command so the two never disagree.
-    let (status, code) = crate::extension::command(program, &["status".to_string()]);
-    let status = status.trim();
-    if code == 0 {
-        lines.push((Level::Ok, format!("extension host: {status}")));
+    // The extension's host, from `fastbrowse extension status --json`. A run needs a connected browser, not a
+    // registration record: the two are reported as separate lines, and the registration gap is not a failure while a
+    // usable host is connected (#1657).
+    let (status, code) = crate::extension::command(program, &["status".to_string(), "--json".to_string()]);
+    if code != 0 {
+        lines.push((Level::Fail, format!("extension host: {}", status.trim())));
     } else {
-        lines.push((Level::Fail, format!("extension host: {status}")));
+        let parsed: serde_json::Value = serde_json::from_str(&status).unwrap_or(serde_json::Value::Null);
+        let registered = parsed.get("registered").and_then(|v| v.as_bool()).unwrap_or(false);
+        let connected = parsed.get("connected").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        lines.extend(extension_host_lines(registered, connected));
     }
 
     lines.push(temp_space());
@@ -393,5 +418,31 @@ mod tests {
         let (text, code) = report(&[(Level::Ok, "a".into()), (Level::Skip, "c".into())]);
         assert_eq!(code, 0);
         assert!(text.contains("skip  c"));
+    }
+    #[test]
+    fn extension_host_lines_treat_connected_unregistered_as_usable() {
+        let lines = extension_host_lines(false, 1);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].0, Level::Ok);
+        assert!(lines[0].1.contains("connected"), "{}", lines[0].1);
+        assert_eq!(lines[1].0, Level::Ok);
+        assert!(lines[1].1.contains("usable"), "{}", lines[1].1);
+    }
+
+    #[test]
+    fn extension_host_lines_fail_when_nothing_is_connected() {
+        let lines = extension_host_lines(false, 0);
+        assert_eq!(lines[0].0, Level::Fail);
+        assert_eq!(lines[1].0, Level::Fail);
+        let (text, code) = report(&lines);
+        assert_eq!(code, 1, "{text}");
+    }
+
+    #[test]
+    fn extension_host_lines_pass_when_registered_and_connected() {
+        let lines = extension_host_lines(true, 2);
+        assert!(lines.iter().all(|(level, _)| *level == Level::Ok), "{lines:?}");
+        let (_, code) = report(&lines);
+        assert_eq!(code, 0);
     }
 }
