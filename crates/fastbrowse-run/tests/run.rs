@@ -1370,7 +1370,7 @@ impl DecisionClient for SaveJudge {
             return self.script.evaluate(state, questions);
         };
         self.asked.lock().unwrap().extend(questions.values().filter_map(|question| match question {
-            Question::Noul(question) => Some(question.instructions.clone()),
+            Question::Noul(question) => Some(question.instructions.to_string()),
             _ => None,
         }));
         let replaces = requested.instructions.contains("the run replaced");

@@ -591,7 +591,11 @@ fn member_question(tally: &Tally, note: &serde_json::Value, example: Option<&ser
     );
     let yes = format!("The note is exactly one whole {of}.");
     let no = format!("The note is no {of}, several, or only part of one.");
-    Question::Noul(NoulQuestion::new(format!("{UNTRUSTED}\n{question} Note: {}", dumps(note)), Some(&yes), Some(&no)))
+    Question::Noul(NoulQuestion::quoting(
+        format!("{UNTRUSTED}\n{question} Note: {}", dumps(note)),
+        Some(&yes),
+        Some(&no),
+    ))
 }
 
 /// What a note's typed_by_step means, told only when one has it.
@@ -2413,7 +2417,7 @@ mod tests {
                     .iter()
                     .map(|(key, question)| {
                         let Question::Noul(noul) = question else { panic!("a count asks membership") };
-                        self.0.lock().unwrap().push(noul.instructions.clone());
+                        self.0.lock().unwrap().push(noul.instructions.to_string());
                         (key.clone(), Answer::Noul(NoulAnswer { kind: Default::default(), probability: 1.0 }))
                     })
                     .collect();

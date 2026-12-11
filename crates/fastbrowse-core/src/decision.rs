@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::BoxFuture;
 use crate::config::{Config, JSON_CHARS_PER_TOKEN, Thresholds};
-use crate::llm::FaultClass;
+use crate::llm::{FaultClass, Text};
 use crate::models::{CostComponent, CostLine, FailureKind, JevPurpose, MaybeUnavailable};
 use crate::py::lax;
 use crate::schema::{Field, ModelTy, Schema, Ty};
@@ -140,13 +140,13 @@ literal_tag!(BoxTag = "box");
 pub struct ChoiceQuestion {
     #[serde(default, rename = "type")]
     pub kind: ChoiceTag,
-    pub instructions: String,
+    pub instructions: Text,
     /// Option key -> description (string, object with what/not_for/examples, or null).
     pub criteria: IndexMap<String, Value>,
 }
 
 impl ChoiceQuestion {
-    pub fn new(instructions: impl Into<String>, criteria: IndexMap<String, Value>) -> Self {
+    pub fn new(instructions: impl Into<Text>, criteria: IndexMap<String, Value>) -> Self {
         ChoiceQuestion { kind: ChoiceTag, instructions: instructions.into(), criteria }
     }
 }
@@ -156,20 +156,34 @@ impl ChoiceQuestion {
 pub struct NoulQuestion {
     #[serde(default, rename = "type")]
     pub kind: NoulTag,
-    pub instructions: String,
+    pub instructions: Text,
     #[serde(default)]
-    pub r#true: Option<String>,
+    pub r#true: Option<Text>,
     #[serde(default)]
-    pub r#false: Option<String>,
+    pub r#false: Option<Text>,
 }
 
 impl NoulQuestion {
-    pub fn new(instructions: impl Into<String>, yes: Option<&str>, no: Option<&str>) -> Self {
+    /// A question whose answer options are fixed wording, code's own.
+    ///
+    /// `instructions` keeps the claim of each part it was built with: a part a page, the task or a model wrote is
+    /// masked at the run's boundary, and the words code wrote are not (#1631).
+    pub fn new(instructions: impl Into<Text>, yes: Option<&'static str>, no: Option<&'static str>) -> Self {
         NoulQuestion {
             kind: NoulTag,
             instructions: instructions.into(),
-            r#true: yes.map(str::to_string),
-            r#false: no.map(str::to_string),
+            r#true: yes.map(|yes| Text::default().rule(yes)),
+            r#false: no.map(|no| Text::default().rule(no)),
+        }
+    }
+
+    /// A question whose answer options hold text from a page, the task or a model, masked whole.
+    pub fn quoting(instructions: impl Into<Text>, yes: Option<&str>, no: Option<&str>) -> Self {
+        NoulQuestion {
+            kind: NoulTag,
+            instructions: instructions.into(),
+            r#true: yes.map(Text::from),
+            r#false: no.map(Text::from),
         }
     }
 }
@@ -179,7 +193,7 @@ impl NoulQuestion {
 pub struct ScoreQuestion {
     #[serde(default, rename = "type")]
     pub kind: ScoreTag,
-    pub instructions: String,
+    pub instructions: Text,
     #[serde(deserialize_with = "score_criteria")]
     pub criteria: Vec<String>,
 }
@@ -200,7 +214,7 @@ fn score_criteria<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Err
 pub struct BoxQuestion {
     #[serde(default, rename = "type")]
     pub kind: BoxTag,
-    pub instructions: String,
+    pub instructions: Text,
 }
 
 /// `ChoiceQuestion | NoulQuestion | ScoreQuestion | BoxQuestion`, discriminated by `type`.

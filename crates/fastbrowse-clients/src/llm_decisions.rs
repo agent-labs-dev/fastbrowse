@@ -84,10 +84,10 @@ fn described(question: &Question) -> Value {
         Question::Noul(NoulQuestion { instructions, r#true, r#false, .. }) => {
             let mut text = json!({"type": "yes or no", "question": instructions});
             if let Some(meaning) = r#true {
-                text["yes means"] = Value::String(meaning.clone());
+                text["yes means"] = Value::String(meaning.as_str().to_string());
             }
             if let Some(meaning) = r#false {
-                text["no means"] = Value::String(meaning.clone());
+                text["no means"] = Value::String(meaning.as_str().to_string());
             }
             text
         }

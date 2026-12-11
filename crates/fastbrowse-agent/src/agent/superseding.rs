@@ -20,7 +20,7 @@ use fastbrowse_core::decision::{
     BoxQuestion, ChoiceQuestion, DecisionClient, DecisionError, DecisionProfile, Evaluation, Images, NoulQuestion,
     Question, ScoreQuestion,
 };
-use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, ResponseSchema};
+use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, ResponseSchema, Text};
 use fastbrowse_core::models::{CostComponent, JevPurpose, LLMPurpose};
 use fastbrowse_core::safety::Redactor;
 use fastbrowse_core::superseding::superseded;
@@ -58,9 +58,12 @@ impl Decisions {
         let mut state = state.clone();
         redactor.mask_value(&mut state);
         let mask = |text: &str| redactor.mask(text);
+        // What code wrote into a question is the same whatever the secret is, so a one-character secret blanks none of
+        // it: only the text a page, the task or a model wrote is masked (#1631).
+        let masked = |text: &Text| Text::from(redactor.mask_text(text));
         let question = |question: &Question| match question {
             Question::Choice(choice) => Question::Choice(ChoiceQuestion {
-                instructions: mask(&choice.instructions),
+                instructions: masked(&choice.instructions),
                 criteria: choice
                     .criteria
                     .iter()
@@ -73,18 +76,18 @@ impl Decisions {
                 ..choice.clone()
             }),
             Question::Noul(noul) => Question::Noul(NoulQuestion {
-                instructions: mask(&noul.instructions),
-                r#true: noul.r#true.as_deref().map(mask),
-                r#false: noul.r#false.as_deref().map(mask),
+                instructions: masked(&noul.instructions),
+                r#true: noul.r#true.as_ref().map(masked),
+                r#false: noul.r#false.as_ref().map(masked),
                 ..noul.clone()
             }),
             Question::Score(score) => Question::Score(ScoreQuestion {
-                instructions: mask(&score.instructions),
+                instructions: masked(&score.instructions),
                 criteria: score.criteria.iter().map(|criterion| mask(criterion)).collect(),
                 ..score.clone()
             }),
             Question::Box(boxed) => {
-                Question::Box(BoxQuestion { instructions: mask(&boxed.instructions), ..boxed.clone() })
+                Question::Box(BoxQuestion { instructions: masked(&boxed.instructions), ..boxed.clone() })
             }
         };
         (state, questions.iter().map(|(key, item)| (key.clone(), question(item))).collect())
@@ -253,7 +256,7 @@ mod tests {
         let state = json!({"history": [raw], "sources": {"input:0": raw}});
         let questions = IndexMap::from([(
             "next".to_string(),
-            Question::Noul(NoulQuestion::new(format!("Was {CANARY} typed?"), Some(&raw), None)),
+            Question::Noul(NoulQuestion::quoting(format!("Was {CANARY} typed?"), Some(&raw), None)),
         )]);
         let _ = jev.evaluate(&state, &questions).await;
         let _ = llm.generate_value(LLMPurpose::Compose, &[Message::user(raw.clone())], &Anything, None).await;
@@ -288,6 +291,27 @@ mod tests {
         assert_eq!(sent[0], "Note: click(\"Sav•\") was refused; the page said héllo •••••, say ••llo");
         assert_eq!(sent[1], "don• was r•fus•d");
         assert_eq!(sent[2], "s•• h•r•");
+    }
+
+    /// A one-character secret blanks the page's text in a Jev question and leaves the words code wrote in it, the
+    /// instructions and the answer meanings both (#1631).
+    #[tokio::test]
+    async fn test_a_question_leaves_what_code_wrote_readable_under_a_one_character_secret() {
+        let redactor = Arc::new(Mutex::new(Redactor::new()));
+        redactor.lock().unwrap().register("pin", "e", None);
+        let sent = Arc::new(Sent::default());
+        let jev = decisions(&(sent.clone() as Arc<dyn DecisionClient>), &redactor);
+        let instructions = Text::default().rule("The agent is about to click ").quoting("Delete").rule(".");
+        let noul = NoulQuestion {
+            instructions,
+            r#true: Some(Text::default().rule("it is fine")),
+            ..NoulQuestion::new("", None, None)
+        };
+        let questions = IndexMap::from([("ok".to_string(), Question::Noul(noul))]);
+        let _ = jev.evaluate(&json!({}), &questions).await;
+        let sent = sent.0.lock().unwrap();
+        assert!(sent[0].contains("The agent is about to click D•l•t•."), "{sent:?}");
+        assert!(sent[0].contains("it is fine"), "{sent:?}");
     }
 
     /// A password that is one letter, or equal to a control id, bulleted the keys and ids an answer names, so the
