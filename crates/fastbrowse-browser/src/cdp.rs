@@ -134,6 +134,9 @@ pub struct Capabilities {
     /// The host closes every tab a run opened when the run lets go of it, so a tab handed over to a person is named
     /// to it with `Fastbrowse.keepTarget` first.
     pub closes_run_tabs_on_release: bool,
+    /// The host keeps every tab a run opened for the person when the run ends, as the desktop app does. The session
+    /// names each owned tab to it with `Fastbrowse.keepTarget` and closes none, so a read-only run's answer page stays.
+    pub keeps_run_tabs: bool,
     /// The browser is the person's own, where a file chooser the run fails to intercept opens a native picker in
     /// front of them: a run with files stops when interception is refused rather than carrying on without it.
     pub picker_in_persons_browser: bool,

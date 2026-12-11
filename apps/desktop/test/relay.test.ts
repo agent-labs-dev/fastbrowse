@@ -36,6 +36,7 @@ test('hello gives the shim the protocol, the identity and the methods', async ()
   assert.equal(reply?.result.protocol, 1);
   assert.equal(reply?.result.label, 'Fastbrowse App');
   assert.equal(reply?.result.extensionVersion, '9.9.9');
+  assert.equal(reply?.result.keepsRunTabs, true);
   assert.ok(reply?.result.methods.includes('Page.navigate'));
 });
 

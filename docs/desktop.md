@@ -39,5 +39,7 @@ and origin only, and answers `secrets/resolve` for the origin you gave. A model 
 
 The main process is a serve client through the [TypeScript SDK](../packages/sdk/README.md), and it plays the
 extension's part of the relay protocol on a private socket, so the core's extension shim drives its tabs with the
-extension's allowed CDP methods. The core decides authorization and the image gate. The app carries your answer to
+extension's allowed CDP methods. Its `hello` adds `keepsRunTabs: true`, so the core names each tab a run opened to
+the app with `Fastbrowse.keepTarget` when the run ends and closes none; the extension's `hello` does not, and the
+core still closes its tabs. The core decides authorization and the image gate. The app carries your answer to
 `run/authorize` and decides nothing itself.

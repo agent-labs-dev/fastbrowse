@@ -167,6 +167,8 @@ export class Relay {
     hello: async () => ({
       protocol: RELAY_PROTOCOL,
       extensionVersion: this.#options.appVersion,
+      // Tells the core not to close a run's tabs when it ends: they stay for the person, and keepTab is its notice.
+      keepsRunTabs: true,
       methods: [...this.#options.allowed],
       ...this.#options.identity,
     }),
