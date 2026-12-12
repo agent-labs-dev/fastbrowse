@@ -2956,6 +2956,8 @@
     document.title,
     ...(selection ? [selection, selectionPlace] : []),
     viewport_text,
+    // Text outside the viewport is page state too: a queued done must not run on rows appended below the fold.
+    offscreen_text,
     semantics,
     field_state,
     controls.filter(c => registry.scrollAxes?.has(c.id)).map(c => {
