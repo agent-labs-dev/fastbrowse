@@ -13,7 +13,8 @@ The flags fall into six groups: the task, the browser, safety and sign-in, limit
 
 Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
 prints the full result: every step, the quotes behind the answer, and cost by component, with the total in `dollars`
-beside `status` and `cost_complete` false when a call reported no cost.
+beside `status` and `cost_complete` false when a line reported no cost or has not settled. The plain line names
+those lines after the total, such as `no reported cost for llm:action` or `not yet settled: proxy`.
 
 This example passes a secret and authorizes irreversible actions:
 
