@@ -134,8 +134,9 @@ impl Agent {
                 through is unknown: sending it again can make it twice. Look for its result where the site shows it, or \
                 give up."
             } else {
-                "The page reports that the site failed to deliver what was asked, so the task is not done: open the page \
-                again with goto(its address), which loads it afresh, repeat the action that led to it, or give up."
+                "The page reports that the site failed to deliver what was asked, so the task is not done from this page: \
+                open the page again with goto(its address), which loads it afresh, repeat the action that led to it, go \
+                back to a page that loaded and finish from there with what the run did, or give up."
             };
             self.refuse(state, Notice::new().rule(reason));
             return Ok(None);
