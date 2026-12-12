@@ -508,6 +508,21 @@ async fn test_a_textarea_is_not_named_by_the_text_it_was_served_with() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_an_editing_host_is_not_named_by_the_text_it_holds() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    // A rich editor draws its field as a div, so the textarea rule has to hold for any element that is a text field.
+    let html = "<section><h2>Description</h2><div contenteditable=true tabindex=0>Publish this addon and delete the old one.</div></section>";
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    let observation = h.observe().await;
+    h.close().await;
+    let field = observation.controls.iter().find(|c| c.role == "textbox").expect("the editing host");
+    assert_eq!(field.value.as_deref(), Some("Publish this addon and delete the old one."));
+    assert_ne!(field.label, "Publish this addon and delete the old one.", "{field:?}");
+    assert_eq!(field.context.as_deref(), Some("Description"), "{field:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_a_label_is_named_as_it_renders_without_its_template_whitespace() {
     let Some(h) = harness().await else { return };
     h.goto("/dispatch.html").await;
