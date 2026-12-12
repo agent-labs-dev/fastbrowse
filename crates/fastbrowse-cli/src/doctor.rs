@@ -44,6 +44,73 @@ fn report(lines: &[(Level, String)]) -> (String, i32) {
     (out, i32::from(failed))
 }
 
+/// What the installer left: a record of this fastbrowse as the extension's host, none, or a registry that could not be read.
+enum Registration {
+    Present,
+    Missing,
+    Unreadable(String),
+}
+
+/// `fastbrowse doctor` extension-host lines: the live connection and the installer registration, separately.
+/// A connected browser is what a run needs; a missing or unreadable registration record only matters when nothing is connected.
+fn extension_host_lines(registration: &Registration, connected: usize, unreachable: &[String]) -> Vec<(Level, String)> {
+    let mut lines = Vec::new();
+    if connected > 0 {
+        lines.push((
+            Level::Ok,
+            format!("extension host: connected ({} browser{})", connected, if connected == 1 { "" } else { "s" }),
+        ));
+    } else if !unreachable.is_empty() {
+        // A sandbox that hides the host directory or refuses its socket is not fixed by reinstalling the extension.
+        lines.push((
+            Level::Fail,
+            format!(
+                "extension host: not reachable from this process ({}); a sandbox around it must let it read the host directory and connect to its sockets",
+                unreachable.join("; ")
+            ),
+        ));
+    } else {
+        lines.push((Level::Fail, "extension host: not connected; run `fastbrowse extension install`, add the extension in Chrome, and keep that Chrome open".into()));
+    }
+    let usable = if connected > 0 { Level::Ok } else { Level::Fail };
+    lines.push(match registration {
+        Registration::Present => (Level::Ok, "extension registration: present".into()),
+        Registration::Missing if connected > 0 => {
+            (Level::Ok, "extension registration: none, but a connected host is usable (run `fastbrowse extension install` to record it)".into())
+        }
+        Registration::Missing => (Level::Fail, "extension registration: none".into()),
+        Registration::Unreadable(error) if connected > 0 => {
+            (usable, format!("extension registration: unreadable ({error}), but a connected host is usable"))
+        }
+        Registration::Unreadable(error) => (usable, format!("extension registration: unreadable ({error})")),
+    });
+    lines
+}
+
+/// The extension-host lines from the output and exit code of `fastbrowse extension status --json`. A non-zero exit or
+/// output that is not JSON is a failure of its own, never read as an empty status.
+fn extension_status_lines(status: &str, code: i32) -> Vec<(Level, String)> {
+    if code != 0 {
+        return vec![(Level::Fail, format!("extension host: {}", status.trim()))];
+    }
+    let parsed: serde_json::Value = match serde_json::from_str(status) {
+        Ok(parsed) => parsed,
+        Err(error) => return vec![(Level::Fail, format!("extension host: status output is not JSON ({error})"))],
+    };
+    let registration = match parsed.get("registrationError").and_then(|v| v.as_str()) {
+        Some(error) => Registration::Unreadable(error.to_string()),
+        None if parsed.get("registered").and_then(|v| v.as_bool()) == Some(true) => Registration::Present,
+        None => Registration::Missing,
+    };
+    let connected = parsed.get("connected").and_then(|v| v.as_array()).map_or(0, |a| a.len());
+    let unreachable: Vec<String> = parsed
+        .get("unreachable")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|u| u.get("reason").and_then(|r| r.as_str()).map(String::from)).collect())
+        .unwrap_or_default();
+    extension_host_lines(&registration, connected, &unreachable)
+}
+
 /// `fastbrowse doctor`: build the checks, run them, and report. `program` is the command this install runs as, which
 /// the extension host registration is keyed on.
 pub async fn command(build: &Build, settings: &Settings, program: &str) -> (String, i32) {
@@ -63,15 +130,11 @@ pub async fn command(build: &Build, settings: &Settings, program: &str) -> (Stri
         None => lines.push((Level::Fail, "chrome: not found; install Chrome, or name it in FASTBROWSE_CHROME".into())),
     }
 
-    // The extension's host, as `fastbrowse extension status` reports it. Registration is what a bare CDP error is
-    // usually missing; the check reuses that command so the two never disagree.
-    let (status, code) = crate::extension::command(program, &["status".to_string()]);
-    let status = status.trim();
-    if code == 0 {
-        lines.push((Level::Ok, format!("extension host: {status}")));
-    } else {
-        lines.push((Level::Fail, format!("extension host: {status}")));
-    }
+    // The extension's host, from `fastbrowse extension status --json`. A run needs a connected browser, not a
+    // registration record: the two are reported as separate lines, and the registration gap is not a failure while a
+    // usable host is connected (#1657).
+    let (status, code) = crate::extension::command(program, &["status".to_string(), "--json".to_string()]);
+    lines.extend(extension_status_lines(&status, code));
 
     lines.push(temp_space());
 
@@ -393,5 +456,77 @@ mod tests {
         let (text, code) = report(&[(Level::Ok, "a".into()), (Level::Skip, "c".into())]);
         assert_eq!(code, 0);
         assert!(text.contains("skip  c"));
+    }
+    #[test]
+    fn extension_host_lines_treat_connected_unregistered_as_usable() {
+        let lines = extension_host_lines(&Registration::Missing, 1, &[]);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].0, Level::Ok);
+        assert!(lines[0].1.contains("connected"), "{}", lines[0].1);
+        assert_eq!(lines[1].0, Level::Ok);
+        assert!(lines[1].1.contains("usable"), "{}", lines[1].1);
+    }
+
+    #[test]
+    fn extension_host_lines_fail_when_nothing_is_connected() {
+        let lines = extension_host_lines(&Registration::Missing, 0, &[]);
+        assert_eq!(lines[0].0, Level::Fail);
+        assert_eq!(lines[1].0, Level::Fail);
+        let (text, code) = report(&lines);
+        assert_eq!(code, 1, "{text}");
+    }
+
+    #[test]
+    fn extension_host_lines_name_an_unreachable_host_instead_of_prescribing_a_reinstall() {
+        let lines = extension_host_lines(&Registration::Present, 0, &["cannot read /d: denied".to_string()]);
+        assert_eq!(lines[0].0, Level::Fail);
+        assert!(lines[0].1.contains("cannot read /d: denied"), "{}", lines[0].1);
+        assert!(!lines[0].1.contains("extension install"), "{}", lines[0].1);
+    }
+
+    #[test]
+    fn extension_host_lines_pass_when_registered_and_connected() {
+        let lines = extension_host_lines(&Registration::Present, 2, &[]);
+        assert!(lines.iter().all(|(level, _)| *level == Level::Ok), "{lines:?}");
+        let (_, code) = report(&lines);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_connected_host_passes_beside_unreachable_ones() {
+        let status = r#"{"registered":true,"connected":[{"label":"Work"}],"unreachable":[{"reason":"cannot connect to /x.sock: denied"}]}"#;
+        let lines = extension_status_lines(status, 0);
+        assert_eq!(lines[0].0, Level::Ok);
+        assert!(lines[0].1.contains("connected (1 browser)"), "{}", lines[0].1);
+        assert_eq!(report(&lines).1, 0);
+    }
+
+    #[test]
+    fn an_unreadable_registry_is_the_registration_line_and_the_connection_still_counts() {
+        let status = r#"{"registered":false,"registrationError":"cannot read installs.json: denied","connected":[{"label":"Work"}],"unreachable":[]}"#;
+        let lines = extension_status_lines(status, 0);
+        assert_eq!(lines[0].0, Level::Ok);
+        assert!(lines[1].1.contains("cannot read installs.json: denied"), "{}", lines[1].1);
+        assert_eq!(lines[1].0, Level::Ok);
+
+        let nothing = r#"{"registered":false,"registrationError":"cannot read installs.json: denied","connected":[],"unreachable":[]}"#;
+        let lines = extension_status_lines(nothing, 0);
+        assert_eq!(lines[0].0, Level::Fail);
+        assert_eq!(lines[1].0, Level::Fail);
+        assert!(lines[1].1.contains("unreadable"), "{}", lines[1].1);
+    }
+
+    #[test]
+    fn unparseable_status_output_is_its_own_failure() {
+        let lines = extension_status_lines("not json", 0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].0, Level::Fail);
+        assert!(lines[0].1.contains("not JSON"), "{}", lines[0].1);
+    }
+
+    #[test]
+    fn a_failing_status_command_reports_its_message() {
+        let lines = extension_status_lines("fastbrowse: boom\n", 1);
+        assert_eq!(lines, vec![(Level::Fail, "extension host: fastbrowse: boom".to_string())]);
     }
 }

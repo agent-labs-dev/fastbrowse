@@ -144,7 +144,7 @@ enable **Developer mode**, choose **Load unpacked** and select the printed folde
 
    Every fastbrowse that runs `install`, such as an app's bundled copy and your own, stays registered. The extension
    starts the newest one still present, judged by the version each reports now, and `fastbrowse extension status`
-   lists them in that order. `fastbrowse extension status --json` prints the same installs with the browsers whose
+   lists them in that order. `fastbrowse extension status --json` prints the same installs (or `registrationError` when the registry cannot be read, which does not stop the connection scan) with the browsers whose
    extension is connected (by the label `--extension-browser` takes) and the hosts it could not reach; the
    TypeScript SDK's `extensionStatus()` returns that without starting a run.
 3. [Add fastbrowse to Chrome](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop).
@@ -453,7 +453,7 @@ Another installer, or one that left no record, gets the [PyPI page](https://pypi
 
 `fastbrowse doctor` checks what a run needs and prints one line per check, each prefixed `ok`, `FAIL` or `skip`, then
 exits 1 when any check failed: the model keys (named by variable, never by value), the Chrome binary and its version,
-the extension host registration, and whether the temporary directory is writable. Memory is reported where the kernel
+the extension host (a browser connected to it, which a run needs, and separately whether `fastbrowse extension install` left a registration, which fails only when nothing is connected; a host this process cannot reach is reported with the reason instead), and whether the temporary directory is writable. Memory is reported where the kernel
 offers it. It is the first thing to run when a setup problem surfaces as a bare CDP error.
 
 `fastbrowse stats` summarises an opt-in local run log. Set `FASTBROWSE_STATS` to a JSON Lines file, in the environment

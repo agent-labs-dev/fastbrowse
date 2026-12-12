@@ -280,8 +280,13 @@ fn describe(installs: &[Install]) -> String {
 /// What `status --json` prints: the registered installs (the first is the one the host runs), the browsers whose
 /// extension is connected to a running host, and the hosts this process could not read or reach, such as one behind
 /// a sandbox (#1344). It reads the same records a run does, and spends nothing.
-fn status_json(installs: &[Install], scan: &HostScan, directory: &Path) -> serde_json::Value {
-    json!({
+fn status_json(
+    installs: &[Install],
+    registry_error: Option<&str>,
+    scan: &HostScan,
+    directory: &Path,
+) -> serde_json::Value {
+    let mut status = json!({
         "registered": !installs.is_empty(),
         "installs": installs,
         "hostDirectory": directory.to_string_lossy(),
@@ -296,7 +301,12 @@ fn status_json(installs: &[Install], scan: &HostScan, directory: &Path) -> serde
             "browser": host.as_ref().map(|host| &host.browser),
             "reason": reason,
         })).collect::<Vec<_>>(),
-    })
+    });
+    // The connection scan does not read the registry, so an unreadable registry is reported beside it, not instead.
+    if let Some(error) = registry_error {
+        status["registrationError"] = json!(error);
+    }
+    status
 }
 
 /// Write `bytes` to `path` as one rename, so a reader or a crash never sees half a file.
@@ -781,12 +791,12 @@ pub fn command(program: &str, args: &[String]) -> (String, i32) {
             }
         }
         ["status", "--json"] => {
-            let installs = match present_installs(&data_dir(), &reported_version) {
-                Ok(installs) => installs,
-                Err(error) => return (format!("fastbrowse: {error}\n"), 1),
+            let (installs, registry_error) = match present_installs(&data_dir(), &reported_version) {
+                Ok(installs) => (installs, None),
+                Err(error) => (Vec::new(), Some(error)),
             };
             let directory = fastbrowse_browser::extension::protocol::host_dir();
-            let status = status_json(&installs, &connected_hosts(&directory), &directory);
+            let status = status_json(&installs, registry_error.as_deref(), &connected_hosts(&directory), &directory);
             (format!("{}\n", serde_json::to_string_pretty(&status).unwrap_or_default()), 0)
         }
         ["path"] => match unpacked() {
@@ -830,7 +840,8 @@ mod tests {
             ],
         };
         let install = Install { path: PathBuf::from("/bin/fastbrowse"), version: "0.13.0".into() };
-        let status = status_json(&[install], &scan, Path::new("/d"));
+        let status = status_json(&[install], None, &scan, Path::new("/d"));
+        assert!(status.get("registrationError").is_none());
         assert_eq!(status["registered"], true);
         assert_eq!(status["installs"][0]["version"], "0.13.0");
         assert_eq!(
@@ -841,9 +852,14 @@ mod tests {
         assert_eq!(status["unreachable"][1]["label"], serde_json::Value::Null);
         assert_eq!(status["unreachable"][1]["reason"], "cannot read /d: denied");
 
-        let empty = status_json(&[], &HostScan::default(), Path::new("/d"));
+        let empty = status_json(&[], None, &HostScan::default(), Path::new("/d"));
         assert_eq!(empty["registered"], false);
         assert_eq!(empty["connected"], json!([]));
+
+        let unreadable = status_json(&[], Some("cannot read installs.json: denied"), &scan, Path::new("/d"));
+        assert_eq!(unreadable["registered"], false);
+        assert_eq!(unreadable["registrationError"], "cannot read installs.json: denied");
+        assert_eq!(unreadable["connected"][0]["label"], "Work");
     }
 
     #[test]
