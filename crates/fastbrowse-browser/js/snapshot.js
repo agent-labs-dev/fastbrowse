@@ -1182,9 +1182,6 @@
     return labels;
   };
   const referencedNode = (root, id) => root.getElementById ? root.getElementById(id) : document.getElementById(id);
-  // An image's alt text and the words beside it often say the same thing: a card holds a picture whose alt is its title
-  // and a span showing that title. Accname would name the card with both, so every label read "Test image Test image"
-  // (#1457). The alt text only stands in for the picture, so it is left out when a sibling already shows it.
   // Whether an element's text is what it holds, not what it is called: a field's value, a list-style select's options,
   // a combobox widget's chips, and the text of an editing host, which a page may give as a div or a span with no
   // textarea in sight. A descendant of an editing host is no host, so a link inside an editor keeps its name.
@@ -1193,6 +1190,9 @@
     FIELD_CONTAINERS.has(e.getAttribute('role')) ||
     ['textbox', 'searchbox'].includes(e.getAttribute('role')) ||
     (e.hasAttribute('contenteditable') && nativeProperty(e, 'isContentEditable'));
+  // An image's alt text and the words beside it often say the same thing: a card holds a picture whose alt is its title
+  // and a span showing that title. Accname would name the card with both, so every label read "Test image Test image"
+  // (#1457). The alt text only stands in for the picture, so it is left out when a sibling already shows it.
   const namedByContent = (e, seen) => {
     const flat = text => text.replace(/\s+/g, ' ').trim();
     // A picture may sit in a wrapper (<picture>, a thumbnail span): the wrapper counts as the picture when it holds
