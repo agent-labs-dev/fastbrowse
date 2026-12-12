@@ -512,10 +512,15 @@ def summary(text: str) -> None:
 
 
 def pull_facts(repo: str, number: str, token: str) -> tuple[PullFacts, str]:
+    """The pull request's facts, with its head read from the branch ref: the pull request API's `head.sha` can stay
+    on an older commit for many minutes after the branch moves, and a commit that landed there is not seen."""
     try:
         pull = gh(f"repos/{repo}/pulls/{number}", token=token)
-        sha, branch = pull["head"]["sha"], pull["head"]["ref"]
+        branch = pull["head"]["ref"]
         head_repo = (pull["head"]["repo"] or {}).get("full_name", "(deleted fork)")
+        sha = pull["head"]["sha"]
+        if pull["head"]["repo"]:
+            sha = gh(f"repos/{head_repo}/git/ref/heads/{branch}", token=token)["object"]["sha"]
         base_repo = pull["base"]["repo"]["full_name"]
         state = pull["state"]
         if not all(isinstance(value, str) and value for value in (sha, branch, head_repo, base_repo, state)):
@@ -701,7 +706,7 @@ def resolve() -> int:
     number = env["INPUT_PR"]
     if number:
         # A rerun by hand names the pull request; a check run names itself.
-        sha = gh(f"repos/{repo}/pulls/{number}", token=token)["head"]["sha"]
+        sha = pull_facts(repo, number, token)[0].head_sha
         covered: set[str] = set()
         if env.get("RETRY") == "true":
             run_id = replay_ci(repo, sha, token)
