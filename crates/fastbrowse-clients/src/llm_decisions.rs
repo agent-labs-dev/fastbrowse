@@ -84,10 +84,10 @@ fn described(question: &Question) -> Value {
         Question::Noul(NoulQuestion { instructions, r#true, r#false, .. }) => {
             let mut text = json!({"type": "yes or no", "question": instructions});
             if let Some(meaning) = r#true {
-                text["yes means"] = Value::String(meaning.clone());
+                text["yes means"] = Value::String(meaning.as_str().to_string());
             }
             if let Some(meaning) = r#false {
-                text["no means"] = Value::String(meaning.clone());
+                text["no means"] = Value::String(meaning.as_str().to_string());
             }
             text
         }
@@ -97,8 +97,11 @@ fn described(question: &Question) -> Value {
             "options": criteria,
         }),
         Question::Score(ScoreQuestion { instructions, criteria, .. }) => {
-            let levels: Map<String, Value> =
-                criteria.iter().enumerate().map(|(i, level)| (i.to_string(), Value::String(level.clone()))).collect();
+            let levels: Map<String, Value> = criteria
+                .iter()
+                .enumerate()
+                .map(|(i, level)| (i.to_string(), Value::String(level.as_str().to_string())))
+                .collect();
             json!({"type": "pick the level that fits, by its number", "question": instructions, "levels": levels})
         }
         Question::Box(q) => json!({"type": "box", "question": q.instructions}),

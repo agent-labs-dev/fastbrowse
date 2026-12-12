@@ -17,10 +17,10 @@ use std::sync::{Arc, Mutex};
 
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::decision::{
-    BoxQuestion, ChoiceQuestion, DecisionClient, DecisionError, DecisionProfile, Evaluation, Images, NoulQuestion,
-    Question, ScoreQuestion,
+    BoxQuestion, DecisionClient, DecisionError, DecisionProfile, Evaluation, Images, NoulQuestion, Question,
+    ScoreQuestion,
 };
-use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, ResponseSchema};
+use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, ResponseSchema, Text};
 use fastbrowse_core::models::{CostComponent, JevPurpose, LLMPurpose};
 use fastbrowse_core::safety::Redactor;
 use fastbrowse_core::superseding::superseded;
@@ -57,34 +57,34 @@ impl Decisions {
         let redactor = self.redactor.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut state = state.clone();
         redactor.mask_value(&mut state);
-        let mask = |text: &str| redactor.mask(text);
+        // What code wrote into a question is the same whatever the secret is, so a one-character secret blanks none of
+        // it: only the text a page, the task or a model wrote is masked (#1631).
+        let masked = |text: &Text| Text::from(redactor.mask_text(text));
         let question = |question: &Question| match question {
-            Question::Choice(choice) => Question::Choice(ChoiceQuestion {
-                instructions: mask(&choice.instructions),
-                criteria: choice
-                    .criteria
-                    .iter()
-                    .map(|(key, value)| {
-                        let mut value = value.clone();
+            Question::Choice(choice) => {
+                let mut choice = choice.map_criteria(|value, written| {
+                    let mut value = value.clone();
+                    if !written {
                         redactor.mask_value(&mut value);
-                        (key.clone(), value)
-                    })
-                    .collect(),
-                ..choice.clone()
-            }),
+                    }
+                    value
+                });
+                choice.instructions = masked(&choice.instructions);
+                Question::Choice(choice)
+            }
             Question::Noul(noul) => Question::Noul(NoulQuestion {
-                instructions: mask(&noul.instructions),
-                r#true: noul.r#true.as_deref().map(mask),
-                r#false: noul.r#false.as_deref().map(mask),
+                instructions: masked(&noul.instructions),
+                r#true: noul.r#true.as_ref().map(masked),
+                r#false: noul.r#false.as_ref().map(masked),
                 ..noul.clone()
             }),
             Question::Score(score) => Question::Score(ScoreQuestion {
-                instructions: mask(&score.instructions),
-                criteria: score.criteria.iter().map(|criterion| mask(criterion)).collect(),
+                instructions: masked(&score.instructions),
+                criteria: score.criteria.iter().map(masked).collect(),
                 ..score.clone()
             }),
             Question::Box(boxed) => {
-                Question::Box(BoxQuestion { instructions: mask(&boxed.instructions), ..boxed.clone() })
+                Question::Box(BoxQuestion { instructions: masked(&boxed.instructions), ..boxed.clone() })
             }
         };
         (state, questions.iter().map(|(key, item)| (key.clone(), question(item))).collect())
@@ -176,6 +176,7 @@ impl LLMClient for Generations {
 
 #[cfg(test)]
 mod tests {
+    use fastbrowse_core::decision::ChoiceQuestion;
     use fastbrowse_core::llm::Text;
     use serde_json::json;
 
@@ -253,7 +254,7 @@ mod tests {
         let state = json!({"history": [raw], "sources": {"input:0": raw}});
         let questions = IndexMap::from([(
             "next".to_string(),
-            Question::Noul(NoulQuestion::new(format!("Was {CANARY} typed?"), Some(&raw), None)),
+            Question::Noul(NoulQuestion::quoting(format!("Was {CANARY} typed?"), Some(&raw), None)),
         )]);
         let _ = jev.evaluate(&state, &questions).await;
         let _ = llm.generate_value(LLMPurpose::Compose, &[Message::user(raw.clone())], &Anything, None).await;
@@ -288,6 +289,62 @@ mod tests {
         assert_eq!(sent[0], "Note: click(\"Sav•\") was refused; the page said héllo •••••, say ••llo");
         assert_eq!(sent[1], "don• was r•fus•d");
         assert_eq!(sent[2], "s•• h•r•");
+    }
+
+    /// A one-character secret blanks the page's text in a Jev question and leaves the words code wrote in it, the
+    /// instructions and the answer meanings both (#1631).
+    #[tokio::test]
+    async fn test_a_question_leaves_what_code_wrote_readable_under_a_one_character_secret() {
+        let redactor = Arc::new(Mutex::new(Redactor::new()));
+        redactor.lock().unwrap().register("pin", "e", None);
+        let sent = Arc::new(Sent::default());
+        let jev = decisions(&(sent.clone() as Arc<dyn DecisionClient>), &redactor);
+        let instructions = Text::default().rule("The agent is about to click ").quoting("Delete").rule(".");
+        let noul = NoulQuestion {
+            instructions,
+            r#true: Some(Text::default().rule("it is fine")),
+            ..NoulQuestion::new("", None, None)
+        };
+        let questions = IndexMap::from([("ok".to_string(), Question::Noul(noul))]);
+        let _ = jev.evaluate(&json!({}), &questions).await;
+        let sent = sent.0.lock().unwrap();
+        assert!(sent[0].contains("The agent is about to click D•l•t•."), "{sent:?}");
+        assert!(sent[0].contains("it is fine"), "{sent:?}");
+    }
+
+    /// A one-character secret blanks the page's text in a Choice or Score option and leaves the descriptions code
+    /// wrote, whether the question was built with `ChoiceQuestion::written`, noted on, or scored per level (#1631).
+    #[tokio::test]
+    async fn test_choice_and_score_criteria_code_wrote_stay_readable_under_a_one_character_secret() {
+        let redactor = Arc::new(Mutex::new(Redactor::new()));
+        redactor.lock().unwrap().register("pin", "e", None);
+        let sent = Arc::new(Sent::default());
+        let jev = decisions(&(sent.clone() as Arc<dyn DecisionClient>), &redactor);
+        let met = fastbrowse_core::safety::met_question(&Text::default().rule("click"), true);
+        let mut page = ChoiceQuestion::new("Which?", IndexMap::from([("a".to_string(), json!("Delete"))]));
+        page.instructions = Text::default().rule("Which one?");
+        let score = ScoreQuestion {
+            kind: Default::default(),
+            instructions: Text::default().rule("How much?"),
+            criteria: vec![Text::default().rule("none of it"), Text::plain("Delete")],
+        };
+        let questions = IndexMap::from([
+            ("met".to_string(), Question::Choice(met)),
+            ("page".to_string(), Question::Choice(page)),
+            ("score".to_string(), Question::Score(score)),
+        ]);
+        let _ = jev.evaluate(&json!({}), &questions).await;
+        let sent = sent.0.lock().unwrap();
+        assert!(
+            sent[0].contains("Yes: in the state the page shows, the task says to do this with these values"),
+            "{sent:?}"
+        );
+        assert!(
+            sent[0].contains("A covered or stale attempt of the action now being checked does not prevent it."),
+            "{sent:?}"
+        );
+        assert!(sent[0].contains(r#""a":"D•l•t•""#), "{sent:?}");
+        assert!(sent[0].contains(r#""none of it","D•l•t•""#), "{sent:?}");
     }
 
     /// A password that is one letter, or equal to a control id, bulleted the keys and ids an answer names, so the

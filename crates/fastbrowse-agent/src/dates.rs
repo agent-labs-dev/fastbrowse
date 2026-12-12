@@ -3,6 +3,7 @@
 //! and the writer are given those dates rather than a calendar to count in, since neither counts reliably.
 
 use fastbrowse_core::decision::NoulQuestion;
+use fastbrowse_core::llm::Text;
 use fastbrowse_core::llm::{Generation, LLMClient, Message};
 use fastbrowse_core::models::LLMPurpose;
 use fastbrowse_core::py::datetime::{DateTime, days_in_month};
@@ -19,8 +20,8 @@ const WEEKDAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "frid
 /// `task`, which the request sends once, rather than restating it.
 pub fn dates_question() -> NoulQuestion {
     NoulQuestion::new(
-        "Does `task` name a calendar date or a day, such as 4 December, a weekday, tomorrow, next month or the last \
-         Saturday of a month?",
+        Text::default().rule("Does `task` name a calendar date or a day, such as 4 December, a weekday, tomorrow, next month or the last \
+         Saturday of a month?"),
         Some("The task names a date or a day."),
         Some("The task names no date or day."),
     )

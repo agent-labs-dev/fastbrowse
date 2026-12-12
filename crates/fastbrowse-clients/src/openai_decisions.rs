@@ -55,10 +55,10 @@ pub fn wire_questions(questions: &IndexMap<String, Question>) -> Value {
         .map(|(key, question)| (keys.sent(key), question))
         .map(|(name, question)| match question {
             Question::Noul(q) => {
-                let mut instructions = q.instructions.clone();
+                let mut instructions = q.instructions.as_str().to_string();
                 for (answer, meaning) in [("Yes", &q.r#true), ("No", &q.r#false)] {
                     if let Some(meaning) = meaning {
-                        instructions.push_str(&format!("\n{answer} means: {meaning}"));
+                        instructions.push_str(&format!("\n{answer} means: {}", meaning.as_str()));
                     }
                 }
                 json!({"type": "predicate", "name": name, "instructions": instructions})

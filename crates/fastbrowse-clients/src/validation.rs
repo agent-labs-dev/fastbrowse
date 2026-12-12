@@ -85,31 +85,34 @@ pub fn wire_questions(questions: &IndexMap<String, Question>, gateway: bool) -> 
         let mut body = Map::new();
         match question {
             Question::Choice(q) => {
-                body.insert("instructions".into(), q.instructions.clone().into());
+                body.insert("instructions".into(), q.instructions.as_str().into());
                 body.insert("type".into(), "choice".into());
                 body.insert("criteria".into(), Value::Object(q.criteria.clone().into_iter().collect()));
             }
             Question::Noul(q) => {
-                body.insert("instructions".into(), q.instructions.clone().into());
+                body.insert("instructions".into(), q.instructions.as_str().into());
                 body.insert("type".into(), if gateway { "boolean" } else { "noul" }.into());
                 let mut criteria = Map::new();
                 if let Some(yes) = &q.r#true {
-                    criteria.insert("true".into(), yes.clone().into());
+                    criteria.insert("true".into(), yes.as_str().into());
                 }
                 if let Some(no) = &q.r#false {
-                    criteria.insert("false".into(), no.clone().into());
+                    criteria.insert("false".into(), no.as_str().into());
                 }
                 if !criteria.is_empty() {
                     body.insert("criteria".into(), Value::Object(criteria));
                 }
             }
             Question::Score(q) => {
-                body.insert("instructions".into(), q.instructions.clone().into());
+                body.insert("instructions".into(), q.instructions.as_str().into());
                 body.insert("type".into(), "score".into());
-                body.insert("criteria".into(), q.criteria.clone().into());
+                body.insert(
+                    "criteria".into(),
+                    q.criteria.iter().map(|level| level.as_str()).collect::<Vec<_>>().into(),
+                );
             }
             Question::Box(q) => {
-                body.insert("instructions".into(), q.instructions.clone().into());
+                body.insert("instructions".into(), q.instructions.as_str().into());
                 body.insert("type".into(), "box".into());
             }
         }
