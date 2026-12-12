@@ -1,13 +1,15 @@
 //! The contract for a decision model, Jev (TypeSafe System One) first: typed questions in and calibrated answers out,
 //! each model's [`DecisionProfile`], and the client trait every provider's client implements.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::BoxFuture;
 use crate::config::{Config, JSON_CHARS_PER_TOKEN, Thresholds};
-use crate::llm::FaultClass;
+use crate::llm::{FaultClass, Text};
 use crate::models::{CostComponent, CostLine, FailureKind, JevPurpose, MaybeUnavailable};
 use crate::py::lax;
 use crate::schema::{Field, ModelTy, Schema, Ty};
@@ -111,10 +113,7 @@ pub fn without_images(state: &Value, images: &Images) -> Value {
 /// or reads none nested in a question. The options themselves stay, described by their text.
 pub fn questions_without_images(questions: &IndexMap<String, Question>, images: &Images) -> IndexMap<String, Question> {
     let strip = |question: &Question| match question {
-        Question::Choice(choice) => Question::Choice(ChoiceQuestion {
-            criteria: choice.criteria.iter().map(|(key, value)| (key.clone(), without_images(value, images))).collect(),
-            ..choice.clone()
-        }),
+        Question::Choice(choice) => Question::Choice(choice.map_criteria(|value, _| without_images(value, images))),
         other => other.clone(),
     };
     questions.iter().map(|(key, question)| (key.clone(), strip(question))).collect()
@@ -140,14 +139,49 @@ literal_tag!(BoxTag = "box");
 pub struct ChoiceQuestion {
     #[serde(default, rename = "type")]
     pub kind: ChoiceTag,
-    pub instructions: String,
+    pub instructions: Text,
     /// Option key -> description (string, object with what/not_for/examples, or null).
     pub criteria: IndexMap<String, Value>,
+    /// The keys whose description code wrote (`written`), which the run's boundary leaves unmasked. Every other
+    /// description is masked whole. A claim is not sent, so a question read back from the wire makes none.
+    #[serde(skip)]
+    written: HashSet<String>,
 }
 
 impl ChoiceQuestion {
-    pub fn new(instructions: impl Into<String>, criteria: IndexMap<String, Value>) -> Self {
-        ChoiceQuestion { kind: ChoiceTag, instructions: instructions.into(), criteria }
+    /// A question whose option descriptions come from a page, the task or a model, masked whole.
+    pub fn new(instructions: impl Into<Text>, criteria: IndexMap<String, Value>) -> Self {
+        ChoiceQuestion { kind: ChoiceTag, instructions: instructions.into(), criteria, written: HashSet::new() }
+    }
+
+    /// A question whose option descriptions are fixed wording, code's own: literals, so nothing read at run time can
+    /// reach them (#1631).
+    pub fn written(
+        instructions: impl Into<Text>,
+        options: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) -> Self {
+        let mut question = ChoiceQuestion::new(instructions, IndexMap::new());
+        for (key, description) in options {
+            question.criteria.insert(key.to_string(), Value::from(description));
+            question.written.insert(key.to_string());
+        }
+        question
+    }
+
+    /// Words code wrote, after the description of the option `key` that code wrote.
+    pub fn note(&mut self, key: &str, note: &'static str) {
+        let Some(Value::String(description)) = self.criteria.get_mut(key).filter(|_| self.written.contains(key)) else {
+            return;
+        };
+        description.push(' ');
+        description.push_str(note);
+    }
+
+    /// This question with each option's description rewritten by `rewrite`, which is told whether code wrote it.
+    pub fn map_criteria(&self, rewrite: impl Fn(&Value, bool) -> Value) -> ChoiceQuestion {
+        let criteria =
+            self.criteria.iter().map(|(key, value)| (key.clone(), rewrite(value, self.written.contains(key))));
+        ChoiceQuestion { criteria: criteria.collect(), ..self.clone() }
     }
 }
 
@@ -156,20 +190,34 @@ impl ChoiceQuestion {
 pub struct NoulQuestion {
     #[serde(default, rename = "type")]
     pub kind: NoulTag,
-    pub instructions: String,
+    pub instructions: Text,
     #[serde(default)]
-    pub r#true: Option<String>,
+    pub r#true: Option<Text>,
     #[serde(default)]
-    pub r#false: Option<String>,
+    pub r#false: Option<Text>,
 }
 
 impl NoulQuestion {
-    pub fn new(instructions: impl Into<String>, yes: Option<&str>, no: Option<&str>) -> Self {
+    /// A question whose answer options are fixed wording, code's own.
+    ///
+    /// `instructions` keeps the claim of each part it was built with: a part a page, the task or a model wrote is
+    /// masked at the run's boundary, and the words code wrote are not (#1631).
+    pub fn new(instructions: impl Into<Text>, yes: Option<&'static str>, no: Option<&'static str>) -> Self {
         NoulQuestion {
             kind: NoulTag,
             instructions: instructions.into(),
-            r#true: yes.map(str::to_string),
-            r#false: no.map(str::to_string),
+            r#true: yes.map(|yes| Text::default().rule(yes)),
+            r#false: no.map(|no| Text::default().rule(no)),
+        }
+    }
+
+    /// A question whose answer options hold text from a page, the task or a model, masked whole.
+    pub fn quoting(instructions: impl Into<Text>, yes: Option<&str>, no: Option<&str>) -> Self {
+        NoulQuestion {
+            kind: NoulTag,
+            instructions: instructions.into(),
+            r#true: yes.map(Text::from),
+            r#false: no.map(Text::from),
         }
     }
 }
@@ -179,13 +227,13 @@ impl NoulQuestion {
 pub struct ScoreQuestion {
     #[serde(default, rename = "type")]
     pub kind: ScoreTag,
-    pub instructions: String,
+    pub instructions: Text,
     #[serde(deserialize_with = "score_criteria")]
-    pub criteria: Vec<String>,
+    pub criteria: Vec<Text>,
 }
 
-fn score_criteria<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    let criteria = Vec::<String>::deserialize(d)?;
+fn score_criteria<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Text>, D::Error> {
+    let criteria = Vec::<Text>::deserialize(d)?;
     match criteria.len() {
         0..2 => Err(serde::de::Error::custom("Tuple should have at least 2 items after validation")),
         11.. => Err(serde::de::Error::custom("Tuple should have at most 10 items after validation")),
@@ -200,7 +248,7 @@ fn score_criteria<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Err
 pub struct BoxQuestion {
     #[serde(default, rename = "type")]
     pub kind: BoxTag,
-    pub instructions: String,
+    pub instructions: Text,
 }
 
 /// `ChoiceQuestion | NoulQuestion | ScoreQuestion | BoxQuestion`, discriminated by `type`.

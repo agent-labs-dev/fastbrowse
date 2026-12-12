@@ -466,7 +466,7 @@ is not declared, a serve `run_id`, the base64 of a password alone, and a provide
 `FASTBROWSE_LLM_API_KEY`.
 
 Every request to Jev or an LLM passes one boundary that masks every registered secret and address credential in the runtime text of it,
-whatever built the request (the words and counts code wrote itself, `Text::rule` and `Text::number`, are kept as written), and an observation and a capture are masked field by field before any request is built;
+whatever built the request (the words and counts code wrote itself, `Text::rule` and `Text::number`, are kept as written: a question's instructions, a choice or score criterion code wrote, and the steps taken so far), and an observation and a capture are masked field by field before any request is built;
 a field added to either does not compile until it is masked or named as one the browser layer makes (an id, a key, a
 kind). The userinfo of every address is masked in every text a model is shown or the run writes out, registered or
 not: an address with a scheme, a scheme-relative `//user:pass@host`, and an address percent-encoded inside another's

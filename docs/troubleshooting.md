@@ -283,6 +283,9 @@ browser starts. When the run ends `error` with `no browser has the fastbrowse ex
 - Check that the [store extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop)
   is installed and on at `chrome://extensions`, and that Chrome is open.
 - After installing, restart Chrome or turn the extension off and on, so it connects.
+- On a desktop, `--open-chrome` starts Chrome when no browser has the extension connected and waits for it to
+  connect. A shell with no display has no Chrome to open: a task that needs none of your sign-ins runs there with
+  `--cloud`.
 - The error names the directory the run looked in. A connected browser's host writes there too, and on Linux
   both use `$XDG_RUNTIME_DIR/fastbrowse-hosts`, or `/run/user/<uid>/fastbrowse-hosts` when the variable is
   unset. A run started with `FASTBROWSE_EXTENSION_DIR` set, or with a different `XDG_RUNTIME_DIR` from

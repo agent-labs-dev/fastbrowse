@@ -1115,7 +1115,7 @@ impl Agent {
         let results = self.results(state);
         if !results.is_empty() {
             content.push_rule("What your last actions did:\n");
-            quote(&mut content, &results);
+            content.push(&results);
         }
         // A drag on a drawn surface and a page drawn in pixels are read from a screenshot, which a run holding an address
         // credential never takes: a rule that overrides what the model is shown is stated to it.
@@ -1301,28 +1301,38 @@ impl Agent {
     }
 
     /// One line per step the model has not been told of: what it did, and whether the page changed.
-    fn results(&self, state: &mut RunState) -> String {
-        let mut out = String::new();
+    pub(super) fn results(&self, state: &mut RunState) -> Text {
+        // Each line's words are code's and what it quotes is redacted, so a one-character secret blanks none of the
+        // words (#1631).
+        let mut out = Text::default();
+        let quote = |out: &mut Text, text: &str| out.push_plain(&self.redact(text));
         for entry in state.history.iter().skip(state.chat.reported) {
-            let operation = entry.operation.map(|operation| operation.to_string()).unwrap_or_else(|| "step".into());
-            out += &format!("- {operation}");
-            if let Some(target) = &entry.target {
-                out += &format!(" {target:?}");
+            out.push_rule("- ");
+            match entry.operation {
+                Some(operation) => out.push_rule(operation.as_str()),
+                None => out.push_rule("step"),
             }
-            out += &format!(": {}", entry.outcome);
-            out += if entry.page_changed { ", the page changed" } else { ", the page did not change" };
+            if let Some(target) = &entry.target {
+                out.push_rule(" ");
+                quote(&mut out, &format!("{target:?}"));
+            }
+            out.push_rule(": ");
+            out.push_rule(entry.outcome.as_str());
+            out.push_rule(if entry.page_changed { ", the page changed" } else { ", the page did not change" });
             // A send whose reply never showed may still have reached the site: a driver that saw nothing change sent a
             // submission again each time it picked it (#516), and nothing in code stops an authorized repeat.
             if entry.commit.is_some() && !entry.page_changed {
-                out += "; it may already have gone through, so check the site for it before sending it again";
+                out.push_rule("; it may already have gone through, so check the site for it before sending it again");
             }
             if let Some(effect) = &entry.effect {
-                out += &format!("; {effect}");
+                out.push_rule("; ");
+                quote(&mut out, effect);
             }
             if let Some(note) = &entry.note {
-                out += &format!("; {note}");
+                out.push_rule("; ");
+                quote(&mut out, note);
             }
-            out.push('\n');
+            out.push_rule("\n");
         }
         state.chat.reported = state.history.len();
         out

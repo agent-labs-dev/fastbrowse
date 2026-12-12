@@ -253,11 +253,14 @@ pub fn pick_host(dir: &Path, wanted: Option<&str>) -> Result<(PathBuf, HostRecor
         return Err(refused(unreachable.iter().map(|(_, why)| why.as_str()).collect()));
     }
     if hosts.is_empty() {
-        // Naming the directory shows a run and a host that disagree on it, which a reinstall does not fix.
+        // Naming the directory shows a run and a host that disagree on it, which a reinstall does not fix. A Chrome
+        // that closed between runs, and an agent shell with no display, each sent the caller away with no way forward
+        // named (#1510): `--open-chrome` is the desktop's, `--cloud` the one a shell with no window has.
         return Err(BrowserError::Unavailable(format!(
             "no browser has the fastbrowse extension connected (looked in {}). Run `fastbrowse extension status` to see the installs the \
              extension would start, `fastbrowse extension install` if none is registered, add the extension to Chrome, \
-             and keep that Chrome open",
+             and keep that Chrome open. On a desktop, `--open-chrome` starts Chrome and waits for it to connect; a shell \
+             with no display has no Chrome to open, so a task that needs none of its sign-ins runs there with `--cloud`",
             dir.display()
         )));
     }
@@ -405,6 +408,10 @@ mod tests {
         let unavailable = pick_host(&dir, None).unwrap_err();
         assert!(unavailable.is_unavailable(), "{unavailable}");
         assert!(unavailable.to_string().contains(&format!("looked in {}", dir.display())), "{unavailable}");
+        // A Chrome that closed, or a shell with no display, each has a way forward the error names (#1510).
+        for way in ["--open-chrome", "--cloud"] {
+            assert!(unavailable.to_string().contains(way), "{unavailable}");
+        }
         let _work = write_record(&dir, "Work", std::process::id(), true);
         // A record whose host is gone is not a connected browser, even when its pid now names another process.
         write_record(&dir, "Gone", std::process::id(), false);

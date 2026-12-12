@@ -54,6 +54,16 @@ impl Text {
         self.push_written(&count.to_string());
         self
     }
+    /// Text from a page, the task, a model or a caller, after what is here.
+    pub fn quoting(mut self, text: &str) -> Text {
+        self.push_plain(text);
+        self
+    }
+    /// `other` after this text, each part keeping what it was.
+    pub fn then(mut self, other: &Text) -> Text {
+        self.push(other);
+        self
+    }
     pub fn push_rule(&mut self, text: &'static str) {
         self.push_written(text);
     }
@@ -119,6 +129,18 @@ impl Text {
     }
     pub(crate) fn written(&self) -> &[(usize, usize)] {
         &self.written
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.content)
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        self.content == *other
     }
 }
 

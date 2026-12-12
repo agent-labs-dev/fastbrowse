@@ -1182,6 +1182,14 @@
     return labels;
   };
   const referencedNode = (root, id) => root.getElementById ? root.getElementById(id) : document.getElementById(id);
+  // Whether an element's text is what it holds, not what it is called: a field's value, a list-style select's options,
+  // a combobox widget's chips, and the text of an editing host, which a page may give as a div or a span with no
+  // textarea in sight. A descendant of an editing host is no host, so a link inside an editor keeps its name.
+  const textIsValue = e =>
+    ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName) ||
+    FIELD_CONTAINERS.has(e.getAttribute('role')) ||
+    ['textbox', 'searchbox'].includes(e.getAttribute('role')) ||
+    (e.hasAttribute('contenteditable') && nativeProperty(e, 'isContentEditable'));
   // An image's alt text and the words beside it often say the same thing: a card holds a picture whose alt is its title
   // and a span showing that title. Accname would name the card with both, so every label read "Test image Test image"
   // (#1457). The alt text only stands in for the picture, so it is left out when a sibling already shows it.
@@ -1205,8 +1213,7 @@
       !n.hasAttribute('alt') &&
       !labelsFor(n).length &&
       !['button', 'submit', 'reset'].includes(nativeProperty(n, 'type')) &&
-      !['INPUT', 'SELECT', 'TEXTAREA'].includes(n.tagName) &&
-      !FIELD_CONTAINERS.has(n.getAttribute('role'));
+      !textIsValue(n);
     const contentParts = parent =>
       [...parent.childNodes].flatMap(n => {
         if (n.nodeType === 3) return [{ image: false, text: n.textContent }];
@@ -1282,9 +1289,7 @@
       // chosen chips, remove buttons and open options. Accname never names these from content either. A textarea's
       // child text is the value it was served with: a settings page's 8 KB description became the field's label, and
       // the gate read that text as what a click on the field would do (#885).
-      (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName) || FIELD_CONTAINERS.has(e.getAttribute('role'))
-        ? ''
-        : namedByContent(e, seen)) ||
+      (textIsValue(e) ? '' : namedByContent(e, seen)) ||
       e.getAttribute('title') ||
       e.getAttribute('placeholder') ||
       ''
@@ -2956,6 +2961,8 @@
     document.title,
     ...(selection ? [selection, selectionPlace] : []),
     viewport_text,
+    // Text outside the viewport is page state too: a queued done must not run on rows appended below the fold.
+    offscreen_text,
     semantics,
     field_state,
     controls.filter(c => registry.scrollAxes?.has(c.id)).map(c => {

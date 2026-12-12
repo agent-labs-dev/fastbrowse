@@ -179,6 +179,28 @@ fn free() -> CostLine {
 /// A run at its first step.
 /// A run whose task forbids no action, already judged so: the gate tests here count the requests their own rule makes.
 /// A test of a task that forbids something sets `prohibits` back to None.
+/// A one-character secret blanks what a step quotes and none of the words the driver's own report is written in
+/// (#1631).
+#[test]
+fn what_the_last_actions_did_keeps_its_words_under_a_one_character_secret() {
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    agent.redactor().register("pin", "e", None);
+    let mut state = run_state();
+    state.history.push(
+        serde_json::from_value(serde_json::json!({
+            "operation": "click", "target": "Delete", "outcome": "executed", "page_changed": true,
+            "effect": "Deleted the row",
+        }))
+        .unwrap(),
+    );
+    let results = agent.results(&mut state);
+    let masked = agent.redactor().mask_text(&results);
+    assert_eq!(
+        masked,
+        "- click \"D[secret:pin]l[secret:pin]t[secret:pin]\": executed, the page changed; D[secret:pin]l[secret:pin]t[secret:pin]d th[secret:pin] row\n"
+    );
+}
+
 fn run_state() -> RunState {
     let mut state = RunState::new(
         "Find a train from Bristol to York on 16 October 2026".into(),
@@ -255,6 +277,20 @@ fn block_evidence(page: &Capture, source_id: &str) -> Evidence {
 
 fn executed(operation: Option<Operation>, target: Option<&str>, page_changed: bool) -> HistoryEntry {
     HistoryEntry::new(operation, target, StepOutcome::Executed, page_changed)
+}
+
+/// A one-character secret blanks what the steps quote and none of the words code wrote around it (#1631).
+#[test]
+fn test_the_steps_taken_keep_their_words_under_a_one_character_secret() {
+    let mut redactor = fastbrowse_core::safety::Redactor::new();
+    redactor.register("pin", "e", None);
+    let history = [executed(Some(Operation::Click), Some("Delete"), true)];
+    let steps = super::acting::steps_taken(&history).map_plain(|quoted| redactor.redact(quoted));
+    let masked = redactor.mask_text(&steps);
+    assert_eq!(
+        masked,
+        "The steps this run has already taken, in order:\n- click 'D[secret:pin]l[secret:pin]t[secret:pin]'\n"
+    );
 }
 
 /// A reply posted on a page the site redraws only on a load left the sent text absent, and Jev, told only what changed,
@@ -1353,8 +1389,8 @@ impl DecisionClient for Conditioned {
         let instructions = questions
             .iter()
             .map(|(key, question)| match question {
-                Question::Noul(noul) => (key.clone(), noul.instructions.clone()),
-                Question::Choice(choice) => (key.clone(), choice.instructions.clone()),
+                Question::Noul(noul) => (key.clone(), noul.instructions.to_string()),
+                Question::Choice(choice) => (key.clone(), choice.instructions.to_string()),
                 _ => (key.clone(), String::new()),
             })
             .collect();
@@ -1661,7 +1697,7 @@ async fn test_a_conditional_gate_describes_press_chords_and_navigation_addresses
                 &decision,
                 target.as_ref().map_or("address", |control| control.label.as_str()),
                 Some(irreversible),
-                action,
+                &action.into(),
                 Some(lasting),
             )
             .await
@@ -1953,7 +1989,7 @@ impl fastbrowse_core::decision::DecisionClient for RequestedRecorder {
             .iter()
             .map(|(key, question)| {
                 if let ("requested" | "changes_value", Question::Noul(q)) = (key.as_str(), question) {
-                    self.0.lock().unwrap().push((key.clone(), q.instructions.clone()));
+                    self.0.lock().unwrap().push((key.clone(), q.instructions.to_string()));
                 }
                 let answer = if key == "edits" {
                     Answer::Choice(ChoiceAnswer {
@@ -2213,13 +2249,13 @@ impl DecisionClient for DoneCheckJev {
             .map(|(key, question)| {
                 if let Question::Choice(choice) = question {
                     self.4.lock().unwrap().push(choice.criteria.keys().cloned().collect());
-                    self.5.lock().unwrap().push(choice.instructions.clone());
+                    self.5.lock().unwrap().push(choice.instructions.to_string());
                     self.6.lock().unwrap().push(
                         choice.criteria.values().map(|value| value.as_str().unwrap_or_default().to_string()).collect(),
                     );
                 }
                 if let Question::Noul(noul) = question {
-                    self.5.lock().unwrap().push(noul.instructions.clone());
+                    self.5.lock().unwrap().push(noul.instructions.to_string());
                 }
                 let answer = match question {
                     Question::Choice(choice) => Answer::Choice(ChoiceAnswer {
@@ -3740,7 +3776,7 @@ impl DecisionClient for SaysYesRecording {
             .iter()
             .map(|(key, question)| {
                 if let Question::Noul(question) = question {
-                    seen.push(question.instructions.clone());
+                    seen.push(question.instructions.to_string());
                 }
                 let probability = if key == "conditional" { 0.01 } else { 0.99 };
                 (key.clone(), Answer::Noul(NoulAnswer { kind: Default::default(), probability }))
@@ -5327,13 +5363,13 @@ impl DecisionClient for FirstChoice {
                     Question::Score(_) | Question::Box(_) => return None,
                     Question::Noul(question) => {
                         self.noul?;
-                        self.asked.lock().unwrap().push(question.instructions.clone());
+                        self.asked.lock().unwrap().push(question.instructions.to_string());
                         let answer =
                             fastbrowse_core::decision::NoulAnswer { kind: Default::default(), probability: self.noul? };
                         return Some((key.clone(), Answer::Noul(answer)));
                     }
                 };
-                self.asked.lock().unwrap().push(choice.instructions.clone());
+                self.asked.lock().unwrap().push(choice.instructions.to_string());
                 let wanted = self.wants.and_then(|wants| {
                     choice.criteria.iter().find(|(_, criterion)| criterion.to_string().contains(wants)).map(|(k, _)| k)
                 });

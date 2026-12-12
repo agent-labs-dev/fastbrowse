@@ -109,7 +109,7 @@ impl DecisionClient for Questions {
             if let Some(Question::Noul(requested)) = questions.get("requested")
                 && requested.instructions.contains("labelled 'Apply'")
             {
-                self.saves.lock().unwrap().push(requested.instructions.clone());
+                self.saves.lock().unwrap().push(requested.instructions.to_string());
             }
             self.script.evaluate(state, questions).await
         })

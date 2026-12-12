@@ -30,6 +30,8 @@ export interface UnreachableHost {
 export interface ExtensionStatus {
   /** Whether a fastbrowse is registered as the native host. */
   registered: boolean;
+  /** Why the registry could not be read, when it could not; `registered` is then false and the connection scan still runs. */
+  registrationError?: string;
   /** The registered installs; the first is the one the host runs. */
   installs: ExtensionInstall[];
   /** The directory the host records are read from. */
