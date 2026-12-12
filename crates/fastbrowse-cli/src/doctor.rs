@@ -72,7 +72,6 @@ fn extension_host_lines(registration: &Registration, connected: usize, unreachab
     } else {
         lines.push((Level::Fail, "extension host: not connected; run `fastbrowse extension install`, add the extension in Chrome, and keep that Chrome open".into()));
     }
-    let usable = if connected > 0 { Level::Ok } else { Level::Fail };
     lines.push(match registration {
         Registration::Present => (Level::Ok, "extension registration: present".into()),
         Registration::Missing if connected > 0 => {
@@ -80,9 +79,9 @@ fn extension_host_lines(registration: &Registration, connected: usize, unreachab
         }
         Registration::Missing => (Level::Fail, "extension registration: none".into()),
         Registration::Unreadable(error) if connected > 0 => {
-            (usable, format!("extension registration: unreadable ({error}), but a connected host is usable"))
+            (Level::Ok, format!("extension registration: unreadable ({error}), but a connected host is usable"))
         }
-        Registration::Unreadable(error) => (usable, format!("extension registration: unreadable ({error})")),
+        Registration::Unreadable(error) => (Level::Fail, format!("extension registration: unreadable ({error})")),
     });
     lines
 }
