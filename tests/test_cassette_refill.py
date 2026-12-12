@@ -603,6 +603,7 @@ def publish_split(
     delayed_reads: int = 0,
     sleeps: list[float] | None = None,
     timeout_commit: int | None = None,
+    mismatch: bool = False,
 ) -> tuple[int, list, str]:
     """`publish` of three cassettes, one per commit, with GitHub refusing commit number `refuse_commit` and the
     gateway timing out on request number `timeout_commit` without applying it."""
@@ -637,16 +638,22 @@ def publish_split(
                 raise refill.GitHubGatewayTimeout("gh api graphql failed: gh: HTTP 504")
             head = str(len(commits)) * 40
             if len(commits) == lose_response:
+                if mismatch:
+                    raise RuntimeError(f'gh api graphql failed: Expected branch to point to "{head}" but it did not.')
                 if lose_body:
                     return {"data": {"createCommitOnBranch": None}}
                 raise refill.GitHubGatewayTimeout("gh api graphql failed: gh: HTTP 504")
             return {"data": {"createCommitOnBranch": {"commit": {"oid": head, "url": f"c/{head}"}}}}
-        if args[0].endswith("/pulls/7"):
-            repo = {"full_name": REPO}
+        if args[0].endswith("/git/ref/heads/b"):
             visible = head
             if commits and len(commits) == lose_response and delayed_reads:
                 delayed_reads -= 1
                 visible = commits[-1]["expectedHeadOid"]
+            return {"object": {"sha": visible}}
+        if args[0].endswith("/pulls/7"):
+            repo = {"full_name": REPO}
+            # The pull request API lags the branch ref, so it keeps naming the commit the last batch was built on.
+            visible = commits[-1]["expectedHeadOid"] if commits else head
             return {"state": "open", "head": {"sha": visible, "repo": repo, "ref": "b"}, "base": {"repo": repo}}
         if "/git/trees/" in args[0]:
             filename, oid = next(iter(omitted.items()))
@@ -750,6 +757,15 @@ def test_a_committed_batch_whose_response_was_lost_is_reported_and_followed_by_t
     assert all(oid[:12] in comment for oid in ("1" * 40, "2" * 40, "3" * 40))
 
 
+def test_a_commit_that_landed_but_answered_with_a_head_mismatch_is_recovered_from_the_branch_ref(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, commits, comment = publish_split(tmp_path, monkeypatch, lose_response=1, mismatch=True)
+    assert code == 0
+    assert [batch["expectedHeadOid"] for batch in commits] == ["a" * 40, "1" * 40, "2" * 40]
+    assert "[111111111111]" in comment
+
+
 @pytest.mark.parametrize(("delayed_reads", "success"), [(1, True), (2, True), (3, False)])
 def test_a_gateway_timeout_waits_for_the_commit_to_become_visible(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delayed_reads: int, success: bool
@@ -824,6 +840,8 @@ def test_manual_retry_only_reuses_ci_after_verified_cassette_commits(
 
     def gh(*args: str, token: str, body: Any = None) -> Any:
         route = args[0]
+        if route.endswith("/git/ref/heads/b"):
+            return {"object": {"sha": head}}
         if route.endswith("/pulls/7"):
             repo = {"full_name": REPO}
             return {"state": "open", "head": {"sha": head, "repo": repo, "ref": "b"}, "base": {"repo": repo}}
