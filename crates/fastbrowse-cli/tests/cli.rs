@@ -470,11 +470,17 @@ fn test_only_serve_as_the_first_argument_is_the_subcommand() {
 }
 
 #[tokio::test]
-async fn test_the_summary_line_says_when_some_calls_reported_no_cost() {
-    for (basis, expected) in [(CostBasis::Metered, "($0.0020, 0 steps)"), (CostBasis::Unknown, "plus calls with no")] {
+async fn test_the_summary_line_names_each_cost_line_the_total_leaves_out() {
+    // A cloud run's proxy line settles after the run returns, and the line called it "calls with no reported cost"
+    // (#1637).
+    for (component, basis, expected) in [
+        (CostComponent::Llm, CostBasis::Metered, "($0.0020, 0 steps)"),
+        (CostComponent::Llm, CostBasis::Unknown, "($0.0020, no reported cost for llm, 0 steps)"),
+        (CostComponent::Proxy, CostBasis::Unsettled, "($0.0020, not yet settled: proxy, 0 steps)"),
+    ] {
         let lines = vec![
             CostLine::new(CostComponent::Jev, CostBasis::Metered, Some(0.002)),
-            CostLine::new(CostComponent::Llm, basis, if basis == CostBasis::Unknown { None } else { Some(0.0) }),
+            CostLine::new(component, basis, if basis == CostBasis::Unknown { None } else { Some(0.0) }),
         ];
         let answer =
             RunResult { cost: CostBreakdown { lines }, ..fastbrowse_cli::options::error_result("test", "test") };

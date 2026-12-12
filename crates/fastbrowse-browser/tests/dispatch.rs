@@ -2484,6 +2484,20 @@ async fn a_frame_with_no_height_reads_without_a_scroll_area() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_page_read_while_its_window_has_no_height_keeps_its_controls() {
+    // A page read mid route change can report a window 0 high, and each control's screen band was its top divided by
+    // that height: NaN or Infinity, sent as null, failed the whole read with "invalid type: null, expected i32" (#1693).
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(&h.page, r#"document.body.innerHTML = `<button>Comments</button><div style="height:100px;overflow:auto"><p style="height:900px">Feed</p></div><div style="height:2000px"></div><a href="/below">Below</a>`; window.innerHeight = 0; innerHeight"#).await;
+    let observed = h.observe().await;
+    assert!(observed.controls.iter().all(|c| c.screen == 0), "{:?}", observed.controls);
+    find(&observed, "Comments");
+    find(&observed, "Below");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_role_keys_step_a_native_slider_and_focus_a_composite_widget() {
     let Some(h) = harness().await else { return };
     h.goto("").await;

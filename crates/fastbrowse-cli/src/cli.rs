@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use crate::open_chrome::Opened;
 use fastbrowse_clients::environment::ConfigurationError;
 use fastbrowse_core::config::Config;
-use fastbrowse_core::models::{Authorization, Event, FailureKind, Limits, LocalChrome, SecretValue, Status};
+use fastbrowse_core::models::{Authorization, CostBasis, Event, FailureKind, Limits, LocalChrome, SecretValue, Status};
 use fastbrowse_core::protocol::{Base64Bytes, RunAttachment};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::{self, Style};
@@ -646,10 +646,23 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         streams
             .print(&json::write(&json_result(&result, trace.as_deref(), &context.build), Style::PYDANTIC.indented(2)));
     } else {
-        // A local LLM endpoint reports no price, and printing only the priced calls would read as the whole bill.
+        // A local LLM endpoint reports no price, and printing only the priced lines would read as the whole bill. Each
+        // line left out is named by what it is: a cloud proxy settles after the run returns, and calling it "calls with
+        // no reported cost" sent a reader looking for unpriced model calls that were not there (#1637).
         let mut spend = format!("${:.4}", result.cost.known_dollars());
-        if result.cost.has_unknown() {
-            spend.push_str(" plus calls with no reported cost");
+        for (basis, missing) in
+            [(CostBasis::Unknown, "no reported cost for"), (CostBasis::Unsettled, "not yet settled:")]
+        {
+            let mut labels: Vec<String> = Vec::new();
+            for line in result.cost.lines.iter().filter(|line| line.basis == basis) {
+                let label = line.label();
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            if !labels.is_empty() {
+                spend.push_str(&format!(", {missing} {}", labels.join(", ")));
+            }
         }
         streams.print(&format!("{} ({spend}, {} steps)", result.status.as_str(), result.steps.len()));
         // A run that stopped short can carry both: why it stopped, and what it had read by then.
