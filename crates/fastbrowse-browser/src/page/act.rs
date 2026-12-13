@@ -2561,14 +2561,15 @@ fn watch_insert_js(local_id: i64, text: &str) -> String {
 /// fill. The receipt is read once.
 ///
 /// An editing host is compared line by line without its blank lines. `innerText` writes one line break between `<div>`
-/// lines and two between `<p>` lines, so it cannot tell a paragraph's margin from a blank line that was typed.
+/// lines and two between `<p>` lines, so it cannot tell a paragraph's margin from a blank line that was typed. Text of
+/// blank lines alone leaves nothing to compare, so only an exact match holds it.
 fn landed_js(local_id: i64, text: &str) -> String {
     format!(
         "((e, text) => {{ const reached = ({UNWATCH_INSERT_JS})(); \
          const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
-         const lines = t => t.split('\\n').filter(Boolean).join('\\n'); \
-         return v === text || (n.value === undefined && typeof v === 'string' && lines(v) === lines(text)) || (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && \
-         v !== reached.before); }}; \
+         const lines = t => t.split(/\\r?\\n/).filter(l => l.trim()).join('\\n'); \
+         return v === text || (n.isContentEditable && lines(text) !== '' && lines(v) === lines(text)) || \
+         (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && v !== reached.before); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \
