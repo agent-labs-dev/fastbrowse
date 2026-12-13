@@ -1199,6 +1199,7 @@ impl CdpPage {
                      if (!e?.isConnected) return 'target_gone'; \
                      if (origin !== null && e.ownerDocument.location.origin !== origin) return 'unauthorized_origin'; \
                      const doc = e.ownerDocument; if (e.getRootNode().activeElement !== e) return 'browser_error'; \
+                     ({WATCH_INSERT_JS})(e, text); \
                      {SELECT_TEXT_JS}return doc.execCommand('insertText', false, text) ? null : 'browser_error'; }})({local_id}, {}, {})",
                     py_json(&json!(text)),
                     py_json(&json!(secret_origin))
@@ -1219,6 +1220,7 @@ impl CdpPage {
                     ));
                 }
             } else {
+                self.evaluate(session_id, &watch_insert_js(local_id, text)).await?;
                 self.session.send("Input.insertText", json!({"text": text}), Some(session_id)).await?;
             }
             // Whether the field asks for suggestions comes back with the check, so an ordinary field's fill does not
@@ -2515,21 +2517,36 @@ impl CdpPage {
     }
 }
 
+/// Records, before the field's own handlers run, whether the insert reached a field as the browser made it: a trusted
+/// `input` event whose target holds exactly the typed text, before any handler of the page can format, cut or
+/// replace it. Only whether it did is kept, so a secret typed through the insert is not held in the page.
+const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; if (!reg || !e) return; \
+     reg.insertWatch?.off(); const view = e.ownerDocument.defaultView; const seen = {exact: false}; \
+     const on = ev => { if (!ev.isTrusted) return; const n = ev.composedPath()[0]; \
+     if ((n?.value ?? n?.innerText) === text) seen.exact = true; }; \
+     view.addEventListener('input', on, true); \
+     reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }";
+
+/// The script that starts watching for the insert of `text` into the field `local_id`.
+fn watch_insert_js(local_id: i64, text: &str) -> String {
+    format!("({WATCH_INSERT_JS})(window.__fastbrowse?.nodes.get({local_id}), {})", py_json(&json!(text)))
+}
+
 /// `_landed_js`. The text can land in another field than ours: a framework may swap ours for a hydrated copy while the
 /// text is inserted, or focusing ours opens an editor over it that takes focus, a moment too late for the hand-off to
 /// see. That field is accepted only when it is focused in the same document and covers the point ours occupied: a field
 /// elsewhere holding the same text is not evidence that ours took it.
 ///
-/// A field holds the text when it holds it exactly or when every typed character stands in it in order: an input mask
-/// (a card number's groups, an expiry's `12 / 34`, a phone's brackets) only adds characters as they are typed, while a
-/// field that refused or cut the text lacks some of them. Comparing the string alone reported a failed fill for a field
-/// that held the number (#1604).
+/// A field holds the text when it holds it exactly, or when the insert reached it as typed (the browser's own `input`
+/// event saw exactly the text, see [`WATCH_INSERT_JS`]) and it still holds something: an input mask (a card number's
+/// groups, an expiry's `12 / 34`) rewrites the value after the insert, so comparing the string alone reported a failed
+/// fill for a field that took the number (#1604). A field that kept stale content, appended to it or ignored the
+/// insert saw no such event, so a value that happens to contain the typed characters is not taken for the fill.
 fn landed_js(local_id: i64, text: &str) -> String {
     format!(
-        "((e, text) => {{ const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
-         if (v === text) return true; if (typeof v !== 'string' || !text) return false; \
-         const typed = Array.from(text); let at = 0; \
-         for (const c of v) {{ if (c === typed[at]) at++; }} return at === typed.length; }}; \
+        "((e, text) => {{ const watch = window.__fastbrowse?.insertWatch; const typed = watch?.seen.exact === true; \
+         watch?.off(); const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
+         return v === text || (typed && typeof v === 'string' && v !== ''); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \

@@ -469,25 +469,43 @@ async fn test_target_changed_in_a_pointer_entry_frame_is_never_pressed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
-    for (typed, kept, expected) in [
-        ("12/34", "12 / 34", StepOutcome::Executed),
-        ("4242424242424242", "4242 4242 4242 4242", StepOutcome::Executed),
-        ("4242424242424242", "4242 4242 4242 424", StepOutcome::Failed),
+    // Each page's field is set up by a script; what lands is told by the insert reaching the field as typed, never by
+    // the value the page leaves in it (#1604).
+    for (typed, setup, expected) in [
+        // A mask rewrites the field on its input event, after the insert reached it.
+        ("12/34", "e.addEventListener('input', () => { e.value = '12 / 34'; });", StepOutcome::Executed),
+        (
+            "4242424242424242",
+            "e.addEventListener('input', () => { e.value = '4242 4242 4242 4242'; });",
+            StepOutcome::Executed,
+        ),
+        // The browser cut the insert to the field's length: the text did not reach it.
+        ("4242", "e.maxLength = 3;", StepOutcome::Failed),
+        // The page refused the insert and left the stale value, which holds the typed characters in order.
+        (
+            "US",
+            "e.value = 'United States'; e.addEventListener('beforeinput', ev => ev.preventDefault());",
+            StepOutcome::Failed,
+        ),
+        // The page refused the insert and wrote the text onto the stale value itself.
+        (
+            "US",
+            "e.value = 'United States'; e.addEventListener('beforeinput', ev => { ev.preventDefault(); e.value += 'US'; });",
+            StepOutcome::Failed,
+        ),
     ] {
         let Some(h) = harness().await else { return };
         h.goto("/dispatch.html").await;
-        // The page rewrites the field to `kept` whatever is typed, as a masked input does on its input event.
         eval_active(
             &h.page,
             &format!(
-                "document.body.innerHTML = '<input aria-label=Masked>'; const e = document.querySelector('input'); \
-                 e.addEventListener('input', () => {{ e.value = '{kept}'; }});"
+                "document.body.innerHTML = '<input aria-label=Masked>'; const e = document.querySelector('input'); {setup}"
             ),
         )
         .await;
         let obs = observe_until(&h.page, "Masked").await;
         let result = h.page.act(&fill(find(&obs, "Masked"), typed), &obs).await.expect("act");
-        assert_eq!(result.outcome, expected, "{typed} -> {kept}: {:?}", result.detail);
+        assert_eq!(result.outcome, expected, "{typed} with {setup}: {:?}", result.detail);
         h.close().await;
     }
 }
