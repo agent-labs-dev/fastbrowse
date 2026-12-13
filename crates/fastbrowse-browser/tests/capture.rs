@@ -483,6 +483,17 @@ async fn test_a_pdf_with_no_helper_to_read_it_is_kept_and_said_unread() {
     h.close().await;
 }
 
+/// A PDF served `inline` with a filename is still shown, not aborted as a download: Chrome reads the disposition's type.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_inline_pdf_with_a_filename_is_continued_to_the_viewer() {
+    let Some(h) = harness().await else { return };
+    h.goto("/map.pdf?inline").await;
+    let url = format!("{}/map.pdf?inline", sites().main);
+    let text = h.observe().await.viewport_text;
+    assert!(text.contains(&format!("[Downloaded file: map.pdf from {url}]")), "{text}");
+    h.close().await;
+}
+
 const PACKAGE_JSON: &str =
     r#"{"info":{"name":"httpx","version":"0.28.1"},"urls":[{"filename":"httpx-0.28.1.tar.gz"}]}"#;
 

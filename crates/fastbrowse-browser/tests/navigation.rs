@@ -545,8 +545,10 @@ async fn test_an_action_reports_only_the_moves_it_made_itself() {
         ("history.pushState({}, '', '?q=corrected')", true),
         ("Promise.resolve().then(() => history.pushState({}, '', '?q=corrected'))", true),
         ("history.replaceState({}, '', '?q=corrected')", true),
-        // A rewrite the page makes later, on a timer or after a fetch, cannot be tied to the click.
-        ("setTimeout(() => history.pushState({}, '', '?q=later'), 40)", false),
+        // A rewrite the page makes later, on a timer or after a fetch, cannot be tied to the click. The timer is the
+        // third zero-delay hop, so it is queued after the input watch's two whatever the machine's load, where a
+        // delay of milliseconds is only after them while the page's main thread keeps up.
+        ("setTimeout(() => setTimeout(() => setTimeout(() => history.pushState({}, '', '?q=later'), 0), 0), 0)", false),
         ("", false),
     ];
     for (handler, moved) in cases {

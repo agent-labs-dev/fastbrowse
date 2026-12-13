@@ -2551,26 +2551,39 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     let mime = headers.get("content-type").cloned().unwrap_or_default();
     // Chrome shows a PDF in its viewer, whose text never reaches the page's DOM: it is kept as a file is, so its text
     // reaches the run the way a downloaded file's does.
+    let mut handled = false;
     if is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf" {
         let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
         let url = str_of(&event["request"]["url"]);
         let content_length = headers.get("content-length").and_then(|value| content_length(value));
-        if capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
+        match capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
             .await
-            .is_err()
         {
-            browser_warning(
-                shared,
-                BrowserWarningOperation::DownloadCapture,
-                BrowserWarningFailure::CaptureFailed,
-                || warn("Download capture failed"),
-            );
-            refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
+            // A download the run kept or refused is the run's: the browser saves no copy of it. A PDF the viewer shows
+            // is no download and stays in the viewer.
+            Ok(()) => handled = is_download(&mime, &disposition),
+            Err(_) => {
+                browser_warning(
+                    shared,
+                    BrowserWarningOperation::DownloadCapture,
+                    BrowserWarningFailure::CaptureFailed,
+                    || warn("Download capture failed"),
+                );
+                refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
+            }
         }
     }
     // Never leave a request paused, even if capture above failed. The request or session may already be gone
-    // (navigation, tab close), which is fine to swallow here.
-    let _ = shared.session().send("Fetch.continueRequest", json!({"requestId": request_id}), Some(&session_id)).await;
+    // (navigation, tab close), which is fine to swallow here. A download the run handled itself, kept in its downloads
+    // directory or refused, is aborted: the browser cannot be told where to save (an extension run is refused
+    // `Browser.setDownloadBehavior`), so continuing it would save a copy in the user's profile that the run holds or
+    // refused. What the run did not capture, a failed capture or a PDF in the viewer, continues.
+    let (method, params) = if handled {
+        ("Fetch.failRequest", json!({"requestId": request_id, "errorReason": "Aborted"}))
+    } else {
+        ("Fetch.continueRequest", json!({"requestId": request_id}))
+    };
+    let _ = shared.session().send(method, params, Some(&session_id)).await;
     shared.state.lock().unwrap().paused.remove(&(request_id, session_id));
     // Wakes `download_settled`.
     shared.lifecycle.send_modify(|generation| *generation += 1);
@@ -2868,7 +2881,7 @@ fn safe_filename(name: &str) -> String {
 }
 
 /// Chrome hands these to the download manager rather than rendering them as a document, so a document navigation to
-/// one is a download and aborts. A `content-disposition: attachment` (or a save-as filename) is the site saying so
+/// one is a download and aborts. A `content-disposition` whose type is not `inline` is the site saying so
 /// explicitly; a bare `text/csv` says it by type. This is a property of the response, not of any one site, so a link
 /// whose target is a file is captured the same way everywhere.
 const DOWNLOAD_MIME_TYPES: [&str; 11] = [
@@ -2889,10 +2902,12 @@ fn response_mime(mime: &str) -> String {
     mime.split(';').next().unwrap_or_default().trim().to_lowercase()
 }
 
-/// Whether this response is a file Chrome downloads rather than a document it renders.
+/// Whether this response is a file Chrome downloads rather than a document it renders. Chrome reads the disposition's
+/// type, not its parameters: `inline; filename="report.pdf"` is shown, and a type other than `inline` is a download.
 fn is_download(mime: &str, disposition: &str) -> bool {
-    let lowered = disposition.to_lowercase();
-    if lowered.contains("attachment") || lowered.contains("filename=") || lowered.contains("filename*=") {
+    if let Some(kind) = disposition_parameters(disposition).first()
+        && !kind.eq_ignore_ascii_case("inline")
+    {
         return true;
     }
     DOWNLOAD_MIME_TYPES.contains(&response_mime(mime).as_str())
@@ -3071,6 +3086,8 @@ mod tests {
         assert!(is_download("text/plain", "attachment; filename=\"a.txt\""));
         assert!(is_download("text/csv; charset=utf-8", ""));
         assert!(!is_download("text/html", ""));
+        assert!(!is_download("application/pdf", "inline; filename=\"report.pdf\""));
+        assert!(!is_download("text/html", "INLINE"));
         assert_eq!(filename_from_disposition("attachment; filename=\"report.CSV\"").as_deref(), Some("report.CSV"));
         assert_eq!(filename_from_disposition("inline"), None);
     }

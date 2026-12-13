@@ -455,6 +455,7 @@ impl Agent {
             control_id: decision.target.as_ref().map(|target| target.id.clone()),
             form_id: decision.target.as_ref().and_then(|target| target.form_id.clone()),
             frame_id: decision.target.as_ref().and_then(|target| target.frame_id.clone()),
+            place: decision.target.as_ref().and_then(fastbrowse_core::safety::item_place),
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
@@ -725,8 +726,18 @@ impl Agent {
             }
             false => Vec::new(),
         };
+        // With no modal on the page, none is left for an earlier step to have opened.
+        if observation.modal.as_deref().is_none_or(str::is_empty) {
+            state.history.iter_mut().for_each(|entry| entry.opened_modal = None);
+        }
         let Some(last) = state.history.last_mut() else { return };
         let waited = last.operation == Some(Operation::Wait);
+        if last.outcome == StepOutcome::Executed
+            && before.modal.as_deref().is_none_or(str::is_empty)
+            && let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty())
+        {
+            last.opened_modal = Some((modal.to_string(), observation.document_key.clone()));
+        }
         let mut done = if last.operation == Some(Operation::SwitchTab) {
             // Another tab's controls were there all along: compared with the tab left, every one read as added.
             Effect {

@@ -580,7 +580,7 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 | Own tab rendered | `Target.createTarget` + `Target.activateTarget` + `Emulation.setFocusEmulationEnabled` | pass | pass |
 | Own tab rendered behind a visible window | `Target.createTarget(background)` + `Emulation.setFocusEmulationEnabled` + a 16px `Page.startScreencast` on a second session | pass | not used |
 | Upload caller bytes | in-page `DataTransfer` + `File` on the input, `input`/`change` events (no host path needed) | pass | pass |
-| Download bytes | `Fetch.enable` at Response stage for Document responses (download-attribute anchors included), `Fetch.getResponseBody` on `Content-Disposition: attachment` | pass | pass |
+| Download bytes | `Fetch.enable` at Response stage for Document responses (download-attribute anchors included), `Fetch.getResponseBody` on a `Content-Disposition` whose type is not `inline` | pass | pass |
 | Cross-origin iframe | `Target.setAutoAttach(flatten)` on the page session, evaluate in the iframe session | pass | pass |
 | Popup ownership | `Target.targetCreated.openerId` equals our target | pass | pass |
 | Dialogs | `Page.javascriptDialogOpening` + `Page.handleJavaScriptDialog` | pass | pass |
@@ -595,6 +595,9 @@ A refusal is reported once in the observation (`[Download not kept: ...]`) rathe
 that clicked an export it could not hold says the file was not saved instead of reporting success. The
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced
 to one safe path segment.
+A download the run kept or refused is aborted at the response, so Chrome saves no second copy in its own profile; a
+failed capture, and a PDF the viewer shows, continue. Chrome reads only the disposition's type, so `inline; filename="a.pdf"`
+is shown, not downloaded.
 
 A PDF is kept the same way, inline or downloaded, and its text is read in a helper process: the host program run
 again with `__fastbrowse-helper pdf-text 1` as its arguments, the PDF on stdin and a framed reply on stdout. The

@@ -65,6 +65,7 @@ fn form_changes(
     target: &Control,
     controls: &[Control],
     document_key: &str,
+    redact: &dyn Fn(&str) -> String,
 ) -> Option<Text> {
     // A script-built editor's Apply is a plain button with no submit semantics, so a click on any button in the form
     // but a native reset may save it. Any chord may submit (Enter, Ctrl+Enter, a page's own save key): the chord is
@@ -88,7 +89,7 @@ fn form_changes(
     // Fields are matched by control identity: a label that changes as it is typed in (a character count) is still the
     // same field.
     let mut filled: IndexMap<&str, (&str, &str)> = IndexMap::new();
-    let mut opener = None;
+    let mut opener: Option<&HistoryEntry> = None;
     for entry in history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed) {
         if entry.document_key.as_deref().is_some_and(|key| key != document_key) {
             continue;
@@ -101,7 +102,7 @@ fn form_changes(
                 entry.opened_forms.iter().any(|(frame, opened)| *frame == target.frame_id && opened == id)
             })
         {
-            opener = entry.target.as_deref();
+            opener = Some(entry);
             // A page that reuses one form for several records keeps its document and form ids, so fills from before
             // the newest opening belong to another record and would pair its old value with this one's typing.
             break;
@@ -119,7 +120,7 @@ fn form_changes(
             filled.entry(field.id.as_str()).and_modify(|(_, earlier)| *earlier = before).or_insert((typed, before));
         }
     }
-    if filled.is_empty() {
+    if filled.is_empty() && opener.is_none() {
         return None;
     }
     let held = |value: &str| {
@@ -127,9 +128,7 @@ fn form_changes(
     };
     let mut changes = Text::default();
     if let Some(opener) = opener {
-        changes.push_rule("The run opened this form by clicking ");
-        changes.push_plain(&text::repr(opener));
-        changes.push_rule(".\n");
+        changes.push(&opened_by("form", "by clicking", opener, redact));
     }
     for (id, (typed, before)) in filled.iter().rev() {
         let label = fields.iter().find(|c| c.id == *id).map(|c| describe(c)).unwrap_or_default();
@@ -144,6 +143,26 @@ fn form_changes(
     Some(changes)
 }
 
+/// The step that opened a form or modal, with the place of the item it acted on: two cards read alike by label, and a
+/// confirmation says only what it asks, so which item the run chose is what the step records (#1664). The label is
+/// masked as the rest of the prompt text is.
+fn opened_by(what: &'static str, how: &'static str, opener: &HistoryEntry, redact: &dyn Fn(&str) -> String) -> Text {
+    let mut said = Text::default().rule("The run opened this ").rule(what).rule(" ").rule(how).rule(" ");
+    said.push_plain(&redact(&text::repr(opener.target.as_deref().unwrap_or_default())));
+    if let Some((position, count)) = opener.place {
+        said.push(
+            &Text::default()
+                .rule(", which was item ")
+                .number(position as usize)
+                .rule(" of the ")
+                .number(count as usize)
+                .rule(" items in its list when the run acted"),
+        );
+    }
+    said.push_rule(".\n");
+    said
+}
+
 fn page_question(task: &str, question: &str, criteria: IndexMap<String, JsonValue>) -> Question {
     let content = format!("{UNTRUSTED}\n\n# Task\n{task}\n\n{question}");
     Question::Choice(ChoiceQuestion::new(content, criteria))
@@ -155,6 +174,7 @@ fn page_question(task: &str, question: &str, criteria: IndexMap<String, JsonValu
 ///
 /// An authorized run told a step was undone went back and sent the same support request twice more, each time asked
 /// whether the task wanted it as if it had never been sent: how often this run has already done it is said.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn gate_questions(
     history: &[HistoryEntry],
     operation: Operation,
@@ -162,6 +182,8 @@ pub(super) fn gate_questions(
     destination: Option<&Control>,
     controls: &[Control],
     document_key: &str,
+    modal: Option<&str>,
+    redact: &dyn Fn(&str) -> String,
 ) -> (Option<NoulQuestion>, Text, NoulQuestion) {
     let lasting = lasting_question(operation, target, destination, controls);
     let irreversible = (!changes_credentials(controls, target, operation))
@@ -169,7 +191,35 @@ pub(super) fn gate_questions(
     let mut action = control_action(operation, target, destination, controls);
     let mut irreversible = irreversible;
     let mut lasting = lasting;
-    if let Some(changes) = form_changes(history, operation, target, controls, document_key) {
+    // A control in the open modal answers the step that opened it, which a form's save states only for a form. Only the
+    // newest opening counts, and only when it opened the modal now open on this document.
+    let opened = modal.filter(|name| !name.is_empty()).and_then(|name| {
+        let opener = history
+            .iter()
+            .rev()
+            .find(|entry| entry.outcome == StepOutcome::Executed && entry.opened_modal.is_some())?;
+        let (opened_name, opened_document) = opener.opened_modal.as_ref()?;
+        if opened_name != name || opened_document != document_key {
+            return None;
+        }
+        let how = match opener.operation? {
+            Operation::Click => "with a click on",
+            Operation::Enter => "with the Enter key on",
+            Operation::Press => "with a key press on",
+            _ => "with an action on",
+        };
+        let mut said = opened_by("dialog", how, opener, redact);
+        said.push_rule("It is named ");
+        said.push_plain(&redact(&text::repr(name)));
+        said.push_rule(".\n");
+        Some(said)
+    });
+    let changes = match form_changes(history, operation, target, controls, document_key, redact) {
+        Some(changes) => Some(changes),
+        None if matches!(operation, Operation::Click | Operation::Enter | Operation::Press) => opened,
+        None => None,
+    };
+    if let Some(changes) = changes {
         action.push(&changes);
         // The facts end in a line break each, which the last of them does not carry into a question.
         let (facts, _) = changes.split_at(changes.trim_end().len());
@@ -551,6 +601,8 @@ impl Agent {
             decision.destination.as_ref(),
             &observation.controls,
             &observation.document_key,
+            observation.modal.as_deref(),
+            &|text| self.redact(text),
         );
         // A tab's Delete and ArrowRight target the same control but can commit different changes, and one file input
         // can be given a file the task allows or one it does not.
@@ -829,6 +881,12 @@ impl Agent {
     ) -> Step {
         let thresholds = &self.config.thresholds;
         let authorized = state.authorization.irreversible_actions;
+        // The run's own steps go to every question about the action, not only the condition check: the page's text
+        // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
+        // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
+        let mut stated = action.clone();
+        stated.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
+        let action = &stated;
         let mut questions = IndexMap::new();
         if let Some(irreversible) = irreversible {
             questions.insert("irreversible".to_string(), Question::Noul(irreversible));
@@ -1041,11 +1099,8 @@ impl Agent {
         fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
         let recent_actions = state.history.iter().map(|entry| entry.shown_beside(target, observation)).collect();
         let page = self.condition_page(state, observation, recent_actions);
-        // The page cannot show a dialog that was opened and cancelled or a form that was posted and cleared, so the
-        // steps the run took are stated beside the page (#1006).
-        let mut action = action.clone();
-        action.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
-        let action = &action;
+        // `action` states the steps the run took, which the page cannot show for a dialog that was opened and
+        // cancelled or a form that was posted and cleared (#1006).
         let questions = IndexMap::from([
             (
                 "met".to_string(),
