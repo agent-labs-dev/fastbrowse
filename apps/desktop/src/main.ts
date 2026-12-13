@@ -7,9 +7,10 @@ import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { app, ipcMain, safeStorage, session } from 'electron';
+import { app, ipcMain, safeStorage, session, shell } from 'electron';
 import { Fastbrowse } from 'fastbrowse';
 
+import { RunHistory } from './history.ts';
 import { startHost } from './host.ts';
 import { Channel, type AppApi, type PanelMessage, registerIpc } from './ipc.ts';
 import { Relay } from './relay.ts';
@@ -81,10 +82,12 @@ async function main(): Promise<void> {
   };
 
   const secrets = new SecretStore(join(app.getPath('userData'), 'secrets.json'), safeStorage);
+  const history = new RunHistory(join(app.getPath('userData'), 'runs.json'));
   const controller = new RunController({
     client: sidecar,
     dropClient: dropSidecar,
     secrets,
+    history,
     browserLabel: LABEL,
     useProfile: partition => relay.useProfile(partition),
     emit,
@@ -94,6 +97,13 @@ async function main(): Promise<void> {
     stop: () => controller.stop(),
     approve: (id, allow) => controller.approve(id, allow),
     steer: text => controller.steer(text),
+    listRuns: () => history.list(),
+    openRecording: async (runId, index) => {
+      const path = history.recording(runId, index);
+      if (path === null) throw new Error('that recording is not in the history');
+      const failed = await shell.openPath(path);
+      if (failed !== '') throw new Error(failed);
+    },
     listSecrets: () => secrets.list(),
     setSecret: (name, origins, value) => secrets.set(name, origins, value),
     deleteSecret: name => secrets.delete(name),

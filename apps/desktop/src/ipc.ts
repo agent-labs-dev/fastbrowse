@@ -15,6 +15,8 @@ export const Channel = {
   stop: 'run:stop',
   approve: 'run:approve',
   steer: 'run:steer',
+  listRuns: 'history:list',
+  openRecording: 'history:recording',
   listSecrets: 'secrets:list',
   setSecret: 'secrets:set',
   deleteSecret: 'secrets:delete',
@@ -55,6 +57,30 @@ export interface Ending {
   retryable: boolean;
 }
 
+/** What a run cost, from the core's cost lines. `dollars` is the priced lines' sum; `unpriced` counts the lines with no price. */
+export interface Ledger {
+  jevCalls: number;
+  llmCalls: number;
+  inputTokens: number;
+  outputTokens: number;
+  dollars: number;
+  unpriced: number;
+}
+
+/** A run the app remembers. Recordings are paths the core wrote; the panel names one by `id` and its place. */
+export interface RunRecord {
+  id: string;
+  task: string;
+  profile: string;
+  /** Milliseconds since the epoch. */
+  startedAt: number;
+  endedAt: number;
+  ending: Ending;
+  steps: number;
+  recordings: string[];
+  ledger: Ledger;
+}
+
 export type RunEventPayload = StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent;
 
 /** One thing the main process tells the panel, in the order it happened. */
@@ -74,6 +100,8 @@ export interface AppApi {
   stop(): void;
   approve(id: string, allow: boolean): void;
   steer(text: string): Promise<string>;
+  listRuns(): RunRecord[];
+  openRecording(runId: string, index: number): Promise<void>;
   listSecrets(): SecretSummary[];
   setSecret(name: string, origins: string[], value: string): void;
   deleteSecret(name: string): void;
@@ -124,6 +152,8 @@ export function registerIpc(ipc: IpcMainLike, api: AppApi, isPanel: (sender: unk
   on(Channel.stop, () => api.stop());
   on(Channel.approve, (approval, allow) => api.approve(text(approval, 'id'), allow === true));
   on(Channel.steer, message => api.steer(text(message, 'text')));
+  on(Channel.listRuns, () => api.listRuns());
+  on(Channel.openRecording, (run, index) => api.openRecording(text(run, 'run'), id(index, 'recording')));
   on(Channel.listSecrets, () => api.listSecrets());
   on(Channel.setSecret, (name, origins, value) => {
     if (!Array.isArray(origins)) throw new TypeError('origins must be a list');

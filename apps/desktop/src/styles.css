@@ -69,6 +69,8 @@ input, textarea, select { font: inherit; color: var(--ink); background: var(--ra
 .fine { font-size: 12px; color: var(--muted); }
 .secrets { border-top: 1px solid var(--rule); background: var(--sunk); font-size: 12.5px; }
 .secrets summary { padding: 6px 12px; cursor: pointer; color: var(--muted); }
+.secrets li.run { margin-bottom: 8px; }
+.secrets li.run .task { display: block; }
 .secrets ul { margin: 0; padding: 0 12px 6px 28px; }
 .secrets form { display: flex; flex-direction: column; gap: 6px; padding: 0 12px; }
 .secrets p { padding: 0 12px 8px; margin: 6px 0 0; }

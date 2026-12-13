@@ -8,11 +8,21 @@ import { AbortError, ProcessExitedError, type AuthorizeRequest, type RunOptions,
 
 import type { PanelMessage } from '../src/ipc.ts';
 import { partitionFor } from '../src/relay.ts';
+import { RunHistory } from '../src/history.ts';
 import { RunController, type ServeClient } from '../src/runs.ts';
 import { SecretStore } from '../src/secrets.ts';
 
 const result = (status: RunResult['status'], over: Partial<RunResult> = {}) =>
-  ({ status, answer: null, error: null, retryable: false, steps: [], ...over }) as unknown as RunResult;
+  ({
+    status,
+    answer: null,
+    error: null,
+    retryable: false,
+    steps: [],
+    cost: { lines: [] },
+    recordings: [],
+    ...over,
+  }) as unknown as RunResult;
 const request: AuthorizeRequest = {
   operation: 'click',
   target: 'Pay now',
@@ -31,10 +41,13 @@ function setup(run: (task: string, options: RunOptions) => Promise<RunResult>) {
     encryptString: plain => Buffer.from(plain),
     decryptString: sealed => sealed.toString(),
   });
+  const history = new RunHistory(join(dir, 'h.json'), () => 'run-1');
   const controller = new RunController({
     client: async () => ({ run }) as ServeClient,
     dropClient: reason => void dropped.push(reason),
     secrets,
+    history,
+    now: () => 1000,
     browserLabel: 'Fastbrowse App',
     useProfile: partition => void profiles.push(partition),
     emit: message => void messages.push(message),
@@ -45,6 +58,7 @@ function setup(run: (task: string, options: RunOptions) => Promise<RunResult>) {
     profiles,
     dropped,
     secrets,
+    history,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -181,5 +195,28 @@ test('a serve process that exited is dropped, so the next run starts another', a
   assert.equal(dropped.length, 1);
   const ended = messages.find(message => message.type === 'ended');
   assert.equal(ended?.type === 'ended' && ended.ending.status, 'error');
+  cleanup();
+});
+
+test('every ending is remembered with its recordings and ledger', async () => {
+  const { controller, history, cleanup } = setup(async task => {
+    if (task === 'stop') throw new AbortError('stopped');
+    return result('complete', {
+      answer: 'done',
+      steps: [{}] as never,
+      recordings: ['/v/a.mp4'],
+      cost: { lines: [{ component: 'llm', dollars: 0.25, input_tokens: 10, output_tokens: 2 }] } as never,
+    });
+  });
+  await controller.start({ task: 'go', profile: 'p', authorizeIrreversible: false });
+  const [run] = history.list();
+  assert.equal(run?.task, 'go');
+  assert.equal(run?.ending.status, 'complete');
+  assert.equal(run?.steps, 1);
+  assert.deepEqual(run?.recordings, ['/v/a.mp4']);
+  assert.equal(run?.ledger.dollars, 0.25);
+  await controller.start({ task: 'stop', profile: 'p', authorizeIrreversible: false });
+  assert.equal(history.list()[0]?.ending.status, 'cancelled');
+  assert.equal(history.list().length, 2);
   cleanup();
 });

@@ -4,7 +4,7 @@
 import type { Status } from 'fastbrowse';
 
 import type { PanelBridge } from './ipc.ts';
-import { type ImagesHeldReason, initial, type PanelState, reduce, type StepLine } from './panel.ts';
+import { type ImagesHeldReason, initial, ledgerLine, type PanelState, reduce, type StepLine } from './panel.ts';
 
 declare global {
   interface Window {
@@ -203,8 +203,35 @@ async function drawSecrets(): Promise<void> {
   );
 }
 
+async function drawHistory(): Promise<void> {
+  const list = $('historyList');
+  const runs = await app.listRuns();
+  list.replaceChildren(
+    ...(runs.length === 0 ? [el('li', 'fine', 'No runs yet')] : []),
+    ...runs.map(run => {
+      const item = el('li', 'run');
+      item.append(
+        el('span', 'task', run.task),
+        el(
+          'span',
+          'fine',
+          `${ENDINGS[run.ending.status].title} on ${run.profile}, ${new Date(run.endedAt).toLocaleString()}, ${run.steps} steps`,
+        ),
+        el('span', 'fine mono', ledgerLine(run.ledger)),
+      );
+      run.recordings.forEach((_path, index) => {
+        const open = el('button', 'quiet', `Recording ${index + 1}`);
+        open.onclick = () => void app.openRecording(run.id, index).catch(notice);
+        item.append(' ', open);
+      });
+      return item;
+    }),
+  );
+}
+
 app.onPanel(message => {
   state = reduce(state, message);
+  if (message.type === 'ended') void drawHistory();
   draw();
 });
 
@@ -260,4 +287,5 @@ $('secretForm').addEventListener('submit', event => {
     .catch(notice);
 });
 void drawSecrets();
+void drawHistory();
 draw();

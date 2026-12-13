@@ -14,6 +14,7 @@ import {
 
 import { partitionFor } from './relay.ts';
 import type { Ending, PanelMessage, StartRequest } from './ipc.ts';
+import { entryOf, type RunHistory } from './history.ts';
 import type { SecretStore } from './secrets.ts';
 
 /** The part of the SDK's `Fastbrowse` the controller uses. */
@@ -27,12 +28,14 @@ export interface RunControllerOptions {
   /** Called when the serve process is gone, so the next run starts another rather than reuse a dead client. */
   dropClient: (reason: string) => void;
   secrets: SecretStore;
+  history: RunHistory;
   /** The label the app's host record carries, which the run names as its extension browser. */
   browserLabel: string;
   /** Make tabs open in the named profile's partition from now on. */
   useProfile: (partition: string) => void;
   emit: (message: PanelMessage) => void;
   newId?: () => string;
+  now?: () => number;
 }
 
 function endingOf(result: RunResult): Ending {
@@ -60,7 +63,14 @@ export class RunController {
     const abort = new AbortController();
     const steering = new Steering();
     this.#active = { abort, steering };
-    const { emit, secrets } = this.#options;
+    const { emit, secrets, history } = this.#options;
+    const now = this.#options.now ?? Date.now;
+    const startedAt = now();
+    // Every ending is remembered as what it is, whether or not the core got far enough to return a result.
+    const finish = (ending: Ending, result: RunResult | null) => {
+      history.add(entryOf(request.task, request.profile, startedAt, now(), ending, result));
+      emit({ type: 'ended', ending });
+    };
     try {
       this.#options.useProfile(partitionFor(request.profile));
       emit({ type: 'started', task: request.task, profile: request.profile });
@@ -79,16 +89,16 @@ export class RunController {
       if (request.authorizeIrreversible) options.authorization = { irreversibleActions: true };
       if (refs.length > 0) options.secrets = { refs, resolve: name => secrets.resolve(name) };
       const result = await client.run(request.task, options);
-      emit({ type: 'ended', ending: endingOf(result) });
+      finish(endingOf(result), result);
     } catch (error) {
       // A stop is an ending the person asked for. Anything else the SDK rejects with, such as a server that refused the
       // run before it began, is an error and says why.
       if (error instanceof AbortError) {
-        emit({ type: 'ended', ending: { status: 'cancelled', message: null, retryable: false } });
+        finish({ status: 'cancelled', message: null, retryable: false }, null);
       } else {
         const message = error instanceof Error ? error.message : String(error);
         if (error instanceof ProcessExitedError) this.#options.dropClient(message);
-        emit({ type: 'ended', ending: { status: 'error', message, retryable: false } });
+        finish({ status: 'error', message, retryable: false }, null);
       }
     } finally {
       this.#active = undefined;

@@ -16,6 +16,8 @@ function setup() {
     stop: record('stop'),
     approve: record('approve'),
     steer: async (text: string) => (calls.push(['steer', text]), 'steer-1'),
+    listRuns: () => [],
+    openRecording: async (...args: unknown[]) => void calls.push(['openRecording', ...args]),
     listSecrets: () => [],
     setSecret: record('setSecret'),
     deleteSecret: record('deleteSecret'),
@@ -61,4 +63,11 @@ test('steer and secrets are checked for their types', async () => {
   assert.throws(() => handlers.get(Channel.steer)!({ sender: panel }, 5), /string/);
   assert.throws(() => handlers.get(Channel.setSecret)!({ sender: panel }, 'n', 'https://a', 'v'), /list/);
   assert.throws(() => handlers.get(Channel.closeTab)!({ sender: panel }, '3'), /integer/);
+});
+
+test('a recording is named by run and place, never by a path', async () => {
+  const { handlers, calls, panel } = setup();
+  await handlers.get(Channel.openRecording)!({ sender: panel }, 'r1', 0);
+  assert.deepEqual(calls, [['openRecording', 'r1', 0]]);
+  assert.throws(() => handlers.get(Channel.openRecording)!({ sender: panel }, 'r1', '/etc/passwd'), /integer/);
 });

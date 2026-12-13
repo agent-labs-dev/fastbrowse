@@ -14,6 +14,7 @@ The run panel shows:
 - the step timeline, with `refused_by` on refused steps and the steer each step followed;
 - a box that steers the run (`run/steer`);
 - a notice when images are held (`images_held`);
+- past runs, kept between launches in `runs.json` in the app's data directory, each with its ending, steps, recordings (opened from the list) and ledger: model and Jev calls, tokens and dollars from the core's cost lines;
 - each ending as what it is: `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled`, `error`.
 
 The app decides nothing about authorization and never reads a secret into anything a model sees. Secrets you save are
