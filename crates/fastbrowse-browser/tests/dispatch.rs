@@ -468,6 +468,31 @@ async fn test_target_changed_in_a_pointer_entry_frame_is_never_pressed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
+    for (typed, kept, expected) in [
+        ("12/34", "12 / 34", StepOutcome::Executed),
+        ("4242424242424242", "4242 4242 4242 4242", StepOutcome::Executed),
+        ("4242424242424242", "4242 4242 4242 424", StepOutcome::Failed),
+    ] {
+        let Some(h) = harness().await else { return };
+        h.goto("/dispatch.html").await;
+        // The page rewrites the field to `kept` whatever is typed, as a masked input does on its input event.
+        eval_active(
+            &h.page,
+            &format!(
+                "document.body.innerHTML = '<input aria-label=Masked>'; const e = document.querySelector('input'); \
+                 e.addEventListener('input', () => {{ e.value = '{kept}'; }});"
+            ),
+        )
+        .await;
+        let obs = observe_until(&h.page, "Masked").await;
+        let result = h.page.act(&fill(find(&obs, "Masked"), typed), &obs).await.expect("act");
+        assert_eq!(result.outcome, expected, "{typed} -> {kept}: {:?}", result.detail);
+        h.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_fill_follows_a_replacement_only_at_the_original_position() {
     for framed in [false, true] {
         for mode in ["replace", "replace-late", "replace-decoy"] {
