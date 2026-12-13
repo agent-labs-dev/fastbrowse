@@ -11,6 +11,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A fill into a field that formats what is typed, such as a card number split into groups or an expiry shown as `12 / 34`, counts as landed ([#1604](https://github.com/agent-labs-dev/fastbrowse/issues/1604)). The field's own handlers rewrite the value after the insert, so comparing it with the typed text reported a failed fill for a field that took the number. A fill now lands when the browser's own input event reached the field with exactly the typed text and the field then holds a different value than before. A field that restores its old value, appends to stale content or ignores the insert still fails.
+- A run that reads over HTTP and is handed to a browser for a screenshot keeps what the HTTP step already learned: the page it opened and the address it landed on. A task whose answer needs a screenshot is read before the first step, and a run that already holds that answer is handed to the browser at once instead of after a fetched step.
+
 - Chrome no longer saves its own second copy of a file the run kept in `--downloads` or refused, which landed in the Chrome profile's downloads folder, and a PDF served `inline` with a filename is shown in the viewer instead of being treated as a download. A failed capture still continues to Chrome.
 
 - The `--extension` error "no browser has the fastbrowse extension connected" names the ways forward: `--open-chrome` on a desktop, which starts Chrome and waits for it to connect, and `--cloud` in a shell with no display, where there is no Chrome to open ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). An agent shell met the old error and retried the same command.
