@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { AbortError, ProcessExitedError, type AuthorizeRequest, type RunOptions, type RunResult } from 'fastbrowse';
+import {
+  AbortError,
+  ProcessExitedError,
+  RpcError,
+  type AuthorizeRequest,
+  type RunOptions,
+  type RunResult,
+} from 'fastbrowse';
 
 import type { PanelMessage } from '../src/ipc.ts';
 import { partitionFor } from '../src/relay.ts';
@@ -199,24 +206,86 @@ test('a serve process that exited is dropped, so the next run starts another', a
 });
 
 test('every ending is remembered with its recordings and ledger', async () => {
-  const { controller, history, cleanup } = setup(async task => {
-    if (task === 'stop') throw new AbortError('stopped');
-    return result('complete', {
+  const { controller, history, cleanup } = setup(async () =>
+    result('complete', {
       answer: 'done',
       steps: [{}] as never,
       recordings: ['/v/a.mp4'],
       cost: { lines: [{ component: 'llm', dollars: 0.25, input_tokens: 10, output_tokens: 2 }] } as never,
-    });
-  });
+    }),
+  );
   await controller.start({ task: 'go', profile: 'p', authorizeIrreversible: false });
   const [run] = history.list();
   assert.equal(run?.task, 'go');
   assert.equal(run?.ending.status, 'complete');
   assert.equal(run?.steps, 1);
   assert.deepEqual(run?.recordings, ['/v/a.mp4']);
-  assert.equal(run?.ledger.dollars, 0.25);
-  await controller.start({ task: 'stop', profile: 'p', authorizeIrreversible: false });
-  assert.equal(history.list()[0]?.ending.status, 'cancelled');
-  assert.equal(history.list().length, 2);
+  assert.equal(run?.ledger?.llmCalls, 1);
+  assert.ok(Math.abs((run?.ledger?.dollars ?? 0) - 0.25) < 1e-9);
   cleanup();
+});
+
+test('a stopped run is remembered with what its receipt says it spent', async () => {
+  const receipt = {
+    steps: [{}, {}] as never,
+    cost: { lines: [{ component: 'llm', dollars: 0.5, input_tokens: 40, output_tokens: 4 }] } as never,
+    recordings: ['/v/stopped.mp4'],
+    browser: null,
+  };
+  const { controller, history, cleanup } = setup(async () => {
+    throw new AbortError('stopped', receipt);
+  });
+  await controller.start({ task: 'stop', profile: 'p', authorizeIrreversible: false });
+  const [run] = history.list();
+  assert.equal(run?.ending.status, 'cancelled');
+  assert.equal(run?.steps, 2);
+  assert.deepEqual(run?.recordings, ['/v/stopped.mp4']);
+  assert.equal(run?.ledger?.llmCalls, 1);
+  assert.equal(run?.ledger?.inputTokens, 40);
+  cleanup();
+});
+
+test('an ending the core reported nothing for is remembered as unknown, not zero', async () => {
+  const { controller, history, cleanup } = setup(async task => {
+    if (task === 'stop') throw new AbortError('stopped');
+    throw new Error('serve exited');
+  });
+  await controller.start({ task: 'stop', profile: 'p', authorizeIrreversible: false });
+  await controller.start({ task: 'boom', profile: 'p', authorizeIrreversible: false });
+  const runs = history.list();
+  assert.deepEqual(
+    runs.map(run => [run.ending.status, run.steps, run.ledger]),
+    [
+      ['error', null, null],
+      ['cancelled', null, null],
+    ],
+  );
+  cleanup();
+});
+
+test('a server error that carries a receipt is remembered with it', async () => {
+  const receipt = { steps: [{}] as never, cost: { lines: [] }, recordings: ['/v/e.mp4'], browser: null };
+  const { controller, history, cleanup } = setup(async () => {
+    throw new RpcError(-32000, 'the run failed', receipt);
+  });
+  await controller.start({ task: 't', profile: 'p', authorizeIrreversible: false });
+  const [run] = history.list();
+  assert.equal(run?.ending.status, 'error');
+  assert.equal(run?.steps, 1);
+  assert.deepEqual(run?.recordings, ['/v/e.mp4']);
+  cleanup();
+});
+
+test('a history that cannot be written does not change how the run ended', async () => {
+  for (const run of [async () => result('complete'), async () => Promise.reject(new Error('serve exited'))]) {
+    const { controller, messages, history, cleanup } = setup(run);
+    history.add = () => {
+      throw new Error('disk full');
+    };
+    await controller.start({ task: 't', profile: 'p', authorizeIrreversible: false });
+    assert.equal(messages.filter(message => message.type === 'ended').length, 1);
+    const notice = messages.find(message => message.type === 'notice');
+    assert.match(notice?.type === 'notice' ? notice.message : '', /could not be saved.*disk full/);
+    cleanup();
+  }
 });

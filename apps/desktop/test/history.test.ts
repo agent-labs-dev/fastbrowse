@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import type { CostLine } from 'fastbrowse';
@@ -65,7 +65,7 @@ test('runs are listed newest first and survive a restart', () =>
       again.list().map(run => [run.id, run.task, run.steps, run.recordings]),
       [
         ['r2', 'second', 2, ['/v/a.mp4']],
-        ['r1', 'first', 0, []],
+        ['r1', 'first', null, []],
       ],
     );
   }));
@@ -81,8 +81,95 @@ test('a recording is found by its run and place, and nothing else', () =>
     assert.equal(history.recording('other', 0), null);
   }));
 
-test('a history file that cannot be read is an error, not an empty history', () =>
+const record = (over: Record<string, unknown> = {}) => ({
+  id: 'ok',
+  task: 't',
+  profile: 'p',
+  startedAt: 1,
+  endedAt: 2,
+  ending: ending,
+  steps: 0,
+  recordings: [],
+  ledger: null,
+  ...over,
+});
+
+function asides(file: string): string[] {
+  return readdirSync(dirname(file)).filter(name => name.startsWith('runs.json.corrupt-'));
+}
+
+test('a run with nothing reported by the core is unknown, not zero', () => {
+  const entry = entryOf('t', 'p', 1, 2, ending, null);
+  assert.equal(entry.steps, null);
+  assert.equal(entry.ledger, null);
+  assert.equal(ledgerLine(entry.ledger), 'cost unknown');
+});
+
+test('a file that is not JSON starts empty and is kept aside, not overwritten', () =>
+  withFile(file => {
+    writeFileSync(file, '[{"id":');
+    const history = new RunHistory(file, () => 'r1');
+    assert.deepEqual(history.list(), []);
+    assert.equal(history.problems.length, 1);
+    const [aside] = asides(file);
+    assert.ok(aside);
+    assert.equal(readFileSync(join(dirname(file), aside), 'utf8'), '[{"id":');
+    history.add(entryOf('t', 'p', 1, 2, ending, null));
+    assert.equal(new RunHistory(file).list().length, 1);
+    assert.equal(readFileSync(join(dirname(file), aside), 'utf8'), '[{"id":');
+  }));
+
+test('JSON that is not a list starts empty and is kept aside', () =>
+  withFile(file => {
+    writeFileSync(file, '{"runs":[]}');
+    const history = new RunHistory(file);
+    assert.deepEqual(history.list(), []);
+    assert.equal(asides(file).length, 1);
+  }));
+
+test('a file that cannot be read starts empty and says why', () =>
+  withFile(file => {
+    writeFileSync(file, '[]');
+    const history = new RunHistory(join(file, 'inside'));
+    assert.deepEqual(history.list(), []);
+    assert.match(history.problems.join('\n'), /could not be read/);
+  }));
+
+test('records that are not runs are dropped and the rest are kept', () =>
+  withFile(file => {
+    const { recordings: _missing, ...noRecordings } = record({ id: 'a' });
+    writeFileSync(
+      file,
+      JSON.stringify([
+        record({ id: 'good' }),
+        noRecordings,
+        record({ id: 'b', ending: { status: 'exploded', message: null, retryable: false } }),
+        record({ id: 'c', ledger: { jevCalls: 'many' } }),
+        null,
+        7,
+      ]),
+    );
+    const history = new RunHistory(file);
+    assert.deepEqual(
+      history.list().map(run => run.id),
+      ['good'],
+    );
+    assert.equal(asides(file).length, 1);
+    assert.equal(history.problems.length, 1);
+  }));
+
+test('a clean file reports no problem and keeps nothing aside', () =>
   withFile(file => {
     new RunHistory(file, () => 'r1').add(entryOf('t', 'p', 1, 2, ending, null));
-    assert.throws(() => new RunHistory(join(file, 'inside')), /ENOTDIR|not a directory/i);
+    const history = new RunHistory(file);
+    assert.deepEqual(history.problems, []);
+    assert.deepEqual(asides(file), []);
+  }));
+
+test('an add that cannot be written leaves the history as it was', () =>
+  withFile(file => {
+    const history = new RunHistory(file, () => 'r1');
+    mkdirSync(`${file}.${process.pid}`);
+    assert.throws(() => history.add(entryOf('t', 'p', 1, 2, ending, null)));
+    assert.deepEqual(history.list(), []);
   }));

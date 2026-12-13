@@ -67,7 +67,7 @@ export interface Ledger {
   unpriced: number;
 }
 
-/** A run the app remembers. Recordings are paths the core wrote; the panel names one by `id` and its place. */
+/** A run the app remembers. Recordings are paths the core wrote; the panel names one by `id` and its place. `steps` and `ledger` are null when the core reported nothing for the ending, which is unknown and not zero. */
 export interface RunRecord {
   id: string;
   task: string;
@@ -76,9 +76,9 @@ export interface RunRecord {
   startedAt: number;
   endedAt: number;
   ending: Ending;
-  steps: number;
+  steps: number | null;
   recordings: string[];
-  ledger: Ledger;
+  ledger: Ledger | null;
 }
 
 export type RunEventPayload = StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent;
@@ -91,6 +91,8 @@ export type PanelMessage =
   | { type: 'authorize-settled'; id: string }
   | { type: 'steer'; steerId: string; text: string }
   | { type: 'ended'; ending: Ending }
+  /** Something the person should know that is not part of the run, such as a run that could not be saved. */
+  | { type: 'notice'; message: string }
   | { type: 'tabs'; tabs: TabView[] }
   | { type: 'sidecar'; state: 'ready' | 'failed'; message: string | null };
 

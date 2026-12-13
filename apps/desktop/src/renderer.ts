@@ -215,7 +215,7 @@ async function drawHistory(): Promise<void> {
         el(
           'span',
           'fine',
-          `${ENDINGS[run.ending.status].title} on ${run.profile}, ${new Date(run.endedAt).toLocaleString()}, ${run.steps} steps`,
+          `${ENDINGS[run.ending.status].title} on ${run.profile}, ${new Date(run.endedAt).toLocaleString()}, ${run.steps === null ? 'steps unknown' : `${run.steps} steps`}`,
         ),
         el('span', 'fine mono', ledgerLine(run.ledger)),
       );
@@ -232,6 +232,7 @@ async function drawHistory(): Promise<void> {
 app.onPanel(message => {
   state = reduce(state, message);
   if (message.type === 'ended') void drawHistory();
+  if (message.type === 'notice') notice(new Error(message.message));
   draw();
 });
 

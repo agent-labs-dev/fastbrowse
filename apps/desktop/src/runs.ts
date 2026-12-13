@@ -6,6 +6,7 @@
 import {
   AbortError,
   ProcessExitedError,
+  RpcError,
   type AuthorizeRequest,
   type RunOptions,
   type RunResult,
@@ -14,7 +15,7 @@ import {
 
 import { partitionFor } from './relay.ts';
 import type { Ending, PanelMessage, StartRequest } from './ipc.ts';
-import { entryOf, type RunHistory } from './history.ts';
+import { entryOf, type RunHistory, type Spent } from './history.ts';
 import type { SecretStore } from './secrets.ts';
 
 /** The part of the SDK's `Fastbrowse` the controller uses. */
@@ -66,10 +67,16 @@ export class RunController {
     const { emit, secrets, history } = this.#options;
     const now = this.#options.now ?? Date.now;
     const startedAt = now();
-    // Every ending is remembered as what it is, whether or not the core got far enough to return a result.
-    const finish = (ending: Ending, result: RunResult | null) => {
-      history.add(entryOf(request.task, request.profile, startedAt, now(), ending, result));
+    // Every ending is remembered as what it is, with what the core reported it spent. The person is told the ending
+    // first: a history that cannot be written is told separately and never changes how the run ended.
+    const finish = (ending: Ending, spent: Spent | null) => {
       emit({ type: 'ended', ending });
+      try {
+        history.add(entryOf(request.task, request.profile, startedAt, now(), ending, spent));
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        emit({ type: 'notice', message: `This run could not be saved to the history: ${why}` });
+      }
     };
     try {
       this.#options.useProfile(partitionFor(request.profile));
@@ -94,11 +101,14 @@ export class RunController {
       // A stop is an ending the person asked for. Anything else the SDK rejects with, such as a server that refused the
       // run before it began, is an error and says why.
       if (error instanceof AbortError) {
-        finish({ status: 'cancelled', message: null, retryable: false }, null);
+        finish({ status: 'cancelled', message: null, retryable: false }, error.receipt ?? null);
       } else {
         const message = error instanceof Error ? error.message : String(error);
         if (error instanceof ProcessExitedError) this.#options.dropClient(message);
-        finish({ status: 'error', message, retryable: false }, null);
+        finish(
+          { status: 'error', message, retryable: false },
+          error instanceof RpcError ? (error.receipt ?? null) : null,
+        );
       }
     } finally {
       this.#active = undefined;
