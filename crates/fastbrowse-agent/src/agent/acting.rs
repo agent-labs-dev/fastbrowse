@@ -88,7 +88,7 @@ fn form_changes(
     // Fields are matched by control identity: a label that changes as it is typed in (a character count) is still the
     // same field.
     let mut filled: IndexMap<&str, (&str, &str)> = IndexMap::new();
-    let mut opener = None;
+    let mut opener: Option<&HistoryEntry> = None;
     for entry in history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed) {
         if entry.document_key.as_deref().is_some_and(|key| key != document_key) {
             continue;
@@ -101,7 +101,7 @@ fn form_changes(
                 entry.opened_forms.iter().any(|(frame, opened)| *frame == target.frame_id && opened == id)
             })
         {
-            opener = entry.target.as_deref();
+            opener = Some(entry);
             // A page that reuses one form for several records keeps its document and form ids, so fills from before
             // the newest opening belong to another record and would pair its old value with this one's typing.
             break;
@@ -119,7 +119,7 @@ fn form_changes(
             filled.entry(field.id.as_str()).and_modify(|(_, earlier)| *earlier = before).or_insert((typed, before));
         }
     }
-    if filled.is_empty() {
+    if filled.is_empty() && opener.is_none() {
         return None;
     }
     let held = |value: &str| {
@@ -127,9 +127,7 @@ fn form_changes(
     };
     let mut changes = Text::default();
     if let Some(opener) = opener {
-        changes.push_rule("The run opened this form by clicking ");
-        changes.push_plain(&text::repr(opener));
-        changes.push_rule(".\n");
+        changes.push(&opened_by("form", opener));
     }
     for (id, (typed, before)) in filled.iter().rev() {
         let label = fields.iter().find(|c| c.id == *id).map(|c| describe(c)).unwrap_or_default();
@@ -142,6 +140,25 @@ fn form_changes(
         changes.push_rule(".\n");
     }
     Some(changes)
+}
+
+/// The click that opened a form or modal, with the place of the item it acted on: two cards read alike by label, and a
+/// confirmation says only what it asks, so which item the run chose is what the click records (#1664).
+fn opened_by(what: &'static str, opener: &HistoryEntry) -> Text {
+    let mut said = Text::default().rule("The run opened this ").rule(what).rule(" by clicking ");
+    said.push_plain(&text::repr(opener.target.as_deref().unwrap_or_default()));
+    if let Some((position, count)) = opener.place {
+        said.push(
+            &Text::default()
+                .rule(", item ")
+                .number(position as usize)
+                .rule(" of the ")
+                .number(count as usize)
+                .rule(" items in its list"),
+        );
+    }
+    said.push_rule(".\n");
+    said
 }
 
 fn page_question(task: &str, question: &str, criteria: IndexMap<String, JsonValue>) -> Question {
@@ -162,6 +179,7 @@ pub(super) fn gate_questions(
     destination: Option<&Control>,
     controls: &[Control],
     document_key: &str,
+    modal: Option<&str>,
 ) -> (Option<NoulQuestion>, Text, NoulQuestion) {
     let lasting = lasting_question(operation, target, destination, controls);
     let irreversible = (!changes_credentials(controls, target, operation))
@@ -169,7 +187,21 @@ pub(super) fn gate_questions(
     let mut action = control_action(operation, target, destination, controls);
     let mut irreversible = irreversible;
     let mut lasting = lasting;
-    if let Some(changes) = form_changes(history, operation, target, controls, document_key) {
+    // A control in the open modal answers the click that opened it, which a form's save states only for a form.
+    let opened = modal.filter(|name| !name.is_empty()).and_then(|name| {
+        let opener = history.iter().rev().find(|entry| entry.outcome == StepOutcome::Executed && entry.opened_modal)?;
+        let mut said = opened_by("dialog", opener);
+        said.push_rule("It is named ");
+        said.push_plain(&text::repr(name));
+        said.push_rule(".\n");
+        Some(said)
+    });
+    let changes = match form_changes(history, operation, target, controls, document_key) {
+        Some(changes) => Some(changes),
+        None if operation == Operation::Click => opened,
+        None => None,
+    };
+    if let Some(changes) = changes {
         action.push(&changes);
         // The facts end in a line break each, which the last of them does not carry into a question.
         let (facts, _) = changes.split_at(changes.trim_end().len());
@@ -551,6 +583,7 @@ impl Agent {
             decision.destination.as_ref(),
             &observation.controls,
             &observation.document_key,
+            observation.modal.as_deref(),
         );
         // A tab's Delete and ArrowRight target the same control but can commit different changes, and one file input
         // can be given a file the task allows or one it does not.
