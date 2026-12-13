@@ -185,14 +185,17 @@ fn serve_one(mut stream: TcpStream, directory: &Path, iframe_origin: Option<&str
         respond(&mut stream, 200, &headers, body);
         return;
     }
-    if path == "/map.pdf" || path == "/map.pdf?attachment" {
-        // Served inline, as a site links a PDF: Chrome shows it in its viewer instead of downloading it. As an
-        // attachment it is a download like any file.
+    if path == "/map.pdf" || path == "/map.pdf?attachment" || path == "/map.pdf?inline" {
+        // Served inline, as a site links a PDF: Chrome shows it in its viewer instead of downloading it, with or
+        // without a filename. As an attachment it is a download like any file.
         let body = include_bytes!("../fixtures/wind.pdf");
         let mut headers =
             vec![("Content-Type", "application/pdf".to_owned()), ("Content-Length", body.len().to_string())];
         if path.ends_with("?attachment") {
             headers.push(("Content-Disposition", "attachment; filename=\"map.pdf\"".to_owned()));
+        }
+        if path.ends_with("?inline") {
+            headers.push(("Content-Disposition", "inline; filename=\"map.pdf\"".to_owned()));
         }
         respond(&mut stream, 200, &headers, body);
         return;

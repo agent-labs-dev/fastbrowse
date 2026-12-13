@@ -2881,7 +2881,7 @@ fn safe_filename(name: &str) -> String {
 }
 
 /// Chrome hands these to the download manager rather than rendering them as a document, so a document navigation to
-/// one is a download and aborts. A `content-disposition: attachment` (or a save-as filename) is the site saying so
+/// one is a download and aborts. A `content-disposition` whose type is not `inline` is the site saying so
 /// explicitly; a bare `text/csv` says it by type. This is a property of the response, not of any one site, so a link
 /// whose target is a file is captured the same way everywhere.
 const DOWNLOAD_MIME_TYPES: [&str; 11] = [
@@ -2902,10 +2902,12 @@ fn response_mime(mime: &str) -> String {
     mime.split(';').next().unwrap_or_default().trim().to_lowercase()
 }
 
-/// Whether this response is a file Chrome downloads rather than a document it renders.
+/// Whether this response is a file Chrome downloads rather than a document it renders. Chrome reads the disposition's
+/// type, not its parameters: `inline; filename="report.pdf"` is shown, and a type other than `inline` is a download.
 fn is_download(mime: &str, disposition: &str) -> bool {
-    let lowered = disposition.to_lowercase();
-    if lowered.contains("attachment") || lowered.contains("filename=") || lowered.contains("filename*=") {
+    if let Some(kind) = disposition_parameters(disposition).first()
+        && !kind.eq_ignore_ascii_case("inline")
+    {
         return true;
     }
     DOWNLOAD_MIME_TYPES.contains(&response_mime(mime).as_str())
@@ -3084,6 +3086,8 @@ mod tests {
         assert!(is_download("text/plain", "attachment; filename=\"a.txt\""));
         assert!(is_download("text/csv; charset=utf-8", ""));
         assert!(!is_download("text/html", ""));
+        assert!(!is_download("application/pdf", "inline; filename=\"report.pdf\""));
+        assert!(!is_download("text/html", "INLINE"));
         assert_eq!(filename_from_disposition("attachment; filename=\"report.CSV\"").as_deref(), Some("report.CSV"));
         assert_eq!(filename_from_disposition("inline"), None);
     }
