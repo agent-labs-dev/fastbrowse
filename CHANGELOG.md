@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A text field with no name of its own is described by what a person reads before it: an aria-label on a wrapper, the nearest heading or label above it, or the caption beside it, skipping the text of other controls such as an editor's toolbar ([#1717](https://github.com/agent-labs-dev/fastbrowse/issues/1717)). A Markdown editor's live preview sits beside the field and named it: CurseForge's description editor was listed with the first line of its preview instead of its "Description" heading, so an authorized edit of it was judged unasked and refused.
 - Chrome no longer saves its own second copy of a file the run kept in `--downloads` or refused, which landed in the Chrome profile's downloads folder, and a PDF served `inline` with a filename is shown in the viewer instead of being treated as a download. A failed capture still continues to Chrome.
 
 - The `--extension` error "no browser has the fastbrowse extension connected" names the ways forward: `--open-chrome` on a desktop, which starts Chrome and waits for it to connect, and `--cloud` in a shell with no display, where there is no Chrome to open ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). An agent shell met the old error and retried the same command.

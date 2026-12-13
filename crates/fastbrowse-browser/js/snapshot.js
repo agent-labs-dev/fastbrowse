@@ -1828,9 +1828,8 @@
     for (let e = title.parentElement; e && !e.contains(element); e = e.parentElement) if (isolatesTitle(e)) return false;
     return true;
   };
-  // The title nearest before the element names its section; the scope's first title is the fallback, and the
-  // only answer when `nearest` is false.
-  const sectionOf = (scope, element, label, nearest = true) => {
+  // The scope's first title, and the title nearest before the element.
+  const titlesAround = (scope, element, label) => {
     let first = '',
       before = '';
     for (const title of titles(scope)) {
@@ -1839,6 +1838,12 @@
       first ||= text;
       if (title.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) before = text;
     }
+    return { first, before };
+  };
+  // The title nearest before the element names its section; the scope's first title is the fallback, and the
+  // only answer when `nearest` is false.
+  const sectionOf = (scope, element, label, nearest = true) => {
+    const { first, before } = titlesAround(scope, element, label);
     return (nearest && before) || first;
   };
   // Labels more than one control shares, filled in once every control is listed.
@@ -2160,10 +2165,50 @@
   // An unnamed select or combobox shows its value, and its chips name no section it sits in.
   const fieldLines = element =>
     element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
+  // A field that takes typed text is named by what a person reads before it, as a form lays out a caption above or
+  // left of its field. What follows it is its own content drawn again or a note about it: a Markdown editor's live
+  // preview sits beside the editing host, and the preview's heading named the CurseForge description field while the
+  // "Description" heading above it went unread, so an authorized edit of that field was refused (#1717).
+  const TEXT_ROLES = new Set(['textbox', 'searchbox']);
+  // The rendered line of the last text in `scope` that no control holds. A control's text names that control: a
+  // toolbar's inline "Bold" and "Link" buttons between a caption and its editor read as one line, "BoldLink".
+  const captionIn = scope => {
+    const texts = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let caption = null;
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      if (!node.data.trim() || !visibilityOf(node.parentElement, { checkOpacity: true, checkVisibilityCSS: true })) continue;
+      let inControl = false;
+      for (let e = node.parentElement; e && !inControl; e = e === scope ? null : e.parentElement) inControl = controlByElement.has(e);
+      if (!inControl) caption = node;
+    }
+    if (!caption) return '';
+    // Text nodes in one box read as one line, so a caption split by inline markup ("Bio <em>(optional)</em>") is whole.
+    let box = caption.parentElement;
+    for (let display = styleProperty(box, 'display'); box !== scope && (display.startsWith('inline') || display === 'contents'); )
+      display = styleProperty((box = box.parentElement), 'display');
+    const text = caption.data.replace(/\s+/g, ' ').trim();
+    return renderedLines(box).findLast(line => line.includes(text)) || text;
+  };
+  const nameBefore = (scope, path, element, label) => {
+    const aria = (scope.getAttribute('aria-label') || '').trim();
+    if (aria && aria !== label) return aria;
+    const { before } = titlesAround(scope, element, label);
+    if (before) return before;
+    for (let sibling = path.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      // A section or card beside the field holds its own content, which names nothing outside it.
+      if (isolatesTitle(sibling)) continue;
+      const line = captionIn(sibling);
+      if (line && line !== label) return line;
+    }
+    return '';
+  };
   const nearestName = (element, label) => {
     const own = fieldLines(element);
+    const typed = TEXT_ROLES.has(controlByElement.get(element)?.role);
     let first = '';
     for (let e = element.parentElement, path = element; e && e !== e.ownerDocument.body; path = e, e = e.parentElement) {
+      const before = typed ? nameBefore(e, path, element, label) : '';
+      if (before) return before;
       first ||= nameOf(e, element, label, true, own);
       if (!isCard(e)) continue;
       // An action row's own caption ("Actions") is the first text the climb meets and names no item, so the card

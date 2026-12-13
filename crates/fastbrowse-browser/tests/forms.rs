@@ -523,6 +523,37 @@ async fn test_an_editing_host_is_not_named_by_the_text_it_holds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_an_unnamed_editor_is_named_by_its_heading_not_its_live_preview() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    // A Markdown editor draws its rendered preview beside the editing host, so the preview's heading and lines follow
+    // the field inside the nearest wrapper and named it, while the "Description" heading above went unread (#1717).
+    let html = "<main><h2>Description</h2><div class=modes><button>WYSIWYG</button><button>Markdown</button></div>\
+                <div class=split><div class=toolbar><button>Bold</button><button>Link</button></div>\
+                <div contenteditable=true tabindex=0># My Addon\nTracks your skill-ups.</div>\
+                <div class=preview><h1>My Addon</h1><p>Tracks your skill-ups.</p></div></div></main>";
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    let observation = h.observe().await;
+    h.close().await;
+    let field = observation.controls.iter().find(|c| c.role == "textbox").expect("the editing host");
+    assert_eq!(field.context.as_deref(), Some("Description"), "{field:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_unnamed_field_is_named_by_the_caption_before_it_not_the_page_heading() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    // The caption a person reads above the field names it; the help text under it and the page's title do not.
+    let html = "<h1>Settings</h1><div><div>Bio</div><div contenteditable=true tabindex=0></div>\
+                <p>Shown on your profile.</p></div>";
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    let observation = h.observe().await;
+    h.close().await;
+    let field = observation.controls.iter().find(|c| c.role == "textbox").expect("the editing host");
+    assert_eq!(field.context.as_deref(), Some("Bio"), "{field:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_a_label_is_named_as_it_renders_without_its_template_whitespace() {
     let Some(h) = harness().await else { return };
     h.goto("/dispatch.html").await;
