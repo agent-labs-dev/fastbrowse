@@ -76,6 +76,13 @@ pub struct HistoryEntry {
     /// Form instances that appeared after this action, kept private so an unrelated click is not called the opener.
     #[serde(skip)]
     pub opened_forms: Vec<(Option<String>, String)>,
+    /// The step opened the modal the page now sits behind: the click a confirmation in that modal is the answer to.
+    #[serde(skip)]
+    pub opened_modal: bool,
+    /// Which item of its list the step's target was and how many the list held, as the page counted them: two cards
+    /// read alike by label, and only the place tells the one the run acted on from the other.
+    #[serde(skip)]
+    pub place: Option<(u32, u32)>,
     /// The address a commit stayed on and the text it added there, such as a posted reply and the "Your reply was
     /// posted." notice. Kept out of what models are shown: it states which text on a later page this step put there.
     #[serde(skip)]
@@ -239,6 +246,8 @@ impl HistoryEntry {
             form_id: None,
             frame_id: None,
             opened_forms: Vec::new(),
+            opened_modal: false,
+            place: None,
             put: None,
         }
     }

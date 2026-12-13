@@ -5997,7 +5997,7 @@ fn test_a_save_states_what_the_run_replaced_and_what_it_opened() {
     };
     let history = [executed(Some(Operation::Click), Some("Unrelated"), true), opened, filled];
     let (irreversible, action, lasting) =
-        gate_questions(&history, Operation::Click, &apply, None, &controls, "document");
+        gate_questions(&history, Operation::Click, &apply, None, &controls, "document", None);
     let facts = [
         "The run opened this form by clicking 'Edit (Guide tracker card)'.",
         "In this form the run replaced 'Title', which held 'Guide tracker', with 'Test image'.",
@@ -6008,10 +6008,102 @@ fn test_a_save_states_what_the_run_replaced_and_what_it_opened() {
         }
     }
     // Nothing filled in the form, or a control that submits nothing, adds no fact.
-    let (_, untouched, _) = gate_questions(&[], Operation::Click, &apply, None, &controls, "document");
+    let (_, untouched, _) = gate_questions(&[], Operation::Click, &apply, None, &controls, "document", None);
     assert!(!untouched.contains("In this form"), "{untouched}");
-    let (_, plain, _) = gate_questions(&history, Operation::Click, &button("Edit"), None, &controls, "document");
+    let (_, plain, _) = gate_questions(&history, Operation::Click, &button("Edit"), None, &controls, "document", None);
     assert!(!plain.contains("In this form"), "{plain}");
+}
+
+/// An authorized run deleted one of two cards that read alike, and the dialog's OK was refused as unrequested: the
+/// question named the dialog and the button, never the card whose trash action opened it (#1664). The click that opened
+/// the modal, with the place of the item it acted on, is stated beside the confirmation.
+#[test]
+fn test_a_dialog_confirmation_states_the_item_whose_click_opened_it() {
+    let ok = button("OK (Delete media)");
+    let card = "Delete (Ashenvale on the world map)";
+    let trash =
+        HistoryEntry { opened_modal: true, place: Some((1, 2)), ..executed(Some(Operation::Click), Some(card), true) };
+    let later = executed(Some(Operation::Hover), Some("Second card"), false);
+    let (irreversible, action, lasting) = gate_questions(
+        &[trash.clone(), later],
+        Operation::Click,
+        &ok,
+        None,
+        std::slice::from_ref(&ok),
+        "document",
+        Some("Delete media"),
+    );
+    let fact = format!("The run opened this dialog by clicking '{card}', item 1 of the 2 items in its list.");
+    for text in [action, irreversible.unwrap().instructions, lasting.instructions] {
+        assert!(text.contains(&fact), "{text}");
+        assert!(text.contains("It is named 'Delete media'."), "{text}");
+    }
+    // No modal, or a modal the run did not open with a click, states no opener.
+    let (_, closed, _) =
+        gate_questions(&[trash], Operation::Click, &ok, None, std::slice::from_ref(&ok), "document", None);
+    assert!(!closed.contains("opened this dialog"), "{closed}");
+    let (_, unopened, _) =
+        gate_questions(&[], Operation::Click, &ok, None, std::slice::from_ref(&ok), "document", Some("Delete media"));
+    assert!(!unopened.contains("opened this dialog"), "{unopened}");
+}
+
+/// A comment editor the run opened and filled, saved with its Post button: the questions state the click that opened
+/// the editor and what the run replaced, and an editor opened but not yet filled still states its opener (#1658).
+#[test]
+fn test_an_edit_form_save_states_the_comment_the_run_opened_and_replaced() {
+    let in_form = |control: Control| Control { form_id: Some("editor".into()), ..control };
+    let body = in_form(holding("Comment", "New wording"));
+    let post = in_form(button("Post"));
+    let controls = [body.clone(), post.clone()];
+    let opened = HistoryEntry {
+        opened_forms: vec![(None, "editor".into())],
+        ..executed(Some(Operation::Click), Some("Edit (cjber, Author)"), true)
+    };
+    let filled = HistoryEntry {
+        form_id: body.form_id.clone(),
+        text: Some("New wording".into()),
+        before: Some("Old wording".into()),
+        ..typed_into(&describe(&body))
+    };
+    let (irreversible, action, lasting) =
+        gate_questions(&[opened.clone(), filled], Operation::Click, &post, None, &controls, "document", None);
+    for text in [action, irreversible.unwrap().instructions, lasting.instructions] {
+        assert!(text.contains("The run opened this form by clicking 'Edit (cjber, Author)'."), "{text}");
+        assert!(text.contains("replaced 'Comment', which held 'Old wording', with 'New wording'"), "{text}");
+    }
+    let (_, unfilled, _) = gate_questions(&[opened], Operation::Click, &post, None, &controls, "document", None);
+    assert!(unfilled.contains("The run opened this form by clicking 'Edit (cjber, Author)'."), "{unfilled}");
+}
+
+/// A delete confirmed on a page that keeps drawing the item: the run's second click on the same control is not sent,
+/// and the run reports the delete it made (#1426). The question about that second click is told the run already
+/// executed this action.
+#[tokio::test]
+async fn test_a_delete_the_page_still_draws_is_not_sent_twice_and_the_run_reports_the_first() {
+    let script = "click Delete; click Delete";
+    let page = Arc::new(Unmoved {
+        now: at("https://shop.test/comments", &[button("Delete")]),
+        sent: Mutex::new(Vec::new()),
+        handed_over: Default::default(),
+        waits: Mutex::default(),
+        swap: Mutex::default(),
+        swap_on_capture: Mutex::default(),
+        waited_on: Mutex::default(),
+    });
+    let jev = FirstRequested(ScriptedJev::new(steps(script)), Mutex::new(true));
+    let agent = Agent::new(page.clone(), Arc::new(jev), driven(steps(script)));
+    let options = super::RunOptions {
+        start: Some("https://shop.test/comments".into()),
+        authorization: Some(Authorization { irreversible_actions: true }),
+        limits: Some(Limits { max_steps: Some(4), ..Limits::default() }),
+        ..Default::default()
+    };
+    let result = agent.run("Delete the reply that says Noted.", options).await.unwrap();
+    assert_eq!(page.sent.lock().unwrap().len(), 1, "{:?} {:?}", result.status, result.answer);
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    let clicks: Vec<_> = result.steps.iter().filter(|step| step.operation == Operation::Click).collect();
+    assert_eq!(clicks.first().map(|step| step.outcome), Some(StepOutcome::Executed), "{clicks:?}");
+    assert!(clicks.iter().skip(1).all(|step| step.outcome != StepOutcome::Executed), "{clicks:?}");
 }
 
 #[test]
@@ -6028,7 +6120,7 @@ fn a_save_ignores_fills_from_another_form_document() {
         ..typed_into(&describe(&old))
     };
     let controls = [current, apply.clone()];
-    let (_, action, _) = gate_questions(&[filled], Operation::Click, &apply, None, &controls, "current-document");
+    let (_, action, _) = gate_questions(&[filled], Operation::Click, &apply, None, &controls, "current-document", None);
     assert!(!action.contains("Old image"), "{action}");
     assert!(!action.contains("Older image"), "{action}");
 }
@@ -6044,12 +6136,19 @@ fn a_reset_or_a_press_with_no_filled_field_adds_no_save_facts() {
         ..typed_into(&describe(&field))
     };
     let (_, action, _) =
-        gate_questions(&[filled], Operation::Click, &reset, None, &[field.clone(), reset.clone()], "document");
+        gate_questions(&[filled], Operation::Click, &reset, None, &[field.clone(), reset.clone()], "document", None);
     assert!(!action.contains("In this form"), "{action}");
 
     let enter_target = Control { submit_semantics: Some("{}".into()), ..field.clone() };
-    let (_, action, _) =
-        gate_questions(&[], Operation::Press, &enter_target, None, std::slice::from_ref(&enter_target), "document");
+    let (_, action, _) = gate_questions(
+        &[],
+        Operation::Press,
+        &enter_target,
+        None,
+        std::slice::from_ref(&enter_target),
+        "document",
+        None,
+    );
     assert!(!action.contains("In this form"), "{action}");
 }
 
@@ -6069,7 +6168,7 @@ fn a_chord_save_states_the_field_it_replaced_even_when_the_label_changed() {
         ..typed_into("Caption")
     };
     let (_, action, _) =
-        gate_questions(&[filled], Operation::Press, &field, None, std::slice::from_ref(&field), "document");
+        gate_questions(&[filled], Operation::Press, &field, None, std::slice::from_ref(&field), "document", None);
     assert!(action.contains("which held 'Other card caption', with 'New caption'"), "{action}");
 }
 
@@ -6089,7 +6188,7 @@ fn a_save_omits_multi_select_toggles_until_the_delta_is_known() {
         ..HistoryEntry::new(Some(Operation::Select), Some("Topics"), StepOutcome::Executed, false)
     };
     let (_, action, _) =
-        gate_questions(&[selected], Operation::Click, &apply, None, &[topics, apply.clone()], "document");
+        gate_questions(&[selected], Operation::Click, &apply, None, &[topics, apply.clone()], "document", None);
     assert!(!action.contains("replaced"), "{action}");
 }
 
@@ -6105,7 +6204,7 @@ fn a_form_opener_is_reported_only_when_the_form_appeared_after_its_click() {
     };
     let unrelated = executed(Some(Operation::Click), Some("Accept cookies"), true);
     let (_, action, _) =
-        gate_questions(&[unrelated, filled], Operation::Click, &apply, None, &[field, apply.clone()], "document");
+        gate_questions(&[unrelated, filled], Operation::Click, &apply, None, &[field, apply.clone()], "document", None);
     assert!(!action.contains("opened this form"), "{action}");
 }
 
@@ -6126,6 +6225,25 @@ fn a_click_records_a_form_opener_only_when_the_form_appears_after_it() {
 }
 
 #[test]
+fn a_click_records_the_modal_it_opened_and_the_place_of_its_item() {
+    let card = Control { item_position: Some(1), item_count: Some(2), ..button("Delete") };
+    let before = observation(std::slice::from_ref(&card));
+    let after = Observation { modal: Some("Delete media".into()), ..observation(&[button("OK")]) };
+    let mut state = run_state();
+    state.acted_from = Some(before);
+    state.history.push(HistoryEntry {
+        place: fastbrowse_core::safety::item_place(&card),
+        ..executed(Some(Operation::Click), Some("Delete"), true)
+    });
+
+    agent().note_effect(&mut state, &after);
+
+    let entry = state.history.last().expect("the click history");
+    assert!(entry.opened_modal);
+    assert_eq!(entry.place, Some((1, 2)));
+}
+
+#[test]
 fn a_save_ignores_fills_from_before_the_form_was_last_opened() {
     let field = Control { form_id: Some("form".into()), ..holding("Caption", "Second card") };
     let apply = Control { form_id: Some("form".into()), submit_semantics: Some("{}".into()), ..button("Apply") };
@@ -6142,7 +6260,8 @@ fn a_save_ignores_fills_from_before_the_form_was_last_opened() {
     // The same modal, reopened for another card: its form and document ids did not change.
     let history =
         [open("Edit first"), fill("First old", "First new"), open("Edit second"), fill("Second old", "Second new")];
-    let (_, action, _) = gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document");
+    let (_, action, _) =
+        gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document", None);
     assert!(action.contains("which held 'Second old', with 'Second new'"), "{action}");
     assert!(action.contains("clicking 'Edit second'"), "{action}");
     assert!(!action.contains("First"), "{action}");
@@ -6179,7 +6298,8 @@ fn a_save_ignores_fills_and_openings_from_another_frame_with_the_same_form_id() 
         ..first_fill.clone()
     };
     let history = [first_open, first_fill, second_open, second_fill];
-    let (_, action, _) = gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document");
+    let (_, action, _) =
+        gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document", None);
     assert!(action.contains("which held 'Second old', with 'Second new'"), "{action}");
     assert!(action.contains("clicking 'Edit second'"), "{action}");
     assert!(!action.contains("First"), "{action}");

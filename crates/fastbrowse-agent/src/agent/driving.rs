@@ -455,6 +455,7 @@ impl Agent {
             control_id: decision.target.as_ref().map(|target| target.id.clone()),
             form_id: decision.target.as_ref().and_then(|target| target.form_id.clone()),
             frame_id: decision.target.as_ref().and_then(|target| target.frame_id.clone()),
+            place: decision.target.as_ref().and_then(fastbrowse_core::safety::item_place),
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
@@ -767,6 +768,8 @@ impl Agent {
                 })
                 .collect();
             last.opened_forms.dedup();
+            last.opened_modal = before.modal.as_deref().is_none_or(str::is_empty)
+                && observation.modal.as_deref().is_some_and(|modal| !modal.is_empty());
             if !last.opened_forms.is_empty() {
                 last.document_key = Some(observation.document_key.clone());
             }
