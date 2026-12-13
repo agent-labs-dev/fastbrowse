@@ -2520,20 +2520,24 @@ impl CdpPage {
 
 /// Records, before the field's own handlers run, which field the insert reached as the browser made it: the target of
 /// the first trusted `input` event that holds exactly the typed text, before any handler of the page can format, cut or
-/// replace it. Every arm starts from a fresh receipt, so one fill's receipt never counts for the next. The listener
+/// replace it, with the field's value at arm time to tell a page that kept the edit from one that reverted it. A
+/// document without a window (a detached frame) records no receipt. Every arm starts from a fresh receipt, so one
+/// fill's receipt never counts for the next. The listener
 /// holds the text, so it is dropped (see [`UNWATCH_INSERT_JS`]) on every exit of a fill and the page keeps neither the
 /// text nor the receipt once the fill is judged.
 const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; if (!reg) return; \
      reg.insertWatch?.off(); reg.insertWatch = null; if (!e) return; \
-     const view = e.ownerDocument.defaultView; const seen = {target: null}; \
+     const view = e.ownerDocument.defaultView; if (!view) return; \
+     const seen = {target: null, before: e.value ?? e.innerText}; \
      const on = ev => { if (!ev.isTrusted || seen.target) return; const n = ev.composedPath()[0]; \
      if ((n?.value ?? n?.innerText) === text) seen.target = n; }; \
      view.addEventListener('input', on, true); \
      reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }";
 
-/// Stops watching for the insert and forgets what it saw, returning the receipt it held (or `undefined`).
+/// Stops watching for the insert and forgets what it saw, returning the receipt it held (or `undefined`): the field
+/// the insert reached and the value the armed field held before it.
 const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const watch = reg?.insertWatch; \
-     if (reg) reg.insertWatch = null; watch?.off(); return watch?.seen.target; }";
+     if (reg) reg.insertWatch = null; watch?.off(); return watch?.seen; }";
 
 /// The script that starts watching for the insert of `text` into the field `local_id`.
 fn watch_insert_js(local_id: i64, text: &str) -> String {
@@ -2546,16 +2550,21 @@ fn watch_insert_js(local_id: i64, text: &str) -> String {
 /// elsewhere holding the same text is not evidence that ours took it.
 ///
 /// A field holds the text when it holds it exactly, or when it is the field the insert reached as typed (the target of
-/// the browser's own `input` event that saw exactly the text, see [`WATCH_INSERT_JS`]) and it still holds something: an input mask (a card number's
-/// groups, an expiry's `12 / 34`) rewrites the value after the insert, so comparing the string alone reported a failed
-/// fill for a field that took the number (#1604). A field that kept stale content, appended to it or ignored the
-/// insert saw no such event, and text that landed in another field than the one checked is no evidence for this one,
-/// so a value that happens to contain the typed characters is not taken for the fill. The receipt is read once.
+/// the browser's own `input` event that saw exactly the text, see [`WATCH_INSERT_JS`]) and the page kept the edit: the
+/// field now holds a value other than the one it held before the insert. An input mask (a card number's groups, an
+/// expiry's `12 / 34`) rewrites the value after the insert, so comparing the string alone reported a failed fill for a
+/// field that took the number (#1604). A controlled input whose handler rejects the edit and restores the previous
+/// value saw the receipt too, but holds what it held before, so it did not take the fill; a clear is judged by the
+/// exact comparison alone, so a field that restores its old value after being emptied fails. A field that kept stale
+/// content, appended to it or ignored the insert saw no such event, and text that landed in another field than the one
+/// checked is no evidence for this one, so a value that happens to contain the typed characters is not taken for the
+/// fill. The receipt is read once.
 fn landed_js(local_id: i64, text: &str) -> String {
     format!(
         "((e, text) => {{ const reached = ({UNWATCH_INSERT_JS})(); \
          const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
-         return v === text || (reached === n && typeof v === 'string' && v !== ''); }}; \
+         return v === text || (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && \
+         v !== reached.before); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \

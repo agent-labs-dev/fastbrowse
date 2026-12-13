@@ -493,6 +493,12 @@ async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
             "e.value = 'United States'; e.addEventListener('beforeinput', ev => { ev.preventDefault(); e.value += 'US'; });",
             StepOutcome::Failed,
         ),
+        // A controlled input rejected the edit and put the previous value back: the receipt was seen, the edit was not kept.
+        ("abc", "e.value = '100'; e.addEventListener('input', () => { e.value = '100'; });", StepOutcome::Failed),
+        // The same for a clear: the field was emptied and its handler restored the old value.
+        ("", "e.value = '100'; e.addEventListener('input', () => { e.value = '100'; });", StepOutcome::Failed),
+        // A controlled input that keeps a reformatted edit over a previous value lands.
+        ("abc", "e.value = '100'; e.addEventListener('input', () => { e.value = 'ABC'; });", StepOutcome::Executed),
     ] {
         let Some(h) = harness().await else { return };
         h.goto("/dispatch.html").await;
