@@ -2551,26 +2551,36 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     let mime = headers.get("content-type").cloned().unwrap_or_default();
     // Chrome shows a PDF in its viewer, whose text never reaches the page's DOM: it is kept as a file is, so its text
     // reaches the run the way a downloaded file's does.
+    let mut kept = false;
     if is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf" {
         let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
         let url = str_of(&event["request"]["url"]);
         let content_length = headers.get("content-length").and_then(|value| content_length(value));
-        if capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
+        match capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
             .await
-            .is_err()
         {
-            browser_warning(
-                shared,
-                BrowserWarningOperation::DownloadCapture,
-                BrowserWarningFailure::CaptureFailed,
-                || warn("Download capture failed"),
-            );
-            refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
+            Ok(saved) => kept = saved && response_mime(&mime) != "application/pdf",
+            Err(_) => {
+                browser_warning(
+                    shared,
+                    BrowserWarningOperation::DownloadCapture,
+                    BrowserWarningFailure::CaptureFailed,
+                    || warn("Download capture failed"),
+                );
+                refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
+            }
         }
     }
     // Never leave a request paused, even if capture above failed. The request or session may already be gone
-    // (navigation, tab close), which is fine to swallow here.
-    let _ = shared.session().send("Fetch.continueRequest", json!({"requestId": request_id}), Some(&session_id)).await;
+    // (navigation, tab close), which is fine to swallow here. A file the run kept is already in its downloads
+    // directory, and the browser cannot be told where to save (an extension run is refused
+    // `Browser.setDownloadBehavior`), so it is aborted rather than saved a second time in the user's profile.
+    let (method, params) = if kept {
+        ("Fetch.failRequest", json!({"requestId": request_id, "errorReason": "Aborted"}))
+    } else {
+        ("Fetch.continueRequest", json!({"requestId": request_id}))
+    };
+    let _ = shared.session().send(method, params, Some(&session_id)).await;
     shared.state.lock().unwrap().paused.remove(&(request_id, session_id));
     // Wakes `download_settled`.
     shared.lifecycle.send_modify(|generation| *generation += 1);
@@ -2586,7 +2596,7 @@ async fn capture_download(
     mime: &str,
     complete: bool,
     content_length: Option<u64>,
-) -> Result<(), BoxError> {
+) -> Result<bool, BoxError> {
     let name = download_filename(disposition, url);
     // A response that states its size over the ceiling is refused without being read: pulling gigabytes through the
     // DevTools socket only to discard them costs the run memory and time for nothing.
@@ -2594,7 +2604,7 @@ async fn capture_download(
         && stated > shared.max_download_bytes as u64
     {
         refuse_download(shared, name, url, too_large(shared, stated));
-        return Ok(());
+        return Ok(false);
     }
     let body =
         shared.session().send("Fetch.getResponseBody", json!({"requestId": request_id}), Some(session_id)).await?;
@@ -2603,9 +2613,10 @@ async fn capture_download(
     if raw.len() > shared.max_download_bytes {
         // Bounded size: refuse to hold an oversized body in memory as an artifact, and say that it was refused.
         refuse_download(shared, name, url, too_large(shared, raw.len() as u64));
-        return Ok(());
+        return Ok(false);
     }
-    keep_download(shared, name, url, url, mime, &raw, complete).await
+    keep_download(shared, name, url, url, mime, &raw, complete).await?;
+    Ok(true)
 }
 
 /// Raw bytes read from the page per command. Each comes back as one base64 string inside one frame of the extension
