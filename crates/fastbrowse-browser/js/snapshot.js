@@ -1350,17 +1350,6 @@
   // A page says an element it styled or scripted is pressable without any role: a declared click handler, a pointer
   // listener a script added, or the pointer cursor. The cursor inherits, so only the element it starts on counts, and
   // an element inside a control or holding one leaves the click to that control.
-  // A listener on an empty surface that covers the whole viewport hears every click on the page behind it: a dismiss
-  // layer, which no person aims at and which would take the click meant for any control under it. One that shows text
-  // or holds anything visible is a control the page drew, such as a "tap to start" splash.
-  const dismissLayer = e => {
-    const view = e.ownerDocument.defaultView;
-    const r = boxOf(e);
-    return (
-      r.left <= 0 && r.top <= 0 && r.right >= view.innerWidth && r.bottom >= view.innerHeight &&
-      !innerTextOf(e).trim() && ![...descendants(e, '*')].some(visible)
-    );
-  };
   const pressable = memo(e => {
     // A canvas holds no elements to take a click, so a click on it is heard wherever the page listens for it: a map
     // library listens on the viewport that also holds its zoom buttons, which as a container of controls is no control
@@ -1376,7 +1365,6 @@
         (!e.parentElement || styleProperty(e.parentElement, 'cursor') !== 'pointer'));
     if (!(declared || listened(e)) || e.parentElement?.closest(SELECTOR) || [...descendants(e, SELECTOR)].some(visible))
       return false;
-    if (dismissLayer(e)) return false;
     // A listener can sit on a container to hear its children's clicks, as React's does on its root, so one holding a
     // pressable element leaves the click to it.
     return declared || ![...descendants(e, '*')].some(c => (pressable(c) || draggedByPointer(c)) && visible(c));
