@@ -386,7 +386,6 @@ impl Agent {
                         Setting::Value(Some(value)) => text::repr(value),
                         Setting::Value(None) => "empty".to_string(),
                         Setting::Checked(checked) => (if *checked { "checked" } else { "unchecked" }).to_string(),
-                        Setting::Label(label) => format!("now labelled {}", text::repr(label)),
                         Setting::Selected(selected) => {
                             (if *selected { "selected" } else { "not selected" }).to_string()
                         }

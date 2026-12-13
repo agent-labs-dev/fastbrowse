@@ -5558,19 +5558,11 @@ struct Picker {
     now: Mutex<Observation>,
     /// The field shows its choice only in its label, reporting no value.
     in_label: bool,
-    /// The label changes to text that does not name the choice, so no field says what it holds.
-    opaque: bool,
 }
 
 impl Picker {
     fn new() -> Picker {
         Picker { in_label: false, ..Picker::shown() }
-    }
-
-    fn in_opaque_label() -> Picker {
-        let picker = Picker { in_label: true, opaque: true, ..Picker::shown() };
-        picker.now.lock().unwrap().controls[0].value = None;
-        picker
     }
 
     fn in_label() -> Picker {
@@ -5587,7 +5579,7 @@ impl Picker {
         let mut notify = Control::new("notify", "checkbox", "Notify followers", [Operation::Click]);
         notify.checked = Some(false);
         let controls = [[field, notify].as_slice(), &options].concat();
-        Picker { now: Mutex::new(at("https://shop.test/ticket", &controls)), in_label: false, opaque: false }
+        Picker { now: Mutex::new(at("https://shop.test/ticket", &controls)), in_label: false }
     }
 }
 
@@ -5622,8 +5614,7 @@ impl Page for Picker {
             now.controls.retain(|c| c.role != "option");
             let field = now.controls.iter_mut().find(|c| c.id == "type").unwrap();
             if self.in_label {
-                field.label =
-                    if self.opaque { "Ticket type: updated".to_string() } else { format!("Ticket type: {chosen}") };
+                field.label = format!("Ticket type: {chosen}");
             } else {
                 field.value = Some(chosen.to_string());
             }
@@ -7037,28 +7028,12 @@ async fn test_an_option_click_names_the_value_it_left_in_its_field() {
     assert!(!answer.contains("- One way"), "{answer}");
 }
 
-/// A menu button that takes the choice as its label reports it there, so the run names the label the choice left (#1587).
-#[tokio::test]
-async fn test_an_option_click_a_label_reports_names_the_label() {
-    let jev = ScriptedJev::new(steps("click One way"));
-    let agent = Agent::new(Arc::new(Picker::in_label()), Arc::new(jev), driven(steps("click One way")));
-    let options = super::RunOptions {
-        start: Some("https://shop.test/ticket".into()),
-        limits: Some(Limits { max_steps: Some(1), ..Limits::default() }),
-        ..Default::default()
-    };
-    let result = agent.run("Choose One way as the ticket type and tell me the price", options).await.unwrap();
-    let answer = result.answer.expect("an answer");
-    assert!(answer.contains("now labelled 'Ticket type: One way'"), "{answer}");
-    assert!(!answer.contains(super::finishing::UNREPORTED), "{answer}");
-}
-
-/// A select whose label changes without naming the choice holds it in no field the page reports, so the run says what
-/// it clicked and that it cannot say what the field holds, rather than guessing which field took the choice.
+/// A select that shows its choice only in its label holds it in no field the page reports, so the run says what it
+/// clicked and that it cannot say what the field holds, rather than guessing which field took the choice.
 #[tokio::test]
 async fn test_an_option_click_no_field_reports_is_named_as_clicked() {
     let jev = ScriptedJev::new(steps("click One way"));
-    let agent = Agent::new(Arc::new(Picker::in_opaque_label()), Arc::new(jev), driven(steps("click One way")));
+    let agent = Agent::new(Arc::new(Picker::in_label()), Arc::new(jev), driven(steps("click One way")));
     let options = super::RunOptions {
         start: Some("https://shop.test/ticket".into()),
         limits: Some(Limits { max_steps: Some(1), ..Limits::default() }),

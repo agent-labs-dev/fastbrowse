@@ -19,9 +19,6 @@ pub enum Setting {
     Value(Option<String>),
     Checked(bool),
     Selected(bool),
-    /// The label a menu's button took on after an option was clicked: a custom select that shows its choice as its
-    /// own name holds it in no value, and the label is what the page reports.
-    Label(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,11 +317,6 @@ fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, wai
             (was.value != now.value).then(|| Setting::Value(now.value.clone())),
             now.checked.filter(|_| was.checked != now.checked).map(Setting::Checked),
             now.selected.filter(|_| was.selected != now.selected).map(Setting::Selected),
-            chosen
-                .filter(|option| {
-                    plain(&was.label) != plain(&now.label) && plain(&now.label).contains(&plain(&option.label))
-                })
-                .map(|_| Setting::Label(now.label.clone())),
         ];
         set.extend(held.into_iter().flatten().map(|held| (now.id.clone(), held)));
         // Focus is told where both readings know it and the control is a field leaving is offered for. Entering or
@@ -723,19 +715,6 @@ mod tests {
         assert!(done.set_something);
         assert!(done.summary.contains("Ticket type value: Round trip -> One way"));
         assert_eq!(done.set, [(trigger().id, Setting::Value(Some("One way".into())))]);
-    }
-
-    #[test]
-    fn test_a_menu_button_that_takes_the_choice_as_its_label_holds_it() {
-        let before = observation([vec![trigger()], options()].concat());
-        let after = observation(vec![with(&trigger(), |c| {
-            c.label = "Ticket type: One way".into();
-            c.expanded = Some(false);
-        })]);
-        let choice = &options()[0];
-        let done = effect(&before, &after, Some(choice), false);
-        assert!(done.set_something);
-        assert_eq!(done.set, [(trigger().id, Setting::Label("Ticket type: One way".into()))]);
     }
 
     #[test]
