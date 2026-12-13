@@ -1196,11 +1196,12 @@ impl CdpPage {
                 // navigation/focus race between checking the origin and dispatching the secret to the page.
                 let script = format!(
                     "((id, text, origin) => {{ const e = window.__fastbrowse?.nodes.get(id); \
-                     if (!e?.isConnected) return 'target_gone'; \
+                     ({WATCH_INSERT_JS})(e, text); \
+                     const insert = () => {{ if (!e?.isConnected) return 'target_gone'; \
                      if (origin !== null && e.ownerDocument.location.origin !== origin) return 'unauthorized_origin'; \
                      const doc = e.ownerDocument; if (e.getRootNode().activeElement !== e) return 'browser_error'; \
-                     ({WATCH_INSERT_JS})(e, text); \
-                     {SELECT_TEXT_JS}return doc.execCommand('insertText', false, text) ? null : 'browser_error'; }})({local_id}, {}, {})",
+                     {SELECT_TEXT_JS}return doc.execCommand('insertText', false, text) ? null : 'browser_error'; }}; \
+                     const refused = insert(); if (refused !== null) ({UNWATCH_INSERT_JS})(); return refused; }})({local_id}, {}, {})",
                     py_json(&json!(text)),
                     py_json(&json!(secret_origin))
                 );
@@ -2517,15 +2518,22 @@ impl CdpPage {
     }
 }
 
-/// Records, before the field's own handlers run, whether the insert reached a field as the browser made it: a trusted
-/// `input` event whose target holds exactly the typed text, before any handler of the page can format, cut or
-/// replace it. Only whether it did is kept, so a secret typed through the insert is not held in the page.
-const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; if (!reg || !e) return; \
-     reg.insertWatch?.off(); const view = e.ownerDocument.defaultView; const seen = {exact: false}; \
-     const on = ev => { if (!ev.isTrusted) return; const n = ev.composedPath()[0]; \
-     if ((n?.value ?? n?.innerText) === text) seen.exact = true; }; \
+/// Records, before the field's own handlers run, which field the insert reached as the browser made it: the target of
+/// the first trusted `input` event that holds exactly the typed text, before any handler of the page can format, cut or
+/// replace it. Every arm starts from a fresh receipt, so one fill's receipt never counts for the next. The listener
+/// holds the text, so it is dropped (see [`UNWATCH_INSERT_JS`]) on every exit of a fill and the page keeps neither the
+/// text nor the receipt once the fill is judged.
+const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; if (!reg) return; \
+     reg.insertWatch?.off(); reg.insertWatch = null; if (!e) return; \
+     const view = e.ownerDocument.defaultView; const seen = {target: null}; \
+     const on = ev => { if (!ev.isTrusted || seen.target) return; const n = ev.composedPath()[0]; \
+     if ((n?.value ?? n?.innerText) === text) seen.target = n; }; \
      view.addEventListener('input', on, true); \
      reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }";
+
+/// Stops watching for the insert and forgets what it saw, returning the receipt it held (or `undefined`).
+const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const watch = reg?.insertWatch; \
+     if (reg) reg.insertWatch = null; watch?.off(); return watch?.seen.target; }";
 
 /// The script that starts watching for the insert of `text` into the field `local_id`.
 fn watch_insert_js(local_id: i64, text: &str) -> String {
@@ -2537,16 +2545,17 @@ fn watch_insert_js(local_id: i64, text: &str) -> String {
 /// see. That field is accepted only when it is focused in the same document and covers the point ours occupied: a field
 /// elsewhere holding the same text is not evidence that ours took it.
 ///
-/// A field holds the text when it holds it exactly, or when the insert reached it as typed (the browser's own `input`
-/// event saw exactly the text, see [`WATCH_INSERT_JS`]) and it still holds something: an input mask (a card number's
+/// A field holds the text when it holds it exactly, or when it is the field the insert reached as typed (the target of
+/// the browser's own `input` event that saw exactly the text, see [`WATCH_INSERT_JS`]) and it still holds something: an input mask (a card number's
 /// groups, an expiry's `12 / 34`) rewrites the value after the insert, so comparing the string alone reported a failed
 /// fill for a field that took the number (#1604). A field that kept stale content, appended to it or ignored the
-/// insert saw no such event, so a value that happens to contain the typed characters is not taken for the fill.
+/// insert saw no such event, and text that landed in another field than the one checked is no evidence for this one,
+/// so a value that happens to contain the typed characters is not taken for the fill. The receipt is read once.
 fn landed_js(local_id: i64, text: &str) -> String {
     format!(
-        "((e, text) => {{ const watch = window.__fastbrowse?.insertWatch; const typed = watch?.seen.exact === true; \
-         watch?.off(); const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
-         return v === text || (typed && typeof v === 'string' && v !== ''); }}; \
+        "((e, text) => {{ const reached = ({UNWATCH_INSERT_JS})(); \
+         const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
+         return v === text || (reached === n && typeof v === 'string' && v !== ''); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \

@@ -613,6 +613,71 @@ async fn test_secret_fill_does_not_follow_a_replacement() {
     h.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_secret_fill_into_a_masked_field_landed_and_leaves_no_receipt_in_the_page() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input aria-label=Card>'; const e = document.querySelector('input'); \
+         e.addEventListener('input', () => { e.value = '4242 4242 4242 4242'; });",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Card").await;
+    let secret = Action {
+        secret: true,
+        secret_origin: Some(sites().main.clone()),
+        ..fill(find(&obs, "Card"), "4242424242424242")
+    };
+    let result = h.page.act(&secret, &obs).await.expect("act");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{:?}", result.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fills_receipt_does_not_count_for_the_next_fill() {
+    // The first field takes its text as typed; the second refuses the insert and keeps a stale value that holds the
+    // typed characters in order. Neither the first fill's receipt nor any listener outlives it.
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input aria-label=First><input aria-label=Second>'; \
+         const second = document.querySelectorAll('input')[1]; second.value = 'United States'; \
+         second.addEventListener('beforeinput', ev => ev.preventDefault());",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Second").await;
+    let first = h.page.act(&fill(find(&obs, "First"), "US"), &obs).await.expect("act");
+    assert_eq!(first.outcome, StepOutcome::Executed, "{:?}", first.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    let second = h.page.act(&fill(find(&obs, "Second"), "US"), &obs).await.expect("act");
+    assert_eq!(second.outcome, StepOutcome::Failed, "{:?}", second.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_text_that_landed_in_another_field_is_not_the_checked_fields_fill() {
+    // Focus moves to the other field as the insert begins, so the text lands there while the checked field keeps a
+    // stale value that holds the typed characters in order.
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input aria-label=Country><div style=\"height:300px\"></div><input aria-label=Other>'; \
+         const [country, other] = document.querySelectorAll('input'); country.value = 'United States'; \
+         country.addEventListener('beforeinput', () => other.focus());",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Country").await;
+    let result = h.page.act(&fill(find(&obs, "Country"), "US"), &obs).await.expect("act");
+    assert_eq!(result.outcome, StepOutcome::Failed, "{:?}", result.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    h.close().await;
+}
+
 // test_retargeting_requires_the_receiving_document_and_guard_to_survive is not ported: it drives
 // `Agent._act_on_twin`, the agent loop's retargeting, which this crate does not have.
 
