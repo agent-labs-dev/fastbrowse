@@ -595,6 +595,10 @@ impl Agent {
             return Err(flow);
         }
         let state = slot.insert(*prepared?);
+        // Only an answer already held: asking one would add a call to the run, and done asks it anyway.
+        if self.page.over_http() && state.output_answers.is_some() {
+            self.intent_the_page_can_serve(state).await?;
+        }
         self.tell_page_ready().await;
         if let Some(opening) = state.started_url.clone() {
             let landed = self.page.address().await?;

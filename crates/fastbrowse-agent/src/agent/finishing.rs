@@ -64,6 +64,20 @@ impl Agent {
         Ok(observation.clone())
     }
 
+    /// What the task wants back, or a handoff to a browser when it wants the rendered page's pixels and the page is
+    /// served over HTTP, which has none. The run asks it before its first step: the answer is the task judgments the
+    /// run already holds, and a fetched step taken first only ended in this handoff.
+    pub(super) async fn intent_the_page_can_serve(&self, state: &mut RunState) -> Step<OutputIntent> {
+        let intent = self.output_intent(state).await?;
+        if intent.attaches_screenshot() && self.page.over_http() {
+            return Err(self
+                .page
+                .needs_browser("The requested output needs a screenshot of the rendered page.".into())
+                .into());
+        }
+        Ok(intent)
+    }
+
     /// The final result of a DONE, or None when the caller's `until` sends the loop back to work.
     pub(super) async fn finish(
         &self,
@@ -77,13 +91,7 @@ impl Agent {
         {
             return Err(Stop::new(Status::NeedsInput, "Confirm/unsent-form", unsent).into());
         }
-        let intent = self.output_intent(state).await?;
-        if intent.attaches_screenshot() && self.page.over_http() {
-            return Err(self
-                .page
-                .needs_browser("The requested output needs a screenshot of the rendered page.".into())
-                .into());
-        }
+        let intent = self.intent_the_page_can_serve(state).await?;
         // A task to carry out is not done by reading, or by waiting to read again. Over HTTP nothing can be carried
         // out, and what scripts build on the page was never there to see. A hover only shows what is under the pointer,
         // as a scroll shows what is below: a run that hovered an image whose delete button it never reached had deleted
