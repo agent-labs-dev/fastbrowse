@@ -76,9 +76,10 @@ pub struct HistoryEntry {
     /// Form instances that appeared after this action, kept private so an unrelated click is not called the opener.
     #[serde(skip)]
     pub opened_forms: Vec<(Option<String>, String)>,
-    /// The step opened the modal the page now sits behind: the click a confirmation in that modal is the answer to.
+    /// The modal this step opened, by its name and the document it opened on: the step a confirmation in that modal is
+    /// the answer to. Cleared once a later page shows no modal, so a modal opened some other way is never credited to it.
     #[serde(skip)]
-    pub opened_modal: bool,
+    pub opened_modal: Option<(String, String)>,
     /// Which item of its list the step's target was and how many the list held, as the page counted them: two cards
     /// read alike by label, and only the place tells the one the run acted on from the other.
     #[serde(skip)]
@@ -246,7 +247,7 @@ impl HistoryEntry {
             form_id: None,
             frame_id: None,
             opened_forms: Vec::new(),
-            opened_modal: false,
+            opened_modal: None,
             place: None,
             put: None,
         }

@@ -65,6 +65,7 @@ fn form_changes(
     target: &Control,
     controls: &[Control],
     document_key: &str,
+    redact: &dyn Fn(&str) -> String,
 ) -> Option<Text> {
     // A script-built editor's Apply is a plain button with no submit semantics, so a click on any button in the form
     // but a native reset may save it. Any chord may submit (Enter, Ctrl+Enter, a page's own save key): the chord is
@@ -127,7 +128,7 @@ fn form_changes(
     };
     let mut changes = Text::default();
     if let Some(opener) = opener {
-        changes.push(&opened_by("form", opener));
+        changes.push(&opened_by("form", "by clicking", opener, redact));
     }
     for (id, (typed, before)) in filled.iter().rev() {
         let label = fields.iter().find(|c| c.id == *id).map(|c| describe(c)).unwrap_or_default();
@@ -142,19 +143,20 @@ fn form_changes(
     Some(changes)
 }
 
-/// The click that opened a form or modal, with the place of the item it acted on: two cards read alike by label, and a
-/// confirmation says only what it asks, so which item the run chose is what the click records (#1664).
-fn opened_by(what: &'static str, opener: &HistoryEntry) -> Text {
-    let mut said = Text::default().rule("The run opened this ").rule(what).rule(" by clicking ");
-    said.push_plain(&text::repr(opener.target.as_deref().unwrap_or_default()));
+/// The step that opened a form or modal, with the place of the item it acted on: two cards read alike by label, and a
+/// confirmation says only what it asks, so which item the run chose is what the step records (#1664). The label is
+/// masked as the rest of the prompt text is.
+fn opened_by(what: &'static str, how: &'static str, opener: &HistoryEntry, redact: &dyn Fn(&str) -> String) -> Text {
+    let mut said = Text::default().rule("The run opened this ").rule(what).rule(" ").rule(how).rule(" ");
+    said.push_plain(&redact(&text::repr(opener.target.as_deref().unwrap_or_default())));
     if let Some((position, count)) = opener.place {
         said.push(
             &Text::default()
-                .rule(", item ")
+                .rule(", which was item ")
                 .number(position as usize)
                 .rule(" of the ")
                 .number(count as usize)
-                .rule(" items in its list"),
+                .rule(" items in its list when the run acted"),
         );
     }
     said.push_rule(".\n");
@@ -172,6 +174,7 @@ fn page_question(task: &str, question: &str, criteria: IndexMap<String, JsonValu
 ///
 /// An authorized run told a step was undone went back and sent the same support request twice more, each time asked
 /// whether the task wanted it as if it had never been sent: how often this run has already done it is said.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn gate_questions(
     history: &[HistoryEntry],
     operation: Operation,
@@ -180,6 +183,7 @@ pub(super) fn gate_questions(
     controls: &[Control],
     document_key: &str,
     modal: Option<&str>,
+    redact: &dyn Fn(&str) -> String,
 ) -> (Option<NoulQuestion>, Text, NoulQuestion) {
     let lasting = lasting_question(operation, target, destination, controls);
     let irreversible = (!changes_credentials(controls, target, operation))
@@ -187,18 +191,32 @@ pub(super) fn gate_questions(
     let mut action = control_action(operation, target, destination, controls);
     let mut irreversible = irreversible;
     let mut lasting = lasting;
-    // A control in the open modal answers the click that opened it, which a form's save states only for a form.
+    // A control in the open modal answers the step that opened it, which a form's save states only for a form. Only the
+    // newest opening counts, and only when it opened the modal now open on this document.
     let opened = modal.filter(|name| !name.is_empty()).and_then(|name| {
-        let opener = history.iter().rev().find(|entry| entry.outcome == StepOutcome::Executed && entry.opened_modal)?;
-        let mut said = opened_by("dialog", opener);
+        let opener = history
+            .iter()
+            .rev()
+            .find(|entry| entry.outcome == StepOutcome::Executed && entry.opened_modal.is_some())?;
+        let (opened_name, opened_document) = opener.opened_modal.as_ref()?;
+        if opened_name != name || opened_document != document_key {
+            return None;
+        }
+        let how = match opener.operation? {
+            Operation::Click => "with a click on",
+            Operation::Enter => "with the Enter key on",
+            Operation::Press => "with a key press on",
+            _ => "with an action on",
+        };
+        let mut said = opened_by("dialog", how, opener, redact);
         said.push_rule("It is named ");
-        said.push_plain(&text::repr(name));
+        said.push_plain(&redact(&text::repr(name)));
         said.push_rule(".\n");
         Some(said)
     });
-    let changes = match form_changes(history, operation, target, controls, document_key) {
+    let changes = match form_changes(history, operation, target, controls, document_key, redact) {
         Some(changes) => Some(changes),
-        None if operation == Operation::Click => opened,
+        None if matches!(operation, Operation::Click | Operation::Enter | Operation::Press) => opened,
         None => None,
     };
     if let Some(changes) = changes {
@@ -584,6 +602,7 @@ impl Agent {
             &observation.controls,
             &observation.document_key,
             observation.modal.as_deref(),
+            &|text| self.redact(text),
         );
         // A tab's Delete and ArrowRight target the same control but can commit different changes, and one file input
         // can be given a file the task allows or one it does not.

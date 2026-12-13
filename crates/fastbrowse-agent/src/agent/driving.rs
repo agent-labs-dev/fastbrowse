@@ -726,8 +726,18 @@ impl Agent {
             }
             false => Vec::new(),
         };
+        // With no modal on the page, none is left for an earlier step to have opened.
+        if observation.modal.as_deref().is_none_or(str::is_empty) {
+            state.history.iter_mut().for_each(|entry| entry.opened_modal = None);
+        }
         let Some(last) = state.history.last_mut() else { return };
         let waited = last.operation == Some(Operation::Wait);
+        if last.outcome == StepOutcome::Executed
+            && before.modal.as_deref().is_none_or(str::is_empty)
+            && let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty())
+        {
+            last.opened_modal = Some((modal.to_string(), observation.document_key.clone()));
+        }
         let mut done = if last.operation == Some(Operation::SwitchTab) {
             // Another tab's controls were there all along: compared with the tab left, every one read as added.
             Effect {
@@ -768,8 +778,6 @@ impl Agent {
                 })
                 .collect();
             last.opened_forms.dedup();
-            last.opened_modal = before.modal.as_deref().is_none_or(str::is_empty)
-                && observation.modal.as_deref().is_some_and(|modal| !modal.is_empty());
             if !last.opened_forms.is_empty() {
                 last.document_key = Some(observation.document_key.clone());
             }

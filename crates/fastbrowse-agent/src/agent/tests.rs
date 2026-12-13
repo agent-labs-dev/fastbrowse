@@ -5997,7 +5997,7 @@ fn test_a_save_states_what_the_run_replaced_and_what_it_opened() {
     };
     let history = [executed(Some(Operation::Click), Some("Unrelated"), true), opened, filled];
     let (irreversible, action, lasting) =
-        gate_questions(&history, Operation::Click, &apply, None, &controls, "document", None);
+        gate_questions(&history, Operation::Click, &apply, None, &controls, "document", None, &unmasked);
     let facts = [
         "The run opened this form by clicking 'Edit (Guide tracker card)'.",
         "In this form the run replaced 'Title', which held 'Guide tracker', with 'Test image'.",
@@ -6008,21 +6008,34 @@ fn test_a_save_states_what_the_run_replaced_and_what_it_opened() {
         }
     }
     // Nothing filled in the form, or a control that submits nothing, adds no fact.
-    let (_, untouched, _) = gate_questions(&[], Operation::Click, &apply, None, &controls, "document", None);
+    let (_, untouched, _) = gate_questions(&[], Operation::Click, &apply, None, &controls, "document", None, &unmasked);
     assert!(!untouched.contains("In this form"), "{untouched}");
-    let (_, plain, _) = gate_questions(&history, Operation::Click, &button("Edit"), None, &controls, "document", None);
+    let (_, plain, _) =
+        gate_questions(&history, Operation::Click, &button("Edit"), None, &controls, "document", None, &unmasked);
     assert!(!plain.contains("In this form"), "{plain}");
 }
 
+/// A masking as an unconfigured run has it: nothing to hide.
+fn unmasked(text: &str) -> String {
+    text.to_string()
+}
+
+fn opening(operation: Operation, label: &str, modal: &str, document: &str) -> HistoryEntry {
+    HistoryEntry {
+        opened_modal: Some((modal.into(), document.into())),
+        place: Some((1, 2)),
+        ..executed(Some(operation), Some(label), true)
+    }
+}
+
 /// An authorized run deleted one of two cards that read alike, and the dialog's OK was refused as unrequested: the
-/// question named the dialog and the button, never the card whose trash action opened it (#1664). The click that opened
+/// question named the dialog and the button, never the card whose trash action opened it (#1664). The step that opened
 /// the modal, with the place of the item it acted on, is stated beside the confirmation.
 #[test]
 fn test_a_dialog_confirmation_states_the_item_whose_click_opened_it() {
     let ok = button("OK (Delete media)");
     let card = "Delete (Ashenvale on the world map)";
-    let trash =
-        HistoryEntry { opened_modal: true, place: Some((1, 2)), ..executed(Some(Operation::Click), Some(card), true) };
+    let trash = opening(Operation::Click, card, "Delete media", "document");
     let later = executed(Some(Operation::Hover), Some("Second card"), false);
     let (irreversible, action, lasting) = gate_questions(
         &[trash.clone(), later],
@@ -6032,19 +6045,100 @@ fn test_a_dialog_confirmation_states_the_item_whose_click_opened_it() {
         std::slice::from_ref(&ok),
         "document",
         Some("Delete media"),
+        &unmasked,
     );
-    let fact = format!("The run opened this dialog by clicking '{card}', item 1 of the 2 items in its list.");
+    let fact = format!(
+        "The run opened this dialog with a click on '{card}', which was item 1 of the 2 items in its list when the run acted."
+    );
     for text in [action, irreversible.unwrap().instructions, lasting.instructions] {
         assert!(text.contains(&fact), "{text}");
         assert!(text.contains("It is named 'Delete media'."), "{text}");
     }
-    // No modal, or a modal the run did not open with a click, states no opener.
+    // No modal, or a modal the run did not open, states no opener.
     let (_, closed, _) =
-        gate_questions(&[trash], Operation::Click, &ok, None, std::slice::from_ref(&ok), "document", None);
+        gate_questions(&[trash], Operation::Click, &ok, None, std::slice::from_ref(&ok), "document", None, &unmasked);
     assert!(!closed.contains("opened this dialog"), "{closed}");
-    let (_, unopened, _) =
-        gate_questions(&[], Operation::Click, &ok, None, std::slice::from_ref(&ok), "document", Some("Delete media"));
+    let (_, unopened, _) = gate_questions(
+        &[],
+        Operation::Click,
+        &ok,
+        None,
+        std::slice::from_ref(&ok),
+        "document",
+        Some("Delete media"),
+        &unmasked,
+    );
     assert!(!unopened.contains("opened this dialog"), "{unopened}");
+}
+
+/// A second modal the page opened itself, or one on another document, is not the answer to an earlier opening.
+#[test]
+fn a_modal_the_run_did_not_open_gets_no_opener_fact() {
+    let ok = button("OK");
+    let trash = opening(Operation::Click, "Delete (First card)", "Delete media", "document");
+    let ask = |modal: &str, document: &str| {
+        gate_questions(
+            std::slice::from_ref(&trash),
+            Operation::Click,
+            &ok,
+            None,
+            std::slice::from_ref(&ok),
+            document,
+            Some(modal),
+            &unmasked,
+        )
+        .1
+    };
+    assert!(ask("Delete media", "document").contains("opened this dialog"));
+    let other_modal = ask("Rate this card", "document");
+    assert!(!other_modal.contains("opened this dialog"), "{other_modal}");
+    let other_document = ask("Delete media", "another document");
+    assert!(!other_document.contains("opened this dialog"), "{other_document}");
+}
+
+/// Enter or a key press can open a modal as a click does, and the fact says which.
+#[test]
+fn a_dialog_opened_from_the_keyboard_states_the_key_step() {
+    let ok = button("OK");
+    for (operation, said) in [
+        (Operation::Enter, "with the Enter key on 'Delete (Card)'"),
+        (Operation::Press, "with a key press on 'Delete (Card)'"),
+    ] {
+        let opener = opening(operation, "Delete (Card)", "Delete media", "document");
+        let (_, action, _) = gate_questions(
+            &[opener],
+            Operation::Click,
+            &ok,
+            None,
+            std::slice::from_ref(&ok),
+            "document",
+            Some("Delete media"),
+            &unmasked,
+        );
+        assert!(action.contains(&format!("The run opened this dialog {said}")), "{action}");
+    }
+}
+
+/// The opener's label and the modal's name are masked as the rest of a question is.
+#[test]
+fn a_dialog_opener_is_masked_like_the_rest_of_the_prompt() {
+    let ok = button("OK");
+    let opener = opening(Operation::Click, "Reveal hunter2", "Confirm hunter2", "document");
+    let hide = |text: &str| text.replace("hunter2", "[secret:PASSWORD]");
+    let (irreversible, action, lasting) = gate_questions(
+        &[opener],
+        Operation::Click,
+        &ok,
+        None,
+        std::slice::from_ref(&ok),
+        "document",
+        Some("Confirm hunter2"),
+        &hide,
+    );
+    for text in [action, irreversible.unwrap().instructions, lasting.instructions] {
+        assert!(text.contains("[secret:PASSWORD]"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+    }
 }
 
 /// A comment editor the run opened and filled, saved with its Post button: the questions state the click that opened
@@ -6065,13 +6159,22 @@ fn test_an_edit_form_save_states_the_comment_the_run_opened_and_replaced() {
         before: Some("Old wording".into()),
         ..typed_into(&describe(&body))
     };
-    let (irreversible, action, lasting) =
-        gate_questions(&[opened.clone(), filled], Operation::Click, &post, None, &controls, "document", None);
+    let (irreversible, action, lasting) = gate_questions(
+        &[opened.clone(), filled],
+        Operation::Click,
+        &post,
+        None,
+        &controls,
+        "document",
+        None,
+        &unmasked,
+    );
     for text in [action, irreversible.unwrap().instructions, lasting.instructions] {
         assert!(text.contains("The run opened this form by clicking 'Edit (cjber, Author)'."), "{text}");
         assert!(text.contains("replaced 'Comment', which held 'Old wording', with 'New wording'"), "{text}");
     }
-    let (_, unfilled, _) = gate_questions(&[opened], Operation::Click, &post, None, &controls, "document", None);
+    let (_, unfilled, _) =
+        gate_questions(&[opened], Operation::Click, &post, None, &controls, "document", None, &unmasked);
     assert!(unfilled.contains("The run opened this form by clicking 'Edit (cjber, Author)'."), "{unfilled}");
 }
 
@@ -6120,7 +6223,8 @@ fn a_save_ignores_fills_from_another_form_document() {
         ..typed_into(&describe(&old))
     };
     let controls = [current, apply.clone()];
-    let (_, action, _) = gate_questions(&[filled], Operation::Click, &apply, None, &controls, "current-document", None);
+    let (_, action, _) =
+        gate_questions(&[filled], Operation::Click, &apply, None, &controls, "current-document", None, &unmasked);
     assert!(!action.contains("Old image"), "{action}");
     assert!(!action.contains("Older image"), "{action}");
 }
@@ -6135,8 +6239,16 @@ fn a_reset_or_a_press_with_no_filled_field_adds_no_save_facts() {
         before: Some("Current image".into()),
         ..typed_into(&describe(&field))
     };
-    let (_, action, _) =
-        gate_questions(&[filled], Operation::Click, &reset, None, &[field.clone(), reset.clone()], "document", None);
+    let (_, action, _) = gate_questions(
+        &[filled],
+        Operation::Click,
+        &reset,
+        None,
+        &[field.clone(), reset.clone()],
+        "document",
+        None,
+        &unmasked,
+    );
     assert!(!action.contains("In this form"), "{action}");
 
     let enter_target = Control { submit_semantics: Some("{}".into()), ..field.clone() };
@@ -6148,6 +6260,7 @@ fn a_reset_or_a_press_with_no_filled_field_adds_no_save_facts() {
         std::slice::from_ref(&enter_target),
         "document",
         None,
+        &unmasked,
     );
     assert!(!action.contains("In this form"), "{action}");
 }
@@ -6167,8 +6280,16 @@ fn a_chord_save_states_the_field_it_replaced_even_when_the_label_changed() {
         before: Some("Other card caption".into()),
         ..typed_into("Caption")
     };
-    let (_, action, _) =
-        gate_questions(&[filled], Operation::Press, &field, None, std::slice::from_ref(&field), "document", None);
+    let (_, action, _) = gate_questions(
+        &[filled],
+        Operation::Press,
+        &field,
+        None,
+        std::slice::from_ref(&field),
+        "document",
+        None,
+        &unmasked,
+    );
     assert!(action.contains("which held 'Other card caption', with 'New caption'"), "{action}");
 }
 
@@ -6187,8 +6308,16 @@ fn a_save_omits_multi_select_toggles_until_the_delta_is_known() {
         before: Some("A, B".into()),
         ..HistoryEntry::new(Some(Operation::Select), Some("Topics"), StepOutcome::Executed, false)
     };
-    let (_, action, _) =
-        gate_questions(&[selected], Operation::Click, &apply, None, &[topics, apply.clone()], "document", None);
+    let (_, action, _) = gate_questions(
+        &[selected],
+        Operation::Click,
+        &apply,
+        None,
+        &[topics, apply.clone()],
+        "document",
+        None,
+        &unmasked,
+    );
     assert!(!action.contains("replaced"), "{action}");
 }
 
@@ -6203,8 +6332,16 @@ fn a_form_opener_is_reported_only_when_the_form_appeared_after_its_click() {
         ..typed_into(&describe(&field))
     };
     let unrelated = executed(Some(Operation::Click), Some("Accept cookies"), true);
-    let (_, action, _) =
-        gate_questions(&[unrelated, filled], Operation::Click, &apply, None, &[field, apply.clone()], "document", None);
+    let (_, action, _) = gate_questions(
+        &[unrelated, filled],
+        Operation::Click,
+        &apply,
+        None,
+        &[field, apply.clone()],
+        "document",
+        None,
+        &unmasked,
+    );
     assert!(!action.contains("opened this form"), "{action}");
 }
 
@@ -6239,8 +6376,24 @@ fn a_click_records_the_modal_it_opened_and_the_place_of_its_item() {
     agent().note_effect(&mut state, &after);
 
     let entry = state.history.last().expect("the click history");
-    assert!(entry.opened_modal);
+    assert_eq!(entry.opened_modal, Some(("Delete media".to_string(), after.document_key.clone())));
     assert_eq!(entry.place, Some((1, 2)));
+}
+
+#[test]
+fn a_modal_that_closed_is_no_longer_credited_to_the_step_that_opened_it() {
+    let before = observation(&[button("Delete")]);
+    let open = Observation { modal: Some("Delete media".into()), ..observation(&[button("OK")]) };
+    let mut state = run_state();
+    state.acted_from = Some(before.clone());
+    state.history.push(executed(Some(Operation::Press), Some("Delete"), true));
+    agent().note_effect(&mut state, &open);
+    assert!(state.history[0].opened_modal.is_some(), "a key press that opens a modal records it");
+
+    state.acted_from = Some(open);
+    state.history.push(executed(Some(Operation::Escape), None, true));
+    agent().note_effect(&mut state, &before);
+    assert!(state.history.iter().all(|entry| entry.opened_modal.is_none()));
 }
 
 #[test]
@@ -6261,7 +6414,7 @@ fn a_save_ignores_fills_from_before_the_form_was_last_opened() {
     let history =
         [open("Edit first"), fill("First old", "First new"), open("Edit second"), fill("Second old", "Second new")];
     let (_, action, _) =
-        gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document", None);
+        gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document", None, &unmasked);
     assert!(action.contains("which held 'Second old', with 'Second new'"), "{action}");
     assert!(action.contains("clicking 'Edit second'"), "{action}");
     assert!(!action.contains("First"), "{action}");
@@ -6299,7 +6452,7 @@ fn a_save_ignores_fills_and_openings_from_another_frame_with_the_same_form_id() 
     };
     let history = [first_open, first_fill, second_open, second_fill];
     let (_, action, _) =
-        gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document", None);
+        gate_questions(&history, Operation::Click, &apply, None, &[field, apply.clone()], "document", None, &unmasked);
     assert!(action.contains("which held 'Second old', with 'Second new'"), "{action}");
     assert!(action.contains("clicking 'Edit second'"), "{action}");
     assert!(!action.contains("First"), "{action}");
