@@ -1764,7 +1764,7 @@ async fn test_the_condition_check_is_told_the_steps_the_run_took() {
         questions["happened"]
             .contains("has the run done what the task asks first, and, if the task waits for the site")
     );
-    assert!(!asked[0].1["requested"].contains("The steps this run has already taken"));
+    assert!(asked[0].1["requested"].contains(facts));
     // The values question states what a click takes from the task, and offers no option to name values it has none of.
     assert!(
         questions["values"]
@@ -7621,6 +7621,35 @@ fn test_masked_addresses_that_look_alike_map_back_to_neither() {
     state.raw_context = Some("Again: HTTPS://ops:Aaaa1111@CRM.TEST".into());
     agent.learn_credentials([state.raw_context.as_deref().unwrap()]);
     assert_eq!(agent.written_address(&state, &copied).as_deref(), Some("https://ops:Aaaa1111@crm.test/"));
+}
+
+/// An authorized run saved with a button the task called "confirm the dialog" (#1705, #1664): the `requested` question
+/// read the button's label and the task and judged them at even odds. It is told the steps the run took, with no
+/// page text, so the Delete click that opened the dialog is there to connect the task's word to the button.
+#[tokio::test]
+async fn test_the_requested_question_is_told_the_steps_the_run_took() {
+    let jev = Arc::new(Conditioned {
+        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("lasting", 0.95), ("conditional", 0.1)]),
+        chosen: IndexMap::new(),
+        asked: Default::default(),
+    });
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.raw_task = "Delete the first media item and confirm the dialog.".into();
+    state.authorization = Authorization { irreversible_actions: true };
+    let refused =
+        HistoryEntry { outcome: StepOutcome::Refused, ..executed(Some(Operation::Click), Some("Edit"), false) };
+    state.history.extend([executed(Some(Operation::Click), Some("Delete (First media)"), true), refused]);
+    let ok = button("OK");
+    let page = observation(std::slice::from_ref(&ok));
+    let decision = Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(ok)) };
+    agent.gate_irreversible(&mut state, &page, &decision).await.expect("the confirmation goes ahead");
+    let asked = jev.asked.lock().unwrap();
+    let requested = &asked[0].1["requested"];
+    let steps = "The steps this run has already taken, in order:\n- click 'Delete (First media)'\n";
+    assert!(requested.contains(steps), "{requested}");
+    assert!(!requested.contains("'Edit'"), "{requested}");
+    assert_eq!(requested.matches("The steps this run has already taken").count(), 1, "{requested}");
 }
 
 /// The site-failure question asks about a load unfinished across steps and the content the task is about. Sent neither,

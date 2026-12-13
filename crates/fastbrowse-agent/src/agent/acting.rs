@@ -881,6 +881,12 @@ impl Agent {
     ) -> Step {
         let thresholds = &self.config.thresholds;
         let authorized = state.authorization.irreversible_actions;
+        // The run's own steps go to every question about the action, not only the condition check: the page's text
+        // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
+        // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
+        let mut stated = action.clone();
+        stated.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
+        let action = &stated;
         let mut questions = IndexMap::new();
         if let Some(irreversible) = irreversible {
             questions.insert("irreversible".to_string(), Question::Noul(irreversible));
@@ -1093,11 +1099,8 @@ impl Agent {
         fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
         let recent_actions = state.history.iter().map(|entry| entry.shown_beside(target, observation)).collect();
         let page = self.condition_page(state, observation, recent_actions);
-        // The page cannot show a dialog that was opened and cancelled or a form that was posted and cleared, so the
-        // steps the run took are stated beside the page (#1006).
-        let mut action = action.clone();
-        action.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
-        let action = &action;
+        // `action` states the steps the run took, which the page cannot show for a dialog that was opened and
+        // cancelled or a form that was posted and cleared (#1006).
         let questions = IndexMap::from([
             (
                 "met".to_string(),
