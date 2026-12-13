@@ -2519,9 +2519,17 @@ impl CdpPage {
 /// text is inserted, or focusing ours opens an editor over it that takes focus, a moment too late for the hand-off to
 /// see. That field is accepted only when it is focused in the same document and covers the point ours occupied: a field
 /// elsewhere holding the same text is not evidence that ours took it.
+///
+/// A field holds the text when it holds it exactly or when every typed character stands in it in order: an input mask
+/// (a card number's groups, an expiry's `12 / 34`, a phone's brackets) only adds characters as they are typed, while a
+/// field that refused or cut the text lacks some of them. Comparing the string alone reported a failed fill for a field
+/// that held the number (#1604).
 fn landed_js(local_id: i64, text: &str) -> String {
     format!(
-        "((e, text) => {{ const holds = n => !!n && (n.value ?? n.innerText) === text; \
+        "((e, text) => {{ const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
+         if (v === text) return true; if (typeof v !== 'string' || !text) return false; \
+         const typed = Array.from(text); let at = 0; \
+         for (const c of v) {{ if (c === typed[at]) at++; }} return at === typed.length; }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \
