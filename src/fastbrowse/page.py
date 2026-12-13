@@ -61,6 +61,8 @@ class Control(Frozen):
     """A field marked invalid by ARIA or a failed native constraint, without implying submission."""
     validation_message: str | None = Field(default=None, exclude_if=lambda message: message is None)
     """The browser's own words for why a native constraint refuses this field."""
+    max_length: int | None = Field(default=None, exclude_if=lambda length: length is None)
+    """The most characters this field accepts, when it sets a limit."""
     role_description: str | None = Field(default=None, exclude_if=lambda text: text is None)
     """What the page calls this control's role (`aria-roledescription`), such as "draggable"."""
     description: str | None = Field(default=None, exclude_if=lambda text: text is None)
