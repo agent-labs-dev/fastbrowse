@@ -34,7 +34,11 @@ impl DecisionClient for RequestedPost {
                 answer.probability = 0.95;
             }
             if let Some(Question::Noul(question)) = questions.get("requested") {
-                let action = question.instructions.split("The steps this run has already taken").next().unwrap_or(&question.instructions);
+                let action = question
+                    .instructions
+                    .split("The steps this run has already taken")
+                    .next()
+                    .unwrap_or(&question.instructions);
                 let requested = action.contains("Post");
                 if let Some(Answer::Noul(answer)) = evaluation.answers.get_mut("requested") {
                     answer.probability = if requested { 0.95 } else { 0.0 };
