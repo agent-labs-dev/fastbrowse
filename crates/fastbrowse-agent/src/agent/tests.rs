@@ -3393,6 +3393,18 @@ async fn test_an_http_image_request_escalates_before_reading_or_capturing() {
     assert!(format!("{failure:?}").contains("screenshot of the rendered page"));
 }
 
+#[tokio::test]
+async fn test_an_http_run_whose_task_asks_for_a_screenshot_goes_to_a_browser_before_its_first_step() {
+    // #1390: the fetched attempt took a full step, with its Jev calls, before done sent the run to a browser.
+    let page = Arc::new(Unfetchable { opens: true, ..Default::default() });
+    let agent = Agent::new(page.clone(), Arc::new(IntentJev::new("image")), Arc::new(ScriptedLLM));
+    let options = super::RunOptions { start: Some("https://example.test/".into()), ..Default::default() };
+    let result = agent.run("Take a screenshot of the release page", options).await.expect("a result");
+    assert_eq!(result.status, Status::Blocked);
+    assert_eq!(result.error.as_deref(), Some("The requested output needs a screenshot of the rendered page."));
+    assert!(result.steps.is_empty());
+}
+
 /// A task to post a reply and report whether the page confirms it wants text, and over HTTP its read found the success
 /// message a stylesheet hides until a reply is sent. A served page takes no step, so a browser finishes it (#894).
 #[tokio::test]
