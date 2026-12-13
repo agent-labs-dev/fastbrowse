@@ -595,10 +595,6 @@ impl Agent {
             return Err(flow);
         }
         let state = slot.insert(*prepared?);
-        // Only an answer already held: asking one would add a call to the run, and done asks it anyway.
-        if self.page.over_http() && state.output_answers.is_some() {
-            self.intent_the_page_can_serve(state).await?;
-        }
         self.tell_page_ready().await;
         if let Some(opening) = state.started_url.clone() {
             let landed = self.page.address().await?;
@@ -608,6 +604,12 @@ impl Agent {
                 ..HistoryEntry::new(Some(Operation::Navigate), Some(&opening), StepOutcome::Executed, true)
             });
             state.start_landing_url = Some(landed);
+        }
+        // Only an answer already held: asking one would add a call to the run, and done asks it anyway. The opening is
+        // recorded first: a run handed to a browser here is resumed with the state as it stands, and the page it opened
+        // is what its checks are shown.
+        if self.page.over_http() && state.output_answers.is_some() {
+            self.intent_the_page_can_serve(state).await?;
         }
         Box::pin(self.run_loop(state, options.output_schema.as_deref(), options.until.as_ref())).await
     }

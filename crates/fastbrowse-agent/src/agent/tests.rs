@@ -749,6 +749,8 @@ struct Unfetchable {
     readable: Option<&'static str>,
     /// An address the server answers with HTTP 404.
     missing: Option<&'static str>,
+    /// Where an opening that succeeds lands, as a server that redirects answers; the address opened when none.
+    landed: Option<&'static str>,
     opened: Mutex<Vec<String>>,
 }
 
@@ -807,7 +809,9 @@ impl Page for Unfetchable {
     fn withhold_frames(&self, _: bool) {}
 
     fn address(&self) -> BoxFuture<'_, PageResult<String>> {
-        Box::pin(async { Err(BrowserError::NeedsBrowser("no page has been fetched yet".into())) })
+        let opened = self.opened.lock().unwrap().last().cloned();
+        let landed = self.landed.map(String::from).or(opened).filter(|_| self.opens);
+        Box::pin(async move { landed.ok_or_else(|| BrowserError::NeedsBrowser("no page has been fetched yet".into())) })
     }
 
     fn response_status(&self) -> BoxFuture<'_, PageResult<Option<i64>>> {
@@ -3403,6 +3407,38 @@ async fn test_an_http_run_whose_task_asks_for_a_screenshot_goes_to_a_browser_bef
     assert_eq!(result.status, Status::Blocked);
     assert_eq!(result.error.as_deref(), Some("The requested output needs a screenshot of the rendered page."));
     assert!(result.steps.is_empty());
+}
+
+/// A run handed to a browser before its first step is resumed with the state it held, so the page it opened is in it:
+/// the done check is shown the opening, and the links are judged against the address the opening landed on.
+#[tokio::test]
+async fn test_an_http_run_handed_to_a_browser_before_its_first_step_carries_the_opening() {
+    const START: &str = "https://example.test/old";
+    const LANDED: &str = "https://other.test/new";
+    let page = Arc::new(Unfetchable { opens: true, landed: Some(LANDED), ..Default::default() });
+    let agent = Agent::new(page, Arc::new(IntentJev::new("image")), Arc::new(ScriptedLLM));
+    let options = super::RunOptions { start: Some(START.into()), ..Default::default() };
+    let _ = agent.run("Take a screenshot of the release page", options).await;
+    let Some(super::Resume { state: fetched, .. }) = agent.resume() else { panic!("the run is handed on") };
+    assert_eq!(fetched.start_landing_url.as_deref(), Some(LANDED));
+    let opened = fetched.opened.as_ref().expect("the opening is recorded before the handoff");
+    assert_eq!(opened.target.as_deref(), Some(START));
+    assert_eq!(opened.effect.as_deref(), Some(format!("went to {LANDED}").as_str()));
+    // Resumed in a browser that opens the page again, the opening is what the done check is shown.
+    let page = Arc::new(Redirecting { landed: LANDED, ..Default::default() });
+    let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, "done"));
+    let agent = Agent::new(page.clone(), jev.clone(), driven(Vec::new()));
+    let resume = super::Resume { state: fetched, url: Some(START.into()) };
+    let _ = agent
+        .run("Take a screenshot of the release page", super::RunOptions { resume: Some(resume), ..Default::default() })
+        .await;
+    let sent = jev.3.lock().unwrap();
+    let opening = sent
+        .iter()
+        .find_map(|state| state["recent_actions"].get(0).filter(|entry| entry["operation"] == "navigate"))
+        .unwrap_or_else(|| panic!("no done check was shown the opening: {sent:?}"));
+    assert_eq!(opening["target"], START);
+    assert_eq!(opening["effect"], format!("went to {LANDED}"));
 }
 
 /// A task to post a reply and report whether the page confirms it wants text, and over HTTP its read found the success
