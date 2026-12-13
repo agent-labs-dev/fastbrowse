@@ -2551,7 +2551,7 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     let mime = headers.get("content-type").cloned().unwrap_or_default();
     // Chrome shows a PDF in its viewer, whose text never reaches the page's DOM: it is kept as a file is, so its text
     // reaches the run the way a downloaded file's does.
-    let mut kept = false;
+    let mut handled = false;
     if is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf" {
         let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
         let url = str_of(&event["request"]["url"]);
@@ -2559,7 +2559,9 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
         match capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
             .await
         {
-            Ok(saved) => kept = saved && response_mime(&mime) != "application/pdf",
+            // A download the run kept or refused is the run's: the browser saves no copy of it. A PDF the viewer shows
+            // is no download and stays in the viewer.
+            Ok(()) => handled = is_download(&mime, &disposition),
             Err(_) => {
                 browser_warning(
                     shared,
@@ -2572,10 +2574,11 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
         }
     }
     // Never leave a request paused, even if capture above failed. The request or session may already be gone
-    // (navigation, tab close), which is fine to swallow here. A file the run kept is already in its downloads
-    // directory, and the browser cannot be told where to save (an extension run is refused
-    // `Browser.setDownloadBehavior`), so it is aborted rather than saved a second time in the user's profile.
-    let (method, params) = if kept {
+    // (navigation, tab close), which is fine to swallow here. A download the run handled itself, kept in its downloads
+    // directory or refused, is aborted: the browser cannot be told where to save (an extension run is refused
+    // `Browser.setDownloadBehavior`), so continuing it would save a copy in the user's profile that the run holds or
+    // refused. What the run did not capture, a failed capture or a PDF in the viewer, continues.
+    let (method, params) = if handled {
         ("Fetch.failRequest", json!({"requestId": request_id, "errorReason": "Aborted"}))
     } else {
         ("Fetch.continueRequest", json!({"requestId": request_id}))
@@ -2596,7 +2599,7 @@ async fn capture_download(
     mime: &str,
     complete: bool,
     content_length: Option<u64>,
-) -> Result<bool, BoxError> {
+) -> Result<(), BoxError> {
     let name = download_filename(disposition, url);
     // A response that states its size over the ceiling is refused without being read: pulling gigabytes through the
     // DevTools socket only to discard them costs the run memory and time for nothing.
@@ -2604,7 +2607,7 @@ async fn capture_download(
         && stated > shared.max_download_bytes as u64
     {
         refuse_download(shared, name, url, too_large(shared, stated));
-        return Ok(false);
+        return Ok(());
     }
     let body =
         shared.session().send("Fetch.getResponseBody", json!({"requestId": request_id}), Some(session_id)).await?;
@@ -2613,10 +2616,9 @@ async fn capture_download(
     if raw.len() > shared.max_download_bytes {
         // Bounded size: refuse to hold an oversized body in memory as an artifact, and say that it was refused.
         refuse_download(shared, name, url, too_large(shared, raw.len() as u64));
-        return Ok(false);
+        return Ok(());
     }
-    keep_download(shared, name, url, url, mime, &raw, complete).await?;
-    Ok(true)
+    keep_download(shared, name, url, url, mime, &raw, complete).await
 }
 
 /// Raw bytes read from the page per command. Each comes back as one base64 string inside one frame of the extension
