@@ -34,6 +34,8 @@ export interface StartRequest {
   profile: string;
   /** Ask the core to treat irreversible steps the task asks for as authorized, so they are not held for the person. */
   authorizeIrreversible: boolean;
+  /** Film the run into the app's recordings folder. The core needs ffmpeg for it and refuses the run without it. */
+  record: boolean;
 }
 
 /** A stored secret as the panel may see it: never its value. */
@@ -137,6 +139,7 @@ function startRequest(value: unknown): StartRequest {
     task: text(given.task, 'task'),
     profile: text(given.profile, 'profile'),
     authorizeIrreversible: given.authorizeIrreversible === true,
+    record: given.record === true,
   };
   if (typeof given.start === 'string' && given.start.trim() !== '') request.start = given.start.trim();
   return request;

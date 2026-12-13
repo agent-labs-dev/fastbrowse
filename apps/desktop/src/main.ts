@@ -89,6 +89,7 @@ async function main(): Promise<void> {
     dropClient: dropSidecar,
     secrets,
     history,
+    recordingsDir: join(app.getPath('userData'), 'recordings'),
     browserLabel: LABEL,
     useProfile: partition => relay.useProfile(partition),
     emit,

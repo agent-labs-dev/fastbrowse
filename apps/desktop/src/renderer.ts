@@ -256,6 +256,7 @@ $('new').addEventListener('submit', event => {
       task: $<HTMLTextAreaElement>('newTask').value,
       profile: $<HTMLInputElement>('newProfile').value,
       authorizeIrreversible: $<HTMLInputElement>('newAuthorize').checked,
+      record: $<HTMLInputElement>('newRecord').checked,
       ...($<HTMLInputElement>('newStart').value.trim() ? { start: $<HTMLInputElement>('newStart').value } : {}),
     })
     .catch(notice);

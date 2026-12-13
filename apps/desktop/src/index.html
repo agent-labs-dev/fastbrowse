@@ -30,6 +30,8 @@
       <label>Start address <span class="fine">(optional)</span><input id="newStart" inputmode="url" placeholder="https://"></label>
       <label>Profile <span class="fine">(its sign-ins stay between runs)</span><input id="newProfile" value="default" required></label>
       <label class="check"><input type="checkbox" id="newAuthorize"> Authorize irreversible steps the task asks for</label>
+      <label class="check"><input type="checkbox" id="newRecord"> Record a video of the run</label>
+      <p class="fine">Recording needs ffmpeg on the PATH. Without it the run does not start and says so.</p>
       <button class="primary">Start the run</button>
     </form>
     <form class="steer" id="steerForm" hidden>

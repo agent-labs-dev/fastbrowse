@@ -3,6 +3,9 @@
 // app only carries the person's answer to `run/authorize`: whether a step is held, and whether the task asked for
 // it, is the core's to decide.
 
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
 import {
   AbortError,
   ProcessExitedError,
@@ -30,6 +33,8 @@ export interface RunControllerOptions {
   dropClient: (reason: string) => void;
   secrets: SecretStore;
   history: RunHistory;
+  /** The folder a run's recordings are written to. */
+  recordingsDir: string;
   /** The label the app's host record carries, which the run names as its extension browser. */
   browserLabel: string;
   /** Make tabs open in the named profile's partition from now on. */
@@ -94,6 +99,10 @@ export class RunController {
       };
       if (request.start !== undefined) options.start = request.start;
       if (request.authorizeIrreversible) options.authorization = { irreversibleActions: true };
+      if (request.record) {
+        mkdirSync(this.#options.recordingsDir, { recursive: true });
+        options.record = join(this.#options.recordingsDir, `${startedAt}.mp4`);
+      }
       if (refs.length > 0) options.secrets = { refs, resolve: name => secrets.resolve(name) };
       const result = await client.run(request.task, options);
       finish(endingOf(result), result);

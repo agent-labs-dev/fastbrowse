@@ -41,9 +41,9 @@ test('start is validated into a request and a blank start address is dropped', a
   const { handlers, calls, panel } = setup();
   await handlers.get(Channel.start)!(
     { sender: panel },
-    { task: 't', profile: 'p', authorizeIrreversible: 'yes', start: ' ' },
+    { task: 't', profile: 'p', authorizeIrreversible: 'yes', record: 'yes', start: ' ' },
   );
-  assert.deepEqual(calls[0], ['start', { task: 't', profile: 'p', authorizeIrreversible: false }]);
+  assert.deepEqual(calls[0], ['start', { task: 't', profile: 'p', authorizeIrreversible: false, record: false }]);
   assert.throws(() => handlers.get(Channel.start)!({ sender: panel }, { profile: 'p' }), /task/);
 });
 
