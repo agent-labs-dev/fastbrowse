@@ -522,6 +522,43 @@ async fn test_an_editing_host_is_not_named_by_the_text_it_holds() {
     assert_eq!(field.context.as_deref(), Some("Description"), "{field:?}");
 }
 
+/// Fills the one text field of `html` and returns the step's result with the field's `innerText` after it.
+async fn fill_editor(h: &Harness, html: &str, text: &str) -> (fastbrowse_core::page::ActResult, serde_json::Value) {
+    h.goto("/dispatch.html").await;
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    let observation = h.observe().await;
+    let field = observation.controls.iter().find(|c| c.role == "textbox").expect("the editing host");
+    let result = h.page.act(&fill(field, text), &observation).await.unwrap();
+    (result, eval_active(&h.page, "document.querySelector('[contenteditable]').innerText").await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_of_several_lines_lands_in_an_editor_that_draws_each_as_a_paragraph() {
+    let Some(h) = harness().await else { return };
+    let text = "First line\nSecond line\n\nAfter a blank line";
+    let html = "<div contenteditable=true tabindex=0><p>Old text</p></div>";
+    let (result, shown) = fill_editor(&h, html, text).await;
+    // An editor that drops a line did not take the text.
+    let dropping = "<div contenteditable=true tabindex=0 \
+                    oninput=\"this.innerHTML = '<p>First line</p><p>Second line</p>'\"><p>Old text</p></div>";
+    let (dropped, _) = fill_editor(&h, dropping, text).await;
+    let (windows_lines, _) = fill_editor(&h, html, "First line\r\n\r\nSecond line").await;
+    // An editor that holds a blank line open with a no-break space still took the text.
+    let padding = "<div contenteditable=true tabindex=0 oninput=\"this.innerHTML = \
+                   '<p>First line</p><p>&nbsp;</p><p>Second line</p>'\"><p>Old text</p></div>";
+    let (padded, _) = fill_editor(&h, padding, "First line\n\nSecond line").await;
+    // Line breaks alone leave nothing to compare, so an editor that refused them did not take the fill.
+    let refusing = "<div contenteditable=true tabindex=0 onbeforeinput=\"event.preventDefault()\"></div>";
+    let (refused, _) = fill_editor(&h, refusing, "\n\n").await;
+    h.close().await;
+    assert_ne!(shown, json!(text), "the editor's paragraphs read back with their margins");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert_eq!(dropped.outcome, StepOutcome::Failed, "{dropped:?}");
+    assert_eq!(windows_lines.outcome, StepOutcome::Executed, "{windows_lines:?}");
+    assert_eq!(padded.outcome, StepOutcome::Executed, "{padded:?}");
+    assert_eq!(refused.outcome, StepOutcome::Failed, "{refused:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_label_is_named_as_it_renders_without_its_template_whitespace() {
     let Some(h) = harness().await else { return };

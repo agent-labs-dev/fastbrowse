@@ -468,6 +468,55 @@ async fn test_target_changed_in_a_pointer_entry_frame_is_never_pressed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
+    // Each page's field is set up by a script; what lands is told by the insert reaching the field as typed, never by
+    // the value the page leaves in it (#1604).
+    for (typed, setup, expected) in [
+        // A mask rewrites the field on its input event, after the insert reached it.
+        ("12/34", "e.addEventListener('input', () => { e.value = '12 / 34'; });", StepOutcome::Executed),
+        (
+            "4242424242424242",
+            "e.addEventListener('input', () => { e.value = '4242 4242 4242 4242'; });",
+            StepOutcome::Executed,
+        ),
+        // The browser cut the insert to the field's length: the text did not reach it.
+        ("4242", "e.maxLength = 3;", StepOutcome::Failed),
+        // The page refused the insert and left the stale value, which holds the typed characters in order.
+        (
+            "US",
+            "e.value = 'United States'; e.addEventListener('beforeinput', ev => ev.preventDefault());",
+            StepOutcome::Failed,
+        ),
+        // The page refused the insert and wrote the text onto the stale value itself.
+        (
+            "US",
+            "e.value = 'United States'; e.addEventListener('beforeinput', ev => { ev.preventDefault(); e.value += 'US'; });",
+            StepOutcome::Failed,
+        ),
+        // A controlled input rejected the edit and put the previous value back: the receipt was seen, the edit was not kept.
+        ("abc", "e.value = '100'; e.addEventListener('input', () => { e.value = '100'; });", StepOutcome::Failed),
+        // The same for a clear: the field was emptied and its handler restored the old value.
+        ("", "e.value = '100'; e.addEventListener('input', () => { e.value = '100'; });", StepOutcome::Failed),
+        // A controlled input that keeps a reformatted edit over a previous value lands.
+        ("abc", "e.value = '100'; e.addEventListener('input', () => { e.value = 'ABC'; });", StepOutcome::Executed),
+    ] {
+        let Some(h) = harness().await else { return };
+        h.goto("/dispatch.html").await;
+        eval_active(
+            &h.page,
+            &format!(
+                "document.body.innerHTML = '<input aria-label=Masked>'; const e = document.querySelector('input'); {setup}"
+            ),
+        )
+        .await;
+        let obs = observe_until(&h.page, "Masked").await;
+        let result = h.page.act(&fill(find(&obs, "Masked"), typed), &obs).await.expect("act");
+        assert_eq!(result.outcome, expected, "{typed} with {setup}: {:?}", result.detail);
+        h.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_fill_follows_a_replacement_only_at_the_original_position() {
     for framed in [false, true] {
         for mode in ["replace", "replace-late", "replace-decoy"] {
@@ -567,6 +616,71 @@ async fn test_secret_fill_does_not_follow_a_replacement() {
     assert_eq!(result.outcome, StepOutcome::Failed);
     assert_eq!(find(&h.observe().await, "Origin").value.as_deref(), Some(""));
     assert_eq!(eval_active(&h.page, "clicks").await, json!(["target"]));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_secret_fill_into_a_masked_field_landed_and_leaves_no_receipt_in_the_page() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input aria-label=Card>'; const e = document.querySelector('input'); \
+         e.addEventListener('input', () => { e.value = '4242 4242 4242 4242'; });",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Card").await;
+    let secret = Action {
+        secret: true,
+        secret_origin: Some(sites().main.clone()),
+        ..fill(find(&obs, "Card"), "4242424242424242")
+    };
+    let result = h.page.act(&secret, &obs).await.expect("act");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{:?}", result.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fills_receipt_does_not_count_for_the_next_fill() {
+    // The first field takes its text as typed; the second refuses the insert and keeps a stale value that holds the
+    // typed characters in order. Neither the first fill's receipt nor any listener outlives it.
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input aria-label=First><input aria-label=Second>'; \
+         const second = document.querySelectorAll('input')[1]; second.value = 'United States'; \
+         second.addEventListener('beforeinput', ev => ev.preventDefault());",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Second").await;
+    let first = h.page.act(&fill(find(&obs, "First"), "US"), &obs).await.expect("act");
+    assert_eq!(first.outcome, StepOutcome::Executed, "{:?}", first.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    let second = h.page.act(&fill(find(&obs, "Second"), "US"), &obs).await.expect("act");
+    assert_eq!(second.outcome, StepOutcome::Failed, "{:?}", second.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_text_that_landed_in_another_field_is_not_the_checked_fields_fill() {
+    // Focus moves to the other field as the insert begins, so the text lands there while the checked field keeps a
+    // stale value that holds the typed characters in order.
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input aria-label=Country><div style=\"height:300px\"></div><input aria-label=Other>'; \
+         const [country, other] = document.querySelectorAll('input'); country.value = 'United States'; \
+         country.addEventListener('beforeinput', () => other.focus());",
+    )
+    .await;
+    let obs = observe_until(&h.page, "Country").await;
+    let result = h.page.act(&fill(find(&obs, "Country"), "US"), &obs).await.expect("act");
+    assert_eq!(result.outcome, StepOutcome::Failed, "{:?}", result.detail);
+    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
     h.close().await;
 }
 
