@@ -311,6 +311,16 @@ def _provenance(run: LoadedRun) -> tuple[str, str, dict[str, str]]:
     return agent_sha, runner_sha, provenance.extra
 
 
+def physical_attempts(run: LoadedRun) -> dict[str, tuple[TrialResult, ...]]:
+    """Every physical attempt of each trial, in ledger order; Parallax's LoadedRun keeps only the selected one."""
+    by_key: dict[str, list[TrialResult]] = {}
+    for line in (run.path / "results.jsonl").read_text().splitlines():
+        if line.strip():
+            attempt = TrialResult.model_validate_json(line)
+            by_key.setdefault(attempt.key, []).append(attempt)
+    return {key: tuple(attempts) for key, attempts in by_key.items()}
+
+
 def _verify_upload(run: LoadedRun) -> bool:
     marker = run.path / VERIFICATION_MARKER
     if not marker.is_file():
@@ -424,6 +434,7 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
         }
         for official_group in OFFICIAL_SOURCES.values()
     }
+    attempts_by_run: dict[Path, dict[str, tuple[TrialResult, ...]]] = {}
     for (group_id, arm, _task, _repeat), (run, result) in selected.items():
         task_ids = (
             official_task_ids[group_id] if group_id in OFFICIAL_SOURCES.values() else set(_required_task_ids(group_id))
@@ -434,7 +445,7 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
         if result.verdict in {Verdict.PASS, Verdict.FAIL}:
             row = trial_result_to_row(
                 result,
-                attempts=tuple(attempt for attempt in run.attempts if attempt.key == result.key),
+                attempts=attempts_by_run.setdefault(run.path, physical_attempts(run)).get(result.key, ()),
                 official=group_id in OFFICIAL_SOURCES.values(),
             )
             rows_by_group.setdefault(group_id, {}).setdefault(arm, []).append(row)
