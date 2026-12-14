@@ -360,7 +360,9 @@ impl Read {
     fn render(&self, count: usize) -> String {
         let (tool, noun, first, total, place) = (self.tool, self.noun, self.first, self.total, &self.place);
         if count == 0 {
-            return format!("\n{tool} shows no {noun} of {total}{place}: none fit your context; read them again from {first}\n");
+            return format!(
+                "\n{tool} shows no {noun} of {total}{place}: none fit your context; read them again from {first}\n"
+            );
         }
         let last = first + count - 1;
         let body = self.lines[..count].join("\n");

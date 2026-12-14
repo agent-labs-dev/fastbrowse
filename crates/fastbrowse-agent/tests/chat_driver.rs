@@ -1834,7 +1834,10 @@ async fn test_a_done_planned_behind_reads_is_dropped_and_the_reads_are_shown() {
     ]);
     run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
     let told = driver.told(1);
-    assert!(told.contains("19: Filler line 15 of page 1") && told.contains("read_controls shows controls 1 to 1 of 1"), "{told}");
+    assert!(
+        told.contains("19: Filler line 15 of page 1") && told.contains("read_controls shows controls 1 to 1 of 1"),
+        "{told}"
+    );
     assert!(told.contains("1 planned action(s) were not run because"), "{told}");
 }
 
