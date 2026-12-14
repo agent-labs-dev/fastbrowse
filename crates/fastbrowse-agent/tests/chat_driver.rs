@@ -1769,6 +1769,41 @@ async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers
 }
 
 #[tokio::test]
+async fn test_reads_planned_together_are_all_run_and_shown() {
+    // Five read_text calls planned in one turn ran as one: the first cleared the rest, which were never told dropped,
+    // so a driver comparing prices over six pages never saw four of them and answered from the two it had read.
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 30 of"},
+            {"tool": "read_controls", "from": 1, "count": 5},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("\n19: Filler line 15 of page 1\n"), "{told}");
+    assert!(told.contains("\n34: Filler line 30 of page 1\n"), "{told}");
+    assert!(told.contains("read_controls shows controls 1 to 1 of 1"), "{told}");
+}
+
+#[tokio::test]
+async fn test_an_action_planned_behind_a_read_is_dropped_and_the_driver_told() {
+    // What follows a read was planned without its result, so it waits for the next turn, and the driver is told.
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+            {"tool": "scroll", "id": null, "down": true},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("\n19: Filler line 15 of page 1\n"), "{told}");
+    assert!(told.contains("1 planned action(s) were not run because"), "{told}");
+}
+
+#[tokio::test]
 async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
