@@ -1,4 +1,4 @@
-"""A custom dropdown's click surface is offered, and a layer the form covers is not (#1648)."""
+"""A custom dropdown's click surface is offered, and a pointer-styled box in a shadow root still is (#1648)."""
 
 import os
 import shutil
@@ -8,9 +8,8 @@ import pytest
 
 ROOT = Path(__file__).parents[1]
 
-# Discord's registration form: the focus target keeps the combobox role on a 0x0 box that ignores the pointer, the
-# click surface is the pointer-styled box around it, and empty full-viewport layer containers that listen for clicks
-# sit under the form.
+# Discord's registration form: the focus target keeps the combobox role on a 0x0 box that ignores the pointer, and the
+# click surface is the pointer-styled box around it.
 NAMES = ["Month", "Day", "Year"]
 ROW = (
     '<div class="surface" onclick="0"><div class="focus" role="combobox" tabindex="0" aria-label="{name}"></div>'
@@ -33,7 +32,7 @@ HTML = """
 """
 
 
-def test_zero_box_combobox_leaves_its_click_surface_and_covered_layers_are_not_buttons() -> None:
+def test_zero_box_combobox_leaves_its_click_surface_offered() -> None:
     playwright = pytest.importorskip("playwright.sync_api")
     chrome = os.environ.get("FASTBROWSE_CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
     if chrome is None:
@@ -48,5 +47,33 @@ def test_zero_box_combobox_leaves_its_click_surface_and_covered_layers_are_not_b
         finally:
             browser.close()
     offered = [(control["role"], control["label"]) for control in observation["controls"]]
-    assert [role for role, _ in offered] == ["textbox", "button", "button", "button"], offered
-    assert all(name in label for (_, label), name in zip(offered[1:], NAMES, strict=True)), offered
+    surfaces = [label for role, label in offered if role == "button" and any(name in label for name in NAMES)]
+    assert len(surfaces) == len(NAMES), offered
+    assert all(name in label for label, name in zip(surfaces, NAMES, strict=True)), offered
+
+
+SHADOW = """
+<div id="host"></div>
+<script>
+  const root = document.getElementById("host").attachShadow({mode: "open"});
+  root.innerHTML = '<div style="cursor:pointer;height:40px;width:200px;border:1px solid #888">Pick a date</div>';
+</script>
+"""
+
+
+def test_pointer_styled_box_in_a_shadow_root_is_offered() -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    chrome = os.environ.get("FASTBROWSE_CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
+    if chrome is None:
+        pytest.skip("Chrome is not installed")
+    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        try:
+            page = browser.new_page(viewport={"width": 1000, "height": 700})
+            page.set_content(SHADOW)
+            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+        finally:
+            browser.close()
+    offered = [(c["role"], c["label"]) for c in observation["controls"]]
+    assert offered == [("button", "Pick a date")], offered

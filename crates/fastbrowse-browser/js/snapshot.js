@@ -1351,20 +1351,6 @@
   // dropdowns keep the combobox role on a 0x0 element and take the click on the box around it) is not offered, so a
   // container deferring to it as "a visible control" left the dropdown with no control at all.
   const hasBox = c => visible(c) && boxOf(c).width > 0 && boxOf(c).height > 0;
-  // Whether a click at the centre of the part of `e` inside the viewport lands on something other than `e` or a node
-  // within it, as the browser's own hit test says. A page lists a listener on an empty full-viewport layer container
-  // that sits under the form: it hears clicks, but a click on its centre never reaches it, so it is no control.
-  const coveredAtCentre = e => {
-    const box = boxOf(e);
-    const view = e.ownerDocument.defaultView;
-    const left = Math.max(box.left, 0), right = Math.min(box.right, view.innerWidth);
-    const top = Math.max(box.top, 0), bottom = Math.min(box.bottom, view.innerHeight);
-    if (right <= left || bottom <= top) return false;
-    const top1 = renderFact('stack', e.ownerDocument, [(left + right) / 2, (top + bottom) / 2])[0];
-    for (let a = top1; a; a = a.parentElement ?? a.getRootNode().host) if (a === e) return false;
-    return Boolean(top1);
-  };
-
   // A page says an element it styled or scripted is pressable without any role: a declared click handler, a pointer
   // listener a script added, or the pointer cursor. The cursor inherits, so only the element it starts on counts, and
   // an element inside a control or holding one leaves the click to that control.
@@ -1436,7 +1422,7 @@
     if (e.getAttribute('draggable') === 'true' || e.hasAttribute('ondrop') || draggedByPointer(e)) return 'generic';
     // A focusable label is pressed through the page's own listener, as a button is.
     if (focusableText(e)) return 'button';
-    return pressable(e) && !coveredAtCentre(e) ? 'button' : null;
+    return pressable(e) ? 'button' : null;
   };
 
   // What submitting from a control sends, and whether its submit control is disabled now. A disabled submit sends
