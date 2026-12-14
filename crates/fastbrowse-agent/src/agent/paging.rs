@@ -12,8 +12,9 @@ use crate::memory::latest_page;
 impl Agent {
     /// A read changes nothing on the page, so reads planned together all run and are all shown in the next turn. An
     /// action planned behind them was planned without what they show, so it waits for the next turn and the driver is
-    /// told, as it is for an action a page change dropped. Cleared whole, five reads planned in one turn ran as one and
-    /// the driver never learnt the other four had not.
+    /// told, as it is for an action a page change dropped. Everything after the leading reads goes, a read behind
+    /// another action included. Cleared whole, five reads planned in one turn ran as one and the driver never learnt the
+    /// other four had not.
     fn drop_after_reads(&self, state: &mut RunState) {
         let reads = state
             .chat
@@ -25,7 +26,7 @@ impl Agent {
         if dropped > 0 {
             state.chat.queue.truncate(reads);
             state.chat.notices.push(
-                Notice::new().count(dropped).rule(" planned action(s) were not run because they were planned before the reads above them showed their text; plan again from what the reads show."),
+                Notice::new().count(dropped).rule(" planned action(s) were not run because they came after a read in your plan, before you had seen what it shows (a refused read shows nothing); plan them again from what the reads show."),
             );
         }
     }
