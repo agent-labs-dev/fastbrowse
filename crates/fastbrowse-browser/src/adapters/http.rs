@@ -137,15 +137,18 @@ fn parse_url(url: &str) -> Result<Target, HttpError> {
     Ok(Target { tls, host: host.to_owned(), port, authority: authority.to_owned(), path })
 }
 
+// The ring provider is deprecated upstream for lacking post-quantum key exchange. It stays because aws-lc-rs
+// compiles C and breaks the wheel and cross builds (fastbrowse-clients chose ring for the same reason).
+#[allow(deprecated)]
 fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
             let config =
-                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                     .with_safe_default_protocol_versions()
-                    .expect("aws-lc-rs offers TLS 1.2 and 1.3")
+                    .expect("ring offers TLS 1.2 and 1.3")
                     .with_root_certificates(roots)
                     .with_no_client_auth();
             Arc::new(config)
