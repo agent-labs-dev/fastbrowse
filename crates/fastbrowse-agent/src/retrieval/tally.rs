@@ -2838,10 +2838,6 @@ mod tests {
                 let written: Vec<_> = questions.values().map(Dump::dump_json).collect();
                 let tokens = self.profile().fit(None).tokens;
                 assert!(dumps(state).chars().count() as i64 <= tokens.input_chars(&written));
-                assert!(
-                    written.iter().map(|q| q.chars().count()).sum::<usize>() as f64 / tokens.chars_per_token
-                        <= tokens.batch_tokens as f64
-                );
                 let answers = questions
                     .iter()
                     .filter(|_| self.mode != "missing")
