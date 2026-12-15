@@ -43,7 +43,12 @@ class StepReadingJev(ScriptedJev):
         choices = {key: question for key, question in questions.items() if isinstance(question, ChoiceQuestion)}
         texts = {key: question.instructions for key, question in choices.items()}
         self.questions.append(texts)
-        picked = {"met": "asked", "values": "later", "happened": "yes" if CLEARED in texts["happened"] else "no"}
+        picked = {
+            "met": "asked",
+            "values": "later",
+            "happened": "yes" if CLEARED in texts["happened"] else "no",
+            "responded": "none",
+        }
         answers: dict[str, Answer] = {
             key: ChoiceAnswer(
                 choice=choice,
@@ -94,7 +99,8 @@ async def test_a_delete_after_a_dialog_was_opened_and_cancelled_goes_ahead(
     start, posted = gallery
     questions = await delete_after("click Reorder gallery; click Cancel; click delete", cdp_url, start)
     assert posted == ["Test image"], questions
-    assert all(CLEARED in texts[key] for texts in questions for key in ("met", "values", "happened")), questions
+    keys = ("met", "values", "happened", "responded")
+    assert all(CLEARED in texts[key] for texts in questions for key in keys), questions
 
 
 @pytest.mark.timeout(120)
