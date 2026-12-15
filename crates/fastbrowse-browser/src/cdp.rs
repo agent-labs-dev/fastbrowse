@@ -140,9 +140,6 @@ pub struct Capabilities {
     /// The browser is the person's own, where a file chooser the run fails to intercept opens a native picker in
     /// front of them: a run with files stops when interception is refused rather than carrying on without it.
     pub picker_in_persons_browser: bool,
-    /// The host reports each file the browser itself saved (`Fastbrowse.downloaded`), so a download the run could not
-    /// capture off the wire is read from where the browser put it and kept in the run's downloads directory.
-    pub reports_downloads: bool,
 }
 
 #[derive(Debug, Clone)]

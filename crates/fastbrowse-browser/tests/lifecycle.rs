@@ -656,69 +656,6 @@ async fn test_a_blob_download_is_kept_as_an_artifact() {
     session.close().await.unwrap();
 }
 
-/// A file the extension's browser saved itself, which `Fetch` did not capture, is read from where the browser put it
-/// and kept like a captured one: the run's own downloads directory holds it and a repeat of it is told apart.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_file_the_browser_saved_is_kept_as_an_artifact() {
-    let fake = FakeChrome::start().await;
-    let source = fake.session(fake.connection()).await;
-    let session = fake.new_session(fake.connection(), SessionOptions::default());
-    let capabilities = Capabilities { reports_downloads: true, ..shim::CAPABILITIES };
-    testing::open_owned_tab_with_client(&session, &source, capabilities, "https://example.test/").await.unwrap();
-    let directory = std::env::temp_dir().join(format!("fastbrowse-browser-saved-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("meme723.png");
-    std::fs::write(&path, b"png bytes").unwrap();
-    let url = "https://example.test/meme723.png";
-    let saved = json!({"url": url, "path": path.to_str().unwrap(), "mime": "image/png", "state": "complete"});
-
-    let before = session.downloads_settled();
-    testing::dispatch(&session, "Page.downloadWillBegin", begin(url, "main"), Some("session"));
-    assert!(!session.download_settled(before, 0.1).await, "the save is awaited until the extension reports it");
-    testing::dispatch(&session, shim_downloaded(), saved.clone(), None);
-    assert!(session.download_settled(before, 3.0).await);
-    testing::settle_background(&session).await;
-    let artifacts = session.artifacts();
-    assert_eq!(artifacts.len(), 1, "{artifacts:?}");
-    assert_eq!((artifacts[0].name.as_str(), artifacts[0].size_bytes), ("meme723.png", 9));
-    assert!(!session.repeated_download(before));
-
-    let again = session.downloads_settled();
-    testing::dispatch(&session, shim_downloaded(), saved, None);
-    assert!(session.download_settled(again, 3.0).await);
-    assert!(session.repeated_download(again), "the same file saved again is told apart");
-
-    let unfinished = json!({"url": url, "path": path.to_str().unwrap(), "mime": "image/png", "state": "interrupted"});
-    testing::dispatch(&session, shim_downloaded(), unfinished, None);
-    assert_eq!(settled_refusals(&session, again + 1).await, 1);
-    session.close().await.unwrap();
-    source.close().await.unwrap();
-    std::fs::remove_dir_all(&directory).unwrap();
-}
-
-/// An extension that does not report downloads is never waited on for one.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_browser_save_is_not_awaited_without_the_extension_reporting_it() {
-    let fake = FakeChrome::start().await;
-    let source = fake.session(fake.connection()).await;
-    let session = fake.new_session(fake.connection(), SessionOptions::default());
-    testing::open_owned_tab_with_client(&session, &source, shim::CAPABILITIES, "https://example.test/").await.unwrap();
-    let before = session.downloads_settled();
-    testing::dispatch(
-        &session,
-        "Page.downloadWillBegin",
-        begin("https://example.test/file.png", "main"),
-        Some("session"),
-    );
-    assert!(!session.download_settled(before, 5.0).await, "nothing is coming, so nothing is waited for");
-    session.close().await.unwrap();
-    source.close().await.unwrap();
-}
-
-fn shim_downloaded() -> &'static str {
-    fastbrowse_browser::extension::DOWNLOADED_EVENT
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_blob_is_read_in_an_isolated_world_of_the_frame_that_made_it() {
     let fake = FakeChrome::start().await;

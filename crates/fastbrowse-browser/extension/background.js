@@ -119,7 +119,7 @@ const ops = {
     runs.set(conn, run);
     updateBadge();
     // The methods it relays, so a run that needs one this copy predates fails before it starts instead of mid-task.
-    return { protocol: PROTOCOL, extensionVersion: chrome.runtime.getManifest().version, reportsDownloads: true, methods: [...(await allowedMethods())], ...(await identity()) };
+    return { protocol: PROTOCOL, extensionVersion: chrome.runtime.getManifest().version, methods: [...(await allowedMethods())], ...(await identity()) };
   },
   async ping() {
     return {};
@@ -291,31 +291,6 @@ chrome.tabs.onCreated.addListener(async tab => {
     // A tab that cannot be debugged (a chrome:// page) is still reported; commands to it fail with the reason.
   }
   send({ conn, event: 'popup', tabId: tab.id, openerTabId: tab.openerTabId, url: tab.pendingUrl || tab.url || '' });
-});
-
-/**
- * The run a finished download belongs to. The downloads API does not say which tab started one, so it is the run
- * whose tab is on the page the download was requested from, else the only run there is.
- */
-async function downloadOwner(item) {
-  for (const [conn, run] of runs) {
-    for (const tabId of run.tabs) {
-      const tab = await chrome.tabs.get(tabId).catch(() => null);
-      if (tab && item.referrer && tab.url === item.referrer) return conn;
-    }
-  }
-  return runs.size === 1 ? runs.keys().next().value : undefined;
-}
-
-// Chrome saves a file the run could not read off the wire in its own downloads folder, which a run cannot choose
-// from here. The run is told where the file landed and keeps it in its own downloads directory.
-chrome.downloads.onChanged.addListener(async delta => {
-  const state = delta.state?.current;
-  if (state !== 'complete' && state !== 'interrupted') return;
-  const [item] = await chrome.downloads.search({ id: delta.id });
-  const conn = item && (await downloadOwner(item));
-  if (conn === undefined) return;
-  send({ conn, event: 'downloaded', url: item.url, path: item.filename, mime: item.mime, state });
 });
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
