@@ -7,7 +7,7 @@
   "minimum_chrome_version": "125",
   "homepage_url": "https://www.fastbrowse.ai/",
   "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
-  "permissions": ["debugger", "tabs", "tabGroups", "nativeMessaging", "storage", "alarms"],
+  "permissions": ["debugger", "tabs", "tabGroups", "nativeMessaging", "storage", "alarms", "downloads"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {
     "default_title": "fastbrowse",

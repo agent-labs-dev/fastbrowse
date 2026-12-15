@@ -53,6 +53,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     keeps_run_tabs: false,
     // The extension drives the person's own Chrome.
     picker_in_persons_browser: true,
+    // Only an extension whose hello says so has the downloads permission: an older copy reports nothing.
+    reports_downloads: false,
 };
 
 const SERVER_ERROR: i64 = -32000;
@@ -512,6 +514,12 @@ impl Relay {
                     }
                 }
             }
+            // A file the browser saved for one of the run's pages, with where it put it.
+            "downloaded" => {
+                let params = json!({"url": message["url"], "path": message["path"], "mime": message["mime"],
+                    "state": message["state"]});
+                self.emit(super::DOWNLOADED_EVENT, params, None);
+            }
             "tabRemoved" => {
                 let known = self.tabs.lock().unwrap().attached.remove(&tab).is_some();
                 if known {
@@ -632,7 +640,11 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Co
             });
         }
     });
-    let capabilities = Capabilities { keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true), ..CAPABILITIES };
+    let capabilities = Capabilities {
+        keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true),
+        reports_downloads: hello["reportsDownloads"].as_bool() == Some(true),
+        ..CAPABILITIES
+    };
     Ok(Connection { endpoint: Endpoint { commands, frames, capabilities }, hello })
 }
 
