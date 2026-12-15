@@ -97,8 +97,12 @@ def _usage(results: Iterable[TrialResult]) -> tuple[int | None, int, int, int, f
     usages = [usage for result in results for usage in result.usage]
     if not usages:
         return 0, 0, 0, 0, 0.0
-    jev_calls = sum(usage.requests for usage in usages if usage.component == "jev")
-    llm_calls = sum(usage.requests for usage in usages if usage.component == "llm")
+    jev_calls = sum(usage.requests or 0 for usage in usages if usage.component == "jev")
+    # One usage line with no count makes the sum unknown; a partial sum would read as a measured total.
+    llm_calls: int | None = 0
+    for usage in usages:
+        if usage.component == "llm":
+            llm_calls = None if llm_calls is None or usage.requests is None else llm_calls + usage.requests
     input_tokens = sum(usage.input for usage in usages)
     output_tokens = sum(usage.output for usage in usages)
     agent_ms = sum(result.agent_ms or 0 for result in results)
@@ -300,6 +304,17 @@ def _sources(
     return sources
 
 
+def read_attempts(run: LoadedRun) -> dict[str, tuple[TrialResult, ...]]:
+    """Every physical attempt in the run's results.jsonl by trial key, in the order written. `load_run` keeps only each
+    key's last row, and a retried trial's seconds, dollars and request counts are the sum of its attempts."""
+    by_key: dict[str, list[TrialResult]] = {}
+    for line in (run.path / "results.jsonl").read_text().splitlines():
+        if line.strip():
+            attempt = TrialResult.model_validate_json(line)
+            by_key.setdefault(attempt.key, []).append(attempt)
+    return {key: tuple(attempts) for key, attempts in by_key.items()}
+
+
 def _provenance(run: LoadedRun) -> tuple[str, str, dict[str, str]]:
     provenance = read_provenance(run.path)
     agent_sha = provenance.extra.get("fastbrowse.agent_sha")
@@ -392,6 +407,7 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
     if not loaded:
         raise ValueError("no Parallax run directories were supplied")
     metadata: dict[Path, tuple[str, str, dict[str, str]]] = {}
+    attempts_by_run = {run.path: read_attempts(run) for run in loaded}
     selected: dict[tuple[GroupId, Arm, str, int], tuple[LoadedRun, TrialResult]] = {}
     for run in loaded:
         source = _official_source(run)

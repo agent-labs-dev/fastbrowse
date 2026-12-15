@@ -370,7 +370,7 @@ eval-data = [
 requires-dist = [
     { name = "httpx", extras = ["http2"], specifier = ">=0.28.1,<1" },
     { name = "packaging", specifier = ">=24,<27" },
-    { name = "parallax-evals", marker = "extra == 'evals'", specifier = "==2.0.0.dev70" },
+    { name = "parallax-evals", marker = "extra == 'evals'", specifier = "==2.0.0.dev76" },
     { name = "pydantic", specifier = ">=2.14.2,<3" },
     { name = "pyyaml", marker = "extra == 'eval-data'", specifier = ">=6.0.3,<7" },
 ]
@@ -380,7 +380,7 @@ provides-extras = ["eval-data", "evals"]
 bench = [{ name = "pytest-codspeed", specifier = ">=5.0.4,<6" }]
 dev = [
     { name = "actionlint-py", specifier = "==1.7.12.25" },
-    { name = "parallax-evals", specifier = "==2.0.0.dev70" },
+    { name = "parallax-evals", specifier = "==2.0.0.dev76" },
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.2,<10" },
     { name = "pytest-asyncio", specifier = ">=1.4.1,<2" },
@@ -417,7 +417,7 @@ requires-dist = [
     { name = "fastbrowse", extras = ["eval-data"], directory = "../" },
     { name = "httpx" },
     { name = "langfuse", specifier = ">=5.0.4,<6" },
-    { name = "parallax-evals", extras = ["browser"], specifier = "==2.0.0.dev70" },
+    { name = "parallax-evals", extras = ["browser"], specifier = "==2.0.0.dev76" },
     { name = "pydantic", specifier = ">=2.12" },
 ]
 
@@ -791,7 +791,7 @@ wheels = [
 
 [[package]]
 name = "parallax-evals"
-version = "2.0.0.dev70"
+version = "2.0.0.dev76"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "croniter" },
@@ -807,9 +807,9 @@ dependencies = [
     { name = "tzdata" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/d8/4b63658c44171525f6c25d6a80ee3ddd79e7827157a07436b843d59ff43e/parallax_evals-2.0.0.dev70.tar.gz", hash = "sha256:21cfd9b816e548cad19723cf12c87828a6eda7daf484964da6627a9c71421a50", size = 2327365, upload-time = "2026-12-05T15:06:01.092Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/4d/cbb7525281529b079515a2fb17c2bd777f6ccb40975a7d265d8c0193cec7/parallax_evals-2.0.0.dev76.tar.gz", hash = "sha256:5be86802b7dce69a16e09e1a3dc08665f71e86977964062ff8c6ee0f7fcce657", size = 2345598, upload-time = "2026-12-14T22:19:20.497Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1c/ca/63e0af4692270d74f4cbe20df5033b972785db53e5b46f2a22a1e8793688/parallax_evals-2.0.0.dev70-py3-none-any.whl", hash = "sha256:f5c36872001c2c3ec643c5f965c52bec8cb3369b0f8bb77f25ce777c6f43f999", size = 1238725, upload-time = "2026-12-05T15:05:59.559Z" },
+    { url = "https://files.pythonhosted.org/packages/34/e7/98e1f0e7d4c71162bb1665ed8f6b39e4cc69262b628a078782df271bd0bd/parallax_evals-2.0.0.dev76-py3-none-any.whl", hash = "sha256:333f2da108fb2702d7359a4ada5bbec625ef1c6cbd46cde92b986423f10eaad9", size = 1234176, upload-time = "2026-12-14T22:19:18.43Z" },
 ]
 
 [package.optional-dependencies]
