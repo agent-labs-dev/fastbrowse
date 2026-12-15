@@ -2,7 +2,8 @@
 // Electron's `safeStorage` and answer only serve's `secrets/resolve`: they are never sent to the panel, to a model or
 // into a log. Signing in by hand in the pane stays the default, so the store is empty until the person adds one.
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { SecretRef } from 'fastbrowse';
@@ -17,12 +18,14 @@ export interface KeychainLike {
 }
 
 interface Stored {
+  /** The secret's name: the filename is only a digest of it, so a long name still fits. */
+  name: string;
   origins: string[];
   /** The value, encrypted by the keychain, in base64. */
   sealed: string;
 }
 
-const fileOf = (name: string): string => `${Buffer.from(name, 'utf8').toString('hex')}.json`;
+const fileOf = (name: string): string => `${createHash('sha256').update(name, 'utf8').digest('hex')}.json`;
 
 function readStored(path: string): Stored | null {
   try {
@@ -38,6 +41,19 @@ function writeAtomic(path: string, content: string): void {
   const staged = `${path}.${process.pid}.tmp`;
   writeFileSync(staged, content, { mode: 0o600 });
   renameSync(staged, path);
+}
+
+/** Writes `path` only when nothing is there yet: the file appears whole or not at all, and an existing one stays. */
+function writeIfAbsent(path: string, content: string): void {
+  const staged = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(staged, content, { mode: 0o600 });
+  try {
+    linkSync(staged, path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  } finally {
+    unlinkSync(staged);
+  }
 }
 
 /**
@@ -57,23 +73,20 @@ export class SecretStore {
   }
 
   #migrate(legacyFile: string): void {
-    let saved: Record<string, Stored>;
+    // Renaming claims the file for this instance alone: any other instance finds it gone and moves nothing, so a
+    // stale legacy value never overwrites what another instance has since saved or deleted.
+    const claimed = `${legacyFile}.${randomUUID()}.migrating`;
     try {
-      saved = JSON.parse(readFileSync(legacyFile, 'utf8')) as Record<string, Stored>;
+      renameSync(legacyFile, claimed);
     } catch (error) {
-      // No file is nothing to move. One that cannot be read is not: it is left alone for the person to see.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
+    const saved = JSON.parse(readFileSync(claimed, 'utf8')) as Record<string, { origins: string[]; sealed: string }>;
     for (const [name, entry] of Object.entries(saved)) {
-      const path = join(this.#dir, fileOf(name));
-      if (readStored(path) === null) writeAtomic(path, JSON.stringify(entry));
+      writeIfAbsent(join(this.#dir, fileOf(name)), JSON.stringify({ name, origins: entry.origins, sealed: entry.sealed }));
     }
-    try {
-      unlinkSync(legacyFile);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    unlinkSync(claimed);
   }
 
   #entries(): Map<string, Stored> {
@@ -81,7 +94,7 @@ export class SecretStore {
     for (const file of readdirSync(this.#dir)) {
       if (!file.endsWith('.json')) continue;
       const entry = readStored(join(this.#dir, file));
-      if (entry !== null) entries.set(Buffer.from(file.slice(0, -'.json'.length), 'hex').toString('utf8'), entry);
+      if (entry !== null) entries.set(entry.name, entry);
     }
     return entries;
   }
@@ -103,7 +116,7 @@ export class SecretStore {
       throw new Error('the system keyring is not available, so a secret would be saved unencrypted: not saved');
     }
     const sealed = this.#keychain.encryptString(value).toString('base64');
-    writeAtomic(join(this.#dir, fileOf(name)), JSON.stringify({ origins, sealed }));
+    writeAtomic(join(this.#dir, fileOf(name)), JSON.stringify({ name, origins, sealed }));
   }
 
   delete(name: string): void {

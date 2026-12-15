@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -80,6 +80,56 @@ test('the single secrets file older versions kept moves into the folder', () => 
     assert.equal(store.resolve('password'), 'hunter2');
     assert.deepEqual(store.list(), [{ name: 'password', origins: ['https://site.com'] }]);
     assert.throws(() => readFileSync(legacy), /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a long name is kept: the filename is a bounded digest and the record holds the name', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fbs-'));
+  try {
+    const file = join(dir, 'secrets');
+    const store = new SecretStore(file, keychain());
+    const name = 'n'.repeat(128);
+    store.set(name, ['https://a.com'], 'v');
+    assert.ok(readdirSync(file).every(entry => entry.length <= 255));
+    assert.equal(store.resolve(name), 'v');
+    assert.deepEqual(new SecretStore(file, keychain()).list(), [{ name, origins: ['https://a.com'] }]);
+    store.delete(name);
+    assert.equal(store.resolve(name), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('only one instance moves the legacy file, and a later change is not undone by it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fbs-'));
+  try {
+    const legacy = join(dir, 'secrets.json');
+    const file = join(dir, 'secrets');
+    const old = Buffer.from('dlo').toString('base64');
+    writeFileSync(legacy, JSON.stringify({ a: { origins: ['https://a.com'], sealed: old } }));
+    const first = new SecretStore(file, keychain(), legacy);
+    first.set('a', ['https://a.com'], 'new');
+    const second = new SecretStore(file, keychain(), legacy);
+    assert.equal(second.resolve('a'), 'new');
+    first.delete('a');
+    assert.equal(new SecretStore(file, keychain(), legacy).resolve('a'), null);
+    assert.ok(!existsSync(legacy));
+    assert.deepEqual(readdirSync(dir), ['secrets']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a legacy entry never replaces one already in the folder', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fbs-'));
+  try {
+    const legacy = join(dir, 'secrets.json');
+    const file = join(dir, 'secrets');
+    new SecretStore(file, keychain()).set('a', ['https://a.com'], 'kept');
+    writeFileSync(legacy, JSON.stringify({ a: { origins: ['https://a.com'], sealed: Buffer.from('dlo').toString('base64') } }));
+    assert.equal(new SecretStore(file, keychain(), legacy).resolve('a'), 'kept');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
