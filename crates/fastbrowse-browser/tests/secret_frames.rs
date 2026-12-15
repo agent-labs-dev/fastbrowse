@@ -34,10 +34,17 @@ async fn a_secret_fill_withholds_every_later_frame_whatever_a_reading_says() {
     let measured = json!({"result": {"value": [
         "fingerprint", "guard", [100, 100], false, false, "https://example.test/", [1280, 720], true
     ]}});
-    // The measurements, then the field handed focus with nothing over it; the insertion is the next script.
+    // The measurements; the press that focuses the field (its receipt armed, then seen arrive); then the field
+    // handed focus with nothing over it. The insertion is the next script.
     fake.queue(
         "Runtime.evaluate",
-        [measured.clone(), measured, json!({"result": {"value": [1, false, true, "none"]}})],
+        [
+            measured.clone(),
+            measured,
+            json!({"result": {"value": true}}),
+            json!({"result": {"value": true}}),
+            json!({"result": {"value": [1, false, true, "none"]}}),
+        ],
     );
     let action = Action {
         target_id: Some(observation.controls[0].id.clone()),
