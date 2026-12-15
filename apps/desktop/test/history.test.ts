@@ -105,6 +105,17 @@ test('a run with nothing reported by the core is unknown, not zero', () => {
   assert.equal(ledgerLine(entry.ledger), 'cost unknown');
 });
 
+test('two histories on one file keep both histories runs', () =>
+  withFile(file => {
+    const a = new RunHistory(file);
+    const b = new RunHistory(file);
+    const entry = entryOf('t', 'p', 1, 2, ending, null);
+    a.add(entry);
+    b.add(entry);
+    assert.equal(new RunHistory(file).list().length, 2);
+    assert.equal(b.list().length, 2);
+  }));
+
 test('a file that is not JSON starts empty and is kept aside, not overwritten', () =>
   withFile(file => {
     writeFileSync(file, '[{"id":');

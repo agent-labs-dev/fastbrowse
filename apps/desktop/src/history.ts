@@ -107,6 +107,12 @@ export class RunHistory {
   constructor(file: string, newId: () => string = randomUUID) {
     this.#file = file;
     this.#newId = newId;
+    this.#records.push(...this.#load());
+  }
+
+  /** The runs the file holds now, reporting in `problems` whatever was wrong with it. */
+  #load(): RunRecord[] {
+    const file = this.#file;
     let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
@@ -114,22 +120,23 @@ export class RunHistory {
       // No file is an empty history. One that cannot be read starts empty too, so the app still opens.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         this.problems.push(`${file} could not be read: ${String(error)}`);
-      return;
+      return [];
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (error) {
       this.#setAside(`is not valid JSON (${String(error)})`, renameSync);
-      return;
+      return [];
     }
     if (!Array.isArray(parsed)) {
       this.#setAside('does not hold a list of runs', renameSync);
-      return;
+      return [];
     }
-    this.#records.push(...parsed.filter(isRecord));
-    const dropped = parsed.length - this.#records.length;
+    const records = parsed.filter(isRecord);
+    const dropped = parsed.length - records.length;
     if (dropped > 0) this.#setAside(`held ${dropped} entries that are not runs, which are dropped`, copyFileSync);
+    return records;
   }
 
   /** Keep the file as it was beside the original, named for what was wrong with it, and say so in `problems`. */
@@ -150,6 +157,8 @@ export class RunHistory {
 
   add(entry: RunEntry): RunRecord {
     const record = { id: this.#newId(), ...entry };
+    // Another history on the same file may have added runs since this one last read it, so write on top of the file.
+    this.#records.splice(0, this.#records.length, ...this.#load());
     mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
     const staged = `${this.#file}.${process.pid}`;
     writeFileSync(staged, JSON.stringify([...this.#records, record]), { mode: 0o600 });
