@@ -124,6 +124,11 @@ pub async fn evaluate_batches(
     let mut written: Vec<String> = Vec::new();
     let mut batch_size = 0.0;
     let mut sent_chars = 0usize;
+    // A question asked twice in one pass, such as two notes with the same text and heading, is the same input beside
+    // the same state: it is sent once and its answer given to every key that asked it. The batches run together, so
+    // `known` learns the first answer only after the second was sent (44 of 521 questions in one PyPI tally).
+    let mut first_asked: HashMap<String, String> = HashMap::new();
+    let mut repeats: Vec<(String, String)> = Vec::new();
     // Bounds the questions alone: every batch resends the state, so a state counted here would leave a long one room
     // for a single question per request. The state itself is held to the model's limits below.
     let limit = tokens.batch_tokens.min(tokens.state_plus_all_questions) as f64;
@@ -135,10 +140,15 @@ pub async fn evaluate_batches(
             answered.insert(key.clone(), answer);
             continue;
         }
+        if let Some(first) = first_asked.get(&json) {
+            repeats.push((key.clone(), first.clone()));
+            continue;
+        }
         let size = text::len(&json) as f64 / ratio;
         if state_chars > tokens.input_chars(&[&json]) {
             continue;
         }
+        first_asked.insert(json.clone(), key.clone());
         if !batch.is_empty()
             && (batch.len() >= most || batch_size + size > limit || {
                 let with: Vec<&str> = written.iter().map(String::as_str).chain([json.as_str()]).collect();
@@ -232,6 +242,11 @@ pub async fn evaluate_batches(
     }
     let known = answered.len();
     answered.extend(results.into_iter().flatten().flatten());
+    for (key, first) in repeats {
+        if let Some(answer) = answered.get(&first).cloned() {
+            answered.insert(key, answer);
+        }
+    }
     Ok(Some(Answered {
         known,
         answers: answered,
@@ -358,8 +373,9 @@ mod tests {
     #[test]
     fn test_many_questions_go_as_small_requests_even_when_one_would_fit() {
         let jev = fake("");
-        let many: IndexMap<String, Question> =
-            (0..40).map(|i| (format!("q{i}"), NoulQuestion::new("x".repeat(300), None, None).into())).collect();
+        let many: IndexMap<String, Question> = (0..40)
+            .map(|i| (format!("q{i}"), NoulQuestion::new(format!("{i}{}", "x".repeat(300)), None, None).into()))
+            .collect();
         let tokens = TokenBudget { batch_tokens: 1000, ..TokenBudget::default() };
         let answered = block_on(evaluate_batches(JevPurpose::Verify, &jev, &json!({}), &many, &tokens, None, true))
             .unwrap()
@@ -373,7 +389,7 @@ mod tests {
     fn a_request_carries_no_more_questions_than_the_model_takes() {
         let jev = Fake { max_questions: Some(3), ..fake("") };
         let many: IndexMap<String, Question> =
-            (0..7).map(|i| (format!("q{i}"), NoulQuestion::new("x", None, None).into())).collect();
+            (0..7).map(|i| (format!("q{i}"), NoulQuestion::new(format!("x{i}"), None, None).into())).collect();
         let answered = block_on(evaluate_batches(
             JevPurpose::Verify,
             &jev,
@@ -387,6 +403,22 @@ mod tests {
         assert_eq!(answered.unwrap().answers.len(), 7);
         let sizes: Vec<usize> = jev.sent.lock().unwrap().iter().map(Vec::len).collect();
         assert_eq!(sizes, [3, 3, 1]);
+    }
+
+    /// Two notes with the same text and heading ask the same question beside the same page; a tally sent both in
+    /// parallel requests, before either answer was known (#1741).
+    #[test]
+    fn a_question_asked_twice_in_one_pass_is_sent_once_and_answers_both() {
+        let jev = fake("");
+        let asked = questions(&[("a", "same"), ("b", "other"), ("c", "same")]);
+        let answered =
+            block_on(evaluate_batches(JevPurpose::Verify, &jev, &json!({}), &asked, &one_per_batch(), None, true))
+                .unwrap()
+                .unwrap();
+        assert_eq!(answered.answers.len(), 3);
+        assert_eq!(answered.answers["c"], answered.answers["a"]);
+        let sent = jev.sent.lock().unwrap();
+        assert_eq!(*sent, [vec!["a".to_string()], vec!["b".to_string()]]);
     }
 
     #[test]

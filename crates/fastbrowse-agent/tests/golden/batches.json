@@ -2260,7 +2260,7 @@
   "questions": {
    "c0": {
     "type": "choice",
-    "instructions": "Pick one",
+    "instructions": "Pick one 0",
     "criteria": {
      "a": "A",
      "b": {
@@ -2271,7 +2271,7 @@
    },
    "c1": {
     "type": "choice",
-    "instructions": "Pick one",
+    "instructions": "Pick one 1",
     "criteria": {
      "a": "A",
      "b": {
@@ -2282,7 +2282,7 @@
    },
    "c2": {
     "type": "choice",
-    "instructions": "Pick one",
+    "instructions": "Pick one 2",
     "criteria": {
      "a": "A",
      "b": {
@@ -2304,7 +2304,7 @@
    {
     "jev": {
      "state": "{\"k\":[1,2.0,null,true]}",
-     "questions": "{\"c0\":{\"type\":\"choice\",\"instructions\":\"Pick one\",\"criteria\":{\"a\":\"A\",\"b\":{\"what\":\"B\",\"not_for\":null}}},\"c1\":{\"type\":\"choice\",\"instructions\":\"Pick one\",\"criteria\":{\"a\":\"A\",\"b\":{\"what\":\"B\",\"not_for\":null}}},\"c2\":{\"type\":\"choice\",\"instructions\":\"Pick one\",\"criteria\":{\"a\":\"A\",\"b\":{\"what\":\"B\",\"not_for\":null}}}}"
+     "questions": "{\"c0\":{\"type\":\"choice\",\"instructions\":\"Pick one 0\",\"criteria\":{\"a\":\"A\",\"b\":{\"what\":\"B\",\"not_for\":null}}},\"c1\":{\"type\":\"choice\",\"instructions\":\"Pick one 1\",\"criteria\":{\"a\":\"A\",\"b\":{\"what\":\"B\",\"not_for\":null}}},\"c2\":{\"type\":\"choice\",\"instructions\":\"Pick one 2\",\"criteria\":{\"a\":\"A\",\"b\":{\"what\":\"B\",\"not_for\":null}}}}"
     },
     "response": {
      "evaluation": {
