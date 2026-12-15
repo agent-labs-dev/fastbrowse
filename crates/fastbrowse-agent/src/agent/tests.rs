@@ -4238,27 +4238,87 @@ async fn test_a_failed_or_unavailable_run_answers_partially_from_answering_notes
     }
 }
 
-/// A provider's moderation 400 on the action prompt is a refusal, not an outage: the run that met it after reading pages
-/// reports what it read, as a step limit does, instead of an error with no answer and no evidence (#1737).
-#[tokio::test]
-async fn test_a_composing_run_a_provider_refused_reports_what_it_read() {
-    use fastbrowse_core::llm::{Fault, FaultClass, LLMError};
-
-    use crate::AgentError;
+/// A composing state that read "Record A: 99" as context only, and the agent whose composer writes it up as a claim.
+fn composer_and_context_read() -> (Agent, RunState) {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WrongRecord));
-    let mut state = run_state();
-    state.compose = true;
+    let mut state = RunState { compose: true, ..run_state() };
     let page = capture(&[(BlockKind::Paragraph, "Record A: 99")]);
     state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::Code));
+    (agent, state)
+}
+
+fn llm_refused(purpose: LLMPurpose) -> Flow {
+    use fastbrowse_core::llm::{Fault, FaultClass};
+    let refused = LLMError::Refused(Fault::new(FaultClass::Http(400), "Invalid prompt: your prompt was flagged"));
+    Flow::Agent(crate::AgentError::Llm(refused.from_call("openrouter", purpose)))
+}
+
+/// A provider's moderation 400 on the action prompt is a refusal of that request, not an outage: the run that met it
+/// after reading pages has its composer write up what it read, as a step limit does, instead of an error with no
+/// answer and no evidence (#1737).
+#[tokio::test]
+async fn test_a_composing_run_a_provider_refused_reports_what_it_read() {
+    let (agent, mut state) = composer_and_context_read();
     let ledger = state.ledger.clone();
-    let refused = LLMError::Failed(Fault::new(FaultClass::Http(400), "Invalid prompt: your prompt was flagged"))
-        .from_call("openrouter", LLMPurpose::Action);
-    let result = agent.stopped(Flow::Agent(AgentError::Llm(refused)), Some(&mut state), &ledger).await;
+    let result = agent.stopped(llm_refused(LLMPurpose::Action), Some(&mut state), &ledger).await;
     assert_eq!(result.status, Status::Error);
-    assert_eq!(result.failure_kind.as_deref(), Some("Llm.Failed/openrouter/action/http-400"));
+    assert_eq!(result.failure_kind.as_deref(), Some("Llm.Refused/openrouter/action/http-400"));
     assert!(!result.retryable);
     assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record A: 99")));
     assert!(!result.evidence.is_empty());
+    assert_eq!(ledger.state().llm_calls, 1);
+}
+
+/// Only the provider's refusal of the action prompt is written up by the composer. A browser failure, an unsure step,
+/// an invalid answer, a refused key, Jev's failures and a refused compose request answer from the notes as they stand,
+/// with no model call: a composer would claim what was read only as context, which answers nothing (#967).
+#[tokio::test]
+async fn test_a_failure_other_than_a_refused_action_prompt_composes_nothing() {
+    use fastbrowse_core::decision::DecisionError;
+    use fastbrowse_core::llm::{Fault, FaultClass};
+
+    use crate::AgentError;
+    let flows: [fn() -> Flow; 7] = [
+        || Flow::Browser(BrowserError::Unavailable("browser gone".into())),
+        || Flow::Unsure(super::state::Unsure::new("the step cannot go on")),
+        || Flow::Agent(AgentError::Invalid("an answer the code cannot use".into())),
+        || {
+            let key = LLMError::Rejected(Fault::new(FaultClass::Http(401), "key refused"));
+            Flow::Agent(AgentError::Llm(key.from_call("openrouter", LLMPurpose::Action)))
+        },
+        || Flow::Agent(AgentError::Jev(DecisionError::rejected("refused"))),
+        || Flow::Agent(AgentError::Jev(DecisionError::input_too_large("too large"))),
+        || llm_refused(LLMPurpose::Compose),
+    ];
+    for flow in flows {
+        let (agent, mut state) = composer_and_context_read();
+        let ledger = state.ledger.clone();
+        let case = format!("{:?}", flow());
+        let result = agent.stopped(flow(), Some(&mut state), &ledger).await;
+        assert_eq!(result.status, Status::Error, "{case}");
+        assert_eq!(result.answer, None, "{case}");
+        assert!(result.citations.is_empty(), "{case}");
+        let spent = ledger.state();
+        assert_eq!((spent.llm_calls, spent.jev_calls), (0, 0), "{case}");
+    }
+}
+
+/// A failed run that did not compose answers from its notes as they stand: it asks no question of the task's output,
+/// and keeps an answer it read before a later step that changed the site.
+#[tokio::test]
+async fn test_a_failed_run_keeps_an_answer_read_before_its_last_step_and_asks_nothing() {
+    let form = capture(&[(BlockKind::Paragraph, "United Kingdom")]);
+    let mut state = run_state();
+    state.notes = Notes::new([Fact::read("United Kingdom", block_evidence(&form, "s0"), FactReader::Code).answering()]);
+    state.notes.remember_capture(&form, 0);
+    state.history.push(executed(Some(Operation::Click), Some("Germany"), true));
+    let jev = Arc::new(IntentJev::new("carried_out"));
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let ledger = state.ledger.clone();
+    let result = agent.stopped(llm_refused(LLMPurpose::Action), Some(&mut state), &ledger).await;
+    assert_eq!(result.status, Status::Error);
+    assert_eq!(jev.calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the task's output is not asked");
+    assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("United Kingdom")), "{:?}", result.answer);
 }
 
 #[tokio::test]
