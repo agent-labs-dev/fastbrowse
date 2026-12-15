@@ -96,7 +96,13 @@ const RELEASE_NEW_TAB_JS: &str = "window.__fastbrowse?.releaseNewTab?.() ?? null
 /// browser accepted the event, not once the page ran it: a tab in the background has dropped presses that were answered
 /// all the same, and the step then reported a click that never happened, while a slow renderer runs a press it was
 /// answered for later than a read would look. The listeners sit on the control's window in the capture phase and note
-/// only trusted events, the ones the run dispatches; the first one settles `arrived`. `PRESS_ARRIVED_JS` waits for it
+/// only trusted events, the ones the run dispatches; the first one settles `arrived`. A page's own capture handler on
+/// the window can stop those events before the listeners run, so the receipt also reads the browser's user activation,
+/// which the browser sets on a trusted press before any page handler sees it and no handler can stop. Activation
+/// begins at the press and not at the release, so it never settles `arrived`; it is sampled while armed, because it
+/// lapses after a few seconds, and counts as received when the wait ends. A document already active at arming (a
+/// press within the last seconds) cannot tell its press from the earlier one and is judged by the listeners alone.
+/// `PRESS_ARRIVED_JS` waits for it
 /// in the page, so a late press is seen when it lands, removes the listeners and answers what was seen, or `null` for
 /// another document: a press that navigated was received by the page it left. Removing the listeners settles the wait,
 /// so no read stays pending on a press that will not come. A press that never arrives is read back by
@@ -107,17 +113,21 @@ const ARM_PRESS_RECEIPT_JS: &str = "(id => { \
     if (!view) return false; \
     r.pressReceipt?.off(); \
     const kinds = ['pointerdown', 'mousedown', 'mouseup', 'click']; \
+    const activation = view.navigator.userActivation; \
+    const fresh = !!activation && !activation.isActive; \
     let arrive; \
-    const receipt = { seen: false, arrived: new Promise(done => { arrive = done; }), off: () => { kinds.forEach(k => view.removeEventListener(k, note, true)); \
+    const receipt = { seen: false, pressed: false, arrived: new Promise(done => { arrive = done; }), \
+        received: () => receipt.seen || receipt.pressed, \
+        off: () => { kinds.forEach(k => view.removeEventListener(k, note, true)); view.clearInterval(watch); \
         if (r.pressReceipt === receipt) delete r.pressReceipt; arrive(); } }; \
     const note = event => { if (event.isTrusted) { receipt.seen = true; arrive(); } }; \
     kinds.forEach(k => view.addEventListener(k, note, true)); \
+    const watch = fresh ? view.setInterval(() => { if (activation.isActive) receipt.pressed = true; }, 25) : 0; \
     r.pressReceipt = receipt; \
     return true; \
 })";
-const PRESS_ARRIVED_JS: &str = "(async () => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; await p.arrived; const seen = p.seen; p.off(); return seen; })()";
-const PRESS_RECEIVED_JS: &str =
-    "(() => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; p.off(); return p.seen; })()";
+const PRESS_ARRIVED_JS: &str = "(async () => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; await p.arrived; const seen = p.received(); p.off(); return seen; })()";
+const PRESS_RECEIVED_JS: &str = "(() => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; const seen = p.received(); p.off(); return seen; })()";
 /// A download's bytes are taken off the paused response in a task of its own, which normally finishes before the
 /// click's settle does. Paid only by a click whose own input began a navigation and left the page unchanged.
 const DOWNLOAD_SETTLE_SECONDS: f64 = 1.5;
