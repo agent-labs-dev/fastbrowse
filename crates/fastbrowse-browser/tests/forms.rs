@@ -575,6 +575,26 @@ async fn test_an_unnamed_editor_is_named_by_what_precedes_it_not_its_live_previe
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_an_unnamed_field_keeps_the_explicit_name_of_its_wrapper_over_an_outer_heading() {
+    let Some(h) = harness().await else { return };
+    for editor in [
+        "<input>",
+        "<textarea></textarea>",
+        "<div contenteditable=true tabindex=0>Draft</div>",
+    ] {
+        h.goto("/dispatch.html").await;
+        let html = format!(
+            "<section><h2>Settings</h2><div role=group aria-label=\"Description\">{editor}</div></section>"
+        );
+        eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(&html).unwrap())).await;
+        let observation = h.observe().await;
+        let field = observation.controls.iter().find(|c| c.role == "textbox").expect("the field");
+        assert_eq!(field.context.as_deref(), Some("Description"), "{editor}: {field:?}");
+    }
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_a_label_is_named_as_it_renders_without_its_template_whitespace() {
     let Some(h) = harness().await else { return };
     h.goto("/dispatch.html").await;

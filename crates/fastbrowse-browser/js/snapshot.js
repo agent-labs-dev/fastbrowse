@@ -1849,9 +1849,14 @@
   const repeated = new Set();
   const controlByElement = new Map();
   const labelsByRole = new Map();
-  const nameOf = (scope, element, label, nearest, own = null) => {
+  // The name an author put on a wrapper is a declaration about what it holds, whatever the wrapper's text says.
+  const explicitName = (scope, label) => {
     const aria = (scope.getAttribute('aria-label') || '').trim();
-    if (aria && aria !== label) return aria;
+    return aria !== label ? aria : '';
+  };
+  const nameOf = (scope, element, label, nearest, own = null) => {
+    const explicit = explicitName(scope, label);
+    if (explicit) return explicit;
     const section = sectionOf(scope, element, label, nearest);
     if (section) return section;
     // A line kept though other controls share it, as a commenter's name link is under each of their comments, does
@@ -2166,7 +2171,8 @@
     element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
   // A label stands before its field. Around a text field, what follows it in a wrapper is its content or a rendering of
   // it (a Markdown editor's live preview), which says nothing of which field this is, so a wrapper names the field only
-  // once some text outside every control precedes it; otherwise the climb goes on to the section that does.
+  // once some text outside every control precedes it; otherwise the climb goes on to the section that does. Only
+  // names inferred from a wrapper's text are held to that: an explicit name still names the field it wraps.
   const TEXT_FIELD = ['textbox', 'searchbox'];
   const namedBefore = (scope, element) => {
     const texts = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
@@ -2185,7 +2191,7 @@
     const field = TEXT_FIELD.includes(controlByElement.get(element)?.role);
     let first = '';
     for (let e = element.parentElement, path = element; e && e !== e.ownerDocument.body; path = e, e = e.parentElement) {
-      if (!field || namedBefore(e, element)) first ||= nameOf(e, element, label, true, own);
+      first ||= !field || namedBefore(e, element) ? nameOf(e, element, label, true, own) : explicitName(e, label);
       if (!isCard(e)) continue;
       // An action row's own caption ("Actions") is the first text the climb meets and names no item, so the card
       // is named by what it holds outside the row that holds the control.
