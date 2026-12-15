@@ -112,6 +112,9 @@ static REFUSE_COOKIES_JS: LazyLock<String> = LazyLock::new(|| {
 pub const INPUT_WORLD: &str = "fastbrowse-input";
 /// The binding the input watch calls, from its isolated world only, when the run's own input moved the page.
 pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
+/// The binding the input watch calls, from its isolated world only, for each trusted mouse release a page's
+/// document receives.
+pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// Whether the run's own input moved the page. A trusted input event's task, its promise reactions included, and
 /// the task after it are the run's: a form's submit() is planned as a task of its own, queued after the first
 /// timer. A navigation the Navigation API reports in that window, or one the user agent began for a link or form
@@ -120,19 +123,35 @@ pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
 /// read as the move of whatever click came before it. DOM events and the navigate event reach an isolated world's
 /// listeners too. Code's own events are not trusted, so code opens the window around them, from this world only: a
 /// page that could open it could pass its own move off as the run's. A window left open closes itself.
+/// A click first dispatches a cancelable ping on the control's own window, and the watch cancels it only when it was
+/// registered with the document (`INPUT_WATCH_FROM_START_JS`) and its listeners are still there, which a press report
+/// is worth nothing without: a watch started in a loaded document sits behind that document's own handlers, and
+/// `document.open()` removes a watch's listeners without a navigation.
+/// The same watch reports each trusted mouse release to the press binding: it comes after the press and ahead of the
+/// click, in the task that runs the click handlers, so a report means the page has run the whole click. It is registered before any page
+/// script runs, so a page's capture handler that stops the event cannot hide it, and what the page does with a press
+/// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from.
 pub const INPUT_HISTORY_JS: &str = concat!(
     "(() => { if (globalThis.__watching) return; globalThis.__watching = true; let input = 0; ",
+    "addEventListener('fastbrowse-input-ping', ev => { if (globalThis.__listensSinceStart) ev.preventDefault(); }, ",
+    "{capture: true}); ",
     "const later = () => setTimeout(() => setTimeout(() => { input--; }, 0), 0); ",
     "globalThis.__openInput = () => { input++; return setTimeout(() => { input--; }, 2000); }; ",
     "globalThis.__closeInput = timer => { clearTimeout(timer); later(); }; ",
     "for (const type of ['click', 'submit', 'keydown', 'keyup', 'input', 'change', 'pointerup', 'mouseup']) ",
     "addEventListener(type, ev => { if (!ev.isTrusted) return; input++; later(); }, ",
     "{capture: true, passive: true}); ",
+    "addEventListener('mouseup', ev => { ",
+    "const press = globalThis['__fastbrowseInputPress']; ",
+    "if (ev.isTrusted && typeof press === 'function') press('1'); }, {capture: true, passive: true}); ",
     "if (globalThis.navigation) navigation.addEventListener('navigate', ev => { ",
     "if (!(ev.userInitiated || input > 0)) return; ",
     "const report = globalThis['__fastbrowseInputNavigation']; if (typeof report === 'function') report('1'); }); ",
     "})()"
 );
+
+/// Registered with a new document, ahead of the watch itself: it marks the watch as one that listened from the start.
+pub const INPUT_WATCH_FROM_START_JS: &str = "if (!globalThis.__watching) globalThis.__listensSinceStart = true; ";
 
 /// How long a click that is opening a window waits for Chrome to announce its tab. In ten runs of a link opening a
 /// new window, the tab was announced from 0.08 to 2.5 seconds after the click, and the one a loaded machine
@@ -419,6 +438,8 @@ pub(crate) struct Shared {
     pub(crate) client: Mutex<Option<Cdp>>,
     pub(crate) state: Mutex<State>,
     pub(crate) dialog_opened: watch::Sender<u64>,
+    /// Bumped for each trusted mouse release the input watch reports, on any page.
+    pub(crate) input_presses: watch::Sender<u64>,
     /// File choosers opened whose input is not yet held by the page's registry.
     pub(crate) chooser_pins: watch::Sender<u32>,
     /// Bumped on every `Page.lifecycleEvent`: the page's own signal that it is still loading or has settled, so a
@@ -487,6 +508,7 @@ impl BrowserSession {
             client: Mutex::new(None),
             state: Mutex::default(),
             dialog_opened: watch::channel(0).0,
+            input_presses: watch::channel(0).0,
             chooser_pins: watch::channel(0).0,
             lifecycle: watch::channel(0).0,
             snapshot,
@@ -1078,6 +1100,11 @@ impl BrowserSession {
         }
     }
 
+    /// Counts the trusted mouse releases the pages receive from now on; it changes when the next one arrives.
+    pub fn watch_presses(&self) -> watch::Receiver<u64> {
+        self.0.input_presses.subscribe()
+    }
+
     /// How many navigations to another document the run's own input has begun, on any page, so far.
     pub fn input_navigations(&self) -> u32 {
         self.0.state.lock().unwrap().input_navigations
@@ -1289,8 +1316,11 @@ impl BrowserSession {
         let target_id = str_of(&target["targetId"]);
         let attach = self.send("Target.attachToTarget", json!({"targetId": target_id, "flatten": true}), None).await?;
         let session_id = str_of(&attach["sessionId"]);
-        together(vec![Box::pin(self.show(&target_id, &session_id)), Box::pin(self.prepare_session(&session_id, true))])
-            .await?;
+        together(vec![
+            Box::pin(self.show(&target_id, &session_id)),
+            Box::pin(self.prepare_session(&session_id, true, false)),
+        ])
+        .await?;
         self.run_document_scripts(&session_id).await;
         self.0.state.lock().unwrap().insert_tab(TabState {
             target_id: target_id.clone(),
@@ -1398,8 +1428,11 @@ impl BrowserSession {
         let attach = self.send("Target.attachToTarget", json!({"targetId": target_id, "flatten": true}), None).await?;
         let session_id = str_of(&attach["sessionId"]);
         // Foregrounding the tab and enabling its session are independent, and both finish before the tab is used.
-        together(vec![Box::pin(self.show(&target_id, &session_id)), Box::pin(self.prepare_session(&session_id, true))])
-            .await?;
+        together(vec![
+            Box::pin(self.show(&target_id, &session_id)),
+            Box::pin(self.prepare_session(&session_id, true, url == "about:blank")),
+        ])
+        .await?;
         self.0.state.lock().unwrap().insert_tab(TabState {
             target_id: target_id.clone(),
             session_id,
@@ -1411,8 +1444,15 @@ impl BrowserSession {
         Ok(())
     }
 
-    pub(crate) async fn prepare_session(&self, session_id: &str, top_level: bool) -> Result<(), BrowserError> {
-        self.prepare_and_resume(session_id, top_level, &AtomicBool::new(false)).await
+    /// `blank`: the session's document is a blank one the run just opened, which has run no page script, so the watch
+    /// started in it listens from its start.
+    pub(crate) async fn prepare_session(
+        &self,
+        session_id: &str,
+        top_level: bool,
+        blank: bool,
+    ) -> Result<(), BrowserError> {
+        self.prepare_and_resume(session_id, top_level, blank, &AtomicBool::new(false)).await
     }
 
     /// `prepare_session`, setting `resumed` once a page Chrome opened paused has been told to run. A resume whose reply
@@ -1422,6 +1462,7 @@ impl BrowserSession {
         &self,
         session_id: &str,
         top_level: bool,
+        blank: bool,
         resumed: &AtomicBool,
     ) -> Result<(), BrowserError> {
         self.check_access().await?;
@@ -1451,7 +1492,15 @@ impl BrowserSession {
             // without it the settle path's lifecycle waits never wake and each one runs to its own deadline.
             ("Page.setLifecycleEventsEnabled", json!({"enabled": true})),
             ("Runtime.addBinding", json!({"name": INPUT_NAVIGATION_BINDING, "executionContextName": INPUT_WORLD})),
-            ("Page.addScriptToEvaluateOnNewDocument", json!({"source": INPUT_HISTORY_JS, "worldName": INPUT_WORLD})),
+            ("Runtime.addBinding", json!({"name": INPUT_PRESS_BINDING, "executionContextName": INPUT_WORLD})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({
+                    "source": format!("{INPUT_WATCH_FROM_START_JS}{INPUT_HISTORY_JS}"),
+                    "worldName": INPUT_WORLD,
+                    "runImmediately": blank,
+                }),
+            ),
             ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": scoped, "flatten": true})),
         ];
         for (method, params) in sends {
@@ -1937,6 +1986,9 @@ impl Shared {
             "Runtime.bindingCalled" if params["name"] == INPUT_NAVIGATION_BINDING => {
                 self.state.lock().unwrap().input_navigations += 1;
             }
+            "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING => {
+                self.input_presses.send_modify(|n| *n += 1);
+            }
             "Page.javascriptDialogClosed" => {
                 // Navigation can dismiss a dialog without going through handle_dialog.
                 if let Some(session) = session {
@@ -1987,7 +2039,12 @@ impl Shared {
                 state.frames_loading.entry((child.clone(), target.clone())).or_insert_with(Instant::now);
                 let session = self.session();
                 self.spawn(&mut state, async move {
-                    let prepared = session.prepare_session(&child, false).await.is_ok();
+                    let prepared = session.prepare_session(&child, false, false).await.is_ok();
+                    // The frame's document may have loaded before the watch's new-document script was registered in
+                    // its session, and a press in it is reported only by that watch.
+                    if prepared {
+                        let _ = session.watch_input_now(&child).await;
+                    }
                     // The frame's own tree says whether Chrome tagged it an ad when it was created: its navigation
                     // can come before this session reports events, so `Page.frameNavigated` alone can miss it.
                     if prepared && let Ok(tree) = session.send("Page.getFrameTree", json!({}), Some(&child)).await {
@@ -2282,7 +2339,7 @@ async fn adopt(
     // attached without ever reaching `state.keepers`, where a failed adoption finds it.
     let (shown, prepared) = tokio::join!(
         session_handle.show(target_id, &session_id),
-        session_handle.prepare_and_resume(&session_id, true, resumed)
+        session_handle.prepare_and_resume(&session_id, true, false, resumed)
     );
     shown?;
     prepared?;

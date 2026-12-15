@@ -55,6 +55,8 @@ pub struct Script {
     /// Answers taken in order before the default, as `transport.results`.
     pub results: HashMap<String, VecDeque<Reply>>,
     hooks: Vec<(String, Hook)>,
+    /// Events sent to the client as a command arrives, before it is answered.
+    emits: Vec<(String, Value)>,
     held: Vec<Held>,
 }
 
@@ -151,6 +153,11 @@ impl FakeChrome {
     /// Run `hook` with each `method` command's params as it arrives, before it is answered.
     pub fn on_call(&self, method: &str, hook: Hook) {
         self.script().hooks.push((method.to_owned(), hook));
+    }
+
+    /// Send `event` (a whole CDP event message) as each `method` command arrives.
+    pub fn emit_on(&self, method: &str, event: Value) {
+        self.script().emits.push((method.to_owned(), event));
     }
 
     /// Answer every held `method` command with `reply`, and stop holding new ones.
@@ -267,7 +274,7 @@ fn handle(
     let method = request["method"].as_str().unwrap_or_default().to_owned();
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
     let session = request["sessionId"].as_str().map(str::to_owned);
-    let (reply, delay, hooks) = {
+    let (reply, delay, hooks, emits) = {
         let mut script = script.lock().unwrap();
         script.calls.push(method.clone());
         script.requests.push((method.clone(), params.clone(), session));
@@ -276,11 +283,15 @@ fn handle(
             Some(failure) => Some(failure.clone()),
             None => script.results.get_mut(&method).and_then(VecDeque::pop_front),
         };
-        (reply, script.delays.get(&method).copied(), hooks)
+        let emits: Vec<Value> = script.emits.iter().filter(|(m, _)| *m == method).map(|(_, e)| e.clone()).collect();
+        (reply, script.delays.get(&method).copied(), hooks, emits)
     };
     seen.send_modify(|n| *n += 1);
     for hook in hooks {
         hook(&params);
+    }
+    for event in emits {
+        let _ = out.send(Message::text(event.to_string()));
     }
     if let Some(reply) = reply {
         answer(out, &id, reply, dropped);

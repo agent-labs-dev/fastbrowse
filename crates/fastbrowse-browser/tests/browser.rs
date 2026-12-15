@@ -93,7 +93,9 @@ enum Toward {
     Client,
 }
 
-/// What to do with one CDP message: `None` drops it, else it is sent on after the delay.
+/// What to do with one CDP message: `None` drops it, else it is sent on after the delay. A command carrying
+/// `"early_ack": true` is answered at once, as Chrome answers an input event once it accepted it, and is sent on after
+/// the delay: the renderer then runs it later than the reply that said it was delivered.
 type Hook = Arc<dyn Fn(Toward, Value) -> Option<(Value, Duration)> + Send + Sync>;
 
 mod proxy {
@@ -102,7 +104,7 @@ mod proxy {
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-    use super::{Hook, Toward, Value};
+    use super::{Hook, Toward, Value, json};
 
     /// Listen for one client at a time and relay each to `upstream` through `hook`, returning the address to dial.
     pub async fn start(upstream: String, hook: Hook) -> String {
@@ -148,6 +150,16 @@ mod proxy {
         hook: Hook,
         back: UnboundedSender<Message>,
     ) {
+        // Messages held back go out through one queue, in the order they came in: sleeps of their own wake in either
+        // order, and a mouse release that overtook its press is no click.
+        let (held, mut held_out) = unbounded_channel::<(tokio::time::Instant, Message)>();
+        let held_to = to.clone();
+        tokio::spawn(async move {
+            while let Some((due, message)) = held_out.recv().await {
+                tokio::time::sleep_until(due).await;
+                let _ = held_to.send(message);
+            }
+        });
         while let Some(Ok(message)) = from.next().await {
             let text = match message {
                 Message::Text(text) => text,
@@ -158,7 +170,13 @@ mod proxy {
             let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
             match hook(toward, value) {
                 None => {}
-                Some((value, delay)) => {
+                Some((mut value, delay)) => {
+                    if toward == Toward::Browser
+                        && value.as_object_mut().is_some_and(|o| o.remove("early_ack").is_some())
+                    {
+                        let ack = json!({"id": value["id"], "result": {}, "sessionId": value["sessionId"]});
+                        let _ = back.send(Message::text(ack.to_string()));
+                    }
                     // A hook that turns a command into a reply answers it itself, and Chrome never hears of it.
                     let answered = toward == Toward::Browser && value.get("method").is_none();
                     let to = if answered { back.clone() } else { to.clone() };
@@ -166,10 +184,7 @@ mod proxy {
                         let _ = to.send(Message::text(value.to_string()));
                         continue;
                     }
-                    tokio::spawn(async move {
-                        tokio::time::sleep(delay).await;
-                        let _ = to.send(Message::text(value.to_string()));
-                    });
+                    let _ = held.send((tokio::time::Instant::now() + delay, Message::text(value.to_string())));
                 }
             }
         }
@@ -182,6 +197,10 @@ mod proxy {
 async fn proxied(connection: BrowserConnection, hook: Hook) -> Option<Harness> {
     let url = proxy::start(connection.cdp_url.clone(), hook).await;
     harness_on(BrowserConnection { cdp_url: url, ..connection }, Config::default(), SessionOptions::default()).await
+}
+
+fn expression(value: &Value) -> &str {
+    value["params"]["expression"].as_str().unwrap_or_default()
 }
 
 fn method(value: &Value) -> &str {
@@ -3426,5 +3445,143 @@ async fn test_a_card_whose_first_lines_are_shared_links_is_named_by_its_own_line
     let contexts: Vec<Option<String>> =
         obs.controls.iter().filter(|c| c.label == "Add").map(|c| c.context.clone()).collect();
     assert_eq!(contexts, vec![Some("Edit / Delete / Brass Kettle".into()), Some("Copper Pan".into())]);
+    h.close().await;
+}
+
+/// A press the browser answered but the page never received (a tab in the background dropped them) is not a click that
+/// executed: the step says it did not land, so the caller can press again without guessing.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_click_the_page_never_received_is_not_reported_as_executed() {
+    let _turn = turn().await;
+    let Some(chrome_connection) = chrome().cloned() else { return };
+    let swallow = Arc::new(AtomicBool::new(false));
+    let hook: Hook = {
+        let swallow = swallow.clone();
+        Arc::new(move |toward, mut value| {
+            if toward == Toward::Browser
+                && method(&value) == "Input.dispatchMouseEvent"
+                && swallow.load(Ordering::SeqCst)
+            {
+                value["params"]["type"] = json!("mouseMoved");
+            }
+            Some((value, Duration::ZERO))
+        })
+    };
+    let background = BrowserConnection { foreground: false, ..chrome_connection };
+    let Some(h) = proxied(background, hook).await else { return };
+    let page = "data:text/html,<body style='margin:0'><div style='height:3000px'></div>\
+        <button onclick=\"window.clicks=(window.clicks||0)+1\">Reply</button><div style='height:2000px'></div>";
+    h.page.navigate(page, None).await.expect("navigate");
+    let observation = h.observe().await;
+    let landed = act(&h.page, click(find(&observation, "Reply")), &observation).await;
+    assert_eq!(landed.outcome, StepOutcome::Executed, "{landed:?}");
+    assert_eq!(eval_active(&h, "window.clicks").await, json!(1));
+    swallow.store(true, Ordering::SeqCst);
+    let dropped = act(&h.page, click(find(&observation, "Reply")), &observation).await;
+    assert_eq!(dropped.outcome, StepOutcome::Failed, "{dropped:?}");
+    assert!(!dropped.page_changed);
+    assert_eq!(eval_active(&h, "window.clicks").await, json!(1));
+    h.close().await;
+}
+
+/// `Input.dispatchMouseEvent` is answered once the browser accepted the event, so a renderer that runs the press later
+/// than the answer must not read as a click that never landed: the step waits for the page to receive it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_click_the_page_receives_after_the_browser_answered_is_executed() {
+    let _turn = turn().await;
+    let Some(chrome_connection) = chrome().cloned() else { return };
+    let late = Arc::new(AtomicBool::new(false));
+    let hook: Hook = {
+        let late = late.clone();
+        Arc::new(move |toward, mut value| {
+            if toward == Toward::Browser && method(&value) == "Input.dispatchMouseEvent" && late.load(Ordering::SeqCst)
+            {
+                value["early_ack"] = json!(true);
+                return Some((value, Duration::from_millis(600)));
+            }
+            Some((value, Duration::ZERO))
+        })
+    };
+    let Some(h) = proxied(chrome_connection, hook).await else { return };
+    let page =
+        "data:text/html,<body style='margin:0'><button onclick=\"window.clicks=(window.clicks||0)+1\">Reply</button>";
+    h.page.navigate(page, None).await.expect("navigate");
+    let observation = h.observe().await;
+    late.store(true, Ordering::SeqCst);
+    let landed = act(&h.page, click(find(&observation, "Reply")), &observation).await;
+    assert_eq!(landed.outcome, StepOutcome::Executed, "{landed:?}");
+    assert_eq!(eval_active(&h, "window.clicks").await, json!(1), "{landed:?}");
+    h.close().await;
+}
+
+/// A page whose own window capture handler stops every mouse event still received the press: the checkbox is checked,
+/// so the step is not failed and a retry does not undo it, whether or not an earlier press left the browser's user
+/// activation set. A press that never reached the page is still failed on the same page.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_click_a_page_stops_at_the_window_is_not_reported_as_failed() {
+    let _turn = turn().await;
+    let Some(chrome_connection) = chrome().cloned() else { return };
+    let swallow = Arc::new(AtomicBool::new(false));
+    let hook: Hook = {
+        let swallow = swallow.clone();
+        Arc::new(move |toward, mut value| {
+            if toward == Toward::Browser
+                && method(&value) == "Input.dispatchMouseEvent"
+                && swallow.load(Ordering::SeqCst)
+            {
+                value["params"]["type"] = json!("mouseMoved");
+            }
+            Some((value, Duration::ZERO))
+        })
+    };
+    let Some(h) = proxied(chrome_connection, hook).await else { return };
+    let page = "data:text/html,<body style='margin:0'><script>\
+        for (const k of ['pointerdown','mousedown','mouseup','click']) \
+        window.addEventListener(k, e => e.stopImmediatePropagation(), true)</script>\
+        <label><input type=checkbox id=c>Agree</label>";
+    h.page.navigate(page, None).await.expect("navigate");
+    let observation = h.observe().await;
+    let landed = act(&h.page, click(find(&observation, "Agree")), &observation).await;
+    assert_eq!(landed.outcome, StepOutcome::Executed, "{landed:?}");
+    assert_eq!(eval_active(&h, "document.getElementById('c').checked").await, json!(true));
+    // A fresh document, so the checkbox is unchecked again.
+    h.page.navigate(page, None).await.expect("navigate");
+    let observation = h.observe().await;
+    swallow.store(true, Ordering::SeqCst);
+    let dropped = act(&h.page, click(find(&observation, "Agree")), &observation).await;
+    assert_eq!(dropped.outcome, StepOutcome::Failed, "{dropped:?}");
+    assert_eq!(eval_active(&h, "document.getElementById('c').checked").await, json!(false));
+    h.close().await;
+}
+
+/// A press nothing was seen of is only a failed click when the page answered the read that says so: a page that
+/// answers neither the wait nor the read at the deadline leaves the click unconfirmed, not pressed-and-dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_click_whose_receipt_goes_unanswered_is_unconfirmed_not_failed() {
+    let _turn = turn().await;
+    let Some(chrome_connection) = chrome().cloned() else { return };
+    let silent = Arc::new(AtomicBool::new(false));
+    let hook: Hook = {
+        let silent = silent.clone();
+        Arc::new(move |toward, mut value| {
+            if toward == Toward::Browser && silent.load(Ordering::SeqCst) {
+                if method(&value) == "Input.dispatchMouseEvent" {
+                    value["params"]["type"] = json!("mouseMoved");
+                }
+                if expression(&value) == "typeof window.__fastbrowse" {
+                    return None;
+                }
+            }
+            Some((value, Duration::ZERO))
+        })
+    };
+    let Some(h) = proxied(chrome_connection, hook).await else { return };
+    let page =
+        "data:text/html,<body style='margin:0'><button onclick=\"window.clicks=(window.clicks||0)+1\">Reply</button>";
+    h.page.navigate(page, None).await.expect("navigate");
+    let observation = h.observe().await;
+    silent.store(true, Ordering::SeqCst);
+    let error = h.page.act(&click(find(&observation, "Reply")), &observation).await.expect_err("unconfirmed");
+    assert!(matches!(&error, BrowserError::PageUnresponsive(_)), "{error:?}");
     h.close().await;
 }

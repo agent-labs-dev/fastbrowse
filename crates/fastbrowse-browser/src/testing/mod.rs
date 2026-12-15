@@ -104,7 +104,7 @@ pub async fn open_owned_tab_with_client(
 }
 
 pub async fn prepare_session(session: &BrowserSession, session_id: &str) -> Result<(), BrowserError> {
-    session.prepare_session(session_id, true).await
+    session.prepare_session(session_id, true, false).await
 }
 
 pub fn has_pending_frame(session: &BrowserSession) -> bool {
