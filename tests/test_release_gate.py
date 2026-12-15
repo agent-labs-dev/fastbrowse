@@ -160,6 +160,7 @@ def test_run_rows_keeps_two_groups_whose_runs_share_a_run_id(monkeypatch, tmp_pa
     monkeypatch.setattr("parallax.track.rows.load_run", loaded)
     monkeypatch.setattr(publication, "physical_attempts", lambda run: {})
     monkeypatch.setattr(publication, "public_arm", lambda result: "fastbrowse")
+    monkeypatch.setattr(publication, "read_attempts", lambda run: {})
     monkeypatch.setattr(publication, "trial_result_to_row", lambda result, attempts: Projected(attempts))
 
     rows = gate.run_rows("owner/repo", 1)
