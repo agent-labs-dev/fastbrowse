@@ -140,6 +140,9 @@ pub const INPUT_HISTORY_JS: &str = concat!(
 pub const POPUP_ANNOUNCE_SECONDS: f64 = 5.0;
 /// The isolated world a blob or data download is read back in, out of reach of the page's scripts.
 const DOWNLOAD_WORLD: &str = "fastbrowse-download";
+/// Marks, in `Shared::paused` beside a request id, a download the browser itself is saving and the extension has not
+/// yet reported on.
+const BROWSER_SAVED: &str = "browser-saved";
 /// The isolated world a tab's HTTP status is read in, out of reach of the page's scripts.
 pub const STATUS_WORLD: &str = "fastbrowse-status";
 
@@ -1948,6 +1951,7 @@ impl Shared {
             "Page.screencastFrame" => self.on_screencast_frame(event),
             "Fetch.requestPaused" => self.on_request_paused(params, session),
             "Page.downloadWillBegin" => self.on_download_begin(params, session),
+            crate::extension::DOWNLOADED_EVENT => self.on_saved_by_browser(params),
             _ => {}
         }
     }
@@ -2138,6 +2142,12 @@ impl Shared {
         let Some(session) = session else { return };
         let url = str_of(&params["url"]);
         if !url.starts_with("blob:") && !url.starts_with("data:") {
+            // Fetch aborts the downloads it captures, so one that begins anyway is the browser's own: the extension
+            // reports where it saved it, and `download_settled` waits for that report.
+            let mut state = self.state.lock().unwrap();
+            if state.capabilities.reports_downloads {
+                state.paused.insert((url, BROWSER_SAVED.to_owned()));
+            }
             return;
         }
         let key = (str_of(&params["guid"]), session.to_owned());
@@ -2164,6 +2174,48 @@ impl Shared {
         });
         // A closing session drops the task, so nothing would clear the marker and `download_settled` would wait its
         // whole timeout for a capture that is not coming.
+        if spawned.is_none() {
+            state.paused.remove(&marker);
+        }
+    }
+
+    /// A file the browser saved itself, reported by the extension once it is on disk. Its `blob:` and `data:`
+    /// addresses are read by `on_download_begin` and every other captured one was aborted, so what arrives here is a
+    /// download nothing else could read. The extension runs on the machine the run does, so the file is read from the
+    /// path the browser gives and kept like a captured one, in the run's downloads directory.
+    fn on_saved_by_browser(self: &Arc<Self>, params: &Value) {
+        let url = str_of(&params["url"]);
+        if url.starts_with("blob:") || url.starts_with("data:") {
+            return;
+        }
+        let key = (url.clone(), BROWSER_SAVED.to_owned());
+        let path = str_of(&params["path"]);
+        let mime = str_of(&params["mime"]);
+        let saved = params["state"] == "complete";
+        let name = safe_filename(&path);
+        let shared = self.clone();
+        let mut state = self.state.lock().unwrap();
+        state.paused.insert(key.clone());
+        let marker = key.clone();
+        let spawned = self.spawn(&mut state, async move {
+            let kept = if saved {
+                keep_saved_file(&shared, &url, &path, &name, &mime).await
+            } else {
+                Err("the browser did not finish the download".into())
+            };
+            if kept.is_err() {
+                browser_warning(
+                    &shared,
+                    BrowserWarningOperation::DownloadCapture,
+                    BrowserWarningFailure::CaptureFailed,
+                    || warn("Download capture failed"),
+                );
+                refuse_download(&shared, name, &url, Refusal::Failed);
+            }
+            shared.state.lock().unwrap().paused.remove(&key);
+            // Wakes `download_settled`.
+            shared.lifecycle.send_modify(|generation| *generation += 1);
+        });
         if spawned.is_none() {
             state.paused.remove(&marker);
         }
@@ -2619,6 +2671,18 @@ async fn capture_download(
         return Ok(());
     }
     keep_download(shared, name, url, url, mime, &raw, complete).await
+}
+
+/// Reads a file the browser saved on this machine and keeps it as a captured download, refusing one over the ceiling
+/// unread.
+async fn keep_saved_file(shared: &Arc<Shared>, url: &str, path: &str, name: &str, mime: &str) -> Result<(), BoxError> {
+    let size = tokio::fs::metadata(path).await?.len();
+    if size > shared.max_download_bytes as u64 {
+        refuse_download(shared, name.to_owned(), url, too_large(shared, size));
+        return Ok(());
+    }
+    let raw = tokio::fs::read(path).await?;
+    keep_download(shared, name.to_owned(), url, url, mime, &raw, true).await
 }
 
 /// Raw bytes read from the page per command. Each comes back as one base64 string inside one frame of the extension

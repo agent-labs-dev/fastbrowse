@@ -18,6 +18,10 @@ pub const SCHEME: &str = "fastbrowse-extension:";
 /// closing every tab the run opened. Commands fail afterwards; this says why.
 pub const STOPPED_EVENT: &str = "Fastbrowse.stoppedByUser";
 
+/// The event a relay raises when the browser finishes saving a file for one of the run's pages: `url`, the `path` it
+/// saved to on this machine, its `mime` and its `state` (`complete` or `interrupted`).
+pub const DOWNLOADED_EVENT: &str = "Fastbrowse.downloaded";
+
 /// Why the run stopped, from the `by` the extension sends with its stop event.
 pub fn stop_reason(by: &serde_json::Value) -> &'static str {
     match by.as_str() {
