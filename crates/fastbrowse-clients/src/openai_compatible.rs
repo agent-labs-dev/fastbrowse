@@ -721,6 +721,12 @@ impl OpenAICompatibleLLM {
                 format!("LLM {} ({host} rejected the API key)", describe(&response)),
             )));
         }
+        if (400..500).contains(&response.status) {
+            return Err(LLMError::Refused(Fault::new(
+                FaultClass::Http(response.status),
+                format!("LLM {}", describe(&response)),
+            )));
+        }
         if !response.is_success() {
             return Err(LLMError::failed(FaultClass::Http(response.status), format!("LLM {}", describe(&response))));
         }

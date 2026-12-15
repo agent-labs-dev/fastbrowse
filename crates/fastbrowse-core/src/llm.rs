@@ -293,6 +293,10 @@ pub enum LLMError {
     /// The provider refused the key (HTTP 401 or 403), which no retry on that provider can change.
     #[error("{}", .0.message)]
     Rejected(Fault),
+    /// The provider refused this request as sent (an HTTP 4xx status other than a refused key or a retryable one), such
+    /// as a moderation flag on its prompt: sending it again changes nothing, but a request with other content can pass.
+    #[error("{}", .0.message)]
+    Refused(Fault),
     /// The client's reservation, or the receipt it recorded, broke a limit.
     #[error(transparent)]
     Budget(#[from] BudgetExceeded),
@@ -314,14 +318,21 @@ impl LLMError {
     /// The fault this error carries, if it is one a model call met.
     pub fn fault(&self) -> Option<&Fault> {
         match self {
-            LLMError::Failed(fault) | LLMError::RetriesExhausted(fault) | LLMError::Rejected(fault) => Some(fault),
+            LLMError::Failed(fault)
+            | LLMError::RetriesExhausted(fault)
+            | LLMError::Rejected(fault)
+            | LLMError::Refused(fault) => Some(fault),
             LLMError::Budget(_) | LLMError::Superseded => None,
         }
     }
 
     /// The error with the provider and purpose of the call it came from, where the maker did not set them.
     pub fn from_call(mut self, provider: &str, purpose: LLMPurpose) -> LLMError {
-        if let LLMError::Failed(fault) | LLMError::RetriesExhausted(fault) | LLMError::Rejected(fault) = &mut self {
+        if let LLMError::Failed(fault)
+        | LLMError::RetriesExhausted(fault)
+        | LLMError::Rejected(fault)
+        | LLMError::Refused(fault) = &mut self
+        {
             fault.provider.get_or_insert_with(|| provider.to_owned());
             fault.purpose.get_or_insert(purpose);
         }
@@ -335,6 +346,7 @@ impl FailureKind for LLMError {
             LLMError::Failed(fault) => format!("Failed/{}", fault.cause()),
             LLMError::RetriesExhausted(fault) => format!("RetriesExhausted/{}", fault.cause()),
             LLMError::Rejected(fault) => format!("Rejected/{}", fault.cause()),
+            LLMError::Refused(fault) => format!("Refused/{}", fault.cause()),
             LLMError::Budget(exceeded) => exceeded.failure_kind(),
             LLMError::Superseded => "Superseded".into(),
         }

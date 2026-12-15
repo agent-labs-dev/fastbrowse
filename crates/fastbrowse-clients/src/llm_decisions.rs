@@ -189,7 +189,7 @@ fn decision_error(error: LLMError) -> DecisionError {
         LLMError::RetriesExhausted(fault) if fault.class == FaultClass::Transport => {
             DecisionError::transport_failed(fault.message).classed(fault.class)
         }
-        LLMError::Failed(fault) | LLMError::RetriesExhausted(fault) => {
+        LLMError::Failed(fault) | LLMError::RetriesExhausted(fault) | LLMError::Refused(fault) => {
             DecisionError::failed(fault.message).classed(fault.class)
         }
     }
