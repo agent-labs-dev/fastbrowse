@@ -443,9 +443,11 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
         if result.task_id not in task_ids:
             continue
         if result.verdict in {Verdict.PASS, Verdict.FAIL}:
+            if run.path not in attempts_by_run:
+                attempts_by_run[run.path] = physical_attempts(run)
             row = trial_result_to_row(
                 result,
-                attempts=attempts_by_run.setdefault(run.path, physical_attempts(run)).get(result.key, ()),
+                attempts=attempts_by_run[run.path].get(result.key, ()),
                 official=group_id in OFFICIAL_SOURCES.values(),
             )
             rows_by_group.setdefault(group_id, {}).setdefault(arm, []).append(row)
