@@ -1347,6 +1347,10 @@
       .trim(),
   );
 
+  // The walk offers a control only when it has a box to point at. A page's zero-box focus target (Discord's date
+  // dropdowns keep the combobox role on a 0x0 element and take the click on the box around it) is not offered, so a
+  // container deferring to it as "a visible control" left the dropdown with no control at all.
+  const hasBox = c => visible(c) && boxOf(c).width > 0 && boxOf(c).height > 0;
   // A page says an element it styled or scripted is pressable without any role: a declared click handler, a pointer
   // listener a script added, or the pointer cursor. The cursor inherits, so only the element it starts on counts, and
   // an element inside a control or holding one leaves the click to that control.
@@ -1363,11 +1367,11 @@
       typeof nativeProperty(e, 'onclick') === 'function' ||
       (styleProperty(e, 'cursor') === 'pointer' &&
         (!e.parentElement || styleProperty(e.parentElement, 'cursor') !== 'pointer'));
-    if (!(declared || listened(e)) || e.parentElement?.closest(SELECTOR) || [...descendants(e, SELECTOR)].some(visible))
+    if (!(declared || listened(e)) || e.parentElement?.closest(SELECTOR) || [...descendants(e, SELECTOR)].some(hasBox))
       return false;
     // A listener can sit on a container to hear its children's clicks, as React's does on its root, so one holding a
     // pressable element leaves the click to it.
-    return declared || ![...descendants(e, '*')].some(c => (pressable(c) || draggedByPointer(c)) && visible(c));
+    return declared || ![...descendants(e, '*')].some(c => (pressable(c) || draggedByPointer(c)) && hasBox(c));
   });
   // A script can make a focusable label its menu trigger without a role, href or pointer cursor. Its label may
   // be wrapped in a child, and hidden menu links must not hide the trigger that reveals them. A container holding
