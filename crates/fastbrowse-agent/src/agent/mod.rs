@@ -32,11 +32,11 @@ use fastbrowse_core::BoxFuture;
 use fastbrowse_core::citations::text_fragment;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::decision::DecisionClient;
-use fastbrowse_core::llm::LLMClient;
+use fastbrowse_core::llm::{LLMClient, LLMError};
 use fastbrowse_core::models::{
     Approver, Artifact, Attachment, Authorization, BudgetResource, BudgetStop, Citation, CostBreakdown, CostLine,
-    EventHandler, Evidence, FailureKind, Limits, MaybeUnavailable, Operation, RunResult, SecretResolver, Status,
-    SteerInbox, StepFact, StepOutcome, UntilCheck, Wall, WallKind,
+    EventHandler, Evidence, FailureKind, LLMPurpose, Limits, MaybeUnavailable, Operation, RunResult, SecretResolver,
+    Status, SteerInbox, StepFact, StepOutcome, UntilCheck, Wall, WallKind,
 };
 use fastbrowse_core::page::{BrowserError, Control, Observation, Page};
 use fastbrowse_core::safety::{CredentialField, Redactor, credential_field, origin_of, secret_allowed, wall_kind};
@@ -663,27 +663,7 @@ impl Agent {
             {
                 // What was read is still cited evidence; a caller told only "budget_exceeded" has to browse again for it.
                 let notes = if state.compose { state.notes_to_compose() } else { state.notes.clone() };
-                // Records listed one after another answer no count: a list read to its end came back as a dump of it.
-                let reporting = ledger.for_answer();
-                let steps = state.executed_steps();
-                let task = self.model_task(state);
-                if state.compose
-                    && let Ok(composed) = compose_answer(
-                        &*self.jev,
-                        &*self.llm,
-                        &task,
-                        &notes,
-                        Some(&reporting),
-                        true,
-                        self.screenshot(state.output_intent),
-                        &steps,
-                    )
-                    .await
-                    && !composed.claims.is_empty()
-                {
-                    // A stop keeps its own status: what was read is returned as a partial answer, and only the driver's
-                    // passing done completes a run.
-                    let partial = marked_partial(composed);
+                if let Some(partial) = self.composed_partial(state, &notes, ledger).await {
                     let mut result = self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
                     result.wall = self.wall(stop);
                     return result;
@@ -733,21 +713,47 @@ impl Agent {
                     || (state.is_none()
                         && matches!(error, BrowserError::NavigationTimeout(_) | BrowserError::SiteUnreachable(_)));
                 let kind = error.failure_kind();
-                self.failed(kind, error.to_string(), unavailable, state, ledger)
+                self.failed(kind, error.to_string(), unavailable, false, state, ledger).await
             }
             Flow::Agent(error) => {
                 let unavailable = error.is_unavailable();
-                self.failed(error.failure_kind(), error.to_string(), unavailable, state, ledger)
+                // The provider refused the action prompt as sent, such as a moderation flag on the page text it had
+                // built up (#1737): another request, the composer's, can still write up what the run read.
+                let refused_action = matches!(
+                    &error,
+                    AgentError::Llm(LLMError::Refused(fault)) if fault.purpose == Some(LLMPurpose::Action)
+                );
+                self.failed(error.failure_kind(), error.to_string(), unavailable, refused_action, state, ledger).await
             }
-            Flow::Unsure(unsure) => self.failed("Unsure".into(), unsure.reason, false, state, ledger),
+            Flow::Unsure(unsure) => self.failed("Unsure".into(), unsure.reason, false, false, state, ledger).await,
         }
     }
 
-    fn failed(
+    /// A composing run's partial answer from `notes`, or none when the composer fails or writes no claim. A stop keeps
+    /// its own status: what was read is returned as a partial answer, and only the driver's passing done completes a run.
+    async fn composed_partial(&self, state: &RunState, notes: &Notes, ledger: &Ledger) -> Option<ComposedAnswer> {
+        if !state.compose {
+            return None;
+        }
+        // Records listed one after another answer no count: a list read to its end came back as a dump of it.
+        let reporting = ledger.for_answer();
+        let steps = state.executed_steps();
+        let task = self.model_task(state);
+        let screenshot = self.screenshot(state.output_intent);
+        let composed = compose_answer(&*self.jev, &*self.llm, &task, notes, Some(&reporting), true, screenshot, &steps)
+            .await
+            .ok()?;
+        (!composed.claims.is_empty()).then(|| marked_partial(composed))
+    }
+
+    /// `refused_action`: the provider refused the action prompt as sent, so a composing run writes up what it read.
+    /// Every other failure answers from the notes as they stand.
+    async fn failed(
         &self,
         kind: String,
         message: String,
         unavailable: bool,
+        refused_action: bool,
         state: Option<&RunState>,
         ledger: &Ledger,
     ) -> RunResult {
@@ -760,7 +766,19 @@ impl Agent {
             message = changed_site_warning(&message, &changed);
         }
         let notes = state.map(|state| state.notes.clone()).unwrap_or_default();
-        let mut result = self.partial_result(&notes, state, ledger, Status::Error, Some(message), None);
+        let composed = match state {
+            Some(state) if refused_action && !state.notes.evidence().is_empty() => {
+                let notes = state.notes_to_compose();
+                self.composed_partial(state, &notes, ledger).await.map(|partial| (partial, notes))
+            }
+            _ => None,
+        };
+        let mut result = match composed {
+            Some((partial, notes)) => {
+                self.answered(&partial, &notes, state, ledger, Status::Error, Some(message), None)
+            }
+            None => self.partial_result(&notes, state, ledger, Status::Error, Some(message), None),
+        };
         result.failure_kind = Some(failure_kind);
         result.retryable = retryable;
         result

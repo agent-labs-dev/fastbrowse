@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A run whose action prompt the model provider refuses still reports what it read ([#1737](https://github.com/agent-labs-dev/fastbrowse/issues/1737)). OpenRouter relays OpenAI's moderation flag on a prompt as an HTTP 400, and a run that had built up page text over twenty pages ended `error` with no answer and no evidence. An LLM response with a 4xx status other than a refused key is now its own failure, `Llm.Refused/<provider>/<purpose>/http-<status>`, in place of `Llm.Failed`. When it refuses the action prompt, a run that composes its answer writes one from its notes, marked partial, and keeps the `error` status. Every other failure answers from the notes as they stand, as before.
+
 ## [0.13.0] - 2026-12-15
 
 The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at

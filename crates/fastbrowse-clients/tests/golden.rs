@@ -143,7 +143,7 @@ fn cost_dump(cost: &CostLine) -> Value {
 
 fn llm_error(error: &LLMError) -> Value {
     let kind = match error {
-        LLMError::Failed(_) => "LLMError",
+        LLMError::Failed(_) | LLMError::Refused(_) => "LLMError",
         LLMError::RetriesExhausted(_) => "LLMRetriesExhausted",
         LLMError::Rejected(_) => "LLMRejected",
         LLMError::Budget(_) => "BudgetExceeded",
