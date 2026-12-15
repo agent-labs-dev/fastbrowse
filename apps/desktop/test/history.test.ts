@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -169,6 +169,35 @@ test('records that are not runs are dropped and the rest are kept', () =>
     assert.equal(history.problems.length, 1);
   }));
 
+test('an earlier runs.json moves into the history once, in any number of instances', () =>
+  withFile(file => {
+    writeFileSync(file, JSON.stringify([record({ id: 'a', endedAt: 2 }), record({ id: 'b', endedAt: 3 })]));
+    const first = new RunHistory(file);
+    const second = new RunHistory(file);
+    assert.deepEqual(
+      first.list().map(run => run.id),
+      ['b', 'a'],
+    );
+    assert.deepEqual(
+      second.list().map(run => run.id),
+      ['b', 'a'],
+    );
+    assert.deepEqual(first.problems, []);
+    assert.equal(existsSync(file), false);
+  }));
+
+test('a run file that is not a run is left out and reported, and the others are kept', () =>
+  withFile(file => {
+    new RunHistory(file, () => 'r1').add(entryOf('t', 'p', 1, 2, ending, null));
+    writeFileSync(join(dirname(file), 'runs', 'bad.json'), '{"id":');
+    const history = new RunHistory(file);
+    assert.deepEqual(
+      history.list().map(run => run.id),
+      ['r1'],
+    );
+    assert.equal(history.problems.length, 1);
+  }));
+
 test('a clean file reports no problem and keeps nothing aside', () =>
   withFile(file => {
     new RunHistory(file, () => 'r1').add(entryOf('t', 'p', 1, 2, ending, null));
@@ -180,7 +209,7 @@ test('a clean file reports no problem and keeps nothing aside', () =>
 test('an add that cannot be written leaves the history as it was', () =>
   withFile(file => {
     const history = new RunHistory(file, () => 'r1');
-    mkdirSync(`${file}.${process.pid}`);
+    writeFileSync(join(dirname(file), 'runs'), 'in the way');
     assert.throws(() => history.add(entryOf('t', 'p', 1, 2, ending, null)));
-    assert.deepEqual(history.list(), []);
+    assert.equal(readFileSync(join(dirname(file), 'runs'), 'utf8'), 'in the way');
   }));

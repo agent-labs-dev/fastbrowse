@@ -48,7 +48,8 @@ function setup(run: (task: string, options: RunOptions) => Promise<RunResult>) {
     encryptString: plain => Buffer.from(plain),
     decryptString: sealed => sealed.toString(),
   });
-  const history = new RunHistory(join(dir, 'h.json'), () => 'run-1');
+  let runs = 0;
+  const history = new RunHistory(join(dir, 'h.json'), () => `run-${++runs}`);
   const controller = new RunController({
     client: async () => ({ run }) as ServeClient,
     dropClient: reason => void dropped.push(reason),

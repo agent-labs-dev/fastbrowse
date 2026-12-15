@@ -3,8 +3,18 @@
 // wrote, so only its path is kept and the panel opens it by the run and its place in the list, never by a path.
 
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import {
+  copyFileSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 import type { CostBreakdown, RunResult, Status } from 'fastbrowse';
 
@@ -98,77 +108,124 @@ function isRecord(value: unknown): value is RunRecord {
 }
 
 export class RunHistory {
-  readonly #file: string;
-  readonly #records: RunRecord[] = [];
+  readonly #legacy: string;
+  readonly #dir: string;
   readonly #newId: () => string;
-  /** What was wrong with the file on disk when the history was opened, for the app to log. Empty when nothing was. */
+  /** What was wrong with the history on disk when it was opened, for the app to log. Empty when nothing was. */
   readonly problems: string[] = [];
 
+  /**
+   * `file` names the `runs.json` an earlier version kept every run in. Each run now has a file of its own in the
+   * directory beside it, because two app instances that each replaced one shared file lost one another's runs: with a
+   * file per run, nothing is read, changed and written back, so there is no window for a writer to lose.
+   */
   constructor(file: string, newId: () => string = randomUUID) {
-    this.#file = file;
+    this.#legacy = file;
+    this.#dir = join(dirname(file), basename(file, '.json'));
     this.#newId = newId;
-    this.#records.push(...this.#load());
+    this.#migrate();
+    this.#read(this.problems);
   }
 
-  /** The runs the file holds now, reporting in `problems` whatever was wrong with it. */
-  #load(): RunRecord[] {
-    const file = this.#file;
+  /** Move the runs of an earlier `runs.json` into files of their own, then remove it. Safe to run in two instances at once. */
+  #migrate(): void {
+    const file = this.#legacy;
     let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
     } catch (error) {
-      // No file is an empty history. One that cannot be read starts empty too, so the app still opens.
+      // No file is nothing to move. One that cannot be read starts empty too, so the app still opens.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         this.problems.push(`${file} could not be read: ${String(error)}`);
-      return [];
+      return;
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (error) {
       this.#setAside(`is not valid JSON (${String(error)})`, renameSync);
-      return [];
+      return;
     }
     if (!Array.isArray(parsed)) {
       this.#setAside('does not hold a list of runs', renameSync);
-      return [];
+      return;
     }
     const records = parsed.filter(isRecord);
     const dropped = parsed.length - records.length;
     if (dropped > 0) this.#setAside(`held ${dropped} entries that are not runs, which are dropped`, copyFileSync);
-    return records;
+    try {
+      for (const record of records) this.#write(record, 'wx');
+      unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        this.problems.push(`${file} could not be moved into the history: ${String(error)}`);
+    }
   }
 
   /** Keep the file as it was beside the original, named for what was wrong with it, and say so in `problems`. */
   #setAside(why: string, keep: (from: string, to: string) => void): void {
-    const aside = `${this.#file}.corrupt-${Date.now()}`;
+    const aside = `${this.#legacy}.corrupt-${Date.now()}`;
     try {
-      keep(this.#file, aside);
-      this.problems.push(`${this.#file} ${why}; the file is kept as ${aside}`);
+      keep(this.#legacy, aside);
+      this.problems.push(`${this.#legacy} ${why}; the file is kept as ${aside}`);
     } catch (error) {
-      this.problems.push(`${this.#file} ${why}, and could not be kept aside: ${String(error)}`);
+      this.problems.push(`${this.#legacy} ${why}, and could not be kept aside: ${String(error)}`);
     }
   }
 
-  /** Every run, the newest first. */
+  /** Stage a run's file beside its place and move it there whole, so a reader never sees half of one. `wx` keeps a file that is already there. */
+  #write(record: RunRecord, flag: 'w' | 'wx'): void {
+    mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+    const target = join(this.#dir, `${encodeURIComponent(record.id)}.json`);
+    const staged = `${target}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(staged, JSON.stringify(record), { mode: 0o600 });
+      if (flag === 'wx') linkSync(staged, target);
+      else renameSync(staged, target);
+    } catch (error) {
+      if (flag === 'wx' && (error as NodeJS.ErrnoException).code === 'EEXIST') return;
+      throw error;
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+
+  /** Every run file now in the directory, oldest first, saying in `problems` which cannot be read as a run. */
+  #read(problems: string[]): RunRecord[] {
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      problems.push(`${this.#dir} could not be read: ${String(error)}`);
+      return [];
+    }
+    const records: RunRecord[] = [];
+    for (const name of names.filter(entry => entry.endsWith('.json'))) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(join(this.#dir, name), 'utf8'));
+        if (isRecord(parsed)) records.push(parsed);
+        else problems.push(`${join(this.#dir, name)} is not a run and is left out`);
+      } catch (error) {
+        problems.push(`${join(this.#dir, name)} could not be read and is left out: ${String(error)}`);
+      }
+    }
+    return records.sort((a, b) => a.endedAt - b.endedAt || a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
+  }
+
+  /** Every run, the newest first, including those another instance has saved since this one opened. */
   list(): RunRecord[] {
-    return [...this.#records].reverse();
+    return this.#read([]).reverse();
   }
 
   add(entry: RunEntry): RunRecord {
     const record = { id: this.#newId(), ...entry };
-    // Another history on the same file may have added runs since this one last read it, so write on top of the file.
-    this.#records.splice(0, this.#records.length, ...this.#load());
-    mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
-    const staged = `${this.#file}.${process.pid}`;
-    writeFileSync(staged, JSON.stringify([...this.#records, record]), { mode: 0o600 });
-    renameSync(staged, this.#file);
-    this.#records.push(record);
+    this.#write(record, 'w');
     return record;
   }
 
   /** The path of a run's `index`th recording, or null when the run or the recording is not in the history. */
   recording(runId: string, index: number): string | null {
-    return this.#records.find(record => record.id === runId)?.recordings[index] ?? null;
+    return this.list().find(record => record.id === runId)?.recordings[index] ?? null;
   }
 }
