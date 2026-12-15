@@ -859,7 +859,9 @@ fn refused(kind: &str, message: &str) -> Refused {
 
 /// Whether a run reads over HTTP before any browser starts. A browser it was told to use, or anything that only has a
 /// meaning from the first step in a browser (a recording, an attached window, a signed-in profile, a window to watch),
-/// goes straight to it.
+/// goes straight to it. So does a cloud run given a start URL: a read over HTTP would fetch that URL first, and a
+/// single-use one (a gated link that exchanges a token for a cookie) is spent by the fetch, leaving the browser that
+/// opens it afterwards on the denied page.
 fn reads_first(task: &RunTask, chrome: &LocalChrome) -> bool {
     task.fetch
         || !(task.browser
@@ -874,7 +876,8 @@ fn reads_first(task: &RunTask, chrome: &LocalChrome) -> bool {
             || !task.cloud_extensions.is_empty()
             || task.foreground
             || chrome.headed
-            || chrome.profile.is_some())
+            || chrome.profile.is_some()
+            || (task.start.is_some() && on_cloud(task, chrome)))
 }
 
 /// Whether a run starts a Browser Use Cloud browser: it is handed none, fetches without one, and was not asked for a
@@ -1817,6 +1820,24 @@ mod tests {
         let flags = |field: Field| format!("--{}", field.sdk_name().replace(['_', '.'], "-"));
         let named = check_named(&task, false, &flags).unwrap_err().to_string();
         assert_eq!(named, "--cdp-url expects a ws:// or wss:// URL, got 'http://site.test/record/fetch/local?start=1'");
+    }
+
+    #[test]
+    fn test_a_cloud_run_with_a_start_url_opens_it_in_the_browser_without_reading_it_first() {
+        let chrome = LocalChrome::default();
+        let start = Some("https://app.test/?__gate=once".to_string());
+        let task =
+            |start: Option<String>, launch: bool, fetch: bool| RunTask { start, launch, fetch, ..RunTask::default() };
+        assert!(
+            !reads_first(&task(start.clone(), false, false), &chrome),
+            "a single-use start URL must reach the browser unread"
+        );
+        assert!(reads_first(&task(None, false, false), &chrome), "no start URL keeps the read first");
+        assert!(
+            reads_first(&task(start.clone(), true, false), &chrome),
+            "a run on this machine's Chrome is not held back"
+        );
+        assert!(reads_first(&task(start, false, true), &chrome), "fetch only reads");
     }
 
     /// Sets the flag when dropped, as a cloud browser's start is stopped when its future is.
