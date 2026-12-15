@@ -24,7 +24,11 @@ speak serve protocol 10. Model keys come from the environment, as for any run ([
   shows "Followed your note".
 - **Refusals.** A refused step says whether the person or the code refused it.
 - **Images held.** A notice appears when the run stops sending images of the page, with the reason.
-- **Endings.** `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` and `error` are shown as what
+- **Past runs.** Every run is kept between launches with its task, profile, ending, steps and ledger: model and Jev
+  calls, tokens and dollars from the core's cost lines. A figure the core did not report is shown as unknown, not zero.
+- **Recordings.** Tick "Record a video of the run" before starting to film it into the `recordings` folder of the app's
+  data directory; each recording opens from its run in the history. It is off by default because the core needs
+  `ffmpeg` on the `PATH` for it and refuses the run without it, ending `error` with that reason.- **Endings.** `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` and `error` are shown as what
   they are. Only `complete` is shown as done.
 
 Tabs stay open when a run ends, so you can read the answer's page or sign in and run the task again.

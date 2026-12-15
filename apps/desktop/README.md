@@ -14,6 +14,7 @@ The run panel shows:
 - the step timeline, with `refused_by` on refused steps and the steer each step followed;
 - a box that steers the run (`run/steer`);
 - a notice when images are held (`images_held`);
+- past runs, kept between launches as one file per run in the `runs` folder of the app's data directory, so two app instances never overwrite each other's runs (a `runs.json` from an earlier version is moved into it on open), each with its ending, steps, recordings (opened from the list; filmed only when the start form's "Record a video of the run" is ticked, which needs ffmpeg on the PATH) and ledger: model and Jev calls, tokens and dollars from the core's cost lines (unknown, not zero, when the core reported nothing for an ending); a `runs.json` that cannot be read starts an empty history and is kept aside as `runs.json.corrupt-<time>`;
 - each ending as what it is: `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled`, `error`.
 
 The app decides nothing about authorization and never reads a secret into anything a model sees. Secrets you save are
