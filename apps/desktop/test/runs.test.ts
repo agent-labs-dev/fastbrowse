@@ -120,7 +120,7 @@ test('a run is filmed only when the person asked, into the recordings folder', a
   await controller.start({ task: 't', profile: 'p', authorizeIrreversible: false, record: false });
   await controller.start({ task: 't', profile: 'p', authorizeIrreversible: false, record: true });
   assert.equal(seen[0], undefined);
-  assert.match(seen[1] ?? '', /recordings[\\/]1000\.mp4$/);
+  assert.match(seen[1] ?? '', /recordings[\\/][0-9a-f-]{36}\.mp4$/);
   cleanup();
 });
 

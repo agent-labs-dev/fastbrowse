@@ -3,6 +3,7 @@
 // app only carries the person's answer to `run/authorize`: whether a step is held, and whether the task asked for
 // it, is the core's to decide.
 
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -100,8 +101,10 @@ export class RunController {
       if (request.start !== undefined) options.start = request.start;
       if (request.authorizeIrreversible) options.authorization = { irreversibleActions: true };
       if (request.record) {
+        // A start time is not unique to a run: two app instances can begin in the same millisecond, and the core
+        // replaces a recording that is already at its destination.
         mkdirSync(this.#options.recordingsDir, { recursive: true });
-        options.record = join(this.#options.recordingsDir, `${startedAt}.mp4`);
+        options.record = join(this.#options.recordingsDir, `${randomUUID()}.mp4`);
       }
       if (refs.length > 0) options.secrets = { refs, resolve: name => secrets.resolve(name) };
       const result = await client.run(request.task, options);
