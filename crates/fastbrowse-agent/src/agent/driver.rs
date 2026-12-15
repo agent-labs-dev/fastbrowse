@@ -101,6 +101,47 @@ pub(super) struct Chat {
     pub(super) reads: Vec<Read>,
 }
 
+/// What the run has used of its spend and step limits, which the driver cannot otherwise know: it ran on until a limit
+/// ended the run, with the facts it had read still unreported (#1214). The clock is not stated: it moves with wall
+/// time, so each request would differ from the same run replayed from its cassette. Percentages are of the allowance this ledger
+/// enforces, which after a fetched attempt is what that attempt left, and of the spend that is priced: an unpriced
+/// call makes the spend unknown, so no percentage is shown for it. A run that composes its answer is told it is
+/// written from the notes; any other returns the notes as they are.
+fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Option<Text> {
+    let allowance = &ledger.limits;
+    let percent = |used: f64, limit: f64| {
+        if limit <= 0.0 {
+            return 100;
+        }
+        ((used / limit) * 100.0).round().clamp(0.0, 100.0) as usize
+    };
+    let mut parts: Vec<Text> = Vec::new();
+    if let Some(limit) = allowance.max_dollars {
+        let spent = ledger.breakdown();
+        if !spent.has_unknown() {
+            parts.push(Text::default().number(percent(spent.known_dollars(), limit)).rule("% of the spend limit"));
+        }
+    }
+    if let Some(limit) = allowance.max_steps {
+        let steps = ledger.state().steps;
+        parts.push(
+            Text::default().number(steps.max(0) as usize).rule(" of ").number(limit.max(0) as usize).rule(" steps"),
+        );
+    }
+    let (first, rest) = parts.split_first()?;
+    let mut used = Text::default().rule("Used so far: ").then(first);
+    for part in rest {
+        used.push_rule(", ");
+        used.push(part);
+    }
+    used.push_rule(if compose {
+        ". Reaching a limit ends the run and your answer is written from what you have read into your notes, so read what the answer needs before then.\n"
+    } else {
+        ". Reaching a limit ends the run and returns only what you have read into your notes, so read what the answer needs before then.\n"
+    });
+    Some(used)
+}
+
 impl Chat {
     /// Redacts the conversation so far, a secret having resolved that it may hold. Only the plain stretches are
     /// redacted, so a one-character secret leaves every earlier turn's rules as readable as the newest.
@@ -843,6 +884,7 @@ impl Agent {
             if let Some(stop) = super::out_of_browsing_time(state) {
                 return Err(Flow::Stop(stop));
             }
+            super::browsing_spend(state)?;
             let observation = self.observe().await?;
             let quiet = state.chat.judging.take().filter(|_| {
                 state.history.last().is_some_and(|entry| !entry.page_changed)
@@ -1113,6 +1155,9 @@ impl Agent {
                     content.push_rule("\n");
                 }
             }
+        }
+        if let Some(used) = budget_used(&state.ledger, state.compose) {
+            content.push(&used);
         }
         let results = self.results(state);
         if !results.is_empty() {
@@ -1823,6 +1868,68 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fastbrowse_core::models::{CostBasis, CostComponent, CostLine, Limits};
+    use fastbrowse_core::telemetry::Ledger;
+
+    fn used(ledger: &Ledger, compose: bool) -> Option<String> {
+        budget_used(ledger, compose).map(|text| text.as_str().to_string())
+    }
+
+    fn spend(ledger: &Ledger, dollars: f64) {
+        ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(dollars))]).unwrap();
+    }
+
+    /// A run with no limits has nothing to report, and each limit set is reported as the share used of it.
+    #[test]
+    fn test_budget_used_names_each_limit_that_is_set() {
+        assert_eq!(used(&Ledger::new(Limits { max_steps: None, ..Limits::default() }), false), None);
+        let ledger = Ledger::new(Limits { max_dollars: Some(0.10), max_steps: Some(20), ..Limits::default() });
+        spend(&ledger, 0.025);
+        ledger.state().steps = 5;
+        let told = used(&ledger, false).unwrap();
+        assert!(told.starts_with("Used so far: 25% of the spend limit, 5 of 20 steps. "), "{told}");
+    }
+
+    /// After a fetched attempt the run enforces what was left, so that is what the share is of.
+    #[test]
+    fn test_budget_used_is_of_the_allowance_a_continuing_run_enforces() {
+        let stated = Limits { max_dollars: Some(1.0), max_steps: Some(10), ..Limits::default() };
+        let allowance = Limits { max_dollars: Some(0.4), max_steps: Some(4), ..Limits::default() };
+        let ledger = Ledger::continuing(stated, allowance);
+        spend(&ledger, 0.3);
+        ledger.state().steps = 3;
+        let told = used(&ledger, false).unwrap();
+        assert!(told.starts_with("Used so far: 75% of the spend limit, 3 of 4 steps. "), "{told}");
+    }
+
+    /// A call that reported no cost makes the spend unknown, which no percentage may stand for.
+    #[test]
+    fn test_budget_used_shows_no_spend_share_when_a_cost_is_unknown() {
+        let ledger = Ledger::new(Limits { max_dollars: Some(0.10), max_steps: Some(20), ..Limits::default() });
+        let _ = ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Unknown, None)]);
+        let told = used(&ledger, false).unwrap();
+        assert!(!told.contains("spend limit"), "{told}");
+        assert!(told.contains("0 of 20 steps"), "{told}");
+        let only = Ledger::new(Limits { max_dollars: Some(0.10), max_steps: None, ..Limits::default() });
+        let _ = only.record([CostLine::new(CostComponent::Llm, CostBasis::Unknown, None)]);
+        assert_eq!(used(&only, false), None);
+    }
+
+    /// What reaching a limit means is true of the run: a composing one writes its answer from its notes.
+    #[test]
+    fn test_budget_used_says_what_a_limit_does_to_the_answer() {
+        let ledger = Ledger::new(Limits { max_steps: Some(20), ..Limits::default() });
+        assert!(used(&ledger, true).unwrap().contains("your answer is written from what you have read"));
+        assert!(used(&ledger, false).unwrap().contains("returns only what you have read"));
+    }
+
+    /// A limit of nothing is all used, not a division by zero.
+    #[test]
+    fn test_budget_used_of_a_zero_limit_is_all_of_it() {
+        let ledger = Ledger::new(Limits { max_dollars: Some(0.0), ..Limits::default() });
+        spend(&ledger, 0.0);
+        assert!(used(&ledger, false).unwrap().starts_with("Used so far: 100% of the spend limit"));
+    }
 
     fn page(controls: &[Control]) -> Observation {
         serde_json::from_value(serde_json::json!({

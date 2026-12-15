@@ -1016,6 +1016,24 @@ fn compose_reserve(limit: f64) -> f64 {
     (limit * 0.1).min(60.0)
 }
 
+/// The share of a spend limit a run that composes its answer keeps back to write it. The answer is one more model
+/// request, and a cap already reached refuses it, which left such a run with raw facts (#1214). The share is
+/// proportional and uncapped, unlike the clock's: the request carries the notes, which grow with what the run spent
+/// reading, so what it costs scales with the limit rather than staying one call's price. A tenth is room for that
+/// request and for the turn that was under way when the check last ran, which no per-call estimate can bound because
+/// the clients price a call only once it has returned. It is of the allowance this ledger enforces.
+pub(super) fn compose_dollars(limit: f64) -> f64 {
+    limit * 0.1
+}
+
+/// Whether a run that composes its answer may keep browsing, or has spent all of its limit but the share held back.
+pub(super) fn browsing_spend(state: &RunState) -> Result<(), fastbrowse_core::telemetry::BudgetExceeded> {
+    match state.ledger.limits.max_dollars.filter(|_| state.compose) {
+        Some(limit) => state.ledger.check_spend(compose_dollars(limit)),
+        None => Ok(()),
+    }
+}
+
 /// When the run must stop browsing: its time limit, less the time a run that composes its answer keeps back to write
 /// it. None for a run with no time limit.
 pub(super) fn browsing_deadline(ledger: &Ledger, compose: bool) -> Option<tokio::time::Instant> {

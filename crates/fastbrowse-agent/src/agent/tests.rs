@@ -3979,6 +3979,65 @@ async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
     assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{answer}");
 }
 
+/// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:
+/// the composer's request was refused by the cap it had just reached, and the notes came back as raw facts, as with a
+/// time limit before it kept a share back. Browsing stops with the answer's share of the limit unspent (#1214).
+#[tokio::test]
+async fn test_a_composing_run_keeps_a_share_of_its_spend_limit_for_the_answer() {
+    let agent =
+        Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Composed from notes.")));
+    let mut state = run_state();
+    state.ledger = Arc::new(Ledger::new(Limits { max_dollars: Some(0.10), ..Limits::default() }));
+    state.output_intent = super::state::OutputIntent::Text;
+    state.compose = true;
+    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
+    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
+    let ledger = state.ledger.clone();
+    // Browsing stops while a share of the limit is left.
+    ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.095))]).unwrap();
+    use crate::AgentError;
+    let Err(error) = super::browsing_spend(&state) else { panic!("browsing continues") };
+    assert_eq!(error.budget.resource, fastbrowse_core::models::BudgetResource::Dollars);
+    // The answer is composed from the share left, and the run still ends on its limit.
+    let stop = Flow::Agent(AgentError::Budget(error));
+    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+    assert_eq!(stopped.status, Status::BudgetExceeded);
+    let answer = stopped.answer.unwrap_or_default();
+    assert!(answer.contains("Composed from notes."), "{answer}");
+}
+
+/// The reserve is held back only past nine tenths of the limit, and only for a run that composes under a spend limit.
+#[test]
+fn test_browsing_spend_holds_back_a_tenth_only_for_a_composing_run_with_a_limit() {
+    let spent = |limits: Limits, compose: bool, dollars: f64| {
+        let mut state = run_state();
+        state.ledger = Arc::new(Ledger::new(limits));
+        state.compose = compose;
+        state.ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(dollars))]).unwrap();
+        super::browsing_spend(&state).is_ok()
+    };
+    let limited = || Limits { max_dollars: Some(1.0), ..Limits::default() };
+    assert!(spent(limited(), true, 0.9), "exactly nine tenths still browses");
+    assert!(!spent(limited(), true, 0.91));
+    assert!(spent(limited(), false, 0.99), "a run that does not compose browses to its limit");
+    assert!(spent(Limits::default(), true, 50.0), "no spend limit holds nothing back");
+}
+
+/// A run continuing after a fetched attempt browses on what that attempt left, and keeps back a tenth of that.
+#[test]
+fn test_browsing_spend_keeps_a_tenth_of_what_a_continuing_run_has_left() {
+    let mut state = run_state();
+    state.compose = true;
+    let stated = Limits { max_dollars: Some(1.0), ..Limits::default() };
+    let allowance = Limits { max_dollars: Some(0.4), ..Limits::default() };
+    state.ledger = Arc::new(Ledger::continuing(stated, allowance));
+    state.ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.35))]).unwrap();
+    assert!(super::browsing_spend(&state).is_ok());
+    state.ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.02))]).unwrap();
+    let error = super::browsing_spend(&state).unwrap_err();
+    assert_eq!(error.budget.limit, 1.0, "the limit is named as the caller set it");
+}
+
 /// A composer that writes one claim citing the first note.
 struct Writes(&'static str);
 

@@ -340,7 +340,9 @@ A money, time or step limit keeps collected facts and their citations in a parti
 `budget_exceeded`. A run whose answer must be composed can make reporting calls after its last browser step;
 these calls share the run's receipts and still obey its dollar, time and model-call limits. The same deadline
 wraps browsing and partial composition, so a stalled reporting call is cancelled when time runs out. A composing run
-stops browsing a tenth of its time limit (at most 60 s) early to write that partial answer within the limit. A time budget stops
+stops browsing a tenth of its time limit (at most 60 s) early to write that partial answer within the limit, and a tenth of its
+dollar limit early so the answer's request is not refused by the cap. Each turn the driver is told how much of the dollar and
+step limits it has used (no dollar share while a call's cost is unknown) and that reaching one ends the run. A time budget stops
 active work; the return also waits for owned requests and browser cleanup. Injected clients must honor
 cancellation and finish their cleanup. Returning while a paid request still runs would lose its cost receipt.
 
