@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A minimum or maximum the answer names by its record, such as the most expensive book, now names the record code found at that value ([#1741](https://github.com/agent-labs-dev/fastbrowse/issues/1741)). The name was kept as the driver wrote it while the citation pointed at the record code computed, so a run could name one book and cite another. Jev is asked which of the computed records the name identifies, and done is refused when it identifies none of them, with the record code found quoted to the driver so it can name it.
+
 ## [0.13.0] - 2026-12-15
 
 The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at

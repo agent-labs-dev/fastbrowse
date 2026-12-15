@@ -3230,6 +3230,18 @@ mod tests {
                         Some(check) if check.starts_with('g') => {
                             group.map_or("none".into(), |(option, _)| option.clone())
                         }
+                        // The record a claim names is the offered winner whose note holds that name.
+                        _ if key.starts_with("named") => {
+                            let named = choice
+                                .instructions
+                                .split_once("by the text '")
+                                .and_then(|(_, rest)| rest.split_once("'."))
+                                .map_or("", |(named, _)| named);
+                            let held = choice.criteria.iter().find(|(option, criterion)| {
+                                *option != "none" && criterion.as_str().is_some_and(|c| c.contains(named))
+                            });
+                            held.map_or("none".into(), |(option, _)| option.clone())
+                        }
                         Some(check) if check.starts_with('s') => {
                             let same = choice.criteria.iter().find(|(_, criterion)| {
                                 self.same.is_some_and(|same| criterion.as_str().is_some_and(|c| c.contains(same)))
@@ -3482,8 +3494,8 @@ mod tests {
     #[tokio::test]
     async fn an_extreme_written_as_its_record_keeps_the_name_and_cites_the_winner() {
         let facts = vec![
-            page_fact(0, "https://shop.test/a", "Item: Grinder £84.99"),
-            page_fact(1, "https://shop.test/b", "Item: Grinder £92.50"),
+            page_fact(0, "https://shop.test/a", "Item: Grinder £84.99 at Shop A"),
+            page_fact(1, "https://shop.test/b", "Item: Grinder £92.50 at Shop B"),
         ];
         let winner = vec![fact_id(&facts[0])];
         let notes = Notes::new(facts);
@@ -3494,6 +3506,29 @@ mod tests {
         let total = tallied("The basket costs Shop A.", "Shop A", tally::Op::Sum, "item", Some("price"), vec![]);
         let checked = tallied_claims(&jev, "What does it cost?", vec![total], &notes).await;
         assert!(checked.claims.is_empty(), "a total written as words is left out");
+    }
+
+    /// A run kept its own running maximum over paged listings and named "We Are Robin" at GBP 53.90, while code's
+    /// winner, cited beside it, was another book at GBP 54.81; the name was kept unchecked and the wrong book shipped
+    /// (#1741). A record named as an extreme's value is asked against the winners, and a name that is none of them is
+    /// refused with the record code found, so the driver can name it.
+    #[tokio::test]
+    async fn an_extreme_naming_a_record_other_than_the_winner_is_refused_with_the_winner() {
+        let notes = Notes::new([
+            page_fact(0, "https://shop.test/a", "Item: Grinder £84.99 at Shop A"),
+            page_fact(1, "https://shop.test/b", "Item: Grinder £92.50 at Shop B"),
+        ]);
+        let claim = tallied("Shop B sells it cheaper.", "Shop B", tally::Op::Min, "item", Some("price"), vec![]);
+        let jev = Tallying::new("Item:", "£");
+        let checked = tallied_claims(&jev, "Which shop is cheaper?", vec![claim], &notes).await;
+        assert!(checked.claims.is_empty(), "{:?}", checked.claims);
+        let problem = checked.problem.unwrap();
+        assert!(problem.contains("names 'Shop B' as the 'item' at the lowest 'price'"), "{problem}");
+        assert!(problem.contains("at '£84.99' (computed)"), "{problem}");
+        assert!(problem.contains("'Item: Grinder £84.99 at Shop A'"), "the winner is quoted: {problem}");
+        let Question::Choice(named) = &jev.asked()["namedc0"] else { panic!("the name is asked as a choice") };
+        assert_eq!(named.criteria.len(), 2, "only the winner is offered, with none: {:?}", named.criteria);
+        assert!(named.criteria["m0"].as_str().unwrap().contains("Shop A"));
     }
 
     /// Asked which of two packages released last, a run composed the right answer from each package's "Released:" line
@@ -3537,17 +3572,18 @@ mod tests {
     #[tokio::test]
     async fn an_extreme_compares_a_dates_year_with_a_year() {
         let facts = vec![
-            page_fact(0, "https://example.com/a", "Founded: 3 March 1998"),
-            page_fact(1, "https://example.com/b", "Founded 2001"),
+            page_fact(0, "https://example.com/a", "Acme Founded: 3 March 1998"),
+            page_fact(1, "https://example.com/b", "Bolt Founded 2001"),
         ];
         let earliest = vec![fact_id(&facts[0])];
         let notes = Notes::new(facts);
         let task = "Which was founded earliest, A or B?";
-        let claim = tallied("A was founded earliest.", "A", tally::Op::Min, "company", Some("founding year"), vec![]);
+        let claim =
+            tallied("Acme was founded earliest.", "Acme", tally::Op::Min, "company", Some("founding year"), vec![]);
         let jev = Tallying::new("Founded", "'1998'|'2001'");
         let checked = tallied_claims(&jev, task, vec![claim], &notes).await;
         assert_eq!(checked.problem, None);
-        assert_eq!(checked.claims, [Claim::new("A was founded earliest.", earliest)]);
+        assert_eq!(checked.claims, [Claim::new("Acme was founded earliest.", earliest)]);
     }
 
     /// Asked which three authors have the most quotes, the composer counted each author's quotes as a count of "quote

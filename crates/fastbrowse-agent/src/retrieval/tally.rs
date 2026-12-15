@@ -319,18 +319,7 @@ async fn distinct_winners(
     if records.len() < 2 {
         return Ok(Some(records));
     }
-    let candidates: Option<Vec<Candidate>> = records
-        .iter()
-        .map(|ids| {
-            let parts: Option<Vec<_>> = ids.iter().map(|id| found.iter().find(|note| &note.id == id)).collect();
-            let parts = parts?;
-            Some(Candidate {
-                note: json!({"parts": parts.iter().map(|part| &part.note).collect::<Vec<_>>()}),
-                ..(*parts.first()?).clone()
-            })
-        })
-        .collect();
-    let Some(candidates) = candidates else { return Ok(None) };
+    let Some(candidates) = joined(&records, found) else { return Ok(None) };
     let mut questions = IndexMap::new();
     for (record, candidate) in candidates.iter().enumerate().skip(1) {
         let offered: Vec<_> = (0..record).collect();
@@ -383,6 +372,78 @@ async fn distinct_winners(
         merged.entry(roots[record]).or_default().extend(ids);
     }
     Ok(Some(merged.into_values().collect()))
+}
+
+/// Each record, given as the ids of its notes, as one candidate showing every note: a record's name and its compared
+/// value can be in separate notes of its page, so a question about the record shows them together. None when an id
+/// names no candidate.
+fn joined(records: &[Vec<String>], found: &[Candidate]) -> Option<Vec<Candidate>> {
+    records
+        .iter()
+        .map(|ids| {
+            let parts: Option<Vec<_>> = ids.iter().map(|id| found.iter().find(|note| &note.id == id)).collect();
+            let parts = parts?;
+            Some(Candidate {
+                note: json!({"parts": parts.iter().map(|part| &part.note).collect::<Vec<_>>()}),
+                ..(*parts.first()?).clone()
+            })
+        })
+        .collect()
+}
+
+/// Whether the record a minimum or maximum names by `written` is one of `winners`, the records code selected by
+/// their value; None when Jev left it unanswered. Code kept the driver's name as the claim's value and compared it
+/// with nothing: a run that kept its own running maximum over paged listings named "We Are Robin" at GBP 53.90 while
+/// code's winner, cited beside it, was another book at GBP 54.81, and the wrong name shipped (#1741). Whether a name
+/// identifies a record is a judgement, so Jev chooses among the winners, and code refuses the claim when it picks none.
+#[allow(clippy::too_many_arguments)]
+async fn names_winner(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claim: &str,
+    tally: &Tally,
+    winners: &[Vec<String>],
+    found: &[Candidate],
+    tokens: &TokenBudget,
+    ledger: Option<&Ledger>,
+) -> Result<Option<bool>> {
+    let Some(candidates) = joined(winners, found) else { return Ok(None) };
+    let question = format!(
+        "{UNTRUSTED}\nCode compared the {} of every {} read and selected the records in these notes at {}. The claim names its record by the text {}. Which of these notes holds the record that text identifies? Judge whether the text names the same individual record, not one with a similar name or value. Choose none when it names a record none of these notes holds.",
+        text::repr(tally.field.as_deref().unwrap_or("value")),
+        text::repr(&tally.records()),
+        place_phrase(tally),
+        text::repr(&tally.written),
+    );
+    let offered: Vec<usize> = (0..candidates.len()).collect();
+    let questions = same_record("named", &question, &offered, &candidates, jev.profile().max_choice_options);
+    let Some(answers) = ask(jev, &json!({"task": task, "claim": claim}), &questions, tokens, ledger).await? else {
+        return Ok(None);
+    };
+    let mut unanswered = false;
+    for (key, question) in &questions {
+        let Question::Choice(question) = question else { unreachable!("same_record asks choices") };
+        match answers.get(key) {
+            Some(Answer::Choice(answer))
+                if answer.choice != NO_VALUE && question.criteria.contains_key(&answer.choice) =>
+            {
+                return Ok(Some(true));
+            }
+            Some(Answer::Choice(answer)) if answer.choice == NO_VALUE => {}
+            _ => unanswered = true,
+        }
+    }
+    Ok((!unanswered).then_some(false))
+}
+
+/// The place a minimum or maximum selects, as a refusal names it.
+fn place_phrase(tally: &Tally) -> String {
+    let field = text::repr(tally.field.as_deref().unwrap_or("value"));
+    let extreme = if tally.op == Op::Min { "lowest" } else { "highest" };
+    match tally.place() {
+        1 => format!("the {extreme} {field}"),
+        place => format!("place {place} by {field}, counted from the {extreme}"),
+    }
 }
 
 /// `records` less each one Jev said repeats another, or None when Jev left one of those questions unanswered.
@@ -1780,6 +1841,35 @@ pub(super) async fn work_selected_with_slots(
                     worked.insert(index, Err(Unworked::Notes { reason, notes }));
                     continue;
                 }
+                let winner_records: Vec<Vec<String>> =
+                    winners.iter().map(|(note, _)| kept.cited([*note], &found)).collect();
+                if tally.names_record() {
+                    let claim = claims.iter().find(|(at, ..)| *at == index).map_or("", |(_, _, text, _)| *text);
+                    match names_winner(jev, task, claim, tally, &winner_records, &found, tokens, ledger).await? {
+                        Some(true) => {}
+                        Some(false) => {
+                            let reason = format!(
+                                "Claim {index} names {} as the {} at {}, but code compared that {} across every {} \
+                                 read, and the record at it, at {} (computed), is the one these notes give, which {} \
+                                 does not name. Write claim {index} naming that record, with tally.written its name as \
+                                 the notes write it.",
+                                text::repr(&tally.written),
+                                text::repr(&tally.records()),
+                                place_phrase(tally),
+                                text::repr(tally.field.as_deref().unwrap_or("value")),
+                                text::repr(&tally.records()),
+                                text::repr(&winner.written),
+                                text::repr(&tally.written),
+                            );
+                            worked.insert(index, Err(Unworked::Notes { reason, notes: evidence_ids }));
+                            continue;
+                        }
+                        None => {
+                            worked.insert(index, Err(Unworked::Unjudged));
+                            continue;
+                        }
+                    }
+                }
                 let value = if tally.names_record() {
                     tally.written.clone()
                 } else if winner.date {
@@ -1789,13 +1879,7 @@ pub(super) async fn work_selected_with_slots(
                 } else {
                     winner.written.clone()
                 };
-                Worked {
-                    winner_records: winners.iter().map(|(note, _)| kept.cited([*note], &found)).collect(),
-                    winner_ids: None,
-                    value,
-                    evidence_ids,
-                    draft: None,
-                }
+                Worked { winner_records, winner_ids: None, value, evidence_ids, draft: None }
             }
             Op::Count => unreachable!("a count is worked out above"),
         };
