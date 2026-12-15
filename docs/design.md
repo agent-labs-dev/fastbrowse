@@ -299,7 +299,8 @@ and checks the claim's place among all of them. A record read
 from a screenshot or an element's markup is in the reader's words, so Jev is also asked which record on the same page
 it repeats, if any, and a repeat is not counted again. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
-answers with its record's name instead keeps that name.
+answers with its record's name instead keeps that name once Jev picks the record it names among the records code
+found at that value; a name that identifies none of them is refused, with the record code found quoted to the driver.
 Amounts retain their currency symbol or ISO 4217 code when extracted. Code adds or compares only matching units,
 including within each group's minimum or maximum, and refuses to relabel a calculated value with another currency.
 An amount without a currency cannot be mixed with one that states a currency. No conversion rate or equivalence

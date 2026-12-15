@@ -3531,6 +3531,65 @@ mod tests {
         assert!(named.criteria["m0"].as_str().unwrap().contains("Shop A"));
     }
 
+    /// A name Jev leaves unanswered is neither kept nor refused as wrong: the claim is unjudged.
+    #[tokio::test]
+    async fn an_extreme_whose_named_record_jev_leaves_unanswered_is_unjudged() {
+        let notes = Notes::new([
+            page_fact(0, "https://shop.test/a", "Item: Grinder £84.99 at Shop A"),
+            page_fact(1, "https://shop.test/b", "Item: Grinder £92.50 at Shop B"),
+        ]);
+        let claim = tallied("Shop A sells it cheaper.", "Shop A", tally::Op::Min, "item", Some("price"), vec![]);
+        let jev = Tallying { unanswered: Some("namedc0"), ..Tallying::new("Item:", "£") };
+        let checked = tallied_claims(&jev, "Which shop is cheaper?", vec![claim], &notes).await;
+        assert!(jev.asked().contains_key("namedc0"), "the name is asked");
+        assert!(checked.claims.is_empty(), "{:?}", checked.claims);
+        assert!(
+            checked.problem.as_deref().is_none_or(|problem| !problem.contains("does not name")),
+            "{:?}",
+            checked.problem
+        );
+    }
+
+    /// Records tied at the extreme are all winners, so a name that identifies any one of them, the second included,
+    /// is kept.
+    #[tokio::test]
+    async fn an_extreme_naming_the_second_of_tied_winners_is_kept() {
+        let notes = Notes::new([
+            page_fact(0, "https://shop.test/a", "Item: Grinder £84.99 at Shop A"),
+            page_fact(1, "https://shop.test/b", "Item: Grinder £92.50 at Shop B"),
+            page_fact(2, "https://shop.test/c", "Item: Grinder £84.99 at Shop C"),
+        ]);
+        let claim = tallied("Shop C sells it cheapest.", "Shop C", tally::Op::Min, "item", Some("price"), vec![]);
+        let jev = Tallying::new("Item:", "£");
+        let checked = tallied_claims(&jev, "Which shop is cheapest?", vec![claim], &notes).await;
+        assert!(checked.problem.is_none(), "{:?}", checked.problem);
+        assert_eq!(checked.claims.len(), 1);
+        assert_eq!(checked.claims[0].text, "Shop C sells it cheapest.");
+        let Question::Choice(named) = &jev.asked()["namedc0"] else { panic!("the name is asked as a choice") };
+        assert_eq!(named.criteria.len(), 3, "both tied winners are offered, with none: {:?}", named.criteria);
+    }
+
+    /// More tied winners than one choice holds are offered over several questions, and a match in any of them keeps the
+    /// name.
+    #[tokio::test]
+    async fn an_extreme_naming_a_winner_offered_in_a_later_chunk_is_kept() {
+        let most = fastbrowse_core::decision::DecisionProfile::jev().max_choice_options;
+        let shops = most + 1;
+        let notes = Notes::new((0..shops).map(|shop| {
+            page_fact(shop, &format!("https://shop.test/{shop}"), &format!("Item: Grinder £84.99 at Shop {shop:04}"))
+        }));
+        let last = format!("Shop {:04}", shops - 1);
+        let claim =
+            tallied(&format!("{last} sells it cheapest."), &last, tally::Op::Min, "item", Some("price"), vec![]);
+        let jev = Tallying::new("Item:", "£");
+        let checked = tallied_claims(&jev, "Which shop is cheapest?", vec![claim], &notes).await;
+        assert!(checked.problem.is_none(), "{:?}", checked.problem);
+        assert_eq!(checked.claims.len(), 1);
+        let asked = jev.asked();
+        let chunks: Vec<&String> = asked.keys().filter(|key| key.starts_with("named")).collect();
+        assert_eq!(chunks, ["namedc0", "namedc1"]);
+    }
+
     /// Asked which of two packages released last, a run composed the right answer from each package's "Released:" line
     /// and it was rejected, the requests note judged to state no release date: Jev was offered the date's parts, not
     /// the date (#977). A date is offered whole and code orders dates.
