@@ -92,6 +92,9 @@ const HOLD_NEW_TAB_JS: &str = "(id => { \
     return true; \
 })";
 const RELEASE_NEW_TAB_JS: &str = "window.__fastbrowse?.releaseNewTab?.() ?? null";
+/// A read the page answers only while its renderer is alive. A press nobody reported is a dropped click only when this
+/// was answered: a hung renderer reports nothing either.
+const PRESS_LIVE_JS: &str = "typeof window.__fastbrowse";
 /// A download's bytes are taken off the paused response in a task of its own, which normally finishes before the
 /// click's settle does. Paid only by a click whose own input began a navigation and left the page unchanged.
 const DOWNLOAD_SETTLE_SECONDS: f64 = 1.5;
@@ -353,7 +356,9 @@ impl Hit {
     }
 }
 
-type TargetState = (String, Option<String>, Point, bool, bool, String, bool);
+/// The last field is whether the input watch acknowledged a ping from the control's own document, which it does only
+/// when it has listened there since the document began: a press it then does not report was never received.
+type TargetState = (String, Option<String>, Point, bool, bool, String, bool, bool);
 
 fn parse_target_state(value: &Value) -> Result<TargetState, BrowserError> {
     let shape = "tuple[str, str | None, _Point, bool, bool, str, viewport, bool]";
@@ -377,6 +382,7 @@ fn parse_target_state(value: &Value) -> Result<TargetState, BrowserError> {
         opens.as_bool().ok_or_else(|| bad(shape))?,
         address.as_str().ok_or_else(|| bad(shape))?.to_owned(),
         items[7].as_bool().ok_or_else(|| bad(shape))?,
+        items.get(8).and_then(Value::as_bool).unwrap_or(false),
     ))
 }
 
@@ -500,7 +506,7 @@ impl CdpPage {
                 _ => measured,
             };
             let (live_guard, connected);
-            (before_fingerprint, live_guard, point, announced, opens, address, connected) = measured;
+            (before_fingerprint, live_guard, point, announced, opens, address, connected, _) = measured;
             if let Some(target) = &target
                 && live_guard != target.3
             {
@@ -531,7 +537,7 @@ impl CdpPage {
                     (!fresh.6).then_some(StepFailure::TargetGone),
                 ));
             }
-            (before_fingerprint, _, point, announced, opens, address, _) = fresh;
+            (before_fingerprint, _, point, announced, opens, address, _, _) = fresh;
             drawn = false;
         }
         let popups = self.session.popups();
@@ -1831,7 +1837,9 @@ impl CdpPage {
         prepare_fill: bool,
         drawn: bool,
     ) -> Result<Outcome, BrowserError> {
-        let ((outcome, detail, failure), (x, y)) = self.stable_point(target, point, prepare_fill, true, drawn).await?;
+        let mut watched = false;
+        let ((outcome, detail, failure), (x, y)) =
+            self.stable_point(target, point, prepare_fill, true, drawn, &mut watched).await?;
         if outcome != StepOutcome::Executed {
             return Ok((outcome, detail, failure));
         }
@@ -1842,13 +1850,64 @@ impl CdpPage {
         {
             cursor.press(x, y).await;
         }
-        // Sent together and in order: Chrome runs them in turn, and a round trip between them buys nothing.
+        // Whether the page received the press is read from the input watch, which listens in the capture phase before
+        // any page script and reports each trusted press event: `Input.dispatchMouseEvent` is answered once the browser
+        // accepted the event, not once the page ran it, and a tab in the background has dropped presses that were
+        // answered all the same.
+        let mut presses = self.session.watch_presses();
         let mouse = |kind| {
             let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
             self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&target.0)))
         };
         tokio::try_join!(mouse("mousePressed"), mouse("mouseReleased"))?;
         self.session.choosers_pinned().await;
+        // A dialog the press opened was opened by a page that received it, and holds the renderer a read would wait on.
+        if self.session.pending_dialog().is_none() {
+            // Where the watch answered a ping from the control's document just before the press, it has listened there
+            // since the document began, so the wait ends when a press is reported, a dialog opens, or the page has had
+            // as long as an input event is given to answer. Elsewhere (a document that was open before the watch,
+            // one whose listeners a document.open removed) a missing report proves nothing, so there is nothing to
+            // wait for: one read that follows the press says whether it was reported, and the step is unconfirmed
+            // when it was not. A page that answers neither is hung.
+            let silent = if watched {
+                let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
+                matches!(self.until_dialog(arrival).await, Some(Err(_)))
+            } else {
+                true
+            };
+            if silent {
+                let live = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
+                match self.until_dialog(live).await {
+                    None | Some(Ok(Err(_))) => {}
+                    Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => {}
+                    Some(Ok(Ok(_))) if watched => {
+                        return Ok((
+                            StepOutcome::Failed,
+                            Some("the click was sent but the page received no mouse event, so it did not land; the control was not pressed".into()),
+                            Some(StepFailure::BrowserError),
+                        ));
+                    }
+                    Some(Ok(Ok(_))) => {
+                        return Ok((
+                            StepOutcome::Executed,
+                            Some(
+                                "the click was sent, but the page did not confirm it was listening for the press, so whether \
+                                 it received the click is not known; read the page before pressing again"
+                                    .into(),
+                            ),
+                            None,
+                        ));
+                    }
+                    Some(Err(_)) => {
+                        self.session.client()?.missed_deadline(&target.0);
+                        return Err(BrowserError::PageUnresponsive(Failure::new(
+                            "click/unconfirmed",
+                            "a click was sent and the page answered neither a press report nor a read",
+                        )));
+                    }
+                }
+            }
+        }
         Ok((StepOutcome::Executed, None, None))
     }
 
@@ -1859,6 +1918,7 @@ impl CdpPage {
         prepare_fill: bool,
         scroll: bool,
         mut drawn: bool,
+        watched_at_press: &mut bool,
     ) -> Result<(Outcome, (f64, f64)), BrowserError> {
         // Pointer entry can move, cover or repurpose a widget. Press only after the same guarded target stays under the
         // pointer across rendered frames; a moving target never earns a speculative click.
@@ -1888,7 +1948,7 @@ impl CdpPage {
                     point,
                 ));
             };
-            let (_, guard, fresh, _, _, _, connected) = checked?;
+            let (_, guard, fresh, _, _, _, connected, watched) = checked?;
             if guard != target.3 || fresh == Point::Gone {
                 return Ok((
                     (
@@ -1904,6 +1964,7 @@ impl CdpPage {
                 return Ok(((StepOutcome::Covered, Some(self.covered_detail(target).await), None), point));
             };
             if (x, y) == point {
+                *watched_at_press = watched;
                 return Ok(((StepOutcome::Executed, None, None), point));
             }
             if Instant::now() >= deadline {
@@ -1976,18 +2037,18 @@ impl CdpPage {
         }
         // The drop target is hit-tested exactly as the source is: its point is only computed when the live guard still
         // matches the observed one, so a target that moved or was covered since the observation is stale.
-        let ((_, _, drop_point, _, _, _, _), _) = self.drop_point(&drop, true).await?;
+        let ((_, _, drop_point, _, _, _, _, _), _) = self.drop_point(&drop, true).await?;
         if !matches!(drop_point, Point::At(..)) {
             return Ok((StepOutcome::Stale, Some("drop target disconnected".into()), None));
         }
         // Finding the destination can scroll the source away. Scrolling back would invalidate the drop point.
         let ((outcome, detail, failure), (start_x, start_y)) =
-            self.stable_point(target, point, false, false, false).await?;
+            self.stable_point(target, point, false, false, false, &mut false).await?;
         if outcome != StepOutcome::Executed {
             return Ok((outcome, detail, failure));
         }
         // Pointer entry on the source can repurpose the destination after its first guard check.
-        let ((_, _, drop_point, _, _, _, _), _) = self.drop_point(&drop, false).await?;
+        let ((_, _, drop_point, _, _, _, _, _), _) = self.drop_point(&drop, false).await?;
         let Point::At(end_x, end_y) = drop_point else {
             return Ok((StepOutcome::Stale, Some("drop target changed before pointer press".into()), None));
         };
@@ -2026,7 +2087,7 @@ impl CdpPage {
             .await?;
             sleep(secs(DRAG_STEP_SECONDS)).await;
             if step == 1 && native {
-                let ((_, _, landed, _, _, _, _), _) = self.drop_point(&drop, false).await?;
+                let ((_, _, landed, _, _, _, _, _), _) = self.drop_point(&drop, false).await?;
                 if !matches!(landed, Point::At(..)) {
                     self.cancel_drag(session_id, (start_x, start_y), 0).await?;
                     held.done();
@@ -2049,7 +2110,7 @@ impl CdpPage {
                 self.drag_move(session_id, at.0, at.1, 0).await?;
                 sleep(secs(DRAG_STEP_SECONDS)).await;
             }
-            let ((_, live, landed, _, _, _, connected), no_hits) = self.drop_point(&drop, false).await?;
+            let ((_, live, landed, _, _, _, connected, _), no_hits) = self.drop_point(&drop, false).await?;
             // A destination the drag renamed or repurposed (a dragover handler, or a pointer script) is no longer the
             // control that was chosen, though the hit test still finds it, for a native drag as for a pointer one.
             if !connected || live != drop.3 {
@@ -2106,7 +2167,7 @@ impl CdpPage {
             },
             _ => Point::Gone,
         };
-        Ok(((state.0, state.1, centre, state.3, state.4, state.5, state.6), true))
+        Ok(((state.0, state.1, centre, state.3, state.4, state.5, state.6, state.7), true))
     }
 
     /// Whether a release at `at` reaches the drop target or a container holding it. A target that takes no pointer hits
@@ -2145,7 +2206,7 @@ impl CdpPage {
     /// Dispatch a complete path on one target, retaining every point the model supplied.
     async fn drag_path(&self, target: &Target, path: &DragPath) -> Result<Outcome, BrowserError> {
         // No scroll: the path was drawn against the target where the screenshot showed it, which `reveal` settled.
-        let (_, guard, point, _, _, _, connected) =
+        let (_, guard, point, _, _, _, connected, _) =
             self.before_action(Some(target), Hit::Press, false, false, false, false).await?;
         if guard != target.3 || !connected || matches!(point, Point::Gone | Point::Unsettled) {
             return Ok((StepOutcome::Stale, Some("drag target disconnected".into()), None));
@@ -2404,7 +2465,7 @@ impl CdpPage {
     ) -> Result<TargetState, BrowserError> {
         let Some(target) = target else {
             let (fingerprint, address) = self.fingerprint_and_address().await?;
-            return Ok((fingerprint, None, Point::Gone, false, false, address, false));
+            return Ok((fingerprint, None, Point::Gone, false, false, address, false, false));
         };
         let (session_id, local_id, guard) = (&target.0, target.2, &target.3);
         let active = self.session.active_session_id()?;
@@ -2455,15 +2516,17 @@ impl CdpPage {
              (!!e.form && ['submit', 'image'].includes(e.type) && \
              fresh(e.getAttribute('formtarget') ?? e.form.getAttribute('target')))); \
              const viewport = [innerWidth, innerHeight]; \
-             return [fingerprint, guard, point, announced, opens, location.href, viewport, !!e?.isConnected]; }})()"
+             const watched = !!e?.isConnected && \
+             !e.ownerDocument.defaultView.dispatchEvent(new Event('fastbrowse-input-ping', {{cancelable: true}})); \
+             return [fingerprint, guard, point, announced, opens, location.href, viewport, !!e?.isConnected, watched]; }})()"
         ));
         let state = async { self.measure(session_id, &script).await };
         if same_session || after_move {
             return state.await;
         }
-        let ((fingerprint, address), (_, live_guard, point, announced, opens, _, connected)) =
+        let ((fingerprint, address), (_, live_guard, point, announced, opens, _, connected, watched)) =
             tokio::try_join!(self.fingerprint_and_address(), state)?;
-        Ok((fingerprint, live_guard, point, announced, opens, address, connected))
+        Ok((fingerprint, live_guard, point, announced, opens, address, connected, watched))
     }
 
     /// The active page's fingerprint and `location.href`, in one evaluation, with the viewport beside them.

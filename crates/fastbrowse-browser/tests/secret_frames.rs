@@ -32,12 +32,17 @@ async fn a_secret_fill_withholds_every_later_frame_whatever_a_reading_says() {
     let observation = page.observe().await.unwrap();
     assert!(!session.frames_withheld());
     let measured = json!({"result": {"value": [
-        "fingerprint", "guard", [100, 100], false, false, "https://example.test/", [1280, 720], true
+        "fingerprint", "guard", [100, 100], false, false, "https://example.test/", [1280, 720], true, true
     ]}});
-    // The measurements, then the field handed focus with nothing over it; the insertion is the next script.
+    // The measurements, then the field handed focus with nothing over it; the insertion is the next script. The
+    // press that focuses the field is reported by the input watch, as a page's would.
     fake.queue(
         "Runtime.evaluate",
         [measured.clone(), measured, json!({"result": {"value": [1, false, true, "none"]}})],
+    );
+    fake.emit_on(
+        "Input.dispatchMouseEvent",
+        json!({"method": "Runtime.bindingCalled", "params": {"name": "__fastbrowseInputPress", "payload": "1"}}),
     );
     let action = Action {
         target_id: Some(observation.controls[0].id.clone()),
@@ -77,7 +82,7 @@ async fn a_secret_fill_refused_before_typing_keeps_the_frames() {
     );
     let observation = page.observe().await.unwrap();
     let measured = json!({"result": {"value": [
-        "fingerprint", "guard", [100, 100], false, false, "https://example.test/", [1280, 720], true
+        "fingerprint", "guard", [100, 100], false, false, "https://example.test/", [1280, 720], true, true
     ]}});
     fake.queue("Runtime.evaluate", [measured.clone(), measured]);
     let action = Action {
