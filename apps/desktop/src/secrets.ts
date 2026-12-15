@@ -81,6 +81,10 @@ const MARKER = '.store';
  * each other's secrets: a save touches only its own name. `legacyFile` is the single `secrets.json` older versions
  * kept; its entries go into the folder when the folder is created.
  */
+function sameOrigins(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((origin, i) => origin === b[i]);
+}
+
 export class SecretStore {
   readonly #dir: string;
   readonly #keychain: KeychainLike;
@@ -162,9 +166,15 @@ export class SecretStore {
     }
   }
 
-  /** The value of `name` for serve's `secrets/resolve`, or null when none is saved. */
-  resolve(name: string): string | null {
+  /**
+   * The value of `name` for serve's `secrets/resolve`, or null when none is saved. A run is told the origins it may
+   * type each secret on when it starts; when `origins` is given and a peer instance has since rescoped the record,
+   * the new value is not what the run was permitted, so it resolves to null.
+   */
+  resolve(name: string, origins?: readonly string[]): string | null {
     const entry = readStored(join(this.#dir, fileOf(name)));
-    return entry ? this.#keychain.decryptString(Buffer.from(entry.sealed, 'base64')) : null;
+    if (!entry) return null;
+    if (origins !== undefined && !sameOrigins(entry.origins, origins)) return null;
+    return this.#keychain.decryptString(Buffer.from(entry.sealed, 'base64'));
   }
 }

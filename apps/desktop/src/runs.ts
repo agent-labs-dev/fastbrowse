@@ -106,7 +106,7 @@ export class RunController {
         mkdirSync(this.#options.recordingsDir, { recursive: true });
         options.record = join(this.#options.recordingsDir, `${randomUUID()}.mp4`);
       }
-      if (refs.length > 0) options.secrets = { refs, resolve: name => secrets.resolve(name) };
+      if (refs.length > 0) options.secrets = { refs, resolve: name => secrets.resolve(name, refs.find(ref => ref.name === name)?.origins ?? []) };
       const result = await client.run(request.task, options);
       finish(endingOf(result), result);
     } catch (error) {
