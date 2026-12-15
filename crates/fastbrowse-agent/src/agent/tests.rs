@@ -4238,6 +4238,29 @@ async fn test_a_failed_or_unavailable_run_answers_partially_from_answering_notes
     }
 }
 
+/// A provider's moderation 400 on the action prompt is a refusal, not an outage: the run that met it after reading pages
+/// reports what it read, as a step limit does, instead of an error with no answer and no evidence (#1737).
+#[tokio::test]
+async fn test_a_composing_run_a_provider_refused_reports_what_it_read() {
+    use fastbrowse_core::llm::{Fault, FaultClass, LLMError};
+
+    use crate::AgentError;
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WrongRecord));
+    let mut state = run_state();
+    state.compose = true;
+    let page = capture(&[(BlockKind::Paragraph, "Record A: 99")]);
+    state.notes.add(Fact::read("Record A: 99", block_evidence(&page, "s0"), FactReader::Code));
+    let ledger = state.ledger.clone();
+    let refused = LLMError::Failed(Fault::new(FaultClass::Http(400), "Invalid prompt: your prompt was flagged"))
+        .from_call("openrouter", LLMPurpose::Action);
+    let result = agent.stopped(Flow::Agent(AgentError::Llm(refused)), Some(&mut state), &ledger).await;
+    assert_eq!(result.status, Status::Error);
+    assert_eq!(result.failure_kind.as_deref(), Some("Llm.Failed/openrouter/action/http-400"));
+    assert!(!result.retryable);
+    assert!(result.answer.as_deref().is_some_and(|answer| answer.contains("Record A: 99")));
+    assert!(!result.evidence.is_empty());
+}
+
 #[tokio::test]
 async fn test_a_step_limited_composing_run_reports_what_it_read() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WrongRecord));
