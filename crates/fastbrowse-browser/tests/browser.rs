@@ -150,6 +150,16 @@ mod proxy {
         hook: Hook,
         back: UnboundedSender<Message>,
     ) {
+        // Messages held back go out through one queue, in the order they came in: sleeps of their own wake in either
+        // order, and a mouse release that overtook its press is no click.
+        let (held, mut held_out) = unbounded_channel::<(tokio::time::Instant, Message)>();
+        let held_to = to.clone();
+        tokio::spawn(async move {
+            while let Some((due, message)) = held_out.recv().await {
+                tokio::time::sleep_until(due).await;
+                let _ = held_to.send(message);
+            }
+        });
         while let Some(Ok(message)) = from.next().await {
             let text = match message {
                 Message::Text(text) => text,
@@ -174,10 +184,7 @@ mod proxy {
                         let _ = to.send(Message::text(value.to_string()));
                         continue;
                     }
-                    tokio::spawn(async move {
-                        tokio::time::sleep(delay).await;
-                        let _ = to.send(Message::text(value.to_string()));
-                    });
+                    let _ = held.send((tokio::time::Instant::now() + delay, Message::text(value.to_string())));
                 }
             }
         }
@@ -3503,7 +3510,7 @@ async fn test_a_click_the_page_receives_after_the_browser_answered_is_executed()
     late.store(true, Ordering::SeqCst);
     let landed = act(&h.page, click(find(&observation, "Reply")), &observation).await;
     assert_eq!(landed.outcome, StepOutcome::Executed, "{landed:?}");
-    assert_eq!(eval_active(&h, "window.clicks").await, json!(1));
+    assert_eq!(eval_active(&h, "window.clicks").await, json!(1), "{landed:?}");
     h.close().await;
 }
 

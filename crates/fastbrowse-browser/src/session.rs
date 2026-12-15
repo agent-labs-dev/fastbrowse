@@ -112,7 +112,7 @@ static REFUSE_COOKIES_JS: LazyLock<String> = LazyLock::new(|| {
 pub const INPUT_WORLD: &str = "fastbrowse-input";
 /// The binding the input watch calls, from its isolated world only, when the run's own input moved the page.
 pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
-/// The binding the input watch calls, from its isolated world only, for each trusted mouse press event a page's
+/// The binding the input watch calls, from its isolated world only, for each trusted mouse release a page's
 /// document receives.
 pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// Whether the run's own input moved the page. A trusted input event's task, its promise reactions included, and
@@ -123,7 +123,8 @@ pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// read as the move of whatever click came before it. DOM events and the navigate event reach an isolated world's
 /// listeners too. Code's own events are not trusted, so code opens the window around them, from this world only: a
 /// page that could open it could pass its own move off as the run's. A window left open closes itself.
-/// The same watch reports each trusted pointer press event to the press binding. It is registered before any page
+/// The same watch reports each trusted mouse release to the press binding: it comes after the press and ahead of the
+/// click, in the task that runs the click handlers, so a report means the page has run the whole click. It is registered before any page
 /// script runs, so a page's capture handler that stops the event cannot hide it, and what the page does with a press
 /// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from.
 pub const INPUT_HISTORY_JS: &str = concat!(
@@ -134,7 +135,7 @@ pub const INPUT_HISTORY_JS: &str = concat!(
     "for (const type of ['click', 'submit', 'keydown', 'keyup', 'input', 'change', 'pointerup', 'mouseup']) ",
     "addEventListener(type, ev => { if (!ev.isTrusted) return; input++; later(); }, ",
     "{capture: true, passive: true}); ",
-    "for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) addEventListener(type, ev => { ",
+    "addEventListener('mouseup', ev => { ",
     "const press = globalThis['__fastbrowseInputPress']; ",
     "if (ev.isTrusted && typeof press === 'function') press('1'); }, {capture: true, passive: true}); ",
     "if (globalThis.navigation) navigation.addEventListener('navigate', ev => { ",
@@ -432,7 +433,7 @@ pub(crate) struct Shared {
     pub(crate) client: Mutex<Option<Cdp>>,
     pub(crate) state: Mutex<State>,
     pub(crate) dialog_opened: watch::Sender<u64>,
-    /// Bumped for each trusted mouse press event the input watch reports, on any page.
+    /// Bumped for each trusted mouse release the input watch reports, on any page.
     pub(crate) input_presses: watch::Sender<u64>,
     /// File choosers opened whose input is not yet held by the page's registry.
     pub(crate) chooser_pins: watch::Sender<u32>,
@@ -1106,7 +1107,7 @@ impl BrowserSession {
             .is_none_or(|mark| state.documents.get(session_id).copied().unwrap_or_default() != *mark)
     }
 
-    /// Counts the trusted mouse press events the pages receive from now on; it changes when the next one arrives.
+    /// Counts the trusted mouse releases the pages receive from now on; it changes when the next one arrives.
     pub fn watch_presses(&self) -> watch::Receiver<u64> {
         self.0.input_presses.subscribe()
     }
@@ -1487,7 +1488,10 @@ impl BrowserSession {
             ("Page.setLifecycleEventsEnabled", json!({"enabled": true})),
             ("Runtime.addBinding", json!({"name": INPUT_NAVIGATION_BINDING, "executionContextName": INPUT_WORLD})),
             ("Runtime.addBinding", json!({"name": INPUT_PRESS_BINDING, "executionContextName": INPUT_WORLD})),
-            ("Page.addScriptToEvaluateOnNewDocument", json!({"source": INPUT_HISTORY_JS, "worldName": INPUT_WORLD})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": INPUT_HISTORY_JS, "worldName": INPUT_WORLD, "runImmediately": true}),
+            ),
             ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": scoped, "flatten": true})),
         ];
         for (method, params) in sends {
