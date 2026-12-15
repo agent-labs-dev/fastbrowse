@@ -101,7 +101,8 @@ Chrome's own `getEventListeners`, which only an evaluate with DevTools' command 
 per document and keeps the function where the page cannot reach it, so the page sees no hook, and each observation asks
 it afresh about the elements it weighs, so a removed listener takes its control away. A listened
 element follows the rules a pointer cursor does: one inside a control, or holding one, is not offered, and neither is
-a container whose listener hears its children's clicks while one of them is pressable. Listeners on the window, the
+a container whose listener hears its children's clicks while one of them is pressable. Only a control with a box
+counts as held, so a custom dropdown whose focus target has no box is still offered as the element around it. Listeners on the window, the
 document, the root element and the body hear the whole page, so they mark nothing.
 
 The browser visits each changed frame, then transfers unchanged control rows by their existing node

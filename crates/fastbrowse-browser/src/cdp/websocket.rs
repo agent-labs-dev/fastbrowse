@@ -57,6 +57,8 @@ fn handshake_detail(error: &WsError) -> &'static str {
 }
 
 /// `_BrowserClient.start`: open the DevTools socket at `url`.
+// ring is deprecated upstream for lacking post-quantum key exchange; see `tls_config` in adapters/http.rs.
+#[allow(deprecated)]
 pub(super) async fn connect(url: &str) -> Result<Endpoint, BrowserError> {
     // The websocket's TLS provider for wss:// (cloud browsers); a second install is refused and harmless.
     let _ = rustls::crypto::ring::default_provider().install_default();

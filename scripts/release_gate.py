@@ -154,7 +154,7 @@ def run_rows(repo: str, run_id: int) -> list[dict[str, Any]]:
     """Internal fastbrowse rows of a campaign run: projected from its Parallax run directories, or, for a run made
     before campaigns ran through Parallax, its `ledger-*` rows as recorded. The baseline campaign and a release's
     earlier runs are of that kind, and a task is scored on the newest run that measured it, so both stay readable."""
-    from fastbrowse_evals.publication import public_arm, trial_result_to_row
+    from fastbrowse_evals.publication import physical_attempts, public_arm, trial_result_to_row
     from parallax.models import Verdict
     from parallax.track.rows import load_run
 
@@ -187,15 +187,14 @@ def run_rows(repo: str, run_id: int) -> list[dict[str, Any]]:
             agent_sha = provenance.get("extra", {}).get("fastbrowse.agent_sha")
             if not isinstance(agent_sha, str):
                 raise GateError(f"{directory}: run provenance has no measured agent build")
+            attempts = physical_attempts(loaded)
             for result in loaded.results:
                 if public_arm(result) != ARM or result.verdict not in {Verdict.PASS, Verdict.FAIL}:
                     continue
                 suite = task_suites.get(result.task_id)
                 if suite is None:
                     continue
-                projected = trial_result_to_row(
-                    result, attempts=tuple(a for a in loaded.attempts if a.key == result.key)
-                )
+                projected = trial_result_to_row(result, attempts=attempts.get(result.key, ()))
                 row = projected.model_dump(mode="json")
                 row.update(
                     {

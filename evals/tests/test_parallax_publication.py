@@ -33,6 +33,7 @@ from fastbrowse_evals.publication import (
     candidate_from_run,
     candidate_from_runs,
     main,
+    physical_attempts,
     public_arm,
     trial_result_to_row,
 )
@@ -625,3 +626,58 @@ def test_a_changed_task_drops_only_its_own_earlier_rows(tmp_path: Path) -> None:
     candidate = candidate_from_runs([earlier, rerun], campaign_id="changed-task", catalog_sha=CATALOG_SHA)
     assert len(candidate.groups[0].rows) == len(tasks) * 3
     check_catalog(candidate, CATALOG_PATH)
+
+
+def _retried_run(tmp_path: Path) -> tuple[Path, str]:
+    tasks = [task for suite in CATALOG.suites.values() for task in suite if task.arms]
+    source_task_map = {task.id: task for task in source_tasks(source_names=("fastbrowse",))}
+    run = tmp_path / "run"
+    run.mkdir()
+    manifest = RunManifest(
+        run_id="retried-run",
+        created_at=datetime(2026, 11, 13, tzinfo=UTC),
+        parallax_version="2.0.0.dev70",
+        harnesses=(),
+        models=("test/model",),
+        tasks=tuple((task.id, source_task_map[task.id].hash) for task in tasks),
+        repeats=3,
+        judge=("test/judge",),
+        isolation=Isolation.HOST,
+        selection="fastbrowse",
+        grading_policy="browser-evidence-v2",
+    )
+    (run / "manifest.json").write_text(manifest.model_dump_json() + "\n")
+    first = tasks[0].id
+    attempts = [
+        result(
+            task.id,
+            repeat,
+            task_hash=source_task_map[task.id].hash,
+            task_version=source_task_map[task.id].meta.version,
+        )
+        for task in tasks
+        for repeat in range(3)
+    ]
+    retry = attempts[0].model_copy(update={"attempt": 1, "agent_ms": 3_000, "wall_ms": 4_000})
+    attempts.insert(1, retry)
+    (run / "results.jsonl").write_text("".join(a.model_dump_json() + "\n" for a in attempts))
+    _support(run, manifest)
+    return run, first
+
+
+def test_a_candidate_row_sums_every_attempt_of_a_retried_trial(tmp_path: Path) -> None:
+    run, first = _retried_run(tmp_path)
+    rows = candidate_from_run(run, campaign_id="retried", catalog_sha=CATALOG_SHA).groups[0].rows
+    row = next(r for r in rows if r.task == first and r.repeat == 0)
+    assert row.physical_runs == 2
+    assert row.seconds == 4.0
+
+
+def test_physical_attempts_keep_ledger_order(tmp_path: Path) -> None:
+    first = result("pypi-version", 0)
+    retry = result("pypi-version", 0, attempt=1)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "results.jsonl").write_text("".join(a.model_dump_json() + "\n" for a in (retry, first)))
+    attempts = physical_attempts(SimpleNamespace(path=run))["pypi-version-0"]
+    assert [a.attempt for a in attempts] == [1, 0]
