@@ -51,6 +51,9 @@ missing, ask the user to configure them outside the conversation.
 can exceed that limit. For a strict total-spend ceiling, use the default browser when permitted;
 otherwise explain that fastbrowse cannot enforce that ceiling for cloud runs and establish an
 acceptable budget before starting one. Count earlier run costs against the user's total budget across retries.
+`--max-seconds` bounds elapsed time, which step and dollar limits do not; `--max-llm-calls` and `--max-jev-calls` bound
+model calls. `--output-schema FILE` returns `data` that fills a JSON Schema, and `--allowed-origin ORIGIN` (repeatable,
+with `--cloud` or `--fetch`) limits the origins a run may open.
 
 For CLI setup failures, run `fastbrowse doctor`. To summarise a user's opt-in CLI log, run
 `fastbrowse stats` with the log path configured in `FASTBROWSE_STATS`.

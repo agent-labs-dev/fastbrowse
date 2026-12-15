@@ -270,7 +270,7 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture.svg" alt="The run opens its start page; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, and the answer cites every claim.">
+  <img src="assets/architecture.svg" alt="The run opens its start page, or the LLM opens one; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, and the answer cites every claim.">
 </picture>
 
 One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also opens the first page itself when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
