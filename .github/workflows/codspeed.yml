@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with: {python-version: "3.13"}
       - run: uv sync --locked --group bench
       # `uv sync` builds the Rust core with the dev profile `[tool.uv]` sets, minutes faster and about half the
@@ -40,7 +40,7 @@ jobs:
       - run: uvx maturin==1.16.0 develop --release --uv
         env: {VIRTUAL_ENV: "${{ github.workspace }}/.venv"}
       # The runner image's Node is 18, and Playwright needs 20 or newer.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: {node-version: "22", package-manager-cache: false}
       # Macro runners are arm64 Linux, which Chrome has no build for; Playwright publishes a Chromium for it.
       - name: Install Chromium
@@ -53,7 +53,7 @@ jobs:
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+      - uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         with:
           mode: walltime
           run: uv run --no-sync pytest benchmarks --codspeed -q
