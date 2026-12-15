@@ -7,7 +7,6 @@
 
 mod acting;
 mod covered;
-mod deadlined;
 mod driver;
 mod driving;
 mod finishing;
@@ -134,7 +133,7 @@ impl Agent {
         let config = jev.profile().fit(None);
         let redactor: Arc<Mutex<Redactor>> = Arc::default();
         Agent {
-            page: Arc::new(deadlined::Deadlined::new(page)),
+            page,
             jev: superseding::decisions(&jev, &redactor),
             llm: superseding::generations(&llm, &redactor),
             clients: (jev, llm),
