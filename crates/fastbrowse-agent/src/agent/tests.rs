@@ -4006,6 +4006,38 @@ async fn test_a_composing_run_keeps_a_share_of_its_spend_limit_for_the_answer() 
     assert!(answer.contains("Composed from notes."), "{answer}");
 }
 
+/// The reserve is held back only past nine tenths of the limit, and only for a run that composes under a spend limit.
+#[test]
+fn test_browsing_spend_holds_back_a_tenth_only_for_a_composing_run_with_a_limit() {
+    let spent = |limits: Limits, compose: bool, dollars: f64| {
+        let mut state = run_state();
+        state.ledger = Arc::new(Ledger::new(limits));
+        state.compose = compose;
+        state.ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(dollars))]).unwrap();
+        super::browsing_spend(&state).is_ok()
+    };
+    let limited = || Limits { max_dollars: Some(1.0), ..Limits::default() };
+    assert!(spent(limited(), true, 0.9), "exactly nine tenths still browses");
+    assert!(!spent(limited(), true, 0.91));
+    assert!(spent(limited(), false, 0.99), "a run that does not compose browses to its limit");
+    assert!(spent(Limits::default(), true, 50.0), "no spend limit holds nothing back");
+}
+
+/// A run continuing after a fetched attempt browses on what that attempt left, and keeps back a tenth of that.
+#[test]
+fn test_browsing_spend_keeps_a_tenth_of_what_a_continuing_run_has_left() {
+    let mut state = run_state();
+    state.compose = true;
+    let stated = Limits { max_dollars: Some(1.0), ..Limits::default() };
+    let allowance = Limits { max_dollars: Some(0.4), ..Limits::default() };
+    state.ledger = Arc::new(Ledger::continuing(stated, allowance));
+    state.ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.35))]).unwrap();
+    assert!(super::browsing_spend(&state).is_ok());
+    state.ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.02))]).unwrap();
+    let error = super::browsing_spend(&state).unwrap_err();
+    assert_eq!(error.budget.limit, 1.0, "the limit is named as the caller set it");
+}
+
 /// A composer that writes one claim citing the first note.
 struct Writes(&'static str);
 
