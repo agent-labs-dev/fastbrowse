@@ -11,24 +11,49 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15
+
+The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at
+`initialize`; upgrade both together.
+
 - A run whose send the site failed ends `error` instead of `needs_login` when the page it checks for the send's result asks for a sign-in ([#1709](https://github.com/agent-labs-dev/fastbrowse/issues/1709)). The refusal of done after a failed send told the driver only to "give up", and on a sign-in page reached while looking for the result it gave up as `needs_login` in 17 of 20 replays of the same request, which tells the caller to sign in and send again. The refusal now says to give up as `site_failed`, which ends the run `error`, when the result is nowhere to see, and the same request gives that in 20 of 20 replays. The status is still the driver's choice.
+- **Breaking: the driver decides what code used to pick for it.** Removed: the code-picked next page of a list
+  (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
+  among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
+  the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
+  (`JevPurpose.Locate`). Java callers must remove recipe arguments from their `RunOptions` and `RunParams` calls.
+  A run with no start page, including an HTTP-only run, is told no page is open and opens one with `goto`. A task
+  that writes an address, credentialed ones included, opens as written. `--start` is unchanged.
+  An address the driver writes goes only where `allowed_origins` allows. A driver give-up
+  over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
+  run, since a browser run resumed the same give-up.
+- **Breaking: five statuses are gone, and no rule ends a run for making no progress.** A run now ends `complete`,
+  `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` or `error`. `unverified` and `stuck` are
+  removed: a refused done goes back to the driver with the reason, which decides what to do next, and the stall rule
+  (`Config.stall`, `StallRules`, `unchanged_actions`, `max_recoveries`) is deleted, so a driver that keeps trying ends
+  on the step limit. The others fold into the statuses that remain: `observation_limit` is `budget_exceeded` with
+  `budget.resource` `context`; `needs_confirmation` is `needs_input` with `failure_kind` `Confirm/irreversible` or
+  `Confirm/unsent-form`; `unavailable` is `error` with the new `retryable` field true, which also marks a site
+  answering 408, 419, 429 or 5xx. A page that does not exist (404, 410) ends `error`. Exit codes 3, 8, 9, 10 and 11
+  are no longer used. `Limits.max_steps` now defaults to 100, and every action counts as a step, a read or a refused
+  done included. An action that changed nothing is stated to the driver, naming the action and that the page did
+  not change; an irreversible repeat stays behind the authorization gate.
+- **Breaking: a config that carries `stall` no longer loads.** `Config.stall`, `StallRules`, `unchanged_actions` and
+  `max_recoveries` are deleted and an unknown config key is refused, so remove `stall` from a config file or an
+  embedder's `Config`; there is no compatibility shim. `Limits.max_steps` set to `None` removes the only bound a run has
+  by default, so set a step, dollar or time limit when it is.
 - Reads planned together all run ([#1602](https://github.com/agent-labs-dev/fastbrowse/issues/1602)). `read_text` and `read_controls` cleared every action planned behind them without saying so, so a driver that planned a read of each of six pages got the first and never learnt the rest had not run; it answered a cheapest-three question from the pages it had read. Reads change nothing on the page, so those planned in one turn now all run and are all shown in the next. An action planned behind a read still waits for the next turn, and the driver is told it was not run. A read cut for the model's context to nothing is named, with the line to read again from, instead of vanishing.
 - A custom dropdown whose focus target has no box is offered as the control around it ([#1648](https://github.com/agent-labs-dev/fastbrowse/issues/1648)). Discord's date-of-birth dropdowns keep the combobox role on a 0x0 element and take the click on the pointer-styled box around it, yet that box deferred to the "visible control" inside, which the walk never offered, so the three dropdowns were missing. A container now defers only to a control with a box. Empty full-viewport layer containers that listen for clicks are still offered as buttons; that is a separate limit.
 - A run that composes its answer and reaches its dollar limit still writes the answer from what it read ([#1214](https://github.com/agent-labs-dev/fastbrowse/issues/1214)). The answer is one more model request and the spent cap refused it, so open-ended "pick five and describe each" tasks ended `budget_exceeded` with raw facts or nothing. Such a run now stops browsing with a tenth of its spend limit left, as it already does for its time limit, and the driver is told each turn how much of the spend and step limits it enforces it has used (the allowance a fetched attempt left, when one ran first; no spend share while a call's cost is unknown) and that reaching one ends the run, with the answer written from its notes when it composes one and the notes returned as they are otherwise.
 - A commit that uses values the task gives only for once something happens, such as a corrected order after the site rejects the first, no longer flips on a near-even answer ([#1709](https://github.com/agent-labs-dev/fastbrowse/issues/1709)). The check asked in one question whether the run had done what the task asks first and whether the site had responded, and the same request answered yes at 0.56 to no 0.43, so a nightly run refused the corrected order. It now asks the two apart: the first at 0.88 to 0.92 yes and the second at 0.63 to 0.79 on the same request, over five replays.
 - The docs and `--help` match the code again. The `--open-chrome` help no longer says a headless shell ends `unavailable`, a status removed in 0.12.2 (it ends `error`); the `--start` help, the MCP `start` field and the architecture diagrams no longer say the first address is worked out from the task, since an address the task writes opens as written and otherwise the LLM opens a page with `goto`. `docs/design.md` describes the person's approval, steering and `site_failed`, `docs/cli.md` lists `FASTBROWSE_DECISION_SOURCE=llm`, and the architecture notes name the desktop app ([#1583](https://github.com/agent-labs-dev/fastbrowse/issues/1583) is about `--cloud` running on Browser Use Cloud, which the help states).
 - An unnamed text field is no longer named by the text that follows it ([#1717](https://github.com/agent-labs-dev/fastbrowse/issues/1717)). A Markdown editor's live preview sits beside the editor and has headings of its own, so the capture gave the editor the preview's first heading as its context instead of the "Description" heading above it, and an authorized edit of that field was judged unasked. A wrapper now names a text field only when text outside every control precedes the field in it; otherwise the climb goes on to the section whose title does. A wrapper's own `aria-label` still names the field it wraps.
-- A click the page never received is reported as failed instead of executed ([#1723](https://github.com/agent-labs-dev/fastbrowse/issues/1723)). The core answered `executed` as soon as the browser accepted the mouse event, which says nothing about the page running it, so a press dropped in a background tab looked like a click that changed nothing. The press is now checked by listeners armed on the control's own window: a page that saw no trusted mouse event gets a failed step saying so, and a renderer that does not answer in time is reported as unconfirmed rather than failed. A page that receives the press and ignores it still reads as executed.
-- A click the page never received is reported as failed instead of executed ([#1723](https://github.com/agent-labs-dev/fastbrowse/issues/1723)). The core answered `executed` as soon as the browser accepted the mouse event, which says nothing about the page running it, so a press dropped in a background tab looked like a click that changed nothing. The press is now checked by listeners armed on the control's own window: a page that saw no trusted mouse event gets a failed step saying so, and a renderer that does not answer in time is reported as unconfirmed rather than failed. A page that receives the press and ignores it still reads as executed, and a page whose own window-level capture handler stops the event before the receipt listener runs reads as failed although the press landed, so check the page before repeating a click that failed this way.
-- A click the page never received is reported as failed instead of executed ([#1723](https://github.com/agent-labs-dev/fastbrowse/issues/1723)). The core answered `executed` as soon as the browser accepted the mouse event, which says nothing about the page running it, so a press dropped in a background tab looked like a click that changed nothing. The press is now checked by listeners armed on the control's own window: a page that saw no trusted mouse event gets a failed step saying so, and a renderer that does not answer in time is reported as unconfirmed rather than failed. A page that receives the press and ignores it still reads as executed, and a page whose own window-level capture handler stops the event before the receipt listener runs is still seen as pressed, through the browser's user activation, which no page handler can stop. A press the page stops this way is confirmed once the wait for the event ends, which is the input reply deadline. A press made within a few seconds of an earlier one on the same document is judged by the listeners alone, since the earlier press leaves the activation set.
-- A click the page never received is reported as failed instead of executed ([#1723](https://github.com/agent-labs-dev/fastbrowse/issues/1723)). The core answered `executed` as soon as the browser accepted the mouse event, which says nothing about the page running it, so a press dropped in a background tab looked like a click that changed nothing. The press is now checked by an input watch that listens in an isolated world: a page that saw no trusted mouse event gets a failed step saying so, and a renderer that does not answer in time is reported as unconfirmed rather than failed. A page that receives the press and ignores it still reads as executed, and a page whose own window-level capture handlers stop the event is still seen as pressed, because the press is reported by a listener the run registers before any page script, which a page handler cannot hide and an earlier press cannot confuse. Before each click the page is pinged, and a press nobody reported counts as a failure only where the watch answered: it has then listened in that document since its start. A page that was already open when the run attached, or a document whose listeners a `document.open()` removed, does not answer, so there a missing report proves nothing and the step is executed, saying whether the page received it is not known, instead of failing.
+- A click the page never received is reported as failed instead of executed ([#1723](https://github.com/agent-labs-dev/fastbrowse/issues/1723)). The core answered `executed` as soon as the browser accepted the mouse event, which says nothing about the page running it, so a press dropped in a background tab looked like a click that changed nothing. An input watch the run registers in an isolated world before any page script now reports each trusted press, which a page's own handlers cannot hide. Before each click the page is pinged, and a press nobody reported is a failed step only where the watch answered, having listened in that document since its start. On a page that was open before the run attached, or whose listeners a `document.open()` removed, the click is executed with a note that whether the page received it is not known. A renderer that does not answer in time is reported as unconfirmed, and a page that receives the press and ignores it still reads as executed.
 - A multi-line fill of an editor that draws each line as a paragraph counts as done ([#1672](https://github.com/agent-labs-dev/fastbrowse/issues/1672)). The check after a fill compared the editor's `innerText`, which writes a paragraph's margin as extra line breaks, so text that was there failed the step with "field did not retain the supplied text". The lines are now compared in order, without the blank ones. An editor whose text is missing a written line still fails that comparison.
 - `observe()` in the Python SDK reads a page with a length-limited field again. The core reports the limit as `max_length`, which the Python `Control` did not have, so the whole observation failed validation.
 - A fill into a field that formats what is typed, such as a card number split into groups or an expiry shown as `12 / 34`, counts as landed ([#1604](https://github.com/agent-labs-dev/fastbrowse/issues/1604)). The field's own handlers rewrite the value after the insert, so comparing it with the typed text reported a failed fill for a field that took the number. A fill now lands when the browser's own input event reached the field with exactly the typed text and the field then holds a different value than before. A field that restores its old value, appends to stale content or ignores the insert still fails.
 - A run that reads over HTTP and is handed to a browser for a screenshot keeps what the HTTP step already learned: the page it opened and the address it landed on. A task whose answer needs a screenshot is read before the first step, and a run that already holds that answer is handed to the browser at once instead of after a fetched step.
-
 - Chrome no longer saves its own second copy of a file the run kept in `--downloads` or refused, which landed in the Chrome profile's downloads folder, and a PDF served `inline` with a filename is shown in the viewer instead of being treated as a download. A failed capture still continues to Chrome.
-
 - The desktop app keeps the runs it made ([#1701](https://github.com/agent-labs-dev/fastbrowse/issues/1701), part of [#1665](https://github.com/agent-labs-dev/fastbrowse/issues/1665)). A past-runs list survives a restart and shows each run's task, ending, steps and ledger (model and Jev calls, tokens, dollars from the core's cost lines, unknown rather than zero when the core reported nothing). The start form has a "Record a video of the run" box, off by default, that sets `record` on the run and opens each finished recording from the history; the core needs `ffmpeg` on the `PATH` for it and otherwise refuses the run, which ends `error` with that reason. Each run is its own file in the `runs` folder of the app's data directory, so app instances that run at once never lose one another's runs; a `runs.json` from an earlier version is moved into it on open, and one that cannot be read starts an empty history and is kept aside as `runs.json.corrupt-<time>`.
 - The `--extension` error "no browser has the fastbrowse extension connected" names the ways forward: `--open-chrome` on a desktop, which starts Chrome and waits for it to connect, and `--cloud` in a shell with no display, where there is no Chrome to open ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). An agent shell met the old error and retried the same command.
 - A secret one character long no longer blanks the words code wrote in a Jev question or in the driver's report of its last actions ([#1631](https://github.com/agent-labs-dev/fastbrowse/issues/1631)). A question's instructions and answer meanings, and the "What your last actions did" lines, were built as one string of code's words and the page's labels, and masked whole, so a secret of `e` read "The agent is about to click" as "Th• ag•nt is about to click". Each now carries which stretches code wrote, as a notice does, and only the rest is masked. The option descriptions of a Choice question and the levels of a Score question carry the same claim, as does the steps-taken block that authorization questions state, so a secret blanks only the page text they quote.
@@ -53,58 +78,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - A trace records how each settle after an action ended: the seconds, whether the page went quiet, hit its deadline or opened a dialog, the page's own last answer, and the condition that last held it, such as a navigation, an open request or a frame still loading ([#1390](https://github.com/agent-labs-dev/fastbrowse/issues/1390)).
 - The driver is told that `key(id, key)` moves keyboard focus to the control it names before pressing, and that an item lifted for a keyboard drag is held only while it keeps focus ([#1466](https://github.com/agent-labs-dev/fastbrowse/issues/1466)). A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of, which moved focus there, and the list dropped the lifted item where it was.
 - A batch of planned actions keeps running when a control the next action does not name changes, and is dropped when the control it names changed in any way (label, state, destination, frame, layer), a popup or modal opens, a control appears over the page, or the document changes. Any control changing dropped it, so a plan to add two items and open the cart ran one click per turn: the first Add button became a Remove button. A control that appears in the page's own flow no longer stops the batch.
-
-## [0.12.2] - 2026-11-30
-
-- Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
-- `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
-- The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
-- **Breaking: the driver decides what code used to pick for it.** Removed: the code-picked next page of a list
-  (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
-  among proposed pages, saved-step replay (`--recipe`, `--save-recipe`, `recipe` and `save_recipe` on serve, MCP and
-  the SDKs, `fastbrowse.recipes`, `recipe_schema()`, `decided_by: "recipe"`) and the screenshot-click fallback
-  (`JevPurpose.Locate`). The serve protocol moves from 7 to 8 so SDKs detect the incompatible wire format at
-  initialization. Java callers must remove recipe arguments from their `RunOptions` and `RunParams` calls.
-  A run with no start page, including an HTTP-only run, is told no page is open and opens one with `goto`. A task
-  that writes an address, credentialed ones included, opens as written. `--start` is unchanged.
-  An address the driver writes goes only where `allowed_origins` allows. A driver give-up
-  over an HTTP read opens a browser run only when it names a bot check; a refusal, missing input or sign-in ends the
-  run, since a browser run resumed the same give-up.
-
-- **Breaking: five statuses are gone, and no rule ends a run for making no progress.** A run now ends `complete`,
-  `needs_login`, `needs_input`, `blocked`, `budget_exceeded`, `cancelled` or `error`. `unverified` and `stuck` are
-  removed: a refused done goes back to the driver with the reason, which decides what to do next, and the stall rule
-  (`Config.stall`, `StallRules`, `unchanged_actions`, `max_recoveries`) is deleted, so a driver that keeps trying ends
-  on the step limit. The others fold into the statuses that remain: `observation_limit` is `budget_exceeded` with
-  `budget.resource` `context`; `needs_confirmation` is `needs_input` with `failure_kind` `Confirm/irreversible` or
-  `Confirm/unsent-form`; `unavailable` is `error` with the new `retryable` field true, which also marks a site
-  answering 408, 419, 429 or 5xx. A page that does not exist (404, 410) ends `error`. Exit codes 3, 8, 9, 10 and 11
-  are no longer used. `Limits.max_steps` now defaults to 100, and every action counts as a step, a read or a refused
-  done included. An action that changed nothing is stated to the driver, naming the action and that the page did
-  not change; an irreversible repeat stays behind the authorization gate.
-- **Breaking: a config that carries `stall` no longer loads.** `Config.stall`, `StallRules`, `unchanged_actions` and
-  `max_recoveries` are deleted and an unknown config key is refused, so remove `stall` from a config file or an
-  embedder's `Config`; there is no compatibility shim. `Limits.max_steps` set to `None` removes the only bound a run has
-  by default, so set a step, dollar or time limit when it is.
 - A driver's `give_up` status stands. A site failure on the page it gave up on, or on a send, no longer turns
   `needs_input` or `needs_login` into an `error`; the failure's kind is the result's `failure_kind` and `retryable` says
   whether it can clear, which a harness reads to judge an interruption.
-
-- **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
-  claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
-  asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
-  up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
-  as written, each quote still found word for word in a page the run read and each count, total or extreme still
-  worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
-  leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
-  writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
-  back to the driver with what code found, and the refused done counts as a step. A composed claim code cannot work
-  out is left out and the driver is told the reason. A run stopped by a limit or the driver giving up keeps that
-  status, with what it read returned as a partial answer: only the driver's done
-  ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
-- A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
-- The driver's refusals and rules stay readable when a run holds a secret of one character. The whole message was masked, so a one-character secret blanked that character in every code-written notice, such as "done was refused" or "does not take text", and the driver could not read what it was told. Code now marks which parts of a message it wrote and masks the rest, so text quoted from a page, the task or a model, a control label for instance, is still masked wherever it holds the secret.
-- A line cut from the page's reply to a sent commit, kept in the notes, is read by `code`, a new `reader` value on a step's facts in the protocol and every SDK. It was recorded as `jev_choice`, though no Jev call chose it. The protocol version is now 5, so an older client and this binary refuse each other at `initialize`.
 - **A claim naming the cheapest, latest or highest of a set of records is always worked out by code.** Asked for the
   cheapest nonstop flight, a run answered one flight's own $1,087 fare with no tally, quoting that flight, while the
   page listed one at $872 and stated a lowest fare of $864, and nothing compared it with the rest. Each claim in a
@@ -131,8 +107,28 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
   check that the value is in the passage. A record that states no value cites nothing and completes. A `done` that
   quotes nothing on a task that asks to be told something is refused and the driver is told to quote the text that
   answers. Runs make no Jev read or field calls, so the reader `jev_choice` and the Jev purposes `read` and
-  `relevance` are gone: text code cuts from a capture is read by `code`. The protocol version is now 6, so an older
-  client and this binary refuse each other at `initialize`.
+  `relevance` are gone: text code cuts from a capture is read by `code`.
+
+## [0.12.2] - 2026-11-30
+
+- Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).
+- `--open-chrome` starts Chrome when no browser has the extension connected, and waits up to a minute for it to connect, so a Chrome that closed between two runs no longer ends the next one `unavailable` ([#1510](https://github.com/agent-labs-dev/fastbrowse/issues/1510)). A shell with no display still ends `unavailable`, since there is no window to open.
+- The `--extension` refusal "no browser has the fastbrowse extension connected" now points at `fastbrowse extension status`, which lists the installs the extension would start, before `extension install`. A launcher left pointing at a removed checkout was the cause of a long outage that the old wording sent to a reinstall ([#1191](https://github.com/agent-labs-dev/fastbrowse/issues/1191)).
+- **The final answer is no longer reviewed by Jev or sent back for rewrites.** A run used to ask Jev whether each
+  claim followed from its quotes, whether the answer gave everything the task asks, whether it copied only what was
+  asked and whether it agreed with the steps the run took, and sent a rejected draft back to the driver or composer
+  up to three times. Those reviews cost Jev calls and composing rounds on every answering run. The answer now stands
+  as written, each quote still found word for word in a page the run read and each count, total or extreme still
+  worked out by code. A claim that cites no quote is refused: the driver is told to quote the passage it rests on or
+  leave it out, and a composed one is left out and named in the run's `error`. A count, total or extreme the driver
+  writes as a value other than the one code works out from every note read, or one code cannot work out, is sent
+  back to the driver with what code found, and the refused done counts toward the stall rule. A composed claim code
+  cannot work out is left out and the run ends `unverified` with the reason. A run stopped by a stall, a limit or
+  the driver giving up keeps that status, with what it read returned as a partial answer: only the driver's done
+  ends a run `complete` ([#1615](https://github.com/agent-labs-dev/fastbrowse/issues/1615)).
+- A card a state class marks is still one of its run of cards. A release list whose current release adds a class to the others (`release release--current` among `release` rows) left that row out of the records, so a question for the highest version read the previous release and the right answer was rejected (#1602).
+- The driver's refusals and rules stay readable when a run holds a secret of one character. The whole message was masked, so a one-character secret blanked that character in every code-written notice, such as "done was refused" or "does not take text", and the driver could not read what it was told. Code now marks which parts of a message it wrote and masks the rest, so text quoted from a page, the task or a model, a control label for instance, is still masked wherever it holds the secret.
+- A line cut from the page's reply to a sent commit, kept in the notes, is read by `code`, a new `reader` value on a step's facts in the protocol and every SDK. It was recorded as `jev_choice`, though no Jev call chose it. The protocol version is now 5, so an older client and this binary refuse each other at `initialize`.
 
 ## [0.12.1] - 2026-11-28
 
@@ -2492,7 +2488,8 @@ Fixed in the same release, from tasks that failed in the field:
 - First release: a browser agent that picks its next action from the controls the page actually has, with an
   LLM to plan and read, and code owning verification, safety and secrets.
 
-[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.12.2...HEAD
+[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.13.0
 [0.12.2]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.2
 [0.12.1]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.1
 [0.12.0]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.0
