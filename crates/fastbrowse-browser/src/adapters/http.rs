@@ -137,6 +137,9 @@ fn parse_url(url: &str) -> Result<Target, HttpError> {
     Ok(Target { tls, host: host.to_owned(), port, authority: authority.to_owned(), path })
 }
 
+// The ring provider is deprecated upstream for lacking post-quantum key exchange. It stays because aws-lc-rs
+// compiles C and breaks the wheel and cross builds (fastbrowse-clients chose ring for the same reason).
+#[allow(deprecated)]
 fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
