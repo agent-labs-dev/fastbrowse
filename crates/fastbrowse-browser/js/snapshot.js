@@ -2169,17 +2169,23 @@
   // An unnamed select or combobox shows its value, and its chips name no section it sits in.
   const fieldLines = element =>
     element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
-  // A label stands before its field. Around a text field, what follows it in a wrapper is its content or a rendering of
-  // it (a Markdown editor's live preview), which says nothing of which field this is, so a wrapper names the field only
-  // once some text outside every control precedes it; otherwise the climb goes on to the section that does. Only
-  // names inferred from a wrapper's text are held to that: an explicit name still names the field it wraps.
+  // A label stands before its field as the page draws it. Around a text field, what is drawn after it in a wrapper is
+  // its content or a rendering of it (a Markdown editor's live preview), which says nothing of which field this is, so
+  // a wrapper names the field only once some text outside every control is drawn before it; otherwise the climb goes
+  // on to the section that does. Drawn order, not DOM order: a column-reverse wrapper draws a heading that follows the
+  // field in the DOM above it, and that heading is the field's name. Text is drawn before the field when its box ends
+  // above the field's, or sits on the field's lines on the side its writing direction starts from. Only names
+  // inferred from a wrapper's text are held to that: an explicit name still names the field it wraps.
   const TEXT_FIELD = ['textbox', 'searchbox'];
+  const drawnBefore = (box, field, rtl) =>
+    box.bottom <= field.top || (box.top < field.bottom && (rtl ? box.left >= field.right : box.right <= field.left));
   const namedBefore = (scope, element) => {
+    const field = boxOf(element);
+    const rtl = styleProperty(element, 'direction') === 'rtl';
     const texts = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
     for (let node = texts.nextNode(); node; node = texts.nextNode()) {
-      if (element.contains(node)) continue;
-      if (element.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) return false;
-      if (!node.data.trim() || !node.parentElement || !visible(node.parentElement)) continue;
+      if (element.contains(node) || !node.data.trim() || !node.parentElement) continue;
+      if (!drawnBefore(textBoxOf(node), field, rtl) || !visible(node.parentElement)) continue;
       let inControl = false;
       for (let e = node.parentElement; e && e !== scope && !inControl; e = e.parentElement) inControl = offered.has(e);
       if (!inControl) return true;
