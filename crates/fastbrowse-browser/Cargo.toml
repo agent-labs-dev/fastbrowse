@@ -15,7 +15,7 @@ cloud = []
 recording = []
 
 [dependencies]
-# Hashes, HMAC and the TLS provider, already linked by rustls.
+# Hashes and HMAC.
 ring = "0.17.14"
 # Base64 and base32, already linked by tungstenite.
 data-encoding = "2.11.1"
@@ -27,13 +27,13 @@ pdf-extract = "0.12.1"
 calamine = "0.40.0"
 quick-xml = "0.42.0"
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # Objects keep insertion order, as Python dicts do: a reply parsed and written back keeps its keys where they were.
 indexmap = { version = "2.14.2", features = ["serde"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "time", "macros", "sync", "process", "io-util", "io-std", "fs"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 webpki-roots = "1.0.11"
 
