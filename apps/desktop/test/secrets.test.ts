@@ -52,7 +52,7 @@ test('nothing is saved without a real keychain', () => {
   }
 });
 
-test('two stores on one folder keep each other\'s secrets', () => {
+test("two stores on one folder keep each other's secrets", () => {
   const dir = mkdtempSync(join(tmpdir(), 'fbs-'));
   try {
     const file = join(dir, 'secrets');
@@ -60,7 +60,13 @@ test('two stores on one folder keep each other\'s secrets', () => {
     const second = new SecretStore(file, keychain());
     first.set('one', ['https://a.com'], 'v1');
     second.set('two', ['https://b.com'], 'v2');
-    assert.deepEqual(first.list().map(entry => entry.name).sort(), ['one', 'two']);
+    assert.deepEqual(
+      first
+        .list()
+        .map(entry => entry.name)
+        .sort(),
+      ['one', 'two'],
+    );
     assert.equal(first.resolve('two'), 'v2');
     second.delete('one');
     assert.equal(first.resolve('one'), null);
@@ -128,8 +134,55 @@ test('a legacy entry never replaces one already in the folder', () => {
     const legacy = join(dir, 'secrets.json');
     const file = join(dir, 'secrets');
     new SecretStore(file, keychain()).set('a', ['https://a.com'], 'kept');
-    writeFileSync(legacy, JSON.stringify({ a: { origins: ['https://a.com'], sealed: Buffer.from('dlo').toString('base64') } }));
+    writeFileSync(
+      legacy,
+      JSON.stringify({ a: { origins: ['https://a.com'], sealed: Buffer.from('dlo').toString('base64') } }),
+    );
     assert.equal(new SecretStore(file, keychain(), legacy).resolve('a'), 'kept');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a malformed legacy file stops the open and stays where it was', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fbs-'));
+  try {
+    const legacy = join(dir, 'secrets.json');
+    const file = join(dir, 'secrets');
+    for (const content of ['{not json', JSON.stringify({ a: { origins: 'https://a.com', sealed: 'x' } })]) {
+      writeFileSync(legacy, content);
+      assert.throws(() => new SecretStore(file, keychain(), legacy));
+      assert.equal(readFileSync(legacy, 'utf8'), content);
+      assert.deepEqual(readdirSync(dir), ['secrets.json']);
+    }
+    writeFileSync(
+      legacy,
+      JSON.stringify({ a: { origins: ['https://a.com'], sealed: Buffer.from('v').toString('base64') } }),
+    );
+    assert.equal(new SecretStore(file, keychain(), legacy).resolve('a'), 'v');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stale copy of the legacy file never brings back a secret deleted since', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fbs-'));
+  try {
+    const legacy = join(dir, 'secrets.json');
+    const file = join(dir, 'secrets');
+    const content = JSON.stringify({
+      a: { origins: ['https://a.com'], sealed: Buffer.from('dlo').toString('base64') },
+    });
+    writeFileSync(legacy, content);
+    const first = new SecretStore(file, keychain(), legacy);
+    first.delete('a');
+    assert.deepEqual(first.list(), []);
+    // A slower instance read the legacy file before the first removed it, and opens only now.
+    writeFileSync(legacy, content);
+    const late = new SecretStore(file, keychain(), legacy);
+    assert.equal(late.resolve('a'), null);
+    assert.equal(first.resolve('a'), null);
+    assert.deepEqual(readdirSync(dir), ['secrets']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
