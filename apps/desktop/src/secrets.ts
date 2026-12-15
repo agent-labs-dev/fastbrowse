@@ -2,8 +2,8 @@
 // Electron's `safeStorage` and answer only serve's `secrets/resolve`: they are never sent to the panel, to a model or
 // into a log. Signing in by hand in the pane stays the default, so the store is empty until the person adds one.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import type { SecretRef } from 'fastbrowse';
 
@@ -22,25 +22,72 @@ interface Stored {
   sealed: string;
 }
 
-export class SecretStore {
-  readonly #file: string;
-  readonly #keychain: KeychainLike;
-  readonly #entries = new Map<string, Stored>();
+const fileOf = (name: string): string => `${Buffer.from(name, 'utf8').toString('hex')}.json`;
 
-  constructor(file: string, keychain: KeychainLike) {
-    this.#file = file;
+function readStored(path: string): Stored | null {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as Stored;
+  } catch (error) {
+    // Gone between listing and reading is a secret deleted by another instance. One that cannot be read is not.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function writeAtomic(path: string, content: string): void {
+  const staged = `${path}.${process.pid}.tmp`;
+  writeFileSync(staged, content, { mode: 0o600 });
+  renameSync(staged, path);
+}
+
+/**
+ * One file per secret in `dir`, read on every list and resolve, so app instances sharing the folder never overwrite
+ * each other's secrets: a save touches only its own name. `legacyFile` is the single `secrets.json` older versions
+ * kept; its entries move into the folder on open, never replacing one already there.
+ */
+export class SecretStore {
+  readonly #dir: string;
+  readonly #keychain: KeychainLike;
+
+  constructor(dir: string, keychain: KeychainLike, legacyFile?: string) {
+    this.#dir = dir;
     this.#keychain = keychain;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (legacyFile !== undefined) this.#migrate(legacyFile);
+  }
+
+  #migrate(legacyFile: string): void {
+    let saved: Record<string, Stored>;
     try {
-      const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Stored>;
-      for (const [name, entry] of Object.entries(saved)) this.#entries.set(name, entry);
+      saved = JSON.parse(readFileSync(legacyFile, 'utf8')) as Record<string, Stored>;
     } catch (error) {
-      // No file is an empty store. One that cannot be read is not: it is left alone for the person to see.
+      // No file is nothing to move. One that cannot be read is not: it is left alone for the person to see.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    for (const [name, entry] of Object.entries(saved)) {
+      const path = join(this.#dir, fileOf(name));
+      if (readStored(path) === null) writeAtomic(path, JSON.stringify(entry));
+    }
+    try {
+      unlinkSync(legacyFile);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
 
+  #entries(): Map<string, Stored> {
+    const entries = new Map<string, Stored>();
+    for (const file of readdirSync(this.#dir)) {
+      if (!file.endsWith('.json')) continue;
+      const entry = readStored(join(this.#dir, file));
+      if (entry !== null) entries.set(Buffer.from(file.slice(0, -'.json'.length), 'hex').toString('utf8'), entry);
+    }
+    return entries;
+  }
+
   list(): { name: string; origins: string[] }[] {
-    return [...this.#entries].map(([name, entry]) => ({ name, origins: entry.origins }));
+    return [...this.#entries()].map(([name, entry]) => ({ name, origins: entry.origins }));
   }
 
   /** What a run is told it may type: names and the origins each is for, never a value. */
@@ -56,24 +103,21 @@ export class SecretStore {
       throw new Error('the system keyring is not available, so a secret would be saved unencrypted: not saved');
     }
     const sealed = this.#keychain.encryptString(value).toString('base64');
-    this.#entries.set(name, { origins, sealed });
-    this.#save();
+    writeAtomic(join(this.#dir, fileOf(name)), JSON.stringify({ origins, sealed }));
   }
 
   delete(name: string): void {
-    if (this.#entries.delete(name)) this.#save();
+    try {
+      unlinkSync(join(this.#dir, fileOf(name)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 
   /** The value of `name` for serve's `secrets/resolve`, or null when none is saved. */
   resolve(name: string): string | null {
-    const entry = this.#entries.get(name);
+    const entry = readStored(join(this.#dir, fileOf(name)));
     return entry ? this.#keychain.decryptString(Buffer.from(entry.sealed, 'base64')) : null;
   }
 
-  #save(): void {
-    mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
-    const staged = `${this.#file}.${process.pid}`;
-    writeFileSync(staged, JSON.stringify(Object.fromEntries(this.#entries)), { mode: 0o600 });
-    renameSync(staged, this.#file);
-  }
 }

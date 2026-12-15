@@ -14,7 +14,7 @@ test('app instances starting in the same millisecond preserve each recording', a
   const dir = mkdtempSync(join(tmpdir(), 'fb-recording-collision-'));
   try {
     const file = join(dir, 'runs.json');
-    const secrets = new SecretStore(join(dir, 'secrets.json'), {
+    const secrets = new SecretStore(join(dir, 'secrets'), {
       isEncryptionAvailable: () => true,
       encryptString: plain => Buffer.from(plain),
       decryptString: sealed => sealed.toString(),
