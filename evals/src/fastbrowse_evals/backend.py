@@ -310,7 +310,7 @@ def _run_result(
                 "component": component,
                 "input": line.input_tokens,
                 "output": line.output_tokens,
-                "requests": line.physical_requests or 0,
+                "requests": line.physical_requests,
                 # A campaign measures any fastbrowse_ref, and builds before 0.11.2 have no image count on a cost line.
                 "images": getattr(line, "images", None) or 0,
                 # Builds before 0.11.3 report no prompt-cache counts.
