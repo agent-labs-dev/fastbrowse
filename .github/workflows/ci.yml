@@ -182,7 +182,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check:browser
       - run: uv run --no-sync actionlint
-      # registry-parity's workflow_run trigger needs human review of zizmor's warning.
+      # Advisory: its findings are read, not gated on.
       - name: Zizmor (advisory)
         continue-on-error: true
         run: uvx zizmor==1.32.0 --offline .github/workflows
