@@ -2164,11 +2164,28 @@
   // An unnamed select or combobox shows its value, and its chips name no section it sits in.
   const fieldLines = element =>
     element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
+  // A label stands before its field. Around a text field, what follows it in a wrapper is its content or a rendering of
+  // it (a Markdown editor's live preview), which says nothing of which field this is, so a wrapper names the field only
+  // once some text outside every control precedes it; otherwise the climb goes on to the section that does.
+  const TEXT_FIELD = ['textbox', 'searchbox'];
+  const namedBefore = (scope, element) => {
+    const texts = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      if (element.contains(node)) continue;
+      if (element.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) return false;
+      if (!node.data.trim() || !node.parentElement || !visible(node.parentElement)) continue;
+      let inControl = false;
+      for (let e = node.parentElement; e && e !== scope && !inControl; e = e.parentElement) inControl = offered.has(e);
+      if (!inControl) return true;
+    }
+    return false;
+  };
   const nearestName = (element, label) => {
     const own = fieldLines(element);
+    const field = TEXT_FIELD.includes(controlByElement.get(element)?.role);
     let first = '';
     for (let e = element.parentElement, path = element; e && e !== e.ownerDocument.body; path = e, e = e.parentElement) {
-      first ||= nameOf(e, element, label, true, own);
+      if (!field || namedBefore(e, element)) first ||= nameOf(e, element, label, true, own);
       if (!isCard(e)) continue;
       // An action row's own caption ("Actions") is the first text the climb meets and names no item, so the card
       // is named by what it holds outside the row that holds the control.
