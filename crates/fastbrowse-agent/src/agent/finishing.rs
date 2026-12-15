@@ -139,13 +139,13 @@ impl Agent {
             // twice when the first went through.
             let reason = if sent {
                 "The site's reply to what the run sent reports a failure, so the task is not done and whether it went \
-                through is unknown: sending it again can make it twice. Look for its result where the site shows it, or \
-                give_up as site_failed: the site's failure is what keeps the task from finishing, whatever a search for \
-                its result meets."
+                through is unknown: sending it again can make it twice. Look for its result where the site shows it, or, \
+                when it is nowhere to see, give_up as site_failed: a sign-in or other wall met while looking for it does \
+                not change that the site's failure is what stops the task."
             } else {
                 "The page reports that the site failed to deliver what was asked, so the task is not done from this page: \
                 open the page again with goto(its address), which loads it afresh, repeat the action that led to it, go \
-                back to a page that loaded and finish from there with what the run did, or give_up as site_failed."
+                back to a page that loaded and finish from there with what the run did, or give up."
             };
             self.refuse(state, Notice::new().rule(reason));
             return Ok(None);

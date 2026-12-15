@@ -2349,7 +2349,7 @@ async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
     let refused = refused_done(&agent, &mut state, &reply).await;
     assert!(refused.contains("sending it again can make it twice"), "{refused}");
     // Told only to "give up", the driver that then met a sign-in while looking for the result gave up as needs_login
-    // in 17 of 20 replays of that request (nightly mock-false-success, #1709); naming the status, 0 of 20.
+    // in 17 of 20 replays of that request (nightly mock-false-success, #1709); naming the status, as site_failed in 20 of 20.
     assert!(refused.contains("give_up as site_failed"), "{refused}");
 }
 
