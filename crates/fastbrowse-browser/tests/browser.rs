@@ -3428,3 +3428,39 @@ async fn test_a_card_whose_first_lines_are_shared_links_is_named_by_its_own_line
     assert_eq!(contexts, vec![Some("Edit / Delete / Brass Kettle".into()), Some("Copper Pan".into())]);
     h.close().await;
 }
+
+/// A press the browser answered but the page never received (a tab in the background dropped them) is not a click that
+/// executed: the step says it did not land, so the caller can press again without guessing.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_click_the_page_never_received_is_not_reported_as_executed() {
+    let _turn = turn().await;
+    let Some(chrome_connection) = chrome().cloned() else { return };
+    let swallow = Arc::new(AtomicBool::new(false));
+    let hook: Hook = {
+        let swallow = swallow.clone();
+        Arc::new(move |toward, mut value| {
+            if toward == Toward::Browser
+                && method(&value) == "Input.dispatchMouseEvent"
+                && swallow.load(Ordering::SeqCst)
+            {
+                value["params"]["type"] = json!("mouseMoved");
+            }
+            Some((value, Duration::ZERO))
+        })
+    };
+    let background = BrowserConnection { foreground: false, ..chrome_connection };
+    let Some(h) = proxied(background, hook).await else { return };
+    let page = "data:text/html,<body style='margin:0'><div style='height:3000px'></div>\
+        <button onclick=\"window.clicks=(window.clicks||0)+1\">Reply</button><div style='height:2000px'></div>";
+    h.page.navigate(page, None).await.expect("navigate");
+    let observation = h.observe().await;
+    let landed = act(&h.page, click(find(&observation, "Reply")), &observation).await;
+    assert_eq!(landed.outcome, StepOutcome::Executed, "{landed:?}");
+    assert_eq!(eval_active(&h, "window.clicks").await, json!(1));
+    swallow.store(true, Ordering::SeqCst);
+    let dropped = act(&h.page, click(find(&observation, "Reply")), &observation).await;
+    assert_eq!(dropped.outcome, StepOutcome::Failed, "{dropped:?}");
+    assert!(!dropped.page_changed);
+    assert_eq!(eval_active(&h, "window.clicks").await, json!(1));
+    h.close().await;
+}

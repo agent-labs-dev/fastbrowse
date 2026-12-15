@@ -92,6 +92,27 @@ const HOLD_NEW_TAB_JS: &str = "(id => { \
     return true; \
 })";
 const RELEASE_NEW_TAB_JS: &str = "window.__fastbrowse?.releaseNewTab?.() ?? null";
+/// Whether the page received the press the run sent at `id`'s point. `Input.dispatchMouseEvent` is answered once the
+/// browser accepted the event, not once the page ran it: a tab in the background has dropped presses that were answered
+/// all the same, and the step then reported a click that never happened. The listeners sit on the control's window in the
+/// capture phase and note only trusted events, the ones the run dispatches. `PRESS_RECEIVED_JS` removes them and answers
+/// `true` or `false` for the document they were armed in, and `null` for another one: a press that navigated was
+/// received by the page it left.
+const ARM_PRESS_RECEIPT_JS: &str = "(id => { \
+    const r = window.__fastbrowse; \
+    const view = r?.nodes.get(id)?.ownerDocument?.defaultView; \
+    if (!view) return false; \
+    r.pressReceipt?.off(); \
+    const kinds = ['pointerdown', 'mousedown', 'mouseup', 'click']; \
+    const receipt = { seen: false, off: () => { kinds.forEach(k => view.removeEventListener(k, note, true)); \
+        if (r.pressReceipt === receipt) delete r.pressReceipt; } }; \
+    const note = event => { if (event.isTrusted) receipt.seen = true; }; \
+    kinds.forEach(k => view.addEventListener(k, note, true)); \
+    r.pressReceipt = receipt; \
+    return true; \
+})";
+const PRESS_RECEIVED_JS: &str =
+    "(() => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; p.off(); return p.seen; })()";
 /// A download's bytes are taken off the paused response in a task of its own, which normally finishes before the
 /// click's settle does. Paid only by a click whose own input began a navigation and left the page unchanged.
 const DOWNLOAD_SETTLE_SECONDS: f64 = 1.5;
@@ -1842,6 +1863,7 @@ impl CdpPage {
         {
             cursor.press(x, y).await;
         }
+        let armed = truthy(&self.evaluate(&target.0, &format!("({ARM_PRESS_RECEIPT_JS})({})", target.2)).await?);
         // Sent together and in order: Chrome runs them in turn, and a round trip between them buys nothing.
         let mouse = |kind| {
             let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
@@ -1849,6 +1871,20 @@ impl CdpPage {
         };
         tokio::try_join!(mouse("mousePressed"), mouse("mouseReleased"))?;
         self.session.choosers_pinned().await;
+        // A dialog the press opened was opened by a page that received it, and holds the renderer a read would wait on.
+        if armed && self.session.pending_dialog().is_none() {
+            let received = tokio::select! {
+                received = self.evaluate(&target.0, PRESS_RECEIVED_JS) => received.ok(),
+                () = self.session.wait_for_dialog() => None,
+            };
+            if received == Some(Value::Bool(false)) {
+                return Ok((
+                    StepOutcome::Failed,
+                    Some("the click was sent but the page received no mouse event, so it did not land; the control was not pressed".into()),
+                    Some(StepFailure::BrowserError),
+                ));
+            }
+        }
         Ok((StepOutcome::Executed, None, None))
     }
 
