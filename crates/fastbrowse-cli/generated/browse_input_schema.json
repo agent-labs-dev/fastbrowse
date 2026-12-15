@@ -50,7 +50,7 @@
         }
       ],
       "default": null,
-      "description": "The http or https URL to open first. Omit it and the first address is worked out from the task; a secret is then not offered, because there is no origin to scope it to.",
+      "description": "The http or https URL to open first. Omit it and the run opens an address the task writes, or the LLM opens a page itself; a secret is then not offered, because there is no origin to scope it to.",
       "title": "Start"
     },
     "fields": {

@@ -25,8 +25,8 @@ options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
   --start START         URL to open before the task starts; a missing scheme
-                        gets https (http for localhost); worked out from the
-                        task if omitted
+                        gets https (http for localhost); omitted, the run opens
+                        an address the task writes, or the LLM opens a page
   --context CONTEXT     background the run may use but never treats as part of
                         the task, such as where the request came from
   --cloud               use Browser Use Cloud instead of the extension
@@ -100,7 +100,7 @@ options:
   --open-chrome         start Chrome when no browser has the extension
                         connected, and wait for it to connect (needs a
                         desktop session; a headless shell still ends
-                        unavailable)
+                        error)
   --trace FILE          append the run's trace to FILE as JSON lines, or - for
                         stderr: every model call with its purpose and timing,
                         which reader answered each read and why, and every

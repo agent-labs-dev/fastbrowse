@@ -35,6 +35,7 @@ The run loop is [crates/fastbrowse-agent/src/agent](../../crates/fastbrowse-agen
   (`go generate`, [java_types.py](../../scripts/java_types.py), [dotnet_types.py](../../scripts/dotnet_types.py)). The release pins
   the Go module's binary archives by SHA-256 ([go_binaries.py](../../scripts/go_binaries.py)), ships Java's in
   `natives-<platform>` jars, and packs .NET's under `runtimes/<rid>/native`.
+- **[apps/desktop](../../apps/desktop)** is the Electron desktop app: a serve client through the TypeScript SDK that also plays the extension's side of the relay over `webContents.debugger`, and answers `run/authorize` and `run/steer` for the person. It carries no agent logic ([ADR 0006](../adr/0006-desktop-app-on-electron-over-serve.md)).
 - **[packages/sdk](../../packages/sdk)** is the TypeScript SDK, `fastbrowse` on npm. It starts `serve` and knows the agent by
   the protocol alone; [its types](../../packages/sdk/src/protocol.ts) are generated from `protocol/schema.json` (`npm run generate:sdk`).
   What it starts is the Rust `fastbrowse` binary ([crates/fastbrowse-cli](../../crates/fastbrowse-cli)), with the Node addon beside it

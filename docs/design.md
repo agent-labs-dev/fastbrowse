@@ -27,7 +27,7 @@ is not reported as waiting for confirmation. The irreversibility and task-author
 A submission of a form that holds more than one password field changes an account's credentials whatever
 the page calls it, so Jev is not asked whether it is irreversible: an unauthorized run stops at
 `needs_input` (`Confirm/irreversible`), and an authorized one proceeds only when Jev judges the task asked for it. A refusal
-is recorded as a `refused` step with a reason. The classifier can be wrong, so this gate is not a guarantee
+is recorded as a `refused` step with a reason, and `refused_by` says whether `code` or the `person` refused it. When the client can ask (`run/authorize` over serve, `approve` in the SDKs), a step held because it cannot be undone and the task did not ask for it goes to the person: yes sends it as a commit, no refuses it and is remembered, and an error, a reply that is not a boolean or a closed connection refuses it once and may be asked about again. `run/steer` queues the person's own text, which the driver reads at its next turn as an instruction and not page content; the first step after it lists the id in `steer_ids`. The classifier can be wrong, so this gate is not a guarantee
 that every externally visible change is detected.
 
 These questions are asked with the task and the page's origin only, never the page's content, so a page
@@ -397,7 +397,7 @@ Reloading remains restricted to an untouched opening page, since retrying a late
 No rule ends a run for making no progress. Each action's result line tells the driver what it did and whether the
 page changed. A send whose page did not change adds that it may already have gone through, so the driver checks the
 site before sending it again. A refusal states its rule, so the driver plans another way. The run ends when the driver declares
-its own ending (`done`, or `give_up` as `needs_input`, `needs_login` or `blocked`), or on a budget: the step limit
+its own ending (`done`, or `give_up` as `needs_input`, `needs_login`, `blocked` or `site_failed`, which ends `error` with `retryable` true), or on a budget: the step limit
 (100 by default) counts every action, a read or a refused done included. A driver that gives up on a page the site
 failed ends with that failure's status. An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes
 another link. Code does not wait out a status for it.

@@ -28,7 +28,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 | Flag | Effect |
 |:--|:--|
-| `--start URL` | the first page; a missing scheme gets `https`, or `http` for `localhost` and a loopback address, and an explicit scheme is never rewritten; worked out from the task when omitted |
+| `--start URL` | the first page; a missing scheme gets `https`, or `http` for `localhost` and a loopback address, and an explicit scheme is never rewritten; when omitted, the run opens an address the task writes, or the LLM opens a page |
 | `--context TEXT` | background the run may use but never treats as the task |
 | `--input NAME=VALUE` | a named value the task refers to ("the TEXT input"), stated to the models by name and value and typed into a field by name (repeatable) |
 | `--file PATH` | a local file the run may attach to a file input on the page, offered under its file name, so a task can say "upload shrike_lid.stl"; the file is read when the run starts and sent to the page as bytes, also to a browser on another machine (repeatable) |
@@ -299,8 +299,8 @@ its sessions: close the app, or restart it without the flag, when you are done.
 
 ## Models
 
-A run uses two models, each set separately. The LLM drives every turn of the run, proposes a first address when no
-`--start` is given, and writes an answer that must be composed from more than one fact. Jev, the decision model,
+A run uses two models, each set separately. The LLM drives every turn of the run, opens a page with `goto` when no
+start page is given, and writes an answer that must be composed from more than one fact. Jev, the decision model,
 judges what code gates on, such as whether an action is irreversible. The LLM defaults to `openai/gpt-6-luna` at low
 reasoning.
 
@@ -320,7 +320,7 @@ Jev has settings of its own:
 
 | Setting | Effect |
 |:--|:--|
-| `FASTBROWSE_DECISION_SOURCE` | `typesafe`, `openrouter` or `gateway` picks Jev's first provider, or another decision host by name |
+| `FASTBROWSE_DECISION_SOURCE` | `typesafe`, `openrouter` or `gateway` picks Jev's first provider, `llm` asks the run's own LLM every question instead (one model, no Jev key; see [Jev](jev.md)), or another decision host by name |
 | `FASTBROWSE_DECISION_BASE_URL` | retargets the selected source, and turns off automatic failover |
 | `FASTBROWSE_DECISION_MODEL` | pins the decision model, and turns off automatic failover |
 | `FASTBROWSE_DECISION_API_KEY` | the key for a decision host that takes one |
