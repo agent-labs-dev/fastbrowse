@@ -14,7 +14,7 @@ use common::{Model, Script, Step, answering, reply, result_model, text};
 use fastbrowse_clients::http::{Http, Response, TransportError};
 use fastbrowse_clients::openai_compatible::{LLMOptions, OpenAICompatibleLLM, ROUTED_OUTPUT_TOKENS};
 use fastbrowse_core::BoxFuture;
-use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, Role};
+use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, Role};
 use fastbrowse_core::models::{Bytes, CostBasis, LLMPurpose, Limits};
 use fastbrowse_core::py::base64;
 use fastbrowse_core::schema::{Field, ModelTy, Ty, json_schema, strict_schema};
@@ -889,6 +889,24 @@ async fn test_an_error_that_echoes_a_key_from_a_custom_header_is_scrubbed() {
     let error = generate(&llm, LLMPurpose::Compose, &[Message::user("?")], None).await.unwrap_err().to_string();
     assert_eq!(script.requests()[0].header("x-gateway-key"), Some("sk-custom"));
     assert!(!error.contains("sk-custom"), "{error}");
+}
+
+/// OpenRouter relays OpenAI's moderation flag on a prompt as a 400 (#1737): the request is refused as sent, once, and
+/// not as a failed answer or a refused key.
+#[tokio::test]
+async fn test_a_provider_moderation_400_is_a_refused_request() {
+    let flagged = json!({"error": {
+        "message": "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+        "code": 400,
+        "metadata": {"provider_name": "OpenAI"},
+    }});
+    let script = Script::new([Step::Reply(Response::json(400, &flagged))]);
+    let models = HashMap::from([(LLMPurpose::Action, "m".to_string())]);
+    let llm = OpenAICompatibleLLM::new("k", script.http(), "https://llm.test", models, LLMOptions::default()).unwrap();
+    let error = generate(&llm, LLMPurpose::Action, &[Message::user("?")], None).await.unwrap_err();
+    let LLMError::Refused(fault) = &error else { panic!("{error:?}") };
+    assert_eq!((fault.class, fault.purpose), (FaultClass::Http(400), Some(LLMPurpose::Action)));
+    assert_eq!(script.requests().len(), 1);
 }
 
 #[tokio::test]

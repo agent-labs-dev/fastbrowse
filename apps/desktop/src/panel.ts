@@ -3,7 +3,7 @@
 
 import type { AuthorizeRequest, ImagesHeldEvent, Refuser, StepResult } from 'fastbrowse';
 
-import type { Ending, PanelMessage, TabView } from './ipc.ts';
+import type { Ending, Ledger, PanelMessage, TabView } from './ipc.ts';
 
 export type ImagesHeldReason = ImagesHeldEvent['reason'];
 type StepOutcome = StepResult['outcome'];
@@ -86,9 +86,24 @@ export function reduce(state: PanelState, message: PanelMessage): PanelState {
       return { ...state, items: [...state.items, { kind: 'steer', steerId: message.steerId, text: message.text }] };
     case 'ended':
       return { ...state, phase: 'ended', ask: null, ending: message.ending };
+    case 'notice':
+      return state;
     case 'tabs':
       return { ...state, tabs: message.tabs };
     case 'sidecar':
       return { ...state, sidecar: { state: message.state, message: message.message } };
   }
+}
+
+/** A run's ledger as one line: the calls, tokens and dollars the core counted. Lines the core did not price are said so, and a run the core reported no cost for is unknown, not free. */
+export function ledgerLine(ledger: Ledger | null): string {
+  if (ledger === null) return 'cost unknown';
+  const parts = [
+    `${ledger.llmCalls} model calls`,
+    `${ledger.jevCalls} Jev calls`,
+    `${ledger.inputTokens + ledger.outputTokens} tokens`,
+    `$${ledger.dollars.toFixed(4)}`,
+  ];
+  if (ledger.unpriced > 0) parts.push(`${ledger.unpriced} unpriced`);
+  return parts.join(', ');
 }

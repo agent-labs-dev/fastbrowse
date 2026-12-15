@@ -2,9 +2,10 @@
 
 Versions are patch-by-patch unless the maintainer says otherwise, and every one needs a changelog entry:
 
-1. Add the entry under the new version's heading in `CHANGELOG.md` (Keep a Changelog, prose bullets).
+1. Add the entry under the new version's heading in `CHANGELOG.md` (Keep a Changelog, prose bullets), with its link
+   at the end of the file and the `[unreleased]` compare link moved to start at the new tag.
 2. `uv version <x.y.z>`, then `uv run python scripts/npm_versions.py --write`, which gives the SDK's manifest
-   and the Rust workspace the same number. Open a `chore: <x.y.z>` PR. CI fails if the version has no entry or
+   and the Rust workspace the same number, then `uv lock --project evals`, since the harness locks the package too. Open a `chore: <x.y.z>` PR. CI fails if the version has no entry or
    npm or Cargo disagrees with it.
 3. Before each release benchmark, check the newest callable regular Luna and the newest explicitly versioned Jev
    on the transports configured for the benchmark, including any fallback. Use the documented request IDs.
