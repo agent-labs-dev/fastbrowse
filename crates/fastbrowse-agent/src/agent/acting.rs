@@ -11,11 +11,11 @@ use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{
-    ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, allowed_question,
-    asks_for_credentials, changes_a_value, changes_credentials, conditional_question, control_action,
-    downloads_question, edit_fact, edits_question, forbidden_question, happened_question, irreversible_question,
-    lasting_question, may_be_irreversible, met_question, origin_of, page_description, prohibits_question,
-    requested_question, resolve_secret, starts_download, values_question,
+    ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, NO_RESPONSE_AWAITED,
+    RESPONDED, allowed_question, asks_for_credentials, changes_a_value, changes_credentials, conditional_question,
+    control_action, downloads_question, edit_fact, edits_question, forbidden_question, happened_question,
+    irreversible_question, lasting_question, may_be_irreversible, met_question, origin_of, page_description,
+    prohibits_question, requested_question, resolve_secret, responded_question, starts_download, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -1108,6 +1108,7 @@ impl Agent {
             ),
             ("values".to_string(), Question::Choice(values_question(operation, action))),
             ("happened".to_string(), Question::Choice(happened_question(action))),
+            ("responded".to_string(), Question::Choice(responded_question(action))),
         ]);
         let evaluation = match jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&page, &questions)).await {
             Ok(evaluation) => evaluation,
@@ -1120,17 +1121,21 @@ impl Agent {
             Some(Answer::Choice(answer)) => Some(answer.choice.clone()),
             _ => None,
         };
-        let (met, values, happened) = (choice("met"), choice("values"), choice("happened"));
+        let (met, values, happened, responded) =
+            (choice("met"), choice("values"), choice("happened"), choice("responded"));
         self.event("condition", || {
             Map::from_iter([
                 ("met".into(), json!(met)),
                 ("values".into(), json!(values)),
                 ("happened".into(), json!(happened)),
+                ("responded".into(), json!(responded)),
             ])
         });
-        // Unanswered, the values may be the later ones, so only the site having responded as they wait for lets them go.
+        // Unanswered, the values may be the later ones, so only what they wait for having happened lets them go: the run
+        // did the first step, and the site responded if the task waits for it to.
         let waits = values.as_deref().is_none_or(|v| v == LATER_VALUES);
-        let happened = happened.as_deref() == Some(HAPPENED);
+        let happened = happened.as_deref() == Some(HAPPENED)
+            && matches!(responded.as_deref(), Some(RESPONDED | NO_RESPONSE_AWAITED));
         Ok(if values.as_deref() == Some(LATER_VALUES) && !happened {
             Some(
                 "depends on a condition the task sets: it uses values the task gives only for once something \
