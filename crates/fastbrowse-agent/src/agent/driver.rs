@@ -101,6 +101,37 @@ pub(super) struct Chat {
     pub(super) reads: Vec<Read>,
 }
 
+/// What the run has used of each limit it was given, which the driver cannot otherwise know: it ran on until a limit
+/// ended the run, with the facts it had read still unreported (#1214). Percentages are of the limits the caller set.
+fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger) -> Option<Text> {
+    let stated = ledger.stated();
+    let percent = |used: f64, limit: f64| ((used / limit) * 100.0).round().clamp(0.0, 100.0) as usize;
+    let mut parts: Vec<Text> = Vec::new();
+    if let Some(limit) = stated.max_dollars {
+        let spent = ledger.breakdown().known_dollars();
+        parts.push(Text::default().number(percent(spent, limit)).rule("% of the spend limit"));
+    }
+    if let Some(limit) = stated.max_steps {
+        let steps = ledger.state().steps;
+        parts.push(
+            Text::default().number(steps.max(0) as usize).rule(" of ").number(limit.max(0) as usize).rule(" steps"),
+        );
+    }
+    if let (Some(limit), Some(started)) = (stated.max_seconds, ledger.started()) {
+        parts.push(Text::default().number(percent(started.elapsed().as_secs_f64(), limit)).rule("% of the time limit"));
+    }
+    let (first, rest) = parts.split_first()?;
+    let mut used = Text::default().rule("Used so far: ").then(first);
+    for part in rest {
+        used.push_rule(", ");
+        used.push(part);
+    }
+    used.push_rule(
+        ". Reaching a limit ends the run and returns only what you have read into your notes, so read what the answer needs before then.\n",
+    );
+    Some(used)
+}
+
 impl Chat {
     /// Redacts the conversation so far, a secret having resolved that it may hold. Only the plain stretches are
     /// redacted, so a one-character secret leaves every earlier turn's rules as readable as the newest.
@@ -843,6 +874,7 @@ impl Agent {
             if let Some(stop) = super::out_of_browsing_time(state) {
                 return Err(Flow::Stop(stop));
             }
+            super::browsing_spend(state)?;
             let observation = self.observe().await?;
             let quiet = state.chat.judging.take().filter(|_| {
                 state.history.last().is_some_and(|entry| !entry.page_changed)
@@ -1113,6 +1145,9 @@ impl Agent {
                     content.push_rule("\n");
                 }
             }
+        }
+        if let Some(used) = budget_used(&state.ledger) {
+            content.push(&used);
         }
         let results = self.results(state);
         if !results.is_empty() {

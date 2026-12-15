@@ -3979,6 +3979,33 @@ async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
     assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{answer}");
 }
 
+/// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:
+/// the composer's request was refused by the cap it had just reached, and the notes came back as raw facts, as with a
+/// time limit before it kept a share back. Browsing stops with the answer's share of the limit unspent (#1214).
+#[tokio::test]
+async fn test_a_composing_run_keeps_a_share_of_its_spend_limit_for_the_answer() {
+    let agent =
+        Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Composed from notes.")));
+    let mut state = run_state();
+    state.ledger = Arc::new(Ledger::new(Limits { max_dollars: Some(0.10), ..Limits::default() }));
+    state.output_intent = super::state::OutputIntent::Text;
+    state.compose = true;
+    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
+    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
+    let ledger = state.ledger.clone();
+    // Browsing stops while a share of the limit is left.
+    ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.095))]).unwrap();
+    use crate::AgentError;
+    let Err(error) = super::browsing_spend(&state) else { panic!("browsing continues") };
+    assert_eq!(error.budget.resource, fastbrowse_core::models::BudgetResource::Dollars);
+    // The answer is composed from the share left, and the run still ends on its limit.
+    let stop = Flow::Agent(AgentError::Budget(error));
+    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+    assert_eq!(stopped.status, Status::BudgetExceeded);
+    let answer = stopped.answer.unwrap_or_default();
+    assert!(answer.contains("Composed from notes."), "{answer}");
+}
+
 /// A composer that writes one claim citing the first note.
 struct Writes(&'static str);
 
