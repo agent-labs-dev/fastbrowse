@@ -137,7 +137,7 @@ def test_run_rows_keeps_two_groups_whose_runs_share_a_run_id(monkeypatch, tmp_pa
     def loaded(path):
         # Only the fields the gate reads; the real class still checks the attribute names it uses.
         trials = cast(Any, (Result(),))
-        return LoadedRun(path=Path(path), manifest=cast(Any, {}), results=trials, attempts=trials)
+        return LoadedRun(path=Path(path), manifest=cast(Any, {}), results=trials)
 
     class Projected:
         def __init__(self, path):
@@ -158,6 +158,7 @@ def test_run_rows_keeps_two_groups_whose_runs_share_a_run_id(monkeypatch, tmp_pa
     monkeypatch.setattr(gate.tempfile, "TemporaryDirectory", lambda: TemporaryDirectory())
     monkeypatch.setattr(gate, "_gh", lambda *args: "")
     monkeypatch.setattr("parallax.track.rows.load_run", loaded)
+    monkeypatch.setattr(publication, "physical_attempts", lambda run: {})
     monkeypatch.setattr(publication, "public_arm", lambda result: "fastbrowse")
     monkeypatch.setattr(publication, "trial_result_to_row", lambda result, attempts: Projected(attempts))
 
