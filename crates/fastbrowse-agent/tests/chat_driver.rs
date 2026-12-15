@@ -1769,6 +1769,135 @@ async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers
 }
 
 #[tokio::test]
+async fn test_reads_planned_together_are_all_run_and_shown() {
+    // Five read_text calls planned in one turn ran as one: the first cleared the rest, which were never told dropped,
+    // so a driver comparing prices over six pages never saw four of them and answered from the two it had read.
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 30 of"},
+            {"tool": "read_controls", "from": 1, "count": 5},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("\n19: Filler line 15 of page 1\n"), "{told}");
+    assert!(told.contains("\n34: Filler line 30 of page 1\n"), "{told}");
+    assert!(told.contains("read_controls shows controls 1 to 1 of 1"), "{told}");
+}
+
+#[tokio::test]
+async fn test_an_action_planned_behind_a_read_is_dropped_and_the_driver_told() {
+    // What follows a read was planned without its result, so it waits for the next turn, and the driver is told.
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+            {"tool": "scroll", "id": null, "down": true},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("\n19: Filler line 15 of page 1\n"), "{told}");
+    assert!(told.contains("1 planned action(s) were not run because"), "{told}");
+}
+
+#[tokio::test]
+async fn test_every_action_behind_the_leading_reads_is_dropped_and_counted() {
+    // [read, scroll, read, done]: the leading read runs; the scroll, the read behind it and the done are three drops.
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+            {"tool": "scroll", "id": null, "down": true},
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 30 of"},
+            {"tool": "done"},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("\n19: Filler line 15 of page 1\n"), "{told}");
+    assert!(!told.contains("Filler line 30 of"), "{told}");
+    assert!(told.contains("3 planned action(s) were not run because"), "{told}");
+}
+
+#[tokio::test]
+async fn test_a_done_planned_behind_reads_is_dropped_and_the_reads_are_shown() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+            {"tool": "read_controls", "from": 1, "count": 5},
+            {"tool": "done"},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(
+        told.contains("19: Filler line 15 of page 1") && told.contains("read_controls shows controls 1 to 1 of 1"),
+        "{told}"
+    );
+    assert!(told.contains("1 planned action(s) were not run because"), "{told}");
+}
+
+#[tokio::test]
+async fn test_a_refused_read_does_not_stop_the_read_after_it() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 0},
+            {"tool": "read_text", "page": null, "from": 1, "lines": 3, "find": "FILLER line 15 of"},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("read_text was refused: it names no lines"), "{told}");
+    assert!(told.contains("19: Filler line 15 of page 1"), "{told}");
+    assert!(!told.contains("planned action(s) were not run"), "{told}");
+}
+
+#[tokio::test]
+async fn test_a_drop_notice_does_not_say_a_refused_read_showed_text() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [
+            {"tool": "read_text", "page": null, "from": 1, "lines": 0},
+            {"tool": "scroll", "id": null, "down": true},
+        ]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("read_text was refused"), "{told}");
+    assert!(!told.contains("showed their text"), "{told}");
+    assert!(told.contains("a refused read shows nothing"), "{told}");
+}
+
+#[tokio::test]
+async fn test_reads_cut_to_nothing_for_the_context_are_named_so_the_driver_reads_them_again() {
+    let first = {
+        let driver = Driver::new([give_up()]);
+        run_quotes(QuotesPage::new(3000), driver.clone(), "Read the quotes.").await;
+        serde_json::to_vec(&driver.sent.lock().unwrap()[0]).unwrap().len() as i64
+    };
+    let driver = Arc::new(Driver {
+        context: Some(first + 12_000),
+        ..Arc::into_inner(Driver::new([
+            json!({"next": "", "actions": [
+                {"tool": "read_text", "page": null, "from": 10, "lines": 2500},
+                {"tool": "read_text", "page": null, "from": 2600, "lines": 300},
+            ]}),
+            give_up(),
+        ]))
+        .unwrap()
+    });
+    run_quotes(QuotesPage::new(3000), driver.clone(), "Read the quotes.").await;
+    let told = driver.told(1);
+    assert!(told.contains("read_text shows no lines of 3003 of https://quotes.test/page/1/: none fit your context; read them again from 2600"), "{told}");
+    assert!(told.contains("does not fit your context"), "{told}");
+}
+
+#[tokio::test]
 async fn test_the_driver_is_told_how_to_read_a_list_and_a_long_page() {
     let driver = Driver::new([give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;

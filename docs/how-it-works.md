@@ -22,6 +22,7 @@ the page text it came from, or a status saying exactly why it stopped.
    visual question.
 3. **Act.** The LLM returns a chain of actions: click, type, select, key, scroll, drag, go to, wait and others.
    They run in order until one opens, closes or loads something. Then the rest are dropped and the LLM looks again.
+   Reads change nothing, so reads planned together all run; an action planned behind a read waits and the LLM is told.
 4. **Gate.** Before each input, code checks the control is still there and not covered. It asks whether the
    action is irreversible and whether you allowed it. Then it acts and waits for the page to settle.
 5. **Finish.** The LLM calls `done` with the passages that answer the task. Code finds each one in a page the run

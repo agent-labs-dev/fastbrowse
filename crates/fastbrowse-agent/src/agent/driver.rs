@@ -358,10 +358,12 @@ pub(super) struct Read {
 impl Read {
     /// The read as the model sees it, cut to its first `count` lines.
     fn render(&self, count: usize) -> String {
-        if count == 0 {
-            return String::new();
-        }
         let (tool, noun, first, total, place) = (self.tool, self.noun, self.first, self.total, &self.place);
+        if count == 0 {
+            return format!(
+                "\n{tool} shows no {noun} of {total}{place}: none fit your context; read them again from {first}\n"
+            );
+        }
         let last = first + count - 1;
         let body = self.lines[..count].join("\n");
         format!("\n{tool} shows {noun} {first} to {last} of {total}{place}:\n{body}\n")

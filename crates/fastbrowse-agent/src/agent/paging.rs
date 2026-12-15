@@ -3,13 +3,34 @@
 use fastbrowse_core::page::Observation;
 
 use super::Agent;
-use super::driver::{Read, read_key};
+use super::driver::{Act, Read, read_key};
 use super::notice::Notice;
 use super::render::{line, page_text};
 use super::state::{RunState, Step};
 use crate::memory::latest_page;
 
 impl Agent {
+    /// A read changes nothing on the page, so reads planned together all run and are all shown in the next turn. An
+    /// action planned behind them was planned without what they show, so it waits for the next turn and the driver is
+    /// told, as it is for an action a page change dropped. Everything after the leading reads goes, a read behind
+    /// another action included. Cleared whole, five reads planned in one turn ran as one and the driver never learnt the
+    /// other four had not.
+    fn drop_after_reads(&self, state: &mut RunState) {
+        let reads = state
+            .chat
+            .queue
+            .iter()
+            .take_while(|act| matches!(act, Act::ReadText { .. } | Act::ReadControls { .. }))
+            .count();
+        let dropped = state.chat.queue.len() - reads;
+        if dropped > 0 {
+            state.chat.queue.truncate(reads);
+            state.chat.notices.push(
+                Notice::new().count(dropped).rule(" planned action(s) were not run because they came after a read in your plan, before you had seen what it shows (a refused read shows nothing); plan them again from what the reads show."),
+            );
+        }
+    }
+
     /// Shows `lines` lines of a page's text from line `from` (1 is the first): the page in front of the model or a page
     /// it was shown before, by address. With `find`, the lines that hold it, each under its line number, from the
     /// `from`th such line: a page of twelve thousand lines names no section the model can jump to, and it paged
@@ -23,7 +44,7 @@ impl Agent {
         lines: u64,
         find: Option<&str>,
     ) -> Step {
-        state.chat.queue.clear();
+        self.drop_after_reads(state);
         let capture = match page {
             // The page as the model was shown it, unless it has changed since: each read captured it again.
             None if state.chat.planned_on.as_ref() == Some(&read_key(observation))
@@ -98,7 +119,7 @@ impl Agent {
         from: u64,
         count: u64,
     ) -> Step {
-        state.chat.queue.clear();
+        self.drop_after_reads(state);
         // Marked as the page's own controls are, so an offscreen link says whether it leads to a page already read.
         let mut marked = observation.clone();
         state.mark_links(&mut marked);
