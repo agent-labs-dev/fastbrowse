@@ -1858,21 +1858,38 @@ impl CdpPage {
         self.session.choosers_pinned().await;
         // A dialog the press opened was opened by a page that received it, and holds the renderer a read would wait on.
         if self.session.pending_dialog().is_none() {
-            // The wait ends when a press is reported, a dialog opens, or the page has had as long as an input event is
-            // given to answer. Past the deadline the page is read once: only an answer from a live renderer with no
-            // press reported fails the step, and a page that answers nothing is unconfirmed, as it is for an input
-            // event.
-            let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
-            if let Some(Err(_)) = self.until_dialog(arrival).await {
+            // Where the watch listened from the document's start, the wait ends when a press is reported, a dialog
+            // opens, or the page has had as long as an input event is given to answer. Elsewhere a missing report
+            // proves nothing, so there is nothing to wait for: one read that follows the press says whether it was
+            // reported, and the step is unconfirmed when it was not. A page that answers neither is hung.
+            let proof = self.session.press_absence_is_proof(&target.0);
+            let silent = if proof {
+                let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
+                matches!(self.until_dialog(arrival).await, Some(Err(_)))
+            } else {
+                true
+            };
+            if silent {
                 let live = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
                 match self.until_dialog(live).await {
                     None | Some(Ok(Err(_))) => {}
                     Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => {}
-                    Some(Ok(Ok(_))) => {
+                    Some(Ok(Ok(_))) if proof => {
                         return Ok((
                             StepOutcome::Failed,
                             Some("the click was sent but the page received no mouse event, so it did not land; the control was not pressed".into()),
                             Some(StepFailure::BrowserError),
+                        ));
+                    }
+                    Some(Ok(Ok(_))) => {
+                        return Ok((
+                            StepOutcome::Executed,
+                            Some(
+                                "the click was sent, but this page was already open when the run attached, so whether \
+                                 the page received it is not known; read the page before pressing again"
+                                    .into(),
+                            ),
+                            None,
                         ));
                     }
                     Some(Err(_)) => {

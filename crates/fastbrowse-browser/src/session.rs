@@ -396,6 +396,10 @@ pub(crate) struct State {
     pub(crate) ad_frames: HashSet<String>,
     /// session -> how many documents its top frame has committed, for `document_mark`.
     pub(crate) documents: HashMap<String, u64>,
+    /// session -> its `documents` count when the input watch was started in the document it already held, which
+    /// loaded before the watch's new-document script was registered. That document's own handlers ran first, so a
+    /// press nobody reported proves nothing there; a document committed after the mark has the watch from its start.
+    pub(crate) late_watch: HashMap<String, u64>,
     /// session -> the address Chrome's own error page in its top frame stands for, beside the error page's own address.
     pub(crate) error_pages: HashMap<String, (String, String)>,
     /// Document requests the grant refused, so a navigation that was cut short is told from one that failed.
@@ -1090,6 +1094,18 @@ impl BrowserSession {
         }
     }
 
+    /// Whether a press the input watch never reported shows the page did not receive it. It does only where the watch
+    /// listened from the document's start, before any page script: a document that was already loaded when the watch
+    /// was started in it (a page attached to, a frame that had loaded) may have had capture handlers that hid the press
+    /// from a watch registered after them, and its child frames have no watch at all.
+    pub fn press_absence_is_proof(&self, session_id: &str) -> bool {
+        let state = self.0.state.lock().unwrap();
+        state
+            .late_watch
+            .get(session_id)
+            .is_none_or(|mark| state.documents.get(session_id).copied().unwrap_or_default() != *mark)
+    }
+
     /// Counts the trusted mouse press events the pages receive from now on; it changes when the next one arrives.
     pub fn watch_presses(&self) -> watch::Receiver<u64> {
         self.0.input_presses.subscribe()
@@ -1389,6 +1405,8 @@ impl BrowserSession {
 
     /// Start the input watch in a document that was already open, in its own isolated world as on a new one.
     async fn watch_input_now(&self, session_id: &str) -> Result<(), BrowserError> {
+        let mark = self.document_mark(session_id);
+        self.0.state.lock().unwrap().late_watch.insert(session_id.to_owned(), mark);
         let context = self.input_context(session_id).await?;
         self.send("Runtime.evaluate", json!({"expression": INPUT_HISTORY_JS, "contextId": context}), Some(session_id))
             .await
@@ -1888,6 +1906,7 @@ impl Shared {
                 state.requests_open.retain(|(sid, _), _| *sid != child);
                 state.request_bytes_due.retain(|(sid, _), _| *sid != child);
                 state.documents.remove(&child);
+                state.late_watch.remove(&child);
                 state.main_worlds.remove(&child);
                 state.error_pages.remove(&child);
                 state.navigating.retain(|(sid, _), _| *sid != child);
