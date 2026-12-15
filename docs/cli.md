@@ -394,8 +394,10 @@ With `--json`, the result says why a run stopped in fields a caller can act on:
 - `failure_kind` names why a run ended short of `complete`, in parts joined by `/`. It holds no page text, address,
   prompt or secret, so it can be logged where `error` cannot. A `complete` run has none. What each kind names:
   - A model failure: the error, provider, purpose and HTTP status or error class
-    (`Llm.Rejected/openrouter/action/http-401`, `Jev.RetriesExhausted/openrouter/read/http-503`). `host` is the
-    provider of a client the embedder passed in.
+    (`Llm.Rejected/openrouter/action/http-401`, `Jev.RetriesExhausted/openrouter/read/http-503`). Any other 4xx
+    is `Llm.Refused`, such as a moderation flag (`Llm.Refused/openrouter/action/http-400`); a run that composes its
+    answer then writes a cited partial answer from its notes and ends `error`. `host` is the provider of a client the
+    embedder passed in.
   - A browser failure: the command and its reason (`Failed/Page.navigate/net::ERR_ABORTED`).
   - A limit: its resource (`Budget/seconds`).
   - A callback that threw: its method and the internal error code (`Callback/run/event/error/-32603`, the same from

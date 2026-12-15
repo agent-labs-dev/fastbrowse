@@ -28,7 +28,7 @@ The CLI prints the status, cost and step count, then the error and anything the 
   the task completed.
 
 **Failure kind.** `failure_kind` names the cause without quoting the page or the provider: for example
-`Jev.Failed/openrouter/verify/http-500` for a decision call the provider refused, `Budget/dollars` for the spend
+`Jev.Failed/openrouter/verify/http-500` for a decision call that failed on the provider's side, `Llm.Refused/openrouter/action/http-400` for a prompt the provider refused (the run still returns a partial answer from its notes), `Budget/dollars` for the spend
 limit, or `Chat/give-up` for a run the driver ended itself, such as at a sign-in page. Group failures by it, and read
 `error` for the detail. See [Results](cli.md#results) for its parts.
 
