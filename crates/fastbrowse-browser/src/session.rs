@@ -112,6 +112,9 @@ static REFUSE_COOKIES_JS: LazyLock<String> = LazyLock::new(|| {
 pub const INPUT_WORLD: &str = "fastbrowse-input";
 /// The binding the input watch calls, from its isolated world only, when the run's own input moved the page.
 pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
+/// The binding the input watch calls, from its isolated world only, for each trusted mouse press event a page's
+/// document receives.
+pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// Whether the run's own input moved the page. A trusted input event's task, its promise reactions included, and
 /// the task after it are the run's: a form's submit() is planned as a task of its own, queued after the first
 /// timer. A navigation the Navigation API reports in that window, or one the user agent began for a link or form
@@ -120,6 +123,9 @@ pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
 /// read as the move of whatever click came before it. DOM events and the navigate event reach an isolated world's
 /// listeners too. Code's own events are not trusted, so code opens the window around them, from this world only: a
 /// page that could open it could pass its own move off as the run's. A window left open closes itself.
+/// The same watch reports each trusted pointer press event to the press binding. It is registered before any page
+/// script runs, so a page's capture handler that stops the event cannot hide it, and what the page does with a press
+/// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from.
 pub const INPUT_HISTORY_JS: &str = concat!(
     "(() => { if (globalThis.__watching) return; globalThis.__watching = true; let input = 0; ",
     "const later = () => setTimeout(() => setTimeout(() => { input--; }, 0), 0); ",
@@ -128,6 +134,9 @@ pub const INPUT_HISTORY_JS: &str = concat!(
     "for (const type of ['click', 'submit', 'keydown', 'keyup', 'input', 'change', 'pointerup', 'mouseup']) ",
     "addEventListener(type, ev => { if (!ev.isTrusted) return; input++; later(); }, ",
     "{capture: true, passive: true}); ",
+    "for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) addEventListener(type, ev => { ",
+    "const press = globalThis['__fastbrowseInputPress']; ",
+    "if (ev.isTrusted && typeof press === 'function') press('1'); }, {capture: true, passive: true}); ",
     "if (globalThis.navigation) navigation.addEventListener('navigate', ev => { ",
     "if (!(ev.userInitiated || input > 0)) return; ",
     "const report = globalThis['__fastbrowseInputNavigation']; if (typeof report === 'function') report('1'); }); ",
@@ -419,6 +428,8 @@ pub(crate) struct Shared {
     pub(crate) client: Mutex<Option<Cdp>>,
     pub(crate) state: Mutex<State>,
     pub(crate) dialog_opened: watch::Sender<u64>,
+    /// Bumped for each trusted mouse press event the input watch reports, on any page.
+    pub(crate) input_presses: watch::Sender<u64>,
     /// File choosers opened whose input is not yet held by the page's registry.
     pub(crate) chooser_pins: watch::Sender<u32>,
     /// Bumped on every `Page.lifecycleEvent`: the page's own signal that it is still loading or has settled, so a
@@ -487,6 +498,7 @@ impl BrowserSession {
             client: Mutex::new(None),
             state: Mutex::default(),
             dialog_opened: watch::channel(0).0,
+            input_presses: watch::channel(0).0,
             chooser_pins: watch::channel(0).0,
             lifecycle: watch::channel(0).0,
             snapshot,
@@ -1078,6 +1090,11 @@ impl BrowserSession {
         }
     }
 
+    /// Counts the trusted mouse press events the pages receive from now on; it changes when the next one arrives.
+    pub fn watch_presses(&self) -> watch::Receiver<u64> {
+        self.0.input_presses.subscribe()
+    }
+
     /// How many navigations to another document the run's own input has begun, on any page, so far.
     pub fn input_navigations(&self) -> u32 {
         self.0.state.lock().unwrap().input_navigations
@@ -1451,6 +1468,7 @@ impl BrowserSession {
             // without it the settle path's lifecycle waits never wake and each one runs to its own deadline.
             ("Page.setLifecycleEventsEnabled", json!({"enabled": true})),
             ("Runtime.addBinding", json!({"name": INPUT_NAVIGATION_BINDING, "executionContextName": INPUT_WORLD})),
+            ("Runtime.addBinding", json!({"name": INPUT_PRESS_BINDING, "executionContextName": INPUT_WORLD})),
             ("Page.addScriptToEvaluateOnNewDocument", json!({"source": INPUT_HISTORY_JS, "worldName": INPUT_WORLD})),
             ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": scoped, "flatten": true})),
         ];
@@ -1937,6 +1955,9 @@ impl Shared {
             "Runtime.bindingCalled" if params["name"] == INPUT_NAVIGATION_BINDING => {
                 self.state.lock().unwrap().input_navigations += 1;
             }
+            "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING => {
+                self.input_presses.send_modify(|n| *n += 1);
+            }
             "Page.javascriptDialogClosed" => {
                 // Navigation can dismiss a dialog without going through handle_dialog.
                 if let Some(session) = session {
@@ -1988,6 +2009,11 @@ impl Shared {
                 let session = self.session();
                 self.spawn(&mut state, async move {
                     let prepared = session.prepare_session(&child, false).await.is_ok();
+                    // The frame's document may have loaded before the watch's new-document script was registered in
+                    // its session, and a press in it is reported only by that watch.
+                    if prepared {
+                        let _ = session.watch_input_now(&child).await;
+                    }
                     // The frame's own tree says whether Chrome tagged it an ad when it was created: its navigation
                     // can come before this session reports events, so `Page.frameNavigated` alone can miss it.
                     if prepared && let Ok(tree) = session.send("Page.getFrameTree", json!({}), Some(&child)).await {

@@ -92,42 +92,9 @@ const HOLD_NEW_TAB_JS: &str = "(id => { \
     return true; \
 })";
 const RELEASE_NEW_TAB_JS: &str = "window.__fastbrowse?.releaseNewTab?.() ?? null";
-/// Whether the page received the press the run sent at `id`'s point. `Input.dispatchMouseEvent` is answered once the
-/// browser accepted the event, not once the page ran it: a tab in the background has dropped presses that were answered
-/// all the same, and the step then reported a click that never happened, while a slow renderer runs a press it was
-/// answered for later than a read would look. The listeners sit on the control's window in the capture phase and note
-/// only trusted events, the ones the run dispatches; the first one settles `arrived`. A page's own capture handler on
-/// the window can stop those events before the listeners run, so the receipt also reads the browser's user activation,
-/// which the browser sets on a trusted press before any page handler sees it and no handler can stop. Activation
-/// begins at the press and not at the release, so it never settles `arrived`; it is sampled while armed, because it
-/// lapses after a few seconds, and counts as received when the wait ends. A document already active at arming (a
-/// press within the last seconds) cannot tell its press from the earlier one and is judged by the listeners alone.
-/// `PRESS_ARRIVED_JS` waits for it
-/// in the page, so a late press is seen when it lands, removes the listeners and answers what was seen, or `null` for
-/// another document: a press that navigated was received by the page it left. Removing the listeners settles the wait,
-/// so no read stays pending on a press that will not come. A press that never arrives is read back by
-/// `PRESS_RECEIVED_JS` once the run stops waiting, which removes the listeners and answers `false`.
-const ARM_PRESS_RECEIPT_JS: &str = "(id => { \
-    const r = window.__fastbrowse; \
-    const view = r?.nodes.get(id)?.ownerDocument?.defaultView; \
-    if (!view) return false; \
-    r.pressReceipt?.off(); \
-    const kinds = ['pointerdown', 'mousedown', 'mouseup', 'click']; \
-    const activation = view.navigator.userActivation; \
-    const fresh = !!activation && !activation.isActive; \
-    let arrive; \
-    const receipt = { seen: false, pressed: false, arrived: new Promise(done => { arrive = done; }), \
-        received: () => receipt.seen || receipt.pressed, \
-        off: () => { kinds.forEach(k => view.removeEventListener(k, note, true)); view.clearInterval(watch); \
-        if (r.pressReceipt === receipt) delete r.pressReceipt; arrive(); } }; \
-    const note = event => { if (event.isTrusted) { receipt.seen = true; arrive(); } }; \
-    kinds.forEach(k => view.addEventListener(k, note, true)); \
-    const watch = fresh ? view.setInterval(() => { if (activation.isActive) receipt.pressed = true; }, 25) : 0; \
-    r.pressReceipt = receipt; \
-    return true; \
-})";
-const PRESS_ARRIVED_JS: &str = "(async () => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; await p.arrived; const seen = p.received(); p.off(); return seen; })()";
-const PRESS_RECEIVED_JS: &str = "(() => { const p = window.__fastbrowse?.pressReceipt; if (!p) return null; const seen = p.received(); p.off(); return seen; })()";
+/// A read the page answers only while its renderer is alive. A press nobody reported is a dropped click only when this
+/// was answered: a hung renderer reports nothing either.
+const PRESS_LIVE_JS: &str = "typeof window.__fastbrowse";
 /// A download's bytes are taken off the paused response in a task of its own, which normally finishes before the
 /// click's settle does. Paid only by a click whose own input began a navigation and left the page unchanged.
 const DOWNLOAD_SETTLE_SECONDS: f64 = 1.5;
@@ -297,9 +264,6 @@ enum Cover {
 /// deadline. The page is then read: one that answers carries on and shows what the event did, and one that does not
 /// is hung and fails the action as `PageUnresponsive`.
 const INPUT_REPLY_SECONDS: f64 = 10.0;
-/// How long the cleanup of a click's receipt listeners waits on a page that may no longer answer; they are replaced by
-/// the next arm either way.
-const PRESS_DISARM_SECONDS: f64 = 0.5;
 
 type Outcome = (StepOutcome, Option<String>, Option<StepFailure>);
 /// A box in viewport CSS pixels: left, top, width, height.
@@ -1881,61 +1845,44 @@ impl CdpPage {
         {
             cursor.press(x, y).await;
         }
-        let arm_script = format!("({ARM_PRESS_RECEIPT_JS})({})", target.2);
-        let arming = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, &arm_script));
-        let Some(armed) = self.until_dialog(arming).await else {
-            return Ok((
-                StepOutcome::Failed,
-                Some("a dialog opened before press".into()),
-                Some(StepFailure::DialogInterrupted),
-            ));
-        };
-        // A page that cannot arm (it is navigating, or its context is gone) is pressed as before, with no judgement of
-        // whether the press landed.
-        let armed = armed.ok().and_then(Result::ok).is_some_and(|armed| truthy(&armed));
-        // Sent together and in order: Chrome runs them in turn, and a round trip between them buys nothing.
+        // Whether the page received the press is read from the input watch, which listens in the capture phase before
+        // any page script and reports each trusted press event: `Input.dispatchMouseEvent` is answered once the browser
+        // accepted the event, not once the page ran it, and a tab in the background has dropped presses that were
+        // answered all the same.
+        let mut presses = self.session.watch_presses();
         let mouse = |kind| {
             let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
             self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&target.0)))
         };
-        if let Err(error) = tokio::try_join!(mouse("mousePressed"), mouse("mouseReleased")) {
-            if armed && self.session.pending_dialog().is_none() {
-                let _ = timeout(secs(PRESS_DISARM_SECONDS), self.evaluate(&target.0, PRESS_RECEIVED_JS)).await;
-            }
-            return Err(error);
-        }
+        tokio::try_join!(mouse("mousePressed"), mouse("mouseReleased"))?;
         self.session.choosers_pinned().await;
         // A dialog the press opened was opened by a page that received it, and holds the renderer a read would wait on.
-        if armed && self.session.pending_dialog().is_none() {
-            // The wait ends when the press arrives, a dialog opens, or the page has had as long as an input event is
-            // given to answer. A dialog freezes the renderer, so its listeners are left for the next arm to replace.
-            // Past the deadline the page is read once more: only an answer of "no event" fails the step, and a page
-            // that answers nothing is unconfirmed, as it is for an input event.
-            let arrival = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_ARRIVED_JS));
-            let received = match self.until_dialog(arrival).await {
-                None => None,
-                Some(Ok(arrived)) => arrived.ok(),
-                Some(Err(_)) => {
-                    let read = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_RECEIVED_JS));
-                    match self.until_dialog(read).await {
-                        None => None,
-                        Some(Ok(read)) => read.ok(),
-                        Some(Err(_)) => {
-                            self.session.client()?.missed_deadline(&target.0);
-                            return Err(BrowserError::PageUnresponsive(Failure::new(
-                                "click/unconfirmed",
-                                "a click was sent and the page answered neither its receipt nor an input event",
-                            )));
-                        }
+        if self.session.pending_dialog().is_none() {
+            // The wait ends when a press is reported, a dialog opens, or the page has had as long as an input event is
+            // given to answer. Past the deadline the page is read once: only an answer from a live renderer with no
+            // press reported fails the step, and a page that answers nothing is unconfirmed, as it is for an input
+            // event.
+            let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
+            if let Some(Err(_)) = self.until_dialog(arrival).await {
+                let live = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
+                match self.until_dialog(live).await {
+                    None | Some(Ok(Err(_))) => {}
+                    Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => {}
+                    Some(Ok(Ok(_))) => {
+                        return Ok((
+                            StepOutcome::Failed,
+                            Some("the click was sent but the page received no mouse event, so it did not land; the control was not pressed".into()),
+                            Some(StepFailure::BrowserError),
+                        ));
+                    }
+                    Some(Err(_)) => {
+                        self.session.client()?.missed_deadline(&target.0);
+                        return Err(BrowserError::PageUnresponsive(Failure::new(
+                            "click/unconfirmed",
+                            "a click was sent and the page answered neither a press report nor a read",
+                        )));
                     }
                 }
-            };
-            if received == Some(Value::Bool(false)) {
-                return Ok((
-                    StepOutcome::Failed,
-                    Some("the click was sent but the page received no mouse event, so it did not land; the control was not pressed".into()),
-                    Some(StepFailure::BrowserError),
-                ));
             }
         }
         Ok((StepOutcome::Executed, None, None))

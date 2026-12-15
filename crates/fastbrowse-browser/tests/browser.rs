@@ -3507,9 +3507,9 @@ async fn test_a_click_the_page_receives_after_the_browser_answered_is_executed()
     h.close().await;
 }
 
-/// A page whose own window capture handler stops every mouse event before the receipt's listeners run still received
-/// the press: the checkbox is checked, so the step is not failed and a retry does not undo it. A press that never
-/// reached the page is still failed on the same page.
+/// A page whose own window capture handler stops every mouse event still received the press: the checkbox is checked,
+/// so the step is not failed and a retry does not undo it, whether or not an earlier press left the browser's user
+/// activation set. A press that never reached the page is still failed on the same page.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_click_a_page_stops_at_the_window_is_not_reported_as_failed() {
     let _turn = turn().await;
@@ -3537,44 +3537,13 @@ async fn test_a_click_a_page_stops_at_the_window_is_not_reported_as_failed() {
     let landed = act(&h.page, click(find(&observation, "Agree")), &observation).await;
     assert_eq!(landed.outcome, StepOutcome::Executed, "{landed:?}");
     assert_eq!(eval_active(&h, "document.getElementById('c').checked").await, json!(true));
-    // A fresh document, so no earlier press leaves the browser's activation set.
+    // A fresh document, so the checkbox is unchecked again.
     h.page.navigate(page, None).await.expect("navigate");
     let observation = h.observe().await;
     swallow.store(true, Ordering::SeqCst);
     let dropped = act(&h.page, click(find(&observation, "Agree")), &observation).await;
     assert_eq!(dropped.outcome, StepOutcome::Failed, "{dropped:?}");
     assert_eq!(eval_active(&h, "document.getElementById('c').checked").await, json!(false));
-    h.close().await;
-}
-
-/// A page that cannot arm the receipt (here its context is gone for that one call) is pressed as before: the click
-/// goes out and is not judged.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_click_is_sent_when_the_press_receipt_cannot_be_armed() {
-    let _turn = turn().await;
-    let Some(chrome_connection) = chrome().cloned() else { return };
-    let broken = Arc::new(AtomicBool::new(false));
-    let hook: Hook = {
-        let broken = broken.clone();
-        Arc::new(move |toward, mut value| {
-            if toward == Toward::Browser
-                && broken.load(Ordering::SeqCst)
-                && expression(&value).contains("pressReceipt?.off()")
-            {
-                value["params"]["expression"] = json!("(() => { throw new Error('context destroyed'); })()");
-            }
-            Some((value, Duration::ZERO))
-        })
-    };
-    let Some(h) = proxied(chrome_connection, hook).await else { return };
-    let page =
-        "data:text/html,<body style='margin:0'><button onclick=\"window.clicks=(window.clicks||0)+1\">Reply</button>";
-    h.page.navigate(page, None).await.expect("navigate");
-    let observation = h.observe().await;
-    broken.store(true, Ordering::SeqCst);
-    let sent = act(&h.page, click(find(&observation, "Reply")), &observation).await;
-    assert_eq!(sent.outcome, StepOutcome::Executed, "{sent:?}");
-    assert_eq!(eval_active(&h, "window.clicks").await, json!(1));
     h.close().await;
 }
 
@@ -3592,7 +3561,7 @@ async fn test_a_click_whose_receipt_goes_unanswered_is_unconfirmed_not_failed() 
                 if method(&value) == "Input.dispatchMouseEvent" {
                     value["params"]["type"] = json!("mouseMoved");
                 }
-                if expression(&value).contains("return seen;") && !expression(&value).contains("await p.arrived") {
+                if expression(&value) == "typeof window.__fastbrowse" {
                     return None;
                 }
             }
