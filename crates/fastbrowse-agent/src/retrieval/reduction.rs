@@ -1,5 +1,6 @@
 //! Private, deterministic reduction of values within source-bound groups.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use fastbrowse_core::schema::{Field, ModelTy, Schema, Ty};
@@ -84,28 +85,30 @@ impl Schema for Within {
     }
 }
 
-/// Select each group's extreme, retaining ties and preserving the input order.
-pub(super) fn select_extremes(records: &[(usize, String, f64)], op: Extreme) -> Vec<usize> {
-    let mut extremes: HashMap<&str, f64> = HashMap::new();
+/// Select each group's extreme under `order`, retaining ties and preserving the input order.
+pub(super) fn select_extremes<T>(
+    records: &[(usize, String, T)],
+    op: Extreme,
+    order: impl Fn(&T, &T) -> Ordering,
+) -> Vec<usize> {
+    let mut extremes: HashMap<&str, &T> = HashMap::new();
     for (_, group, value) in records {
         extremes
             .entry(group.as_str())
             .and_modify(|current| {
                 let better = match op {
-                    Extreme::Min => value.total_cmp(current).is_lt(),
-                    Extreme::Max => value.total_cmp(current).is_gt(),
+                    Extreme::Min => order(value, current).is_lt(),
+                    Extreme::Max => order(value, current).is_gt(),
                 };
                 if better {
-                    *current = *value;
+                    *current = value;
                 }
             })
-            .or_insert(*value);
+            .or_insert(value);
     }
     records
         .iter()
-        .filter(|(_, group, value)| {
-            extremes.get(group.as_str()).is_some_and(|extreme| value.total_cmp(extreme).is_eq())
-        })
+        .filter(|(_, group, value)| extremes.get(group.as_str()).is_some_and(|extreme| order(value, extreme).is_eq()))
         .map(|(record, _, _)| *record)
         .collect()
 }
@@ -189,15 +192,15 @@ mod tests {
     #[test]
     fn minimum_of_group_maxima_is_not_global_minimum() {
         let records = vec![(0, "A".into(), 2019.0), (1, "A".into(), 2024.0), (2, "B".into(), 2026.0)];
-        assert_eq!(select_extremes(&records, Extreme::Max), [1, 2]);
+        assert_eq!(select_extremes(&records, Extreme::Max, f64::total_cmp), [1, 2]);
         let selected = [(1, "outer".into(), 2024.0), (2, "outer".into(), 2026.0)];
-        assert_eq!(select_extremes(&selected, Extreme::Min), [1]);
+        assert_eq!(select_extremes(&selected, Extreme::Min, f64::total_cmp), [1]);
     }
 
     #[test]
     fn keeps_ties_and_distinct_groups_with_identical_values() {
         let records = vec![(0, "A".into(), 10.0), (1, "A".into(), 10.0), (2, "B".into(), 10.0), (3, "B".into(), 9.0)];
-        assert_eq!(select_extremes(&records, Extreme::Max), [0, 1, 2]);
-        assert_eq!(select_extremes(&records, Extreme::Min), [0, 1, 3]);
+        assert_eq!(select_extremes(&records, Extreme::Max, f64::total_cmp), [0, 1, 2]);
+        assert_eq!(select_extremes(&records, Extreme::Min, f64::total_cmp), [0, 1, 3]);
     }
 }
