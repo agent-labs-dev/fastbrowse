@@ -1849,9 +1849,14 @@
   const repeated = new Set();
   const controlByElement = new Map();
   const labelsByRole = new Map();
-  const nameOf = (scope, element, label, nearest, own = null) => {
+  // The name an author put on a wrapper is a declaration about what it holds, whatever the wrapper's text says.
+  const explicitName = (scope, label) => {
     const aria = (scope.getAttribute('aria-label') || '').trim();
-    if (aria && aria !== label) return aria;
+    return aria !== label ? aria : '';
+  };
+  const nameOf = (scope, element, label, nearest, own = null) => {
+    const explicit = explicitName(scope, label);
+    if (explicit) return explicit;
     const section = sectionOf(scope, element, label, nearest);
     if (section) return section;
     // A line kept though other controls share it, as a commenter's name link is under each of their comments, does
@@ -2164,11 +2169,35 @@
   // An unnamed select or combobox shows its value, and its chips name no section it sits in.
   const fieldLines = element =>
     element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
+  // A label stands before its field as the page draws it. Around a text field, what is drawn after it in a wrapper is
+  // its content or a rendering of it (a Markdown editor's live preview), which says nothing of which field this is, so
+  // a wrapper names the field only once some text outside every control is drawn before it; otherwise the climb goes
+  // on to the section that does. Drawn order, not DOM order: a column-reverse wrapper draws a heading that follows the
+  // field in the DOM above it, and that heading is the field's name. Text is drawn before the field when its box ends
+  // above the field's, or sits on the field's lines on the side its writing direction starts from. Only names
+  // inferred from a wrapper's text are held to that: an explicit name still names the field it wraps.
+  const TEXT_FIELD = ['textbox', 'searchbox'];
+  const drawnBefore = (box, field, rtl) =>
+    box.bottom <= field.top || (box.top < field.bottom && (rtl ? box.left >= field.right : box.right <= field.left));
+  const namedBefore = (scope, element) => {
+    const field = boxOf(element);
+    const rtl = styleProperty(element, 'direction') === 'rtl';
+    const texts = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      if (element.contains(node) || !node.data.trim() || !node.parentElement) continue;
+      if (!drawnBefore(textBoxOf(node), field, rtl) || !visible(node.parentElement)) continue;
+      let inControl = false;
+      for (let e = node.parentElement; e && e !== scope && !inControl; e = e.parentElement) inControl = offered.has(e);
+      if (!inControl) return true;
+    }
+    return false;
+  };
   const nearestName = (element, label) => {
     const own = fieldLines(element);
+    const field = TEXT_FIELD.includes(controlByElement.get(element)?.role);
     let first = '';
     for (let e = element.parentElement, path = element; e && e !== e.ownerDocument.body; path = e, e = e.parentElement) {
-      first ||= nameOf(e, element, label, true, own);
+      first ||= !field || namedBefore(e, element) ? nameOf(e, element, label, true, own) : explicitName(e, label);
       if (!isCard(e)) continue;
       // An action row's own caption ("Actions") is the first text the climb meets and names no item, so the card
       // is named by what it holds outside the row that holds the control.
