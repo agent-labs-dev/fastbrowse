@@ -1804,6 +1804,20 @@ impl Shared {
                     }
                 }
             }
+            "Page.documentOpened" => {
+                // `document.open()`/`document.write()` replaces a frame's document without a navigation, so the
+                // input watch's listeners are gone while `documents` still names the same document. Starting the
+                // watch in the replacement document marks its press receipts as unproven and puts the listeners back.
+                let Some(session) = session else { return };
+                if params["frame"]["parentId"].is_null() {
+                    let mut state = self.state.lock().unwrap();
+                    let session = session.to_owned();
+                    let shared = self.clone();
+                    self.spawn(&mut state, async move {
+                        let _ = shared.session().watch_input_now(&session).await;
+                    });
+                }
+            }
             "Page.frameRequestedNavigation" | "Page.frameStartedLoading" => {
                 if let Some(session) = session {
                     let frame = str_of(&params["frameId"]);
