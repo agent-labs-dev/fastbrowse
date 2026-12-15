@@ -101,8 +101,9 @@ pub(super) struct Chat {
     pub(super) reads: Vec<Read>,
 }
 
-/// What the run has used of each limit it enforces, which the driver cannot otherwise know: it ran on until a limit
-/// ended the run, with the facts it had read still unreported (#1214). Percentages are of the allowance this ledger
+/// What the run has used of its spend and step limits, which the driver cannot otherwise know: it ran on until a limit
+/// ended the run, with the facts it had read still unreported (#1214). The clock is not stated: it moves with wall
+/// time, so each request would differ from the same run replayed from its cassette. Percentages are of the allowance this ledger
 /// enforces, which after a fetched attempt is what that attempt left, and of the spend that is priced: an unpriced
 /// call makes the spend unknown, so no percentage is shown for it. A run that composes its answer is told it is
 /// written from the notes; any other returns the notes as they are.
@@ -126,9 +127,6 @@ fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Op
         parts.push(
             Text::default().number(steps.max(0) as usize).rule(" of ").number(limit.max(0) as usize).rule(" steps"),
         );
-    }
-    if let (Some(limit), Some(started)) = (allowance.max_seconds, ledger.started()) {
-        parts.push(Text::default().number(percent(started.elapsed().as_secs_f64(), limit)).rule("% of the time limit"));
     }
     let (first, rest) = parts.split_first()?;
     let mut used = Text::default().rule("Used so far: ").then(first);
