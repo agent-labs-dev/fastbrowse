@@ -476,6 +476,73 @@ async fn test_a_recording_whose_cast_sent_no_frame_ends_on_a_screenshot_unless_f
     }
 }
 
+/// The closing result card cannot be a top-frame data: navigation: Chrome answers Page.navigate with
+/// net::ERR_ABORTED and the tab stays on its final page. It now navigates to a fresh about:blank document and
+/// writes the escaped card there through Runtime.evaluate, both methods the published extension relays, and
+/// holds the card for RESULT_SECONDS.
+#[cfg(feature = "recording")]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_recording_result_card_renders_through_runtime_evaluate_and_holds() {
+    use fastbrowse_browser::recording::{CardCitation, Recording, ResultCard};
+
+    assert!(
+        fastbrowse_browser::adapters::local_chrome::which("ffmpeg").is_some(),
+        "recording needs ffmpeg on PATH; CI's rust job installs it"
+    );
+    let dir = temp_dir("card");
+    let path = dir.join("clip.mp4");
+    let fake = FakeChrome::start().await;
+    let session = fake.session_with(fake.connection(), SessionOptions::default()).await;
+    let active = session.active_session_id().unwrap();
+    // The new blank document commits before Page.navigate returns, as Chrome reports with Page.frameNavigated.
+    fake.emit_on(
+        "Page.navigate",
+        json!({
+            "method": "Page.frameNavigated",
+            "sessionId": active,
+            "params": {"frame": {"id": "top", "parentId": null, "url": "about:blank"}},
+        }),
+    );
+    let mut recording = Recording::start(session.clone(), &path).await.unwrap();
+    let result = ResultCard {
+        status: "complete".into(),
+        answer: Some("Answer [1](<https://example.test/doc>)".into()),
+        error: None,
+        citations: vec![CardCitation {
+            id: 1,
+            url: "https://example.test/doc?x=1&y=2".into(),
+            quote: "Quoted <text> & more".into(),
+        }],
+        steps: 1,
+        known_dollars: 0.25,
+    };
+    let began = std::time::Instant::now();
+    recording.show_result("Task <one> & two", &result).await.unwrap();
+    assert!(began.elapsed() >= Duration::from_secs_f64(3.9), "the card must be held for RESULT_SECONDS");
+    {
+        let script = fake.script();
+        let navigations = script.params_of("Page.navigate");
+        assert_eq!(navigations, [json!({"url": "about:blank"})]);
+        assert!(!navigations.iter().any(|params| params["url"].as_str().is_some_and(|url| url.starts_with("data:"))));
+        let evaluations = script.params_of("Runtime.evaluate");
+        let expression =
+            evaluations.last().expect("the card is written by Runtime.evaluate")["expression"].as_str().unwrap();
+        assert!(expression.contains("Document.prototype.open"), "{expression}");
+        assert!(expression.contains("Document.prototype.write"), "{expression}");
+        assert!(expression.contains("Task &lt;one&gt; &amp; two"), "{expression}");
+        assert!(
+            expression.contains("Answer<sup style='margin-left:4px;font-size:18px;color:#58a6ff'>1</sup>"),
+            "{expression}"
+        );
+        assert!(expression.contains("> example.test "), "{expression}");
+        assert!(expression.contains("Quoted &lt;text&gt; &amp; more"), "{expression}");
+        assert!(expression.contains("complete in "), "{expression}");
+    }
+    let _ = recording.finish().await;
+    session.close().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // -- test_frame_callback.py ------------------------------------------------------------------------------------------
 //
 // Python runs these on a real Chrome and sets the frame handler on the open session. The Rust session takes its

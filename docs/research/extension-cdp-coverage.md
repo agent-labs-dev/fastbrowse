@@ -23,7 +23,7 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 | Method | Where | chrome.debugger | Non-CDP cover |
 |---|---|---|---|
 | `Page.enable`, `Runtime.enable`, `DOM.enable`, `Network.enable` | `session.rs` `ENABLE_DOMAINS` (`:148`), `prepare_session` (`:1403`, `:1434`, `:1494`) | Yes | none needed |
-| `Page.navigate` | `page/mod.rs:1756`, `recording.rs:284` (result card, data: URL) | Yes for web, about:blank and data: URLs. Restricted URLs fail in `PageHandler::Navigate` (`page_handler.cc`), and when a page itself goes to one, the session detaches | `chrome.tabs.update(tabId,{url})` can open some chrome:// pages, but the run cannot see them |
+| `Page.navigate` | `page/mod.rs:1756`, `recording.rs:248` (result card, about:blank) | Yes for web and about:blank; top-frame data: URLs are refused (ERR_ABORTED). Restricted URLs fail in `PageHandler::Navigate` (`page_handler.cc`), and when a page itself goes to one, the session detaches | `chrome.tabs.update(tabId,{url})` can open some chrome:// pages, but the run cannot see them |
 | `Page.getNavigationHistory`, `Page.navigateToHistoryEntry` | `page/act.rs:1725,1739`, `page/mod.rs:990` | Yes | `chrome.tabs.goBack` (no entry ids) |
 | `Page.setLifecycleEventsEnabled`, events `Page.lifecycleEvent`, `frameAttached`, `frameNavigated`, `frameRequestedNavigation`, `frameStartedLoading`, `frameStoppedLoading`, `navigatedWithinDocument`, `frameDetached` | `session.rs:1441`, `:1719-1782` | Yes | `chrome.webNavigation` events, coarser |
 | `Page.addScriptToEvaluateOnNewDocument` (main world and `worldName`) | `session.rs:1443,1483` | Yes | `chrome.scripting.registerContentScripts` with `runAt: document_start`, in a MAIN or ISOLATED world |

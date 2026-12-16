@@ -24,8 +24,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::adapters::local_chrome::which;
 use crate::cdp::secs;
+use crate::error::BrowserError;
 use crate::pointer::PointerMark;
-use crate::session::BrowserSession;
+use crate::session::{BrowserSession, py_json};
 use crate::urlsplit::urlsplit;
 use crate::warn;
 
@@ -39,6 +40,8 @@ const COMMAND_SECONDS: f64 = 0.5;
 const STILL_SECONDS: f64 = 1.0;
 /// Long enough to read a one-line answer in a shared clip.
 const RESULT_SECONDS: f64 = 4.0;
+/// How long the result card waits for the blank document its navigation starts to commit.
+const CARD_NAVIGATE_SECONDS: f64 = 5.0;
 
 /// ffmpeg is missing, or the run is scoped. Later failures are logged instead: a video is never worth a run's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,57 +234,31 @@ impl Recording {
     }
 
     /// End the video on the task and its outcome, in the tab being recorded.
-    pub async fn show_result(&mut self, task: &str, result: &ResultCard) -> Result<(), crate::error::BrowserError> {
+    pub async fn show_result(&mut self, task: &str, result: &ResultCard) -> Result<(), BrowserError> {
         let session = self.session.clone();
-        let text = result.answer.clone().or_else(|| result.error.clone()).unwrap_or_default();
-        let parts = split_citation_links(&text);
-        let cited: Vec<u32> = parts.iter().skip(1).step_by(2).filter_map(|n| n.parse().ok()).collect();
-        let answer: String = parts
-            .iter()
-            .enumerate()
-            .map(|(i, part)| {
-                if i % 2 == 1 {
-                    format!("<sup style='margin-left:4px;font-size:18px;color:#58a6ff'>{part}</sup>")
-                } else {
-                    html_escape(part)
-                }
-            })
-            .collect();
-        let sources: String = result
-            .citations
-            .iter()
-            .filter(|c| cited.contains(&c.id))
-            .map(|c| {
-                format!(
-                    "<div style='white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>\
-                     <span style='color:#58a6ff'>{}</span> {} <span style='color:#e6edf3'>\u{201c}{}\u{201d}</span></div>",
-                    c.id,
-                    html_escape(&urlsplit(&c.url).1),
-                    html_escape(&c.quote)
-                )
-            })
-            .collect();
         let card_at = Instant::now();
         self.card_at = Some(card_at);
-        let mut card = format!(
-            "<meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-content:center;gap:28px;\
-             grid-template-columns:minmax(0,1fr);padding:0 8vw;background:#0d1117;color:#e6edf3;\
-             font:24px system-ui,sans-serif'>\
-             <div style='color:#8b949e'>{}</div>\
-             <div style='font-size:40px;font-weight:600'>{answer}</div>",
-            html_escape(task)
-        );
-        if !sources.is_empty() {
-            card.push_str(&format!("<div style='display:grid;gap:6px;color:#8b949e;font-size:20px'>{sources}</div>"));
-        }
-        card.push_str(&format!(
-            "<div style='color:{}'>{}</div></body>",
-            outcome_colour(result),
-            html_escape(&outcome_line(result, (card_at - self.started).as_secs_f64()))
-        ));
-        let url = format!("data:text/html;base64,{}", BASE64.encode(card.as_bytes()));
+        let card = card_html(task, result, (card_at - self.started).as_secs_f64());
         let session_id = session.active_session_id()?;
-        session.send("Page.navigate", json!({"url": url}), Some(&session_id)).await?;
+        // Chrome refuses top-frame navigation to a data: URL (Page.navigate answers net::ERR_ABORTED), so
+        // replace the page with about:blank and write the card into that fresh document through Runtime.evaluate.
+        // Both methods are already relayed by extension 0.1.2, and the new document has no old page scripts,
+        // styles or content policy to race or restyle the card.
+        let mark = session.document_mark(&session_id);
+        let navigation = session.send("Page.navigate", json!({"url": "about:blank"}), Some(&session_id)).await?;
+        if let Some(error) = navigation["errorText"].as_str().filter(|error| !error.is_empty()) {
+            return Err(BrowserError::failed("Page.navigate/failed", format!("Page.navigate failed ({error})")));
+        }
+        // Page.navigate can answer before the new document commits, so wait for the tab's document mark before
+        // evaluating; otherwise the write could land in the old page.
+        let deadline = Instant::now() + secs(CARD_NAVIGATE_SECONDS);
+        while session.document_mark(&session_id) == mark {
+            if Instant::now() >= deadline {
+                return Err(BrowserError::failed("Page.navigate/TimeoutError", "Page.navigate failed (TimeoutError)"));
+            }
+            sleep(secs(0.01)).await;
+        }
+        session.send("Runtime.evaluate", json!({"expression": card_script(&card)}), Some(&session_id)).await?;
         sleep(secs(RESULT_SECONDS)).await;
         Ok(())
     }
@@ -588,6 +565,65 @@ async fn cast(session: &BrowserSession, frames: &Mutex<Frames>, session_id: &str
     let mut frames = frames.lock().unwrap();
     frames.casting = Some(session_id.to_owned());
     frames.frame_at = Some(Instant::now());
+}
+
+/// The closing card's HTML: the task, the answer with numbered citations, the cited sources and the outcome line.
+fn card_html(task: &str, result: &ResultCard, seconds: f64) -> String {
+    let text = result.answer.clone().or_else(|| result.error.clone()).unwrap_or_default();
+    let parts = split_citation_links(&text);
+    let cited: Vec<u32> = parts.iter().skip(1).step_by(2).filter_map(|n| n.parse().ok()).collect();
+    let answer: String = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i % 2 == 1 {
+                format!("<sup style='margin-left:4px;font-size:18px;color:#58a6ff'>{part}</sup>")
+            } else {
+                html_escape(part)
+            }
+        })
+        .collect();
+    let sources: String = result
+        .citations
+        .iter()
+        .filter(|c| cited.contains(&c.id))
+        .map(|c| {
+            format!(
+                "<div style='white-space:nowrap;overflow:hidden;text-overflow:ellipsis'>\
+                 <span style='color:#58a6ff'>{}</span> {} <span style='color:#e6edf3'>\u{201c}{}\u{201d}</span></div>",
+                c.id,
+                html_escape(&urlsplit(&c.url).1),
+                html_escape(&c.quote)
+            )
+        })
+        .collect();
+    let mut card = format!(
+        "<meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-content:center;gap:28px;\
+         grid-template-columns:minmax(0,1fr);padding:0 8vw;background:#0d1117;color:#e6edf3;\
+         font:24px system-ui,sans-serif'>\
+         <div style='color:#8b949e'>{}</div>\
+         <div style='font-size:40px;font-weight:600'>{answer}</div>",
+        html_escape(task)
+    );
+    if !sources.is_empty() {
+        card.push_str(&format!("<div style='display:grid;gap:6px;color:#8b949e;font-size:20px'>{sources}</div>"));
+    }
+    card.push_str(&format!(
+        "<div style='color:{}'>{}</div></body>",
+        outcome_colour(result),
+        html_escape(&outcome_line(result, seconds))
+    ));
+    card
+}
+
+/// The evaluation that writes `card` into the freshly navigated blank document through native Document methods,
+/// so no page definition can intercept the open, write or close.
+fn card_script(card: &str) -> String {
+    format!(
+        "(() => {{ const open = Document.prototype.open, write = Document.prototype.write, close = Document.prototype.close; \
+         open.call(document); write.call(document, {}); close.call(document); }})()",
+        py_json(&json!(card))
+    )
 }
 
 fn describe(step: &StepResult) -> String {
@@ -1037,6 +1073,50 @@ mod tests {
             assert_eq!(args.last().map(String::as_str), Some(output));
             assert!(!args.iter().any(|arg| arg == "-filter_complex" || arg == "-map" || arg.contains("split")));
         }
+    }
+
+    #[test]
+    fn card_html_escapes_text_and_lists_only_cited_sources() {
+        let result = ResultCard {
+            status: "complete".into(),
+            answer: Some("Paris [1](<https://example.test/a>), & <b>".into()),
+            error: None,
+            citations: vec![
+                CardCitation {
+                    id: 1,
+                    url: "https://example.test/a?x=1&y=2".into(),
+                    quote: "Price <$10> & \"ok\"".into(),
+                },
+                CardCitation { id: 2, url: "https://uncited.test/b".into(), quote: "other".into() },
+            ],
+            steps: 2,
+            known_dollars: 0.25,
+        };
+        let html = card_html("Find <this> & that", &result, 12.5);
+        assert!(html.contains("<div style='color:#8b949e'>Find &lt;this&gt; &amp; that</div>"), "{html}");
+        assert!(
+            html.contains(
+                "<div style='font-size:40px;font-weight:600'>Paris<sup style='margin-left:4px;font-size:18px;color:#58a6ff'>1</sup>, &amp; &lt;b&gt;</div>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "<span style='color:#58a6ff'>1</span> example.test <span style='color:#e6edf3'>\u{201c}Price &lt;$10&gt; &amp; &quot;ok&quot;\u{201d}</span>"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("uncited.test"), "{html}");
+        assert!(html.contains("<div style='color:#3fb950'>complete in 12.5s, 2 steps, $0.2500</div>"), "{html}");
+    }
+
+    #[test]
+    fn card_script_embeds_the_card_as_json_without_a_data_url() {
+        let script = card_script("<body>a 'b' & \"c\"</body>");
+        assert!(script.contains("Document.prototype.open"), "{script}");
+        assert!(script.contains("Document.prototype.write"), "{script}");
+        assert!(script.contains("<body>a 'b' &"), "{script}");
+        assert!(!script.contains("data:text/html"));
     }
 
     #[test]
