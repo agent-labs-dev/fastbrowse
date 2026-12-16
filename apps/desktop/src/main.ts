@@ -81,7 +81,11 @@ async function main(): Promise<void> {
       .catch(() => {});
   };
 
-  const secrets = new SecretStore(join(app.getPath('userData'), 'secrets.json'), safeStorage);
+  const secrets = new SecretStore(
+    join(app.getPath('userData'), 'secrets'),
+    safeStorage,
+    join(app.getPath('userData'), 'secrets.json'),
+  );
   const history = new RunHistory(join(app.getPath('userData'), 'runs.json'));
   for (const problem of history.problems) console.error(problem);
   const controller = new RunController({

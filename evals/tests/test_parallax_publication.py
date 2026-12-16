@@ -219,6 +219,14 @@ def test_trial_result_to_row_maps_jev_and_llm_usage_separately() -> None:
     assert row.jev_calls == 2
 
 
+def test_unreported_request_count_publishes_as_none_not_zero() -> None:
+    usage = Usage(model="m", component="llm", input=1, output=1, requests=None, cost_usd=0.0, source=CostSource.HARNESS)
+    row = trial_result_to_row(result("pypi-version", 0).model_copy(update={"usage": (usage,)}))
+
+    assert row.llm_calls is None
+    assert row.llm_calls_basis is None
+
+
 def test_browser_harness_is_public_only_on_its_pinned_model_or_none() -> None:
     from fastbrowse_evals.arms import public_arm as arm_for
 

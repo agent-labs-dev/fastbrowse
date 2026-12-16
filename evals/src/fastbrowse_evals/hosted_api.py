@@ -251,7 +251,7 @@ class FastbrowseHostedHarness(BrowserHarness):
                 "component": name,
                 "input": int(data.get("input_tokens") or 0),
                 "output": int(data.get("output_tokens") or 0),
-                "requests": int(data.get("physical_requests") or 0),
+                "requests": data.get("physical_requests"),
                 "cost_usd": data.get("dollars"),
                 "source": "harness",
             }
