@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A file a link's `download` attribute saves is kept in `--downloads` and counts as downloaded, whatever its type ([#1507](https://github.com/agent-labs-dev/fastbrowse/issues/1507)). The run kept only a response whose headers marked it a file, so an image or page saved through the attribute went to Chrome's own downloads folder, the run never saw it, and the driver clicked Download again. The run now reads it back from the page that saved it, in the page's own session, as it does a `blob:` or `data:` download. On the Chrome extension, Chrome still saves its own copy of such a file as well, since an extension cannot tell Chrome where to save.
+
 ## [0.13.0] - 2026-12-16
 
 The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at

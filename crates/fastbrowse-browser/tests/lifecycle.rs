@@ -638,8 +638,6 @@ async fn test_a_blob_download_is_kept_as_an_artifact() {
     let session = fake.session(fake.connection()).await;
     let before = session.downloads_settled();
     blob_read(&fake, 8, &[json!("YmxvYmZpbGU=")]); // "blobfile"
-    // A network address is the response `Fetch` captured: reading it here too would keep the file twice.
-    testing::dispatch(&session, "Page.downloadWillBegin", begin("https://example.test/file", "main"), Some("session"));
     testing::dispatch(
         &session,
         "Page.downloadWillBegin",

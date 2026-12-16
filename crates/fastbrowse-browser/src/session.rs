@@ -413,6 +413,9 @@ pub(crate) struct State {
     /// Requests paused and not yet released, and local downloads still being read, so closing can release what a
     /// stopped task left paused and `download_settled` knows a capture is coming.
     pub(crate) paused: HashSet<(String, String)>,
+    /// (session, frame, address) of each response `handle_paused` read as a file. Chrome still announces a download of
+    /// one that a `download` attribute made, and `on_download_begin` must not read it a second time.
+    pub(crate) fetched_files: HashSet<(String, String, String)>,
     pub(crate) background: Vec<JoinHandle<()>>,
     pub(crate) closing: bool,
     pub(crate) frame_tap: Option<FrameTap>,
@@ -2187,22 +2190,23 @@ impl Shared {
         });
     }
 
-    /// A download of a `blob:` or `data:` address has no network response for `Fetch` to pause, so `handle_paused`
-    /// never sees it and Chrome saves its own copy unread (measured on Chrome for Testing 1255, through plain DevTools
-    /// and through the extension's `chrome.debugger`: only this event announces it). Every other address is a request
-    /// `Fetch` already captured, so reading it here too would keep each file twice.
+    /// A download Chrome saves itself, which `handle_paused` did not read: a `blob:` or `data:` address has no
+    /// network response for `Fetch` to pause (measured on Chrome for Testing 1255, through plain DevTools and through
+    /// the extension's `chrome.debugger`: only this event announces it), and a `download` attribute makes a download
+    /// of a response whose headers mark no file, which `Fetch` lets through as a page. Either is read back from the
+    /// frame that made it. A response `handle_paused` already read is announced too and is skipped.
     fn on_download_begin(self: &Arc<Self>, params: &Value, session: Option<&str>) {
         let Some(session) = session else { return };
         let url = str_of(&params["url"]);
-        if !url.starts_with("blob:") && !url.starts_with("data:") {
+        let frame = str_of(&params["frameId"]);
+        let mut state = self.state.lock().unwrap();
+        if state.fetched_files.remove(&(session.to_owned(), frame.clone(), url.clone())) {
             return;
         }
         let key = (str_of(&params["guid"]), session.to_owned());
-        let frame = str_of(&params["frameId"]);
         let suggested = str_of(&params["suggestedFilename"]);
         let name = if suggested.is_empty() { "download".to_owned() } else { safe_filename(&suggested) };
         let shared = self.clone();
-        let mut state = self.state.lock().unwrap();
         state.paused.insert(key.clone());
         let marker = key.clone();
         let spawned = self.spawn(&mut state, async move {
@@ -2612,6 +2616,9 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     if is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf" {
         let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
         let url = str_of(&event["request"]["url"]);
+        // Recorded before Chrome is answered, so the download it may announce after the answer finds it.
+        let file = (session_id.clone(), str_of(&event["frameId"]), url.clone());
+        shared.state.lock().unwrap().fetched_files.insert(file);
         let content_length = headers.get("content-length").and_then(|value| content_length(value));
         match capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
             .await
@@ -2683,10 +2690,11 @@ async fn capture_download(
 /// the run keeps crosses in as many commands as it needs and never as one frame the relay would end the run over.
 const LOCAL_READ_CHUNK: u64 = 16 * 1024 * 1024;
 
-/// Reads a `blob:` or `data:` download back from the frame that made it, as the page itself can: the address is
-/// the page's own and a revoked blob is gone. A page whose policy forbids the read (a strict `connect-src` refuses
-/// the fetch), a revoked blob or bytes that do not add up to the blob's size is refused and recorded by the caller,
-/// never counted as kept.
+/// Reads a download Chrome saves itself back from the frame that made it, as the page itself can: a `blob:` or
+/// `data:` address is the page's own and a revoked blob is gone, and an address a `download` attribute saved is
+/// the frame's own origin (Chrome follows the attribute for no other), requested again with the frame's cookies. A
+/// page whose policy forbids the read (a strict `connect-src` refuses the fetch), a revoked blob, a failed request
+/// or bytes that do not add up to the blob's size is refused and recorded by the caller, never counted as kept.
 async fn capture_local_download(
     shared: &Arc<Shared>,
     session_id: &str,
@@ -2701,8 +2709,10 @@ async fn capture_local_download(
         .send("Page.createIsolatedWorld", json!({"frameId": frame_id, "worldName": DOWNLOAD_WORLD}), Some(session_id))
         .await?;
     let context = world["executionContextId"].as_i64().ok_or("the frame that made the file has no live context")?;
-    let expression =
-        format!("fetch({address}).then((response) => response.blob())", address = Value::String(url.to_owned()));
+    let expression = format!(
+        "fetch({address}).then((response) => response.ok ? response.blob() : Promise.reject(response.status))",
+        address = Value::String(url.to_owned())
+    );
     let params = json!({"expression": expression, "contextId": context, "awaitPromise": true});
     let out = session.send("Runtime.evaluate", params, Some(session_id)).await?;
     let Some(blob) = out["result"]["objectId"].as_str().filter(|_| out.get("exceptionDetails").is_none()) else {
@@ -2711,8 +2721,10 @@ async fn capture_local_download(
     let read = read_blob(shared, session_id, blob, url, name).await;
     let _ = session.send("Runtime.releaseObject", json!({"objectId": blob}), Some(session_id)).await;
     let Some((raw, mime)) = read? else { return Ok(()) };
-    // A page mints a new object address on every export, so what repeats is the name and the bytes.
-    keep_download(shared, name.to_owned(), url, name, &mime, &raw, true).await
+    // A page mints a new object address on every export, so what repeats is the name and the bytes; a network
+    // address repeats as itself, as one `handle_paused` kept does.
+    let identity = if url.starts_with("blob:") || url.starts_with("data:") { name } else { url };
+    keep_download(shared, name.to_owned(), url, identity, &mime, &raw, true).await
 }
 
 /// The blob's bytes and type, or `None` after recording the refusal for a blob over the ceiling. The length that
