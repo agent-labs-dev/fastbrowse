@@ -485,12 +485,12 @@ has a tally: code checks its value against every record read and against an extr
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
 pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
 what else the claim states, or are empty. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
-of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value), field (the \
+of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value; scope holds every qualifier the task puts on the records, such as a category, rating, price limit or state, including one a pronoun such as \"them\" or \"those\" refers back to, and is null only when the task puts no qualifier), field (the \
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
 that groups them and the group this claim counts; else null; a ranking of groups by their counts, such as the three \
 authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code replaces with \
-the value it computes; for a minimum or maximum that names the record, the record's name)}. When the records a \
+the value it computes; for a minimum or maximum that names the record, the record's name; do not repeat the written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
 with across false has tally and within null.
@@ -501,7 +501,9 @@ or a minimum or maximum names a record other than the one code finds at that val
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
 task needs, or what the task names does not exist), site_failed (the site failed and retrying has not cleared it, \
-or it failed on a send whose result is nowhere to see). Nothing else ends the run but its step and dollar budgets: until \
+or it failed on a send whose result is nowhere to see). When the task asks across every page or each page of a list, \
+read the pages in order through the page's own next-page control and do not give up while any page is unread; give \
+up only if a page cannot load or open. Nothing else ends the run but its step and dollar budgets: until \
 you call done or give_up, every turn is yours to plan.
 
 A page that reports the site failed, such as an error message shown where the results or page an action should have \
@@ -2167,6 +2169,15 @@ mod tests {
         // A maximum written as a book's name was never checked against the book code found, and the wrong name shipped
         // beside the right book's citation (#1741): done is refused for it now, and the driver is told it can be.
         assert!(SYSTEM.contains("or a minimum or maximum names a record other than the one code finds at that value"));
+        // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
+        // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
+        assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
+        assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
+        assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
+        assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));
+        assert!(SYSTEM.contains("read the pages in order through the page's own next-page control"));
+        assert!(SYSTEM.contains("do not give up while any page is unread"));
+        assert!(SYSTEM.contains("give up only if a page cannot load or open"));
     }
 
     #[test]

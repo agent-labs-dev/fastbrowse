@@ -74,7 +74,7 @@ async fn check_numeric_fragment(kind: &str) {
     assert!(
         jev.0.lock().unwrap().iter().flat_map(|batch| batch.values()).any(|question| {
             matches!(question, Question::Choice(q)
-            if q.instructions.contains("Does this note give exactly one whole")
+            if q.instructions.contains("Is this note exactly one whole")
                 && q.instructions.contains(text)
                 && q.criteria.values().any(|value| value.as_str().is_some_and(|s| s.contains("$10"))))
         }),
