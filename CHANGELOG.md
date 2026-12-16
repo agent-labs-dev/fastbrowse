@@ -22,6 +22,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at
 `initialize`; upgrade both together.
 
+- A pass of many Jev questions sends as few requests as the model's documented limits allow, instead of one request per 8,000 tokens of questions ([#1743](https://github.com/agent-labs-dev/fastbrowse/issues/1743)). Every request resends the page state, so a tally on a large page paid for about 21k tokens of state with each small batch. The `batch_tokens` setting is removed: it was a fitted target, set after a gateway shed 26k-token requests, and a live probe against OpenRouter's Jev route answered 8 parallel requests of up to 110k tokens with no refusal.
+
 - A run whose send the site failed ends `error` instead of `needs_login` when the page it checks for the send's result asks for a sign-in ([#1709](https://github.com/agent-labs-dev/fastbrowse/issues/1709)). The refusal of done after a failed send told the driver only to "give up", and on a sign-in page reached while looking for the result it gave up as `needs_login` in 17 of 20 replays of the same request, which tells the caller to sign in and send again. The refusal now says to give up as `site_failed`, which ends the run `error`, when the result is nowhere to see, and the same request gives that in 20 of 20 replays. The status is still the driver's choice.
 - **Breaking: the driver decides what code used to pick for it.** Removed: the code-picked next page of a list
   (`read_pages` and its pager walk), web search through Exa (`EXA_API_KEY`), the start-page proposal and Jev's pick
