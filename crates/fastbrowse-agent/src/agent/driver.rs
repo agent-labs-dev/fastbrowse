@@ -2169,6 +2169,15 @@ mod tests {
         // A maximum written as a book's name was never checked against the book code found, and the wrong name shipped
         // beside the right book's citation (#1741): done is refused for it now, and the driver is told it can be.
         assert!(SYSTEM.contains("or a minimum or maximum names a record other than the one code finds at that value"));
+        // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
+        // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
+        assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
+        assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
+        assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
+        assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));
+        assert!(SYSTEM.contains("read the pages in order through the page's own next-page control"));
+        assert!(SYSTEM.contains("do not give up while any page is unread"));
+        assert!(SYSTEM.contains("give up only if a page cannot load or open"));
     }
 
     #[test]
