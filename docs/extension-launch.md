@@ -10,32 +10,21 @@ Listing limits come from Chrome's developer docs
 [listing fields](https://developer.chrome.com/docs/webstore/cws-dashboard-listing),
 [best practices](https://developer.chrome.com/docs/webstore/best-listing)). Recheck them on the day of submission.
 
-## What is live and what is not
+## What is live
 
-The listing is live at extension version 0.1.0. The 0.1.0 package has the background
-worker, `allowed-methods.json`, the manifest and a minimal popup: the runs in this browser, each with **Stop**, and a
-browser name field. It has no icons.
+The listing is live at extension version 0.1.2, the version the 0.13.0 CLI requires. The package has the
+background worker, `allowed-methods.json`, explicit supported-command list, the popup's **Connected** and
+**Not connected** status, **Stop all**, recent runs, setup help links, conflict hints and icons.
 
-The source tree is at 0.1.1 and adds the popup's **Connected** and **Not connected** status, **Stop all**, recent
-runs, setup help links and conflict hints. Copy that depends on them is marked **0.1.1**. Do not publish it as live
-until 0.1.1 is approved.
-
-**Launch prerequisite:** this build requires 0.1.1 or later and its explicit supported-command list. The
-approved 0.1.0 package lacks that list and three required commands: `DOM.resolveNode`,
-`Runtime.callFunctionOn` and `Page.setInterceptFileChooserDialog`. The CLI refuses it with `error`;
-a native-host connection or a relay-only Stop test does not prove CLI compatibility. Do not announce the
-store setup as working until a compatible package is approved and installed.
+**Launch prerequisite:** a CLI requires a compatible published extension. fastbrowse 0.13.0 needs extension
+0.1.2 or later; the CLI refuses an older package with `error` before it runs.
 
 ## Short description
 
 The summary is plain text of 132 characters or fewer. It comes from the manifest's `description`, so a different
 sentence needs a manifest change and a new extension version.
 
-Published 0.1.0 description (110 characters):
-
-> Lets fastbrowse runs work in this browser, where you are already signed in, without a remote debugging prompt.
-
-The 0.1.1 manifest uses this description, naming the CLI prerequisite (105 characters):
+The 0.1.2 manifest uses this description, naming the CLI prerequisite (105 characters):
 
 > Run fastbrowse tasks in the Chrome you already use, where you are signed in. Requires the fastbrowse CLI.
 
@@ -74,7 +63,7 @@ What it can and cannot do
 - fastbrowse sends page text and screenshots to the model providers you configure, such as OpenRouter. A run reads
   pages you are signed in to, so choose tasks and providers accordingly.
 - While a run is attached, Chrome shows a bar saying that an extension started debugging the browser.
-- Actions classified as irreversible, such as a purchase or a sent message, wait for --authorize. The classifier
+- Actions classified as irreversible, such as a purchase, a sent message or signing out, wait for --authorize. The classifier
   can miss a change, so start with read-only tasks.
 - Other extensions with access to a site can see and change the run's tabs like any other tab. Some add a frame to
   every page and make Chrome end the run; set their Site access to "On click".
@@ -100,7 +89,7 @@ and released fastbrowse 0.10.0. The extension's public manifest key was restored
 loading the downloaded package unpacked. They demonstrate the run, not the store installation UI or a signed-in
 account. There is no audio and no personal data. The terminal shows the first-task command, run status and answer.
 
-The 23-second video uses the source extension 0.1.1 and CLI built from this branch, with Cua Driver 0.45.4 drawing
+The 23-second video uses the source extension 0.1.2 and CLI built from this branch, with Cua Driver 0.45.4 drawing
 fastbrowse's custom focus cursor directly. It uses Sauce Demo's public `standard_user` account and an origin-scoped
 password secret, shown as dots in the field. The task adds one Sauce Labs Backpack to the cart and completes the
 simulated checkout with fictional details. Sauce Demo confirms the order, and fastbrowse cites its $32.39 total.
@@ -111,14 +100,14 @@ isolated demo profile disables password saving and leak warnings for these publi
 and float are off in Cua's cursor settings. The CLI routes browser actions through `--extension` and a
 profile-local native messaging host, with `--authorize` permitting the simulated checkout. The extension opens
 a run tab in the existing Chrome window; the neutral starting tab remains open. Chrome's debugging bar
-identifies fastbrowse throughout the task. This video previews the branch build and extension 0.1.1.
+identifies fastbrowse throughout the task. This video previews the branch build and extension 0.1.2.
 
-Chrome accepts 1 to 5 screenshots at 1280x800 or 640x400. Re-capture the popup and run for 0.1.1 before uploading
-assets that describe its new controls. Keep the exact build and CLI version with future captures.
+Chrome accepts 1 to 5 screenshots at 1280x800 or 640x400. Re-capture the popup and run for 0.1.2 before uploading
+assets that describe its controls. Keep the exact build and CLI version with future captures.
 
 Promo images are optional. Chrome's guidance is to communicate the brand, avoid text and not use a screenshot. Small
 tile 440x280 and marquee 1400x560. A marquee is required for a featured spot. The store icon is the 128x128 PNG in the
-extension package (`icon-128.png`); the 0.1.0 package has none, so 0.1.1 must include it.
+extension package (`icon-128.png`).
 
 ## GitHub release note
 
@@ -183,11 +172,11 @@ Longer post:
 
 ### Drafts
 
-- [x] Listing and announcement copy reviewed against the published 0.1.0 package and the 0.1.1 source.
+- [x] Listing and announcement copy reviewed against the published 0.1.2 package.
 - [x] `blog/use-your-own-chrome.md` reviewed and registered in `drift.lock`.
-- [ ] Compatible 0.1.1 Store update approved, installed and verified through the current CLI handshake.
+- [x] Compatible 0.1.2 Store update approved, installed and verified through the current CLI handshake.
 
-### Before submitting 0.1.1
+### Before submitting 0.1.2
 
 - [ ] Manifest `description` matches the chosen short description.
 - [ ] Package built from the reviewed source commit, with the ID `ghodfgfhbfaghhfdabopagbfopdjgpop` matching `EXTENSION_IDS` in the CLI, and including the icons.
@@ -208,9 +197,9 @@ For a manual upload, use the same reviewed ZIP rather than rebuilding it through
 Follow Chrome's [update workflow](https://developer.chrome.com/docs/webstore/update) after the package is reviewed:
 
 1. Open the existing item `ghodfgfhbfaghhfdabopagbfopdjgpop` in the developer dashboard. Do not create another item.
-2. On **Package**, choose **Upload New Package** and select the reviewed 0.1.1 ZIP. Its root contains
+2. On **Package**, choose **Upload New Package** and select the reviewed 0.1.2 ZIP. Its root contains
    `manifest.json`, the worker, popup, command list and four icons; omit the development manifest's `key` field.
-3. Confirm version **0.1.1**, the short description above and the six existing permissions. Update the listing,
+3. Confirm version **0.1.2**, the short description above and the six existing permissions. Update the listing,
    screenshots and privacy fields to describe that package.
 4. Choose **Submit for Review** only with the maintainer's approval. Disable automatic publishing in the
    confirmation dialog so approval and publication remain separate actions.
