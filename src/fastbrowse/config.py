@@ -18,9 +18,6 @@ class TokenBudget(Frozen):
     another model's limit by the model's decision profile."""
     state_plus_all_questions: int = Field(default=64_000, gt=0)
     """Tokens a decision request may spend on its state and every question: Jev's documented 64k."""
-    batch_tokens: int = Field(default=8000, gt=0)
-    """Target for one request among many independent questions. The gateway sheds large requests with 503s (a 26k
-    token request failed five of eight times, 4k never), so a batch of questions is split small and sent in parallel."""
     chars_per_token: float = Field(default=3.0, gt=0)
     """Local estimate for prose prompts; a decision request's dense JSON is counted at 1.5 characters a token."""
 
