@@ -117,6 +117,8 @@ The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one fro
   answers. Runs make no Jev read or field calls, so the reader `jev_choice` and the Jev purposes `read` and
   `relevance` are gone: text code cuts from a capture is read by `code`.
 
+- A fill waits for page state an editor schedules from `beforeinput` ([#1735](https://github.com/agent-labs-dev/fastbrowse/issues/1735)). TipTap and ProseMirror update their model in `beforeinput` and debounce the page's change handler after it, so a fill returned before Save was enabled and the next click found the control redrawn; settle now counts work scheduled in `beforeinput` as the action's.
+
 ## [0.12.2] - 2026-11-30
 
 - Security: a credentialed address the caller wrote in the task or context is put back as written only when the driver opens it whole with goto. Since 0.12.0 the masked form was mapped back anywhere in text the driver typed, so a page that got the driver to type it into a field on another origin, such as `https://user:[secret:address_credentials]@host.evil.example/`, had the real password typed into it. Typed text now reaches the field as the driver wrote it, and a lookalike host, a prefix or a `?q=` suffix on the address no longer opens it with credentials (#1636).

@@ -517,6 +517,36 @@ async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_waits_for_work_scheduled_in_beforeinput() {
+    // #1735: TipTap and ProseMirror update their model in beforeinput and debounce the page's change handler
+    // after it. When beforeinput was not tracked as the action's input, settle stopped at the quiet window and
+    // returned before that timer ran, so Save was still disabled in the next observation and a key press exposed
+    // the edit. The timer here is longer than the quiet window so the observation only sees Save enabled when the
+    // fill waits for it.
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<div contenteditable=\"true\" role=\"textbox\" aria-label=\"Description\" tabindex=\"0\"><p>Old text</p></div><button disabled>Save</button>'; \
+         const editor = document.querySelector('[contenteditable]'); const save = document.querySelector('button'); \
+         let timer = null; editor.addEventListener('beforeinput', () => { \
+           if (timer !== null) clearTimeout(timer); \
+           timer = setTimeout(() => { save.disabled = false; }, 500); });",
+    )
+    .await;
+    let before = observe_until(&h.page, "Description").await;
+    let filled =
+        h.page.act(&fill(find(&before, "Description"), "First line\nSecond line"), &before).await.expect("act");
+    assert_eq!(filled.outcome, StepOutcome::Executed, "{:?}", filled.detail);
+    let after = h.observe().await;
+    let save = find(&after, "Save");
+    assert_eq!(save.disabled, None, "the deferred state update ran before the fill returned: {save:?}");
+    assert!(save.operations.contains(&Operation::Click), "{save:?}");
+    assert_eq!(eval_active(&h.page, "document.querySelector('button').disabled").await, json!(false));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_fill_follows_a_replacement_only_at_the_original_position() {
     for framed in [false, true] {
         for mode in ["replace", "replace-late", "replace-decoy"] {
