@@ -142,12 +142,22 @@ class FastbrowseHarness(BrowserHarness):
             self._details["browser"] = "cloud" if browser.browser_id else "pool"
             self._agent_started(browser.open_seconds)
             began = time.perf_counter()
+            # The caller opens the browser through this callback, so a run that drove it reports no owned browser on
+            # its result: remember that it opened one, or the final page evidence is dropped and a judge can find a
+            # run that read every page failed not to have checked them.
+            opened = False
+
+            async def open_browser() -> str:
+                nonlocal opened
+                opened = True
+                return await _ready_browser(browser)
+
             with traced() as events:
                 self._events = events
                 output = await run_task(
                     turn.text,
                     start=start,
-                    open_browser=lambda: _ready_browser(browser),
+                    open_browser=open_browser,
                     output_schema=answer_model(task.id),
                     # Parallax's turn limit, less the browser's start: fastbrowse ends the run itself, with its
                     # answer and evidence, rather than being cancelled mid-step. A start-gate-v1 run has no step
@@ -168,7 +178,8 @@ class FastbrowseHarness(BrowserHarness):
             self._product_status = output.status
             # A run that read every page over HTTP never drove the browser, which still shows the blank tab it
             # opened on; what it saw is in `pages`.
-            page = None if output.browser is None else await self.observe(browser.cdp_url, url=output.final_url)
+            used = opened or output.browser is not None
+            page = await self.observe(browser.cdp_url, url=output.final_url) if used else None
         return _run_result(output, page, browser, events, latency_ms=latency_ms)
 
     def settings(self) -> dict[str, str]:

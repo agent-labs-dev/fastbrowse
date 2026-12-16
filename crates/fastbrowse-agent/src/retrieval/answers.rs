@@ -1895,10 +1895,7 @@ mod tests {
                             let picked = choice
                                 .criteria
                                 .iter()
-                                .find(|(key, criterion)| {
-                                    let words = criterion.as_str().unwrap_or_default();
-                                    if summary { words.contains("across several") } else { key.starts_with('n') }
-                                })
+                                .find(|(key, _)| if summary { key.starts_with('s') } else { key.starts_with('n') })
                                 .map_or(NO_RECORD_CHOICE, |(key, _)| key.as_str());
                             Answer::Choice(ChoiceAnswer {
                                 kind: ChoiceTag,
@@ -3612,7 +3609,7 @@ mod tests {
         let Question::Choice(value) = &jev.asked()["t0/n0"] else { panic!("value is a choice") };
         let offered: Vec<&str> = value.criteria.values().filter_map(|c| c.as_str()).collect();
         assert!(offered[0].starts_with("'May 14, 2026'") && offered[2].starts_with("'2026-05-14'"), "{offered:?}");
-        assert!(offered[1].starts_with("'2026' "), "a date's year is offered, as a year orders: {offered:?}");
+        assert!(offered[1].starts_with("'2026'"), "a date's year is offered, as a year orders: {offered:?}");
         assert!(!offered.iter().any(|c| c.starts_with("'14'") || c.starts_with("'05'")), "{offered:?}");
         // A claim writing the date keeps its own form of it, and a wrong date is replaced by the latest one found.
         let dated = |written: &str| {

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -376,6 +377,51 @@ async def test_the_local_arms_latency_stops_when_the_run_returns_not_after_retai
     harness._turn_ends_at = time.monotonic() + 600
     result = await harness.execute(SimpleNamespace(text="t"))  # ty: ignore[invalid-argument-type]
     assert result["latency_ms"] < 300  # ty: ignore[unsupported-operator]
+
+
+async def test_a_run_that_opens_the_callers_browser_keeps_its_final_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The harness opens the browser for the run, so the run reports no owned browser: its final page is still kept."""
+
+    @asynccontextmanager
+    async def cloud_browser(http: object, *, screen: tuple[int, int], minutes: int):
+        yield Browser(cdp_url="ws://browser")
+
+    async def run_task(*args: object, **kwargs: object) -> RunResult:
+        open_browser = kwargs["open_browser"]
+        assert isinstance(open_browser, Callable)
+        assert await open_browser() == "ws://browser"  # type: ignore[misc]
+        return RunResult(
+            status=Status.COMPLETE,
+            answer="a",
+            data=None,
+            evidence=(),
+            steps=(),
+            cost=CostBreakdown(),
+            artifacts=(),
+            final_url="https://example.com/2",
+        )
+
+    seen: list[tuple[str, str | None]] = []
+
+    async def observe(cdp_url: str, *, url: str | None = None) -> dict[str, object]:
+        seen.append((cdp_url, url))
+        return {"url": "https://example.com/2", "title": "2", "text": "page two"}
+
+    monkeypatch.setattr(backend, "cloud_browser", cloud_browser)
+    monkeypatch.setattr(backend, "run_task", run_task)
+    monkeypatch.setattr(backend, "start_url", lambda task: "https://example.com/")
+    monkeypatch.setattr(backend, "answer_model", lambda task_id: None)
+    monkeypatch.setattr(backend, "secrets_origin", lambda task: "https://example.com")
+    harness = backend.FastbrowseHarness(observer="plain-cdp")
+    monkeypatch.setattr(harness, "observe", observe)
+    harness._trial = SimpleNamespace(assets=None)  # ty: ignore[invalid-assignment]
+    harness._task = SimpleNamespace(id="t", secrets={}, meta=SimpleNamespace(authorizes=False))  # ty: ignore[invalid-assignment]
+    harness._turn_ends_at = time.monotonic() + 600
+    result = await harness.execute(SimpleNamespace(text="t"))  # ty: ignore[invalid-argument-type]
+    assert seen == [("ws://browser", "https://example.com/2")]
+    assert result["final_page"] == {"url": "https://example.com/2", "title": "2", "text": "page two"}
 
 
 def _kept(directory: Path, kind: ArtifactKind, name: str, mime_type: str, content: bytes) -> Artifact:
