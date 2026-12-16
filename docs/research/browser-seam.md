@@ -50,7 +50,7 @@ DOMSnapshot, Accessibility and `Page.printToPDF` are never used: the element tre
 
 | Item | Where |
 |---|---|
-| `Page.navigate` (with retries; `errorText` read from the reply) | `page/mod.rs:1756`; `recording.rs:284` |
+| `Page.navigate` (with retries; `errorText` read from the reply) | `page/mod.rs:1756`; `recording.rs:248` |
 | `Page.navigateToHistoryEntry` | `page/act.rs:1739` |
 | `Input.dispatchMouseEvent` (move, press, release, wheel, drag) | `page/act.rs:302,1492,1821,1845,2009,2200,2307,2312` |
 | `Input.dispatchKeyEvent` | `page/act.rs:1454,1459` |
@@ -65,17 +65,17 @@ Input commands get a 15 s deadline (`CDP_INPUT_SECONDS`, `cdp.rs:39`, chosen by 
 | Item | Where |
 |---|---|
 | `Page.captureScreenshot` (model screenshot, from-surface) | `page/mod.rs:1561` |
-| `Page.captureScreenshot` jpeg q95 (recording stills, result card) | `recording.rs:358` |
-| `Page.startScreencast`, `stopScreencast`, `screencastFrameAck`, event `Page.screencastFrame` (live frames, recording) | `session.rs:619,2117,2423-2425,2469,2483,1936`; `recording.rs:584,586` |
+| `Page.captureScreenshot` jpeg q95 (recording stills, result card) | `recording.rs:370` |
+| `Page.startScreencast`, `stopScreencast`, `screencastFrameAck`, event `Page.screencastFrame` (live frames, recording) | `session.rs:619,2117,2423-2425,2469,2483,1936`; `recording.rs:596,598` |
 | Paint keeper: a 16 px cast, every 1000th frame, on a second session of the same tab (`keep_painting`) so a background tab composites | `session.rs:1171,1175,1198,1217`; params `session.rs:168` |
-| `Page.navigate` to a `data:` URL for the recording result card | `recording.rs:284` |
+| `Page.navigate` to `about:blank`, then `Runtime.evaluate` writing the recording result card | `recording.rs:248,280` |
 
 ### Secrets gating (image side)
 
 All gating is engine-side state, and only three CDP touch points depend on it:
 
 - `Shared` flags `frames_withheld`, `frames_sealed`, `cursor_hidden`, `images_held`, plus `grant` (`session.rs:328-340,708-736`). `frames_withheld()` is true for `frames_withheld`, `frames_sealed`, `cursor_hidden` or a scoped run (`session.rs:708-710`); `hold_images` sets `frames_sealed` as well as `images_held`, and `CdpPage::screenshot` reads `images_held` itself.
-- Frames: `on_screencast_frame` always acks (`session.rs:2080-2127`) and delivers to `on_frame` only when not withheld (`session.rs:2501-2503`); recording keeps its last clean frame (`recording.rs:164-165,348-375`).
+- Frames: `on_screencast_frame` always acks (`session.rs:2080-2127`) and delivers to `on_frame` only when not withheld (`session.rs:2501-2503`); recording keeps its last clean frame (`recording.rs:168-170,361-388`).
 - Screenshots: `CdpPage::screenshot` refuses when scoped or `images_held` (`page/mod.rs:1535-1546`); `Agent::image` (`fastbrowse-agent/src/agent/driving.rs:872-900`) is the single place any model image is taken, takes a `glance` observation in parallel with the capture, and drops the image if the glance reveals a secret or an address credential.
 - `Page::withhold_frames`/`hold_images` (`fastbrowse-core/src/page.rs:942,947`) are called from `fastbrowse-agent/src/agent/mod.rs:270,515`, `driving.rs:275,1064` and `fastbrowse-run/src/lib.rs:1505`.
 - The cursor overlay is hidden around a model screenshot by page script (`cursor.rs`, `page/mod.rs:1548`).
