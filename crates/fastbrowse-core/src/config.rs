@@ -36,10 +36,6 @@ pub struct TokenBudget {
     /// Tokens a decision request may spend on its state and every question: Jev's documented 64k.
     #[serde(deserialize_with = "lax::int_gt0")]
     pub state_plus_all_questions: i64,
-    /// Target for one request among many independent questions. The gateway sheds large requests with 503s (a 26k
-    /// token request failed five of eight times, 4k never), so a batch is split small and sent in parallel.
-    #[serde(deserialize_with = "lax::int_gt0")]
-    pub batch_tokens: i64,
     /// Local estimate for prose prompts; a decision request's dense JSON is counted at `JSON_CHARS_PER_TOKEN`.
     #[serde(deserialize_with = "lax::float_gt0")]
     pub chars_per_token: f64,
@@ -58,7 +54,6 @@ impl Default for TokenBudget {
         TokenBudget {
             state_plus_largest_question: 32_000,
             state_plus_all_questions: 64_000,
-            batch_tokens: 8000,
             chars_per_token: 3.0,
             decision_chars: None,
             pictured_chars: 0.0,

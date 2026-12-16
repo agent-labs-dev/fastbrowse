@@ -43,7 +43,7 @@ sig = "fe42c86ded0bb473"
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"
 target = "crates/fastbrowse-core/src/config.rs"
-sig = "ae995a87029c34c9"
+sig = "be2a3e5013aee112"
 
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"
