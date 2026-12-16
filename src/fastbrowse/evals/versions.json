@@ -248,8 +248,8 @@
     "version": 7
   },
   "mock-sign-out": {
-    "fingerprint": "c7ddfec4af2c3781",
-    "version": 8
+    "version": 9,
+    "fingerprint": "fcf8e9084fc3edcc"
   },
   "mock-stock-count": {
     "fingerprint": "1ccde2ae9541027f",

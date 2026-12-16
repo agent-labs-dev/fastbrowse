@@ -110,7 +110,9 @@ without that default.
 A run reads pages over HTTP until the task needs a browser. `fetch: true` never starts one, and `browser: true`
 starts one from the first step; the server refuses the two together. A fetched page can only follow links, so the
 server also refuses `fetch: true` with the browser choices, `inputs`, `attachments`, any `secrets` or
-`authorization.irreversibleActions`. `allowedOrigins` limits the documents a run
+`authorization.irreversibleActions`. `authorization.irreversibleActions` allows the run to commit actions code
+judges irreversible, such as submitting, paying, deleting, sending or ending a signed-in session; without it an
+unauthorized run stops at `needs_input` before one. `allowedOrigins` limits the documents a run
 may open, read and control to those exact origins: navigations, redirects, frames and popups elsewhere are refused
 before they are sent, so a sign-in that redirects through another origin needs it listed too. It scopes documents,
 not the network, and a scoped run sends no frames and cannot `record`.

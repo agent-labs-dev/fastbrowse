@@ -130,8 +130,7 @@ limit, or the run needs authorization for an irreversible action
 
 ### Stopped before an irreversible action
 
-**What it means.** `failure_kind` is `Confirm/irreversible` or `Confirm/unsent-form`: the run stopped before an action Jev judged irreversible, such as submit, pay, delete or
-send, because the run was not authorized to take it, or was authorized but Jev judged the task did not ask
+**What it means.** `failure_kind` is `Confirm/irreversible` or `Confirm/unsent-form`: the run stopped before an action Jev judged irreversible, such as submit, pay, delete, send or sign out, because the run was not authorized to take it, or was authorized but Jev judged the task did not ask
 for it. That action was not taken. A run that has already carried out a commit the task asked for does not stop
 here: it refuses the extra action as a `refused` step and goes on.
 

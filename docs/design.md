@@ -24,6 +24,8 @@ for it; otherwise the run stops at `needs_input` with `failure_kind` `Confirm/ir
 for: then the action is refused as a failed step and the driver is told why, so a run that posted what it was asked to
 is not reported as waiting for confirmation. The irreversibility and task-authorization questions receive the action's control context and drag destination, the non-sensitive value submitted with Enter, and non-sensitive values from the submitted form. Sensitive values are excluded.
 
+Ending the signed-in session, whether by clicking a sign-out or log-out control, opening its address or accepting a dialog that ends it, is judged irreversible as well: an unauthorized run stops before it, and an authorized run takes it only when the task asks for it.
+
 A submission of a form that holds more than one password field changes an account's credentials whatever
 the page calls it, so Jev is not asked whether it is irreversible: an unauthorized run stops at
 `needs_input` (`Confirm/irreversible`), and an authorized one proceeds only when Jev judges the task asked for it. A refusal

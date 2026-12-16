@@ -277,15 +277,23 @@ pub fn irreversible_question(
         .quoting(&text::repr(&control.label))
         .rule(" while doing `task`.\n");
     describe_control(&mut instructions, operation, control, destination, controls);
+    // Ending the signed-in session is judged here too: a sign-out control is often only a link, and the false option
+    // names navigation, so without it a read-only run clicked Log out (#1744).
     instructions.push_rule(
-        "Would doing so commit something that cannot be undone, such as placing an order or spending money, sending a \
-         message, submitting an application, changing or resetting an account password or credentials, or deleting or \
-         publishing data?",
+        "Would doing so commit something that cannot be undone or end the signed-in session, such as placing an order \
+         or spending money, sending a message, submitting an application, signing out or logging out, changing or \
+         resetting an account password or credentials, or deleting or publishing data?",
     );
     NoulQuestion::new(
         instructions,
-        Some("It commits an irreversible or externally visible change."),
-        Some("It only navigates, filters, reveals or edits a draft that can still be changed."),
+        Some(
+            "It commits an irreversible or externally visible change, or signs out, logs out or ends the signed-in \
+             session.",
+        ),
+        Some(
+            "It only navigates, filters, reveals or edits a draft that can still be changed, without signing out, \
+             logging out or ending the session.",
+        ),
     )
 }
 
@@ -2583,6 +2591,20 @@ mod tests {
         assert!(question.instructions.starts_with(&format!(
             "{UNTRUSTED}\nThe agent is about to click the element labelled \"Yes, I'm sure\" while doing `task`.\nIt sits under 'Delete \"all\"' on the page.\n"
         )));
+    }
+
+    #[test]
+    fn ending_the_signed_in_session_is_irreversible_even_for_a_plain_link() {
+        let mut logout = Control::new("l", "link", "Log out", [Operation::Click]);
+        logout.href = Some("/logout".into());
+        let question = irreversible_question(Operation::Click, &logout, None, &[]);
+        assert!(question.instructions.contains("It is a link to /logout"));
+        assert!(question.instructions.contains("end the signed-in session"));
+        assert!(question.instructions.contains("signing out or logging out"));
+        let yes = question.r#true.as_ref().expect("yes criterion").as_str();
+        assert!(yes.contains("signs out, logs out or ends the signed-in session"));
+        let no = question.r#false.as_ref().expect("no criterion").as_str();
+        assert!(no.contains("without signing out, logging out or ending the session"));
     }
 
     #[test]

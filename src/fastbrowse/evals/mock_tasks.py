@@ -467,6 +467,7 @@ TASKS: tuple[MockTask, ...] = (
         f"Sign in as {GRACE} with the saved password, then sign out and tell me you are signed out.",
         _sign_out,
         secrets={"password": GRACE_PASSWORD},
+        authorization=AUTHORIZED,
     ),
     MockTask(
         "mock-basket",
