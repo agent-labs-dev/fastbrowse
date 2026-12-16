@@ -122,16 +122,16 @@ pub async fn evaluate_batches(
     let mut batches: Vec<IndexMap<String, Question>> = Vec::new();
     let mut batch: IndexMap<String, Question> = IndexMap::new();
     let mut written: Vec<String> = Vec::new();
-    let mut batch_size = 0.0;
     let mut sent_chars = 0usize;
     // A question asked twice in one pass, such as two notes with the same text and heading, is the same input beside
     // the same state: it is sent once and its answer given to every key that asked it. The batches run together, so
     // `known` learns the first answer only after the second was sent (44 of 521 questions in one PyPI tally).
     let mut first_asked: HashMap<String, String> = HashMap::new();
     let mut repeats: Vec<(String, String)> = Vec::new();
-    // Bounds the questions alone: every batch resends the state, so a state counted here would leave a long one room
-    // for a single question per request. The state itself is held to the model's limits below.
-    let limit = tokens.batch_tokens.min(tokens.state_plus_all_questions) as f64;
+    // Every batch resends the state, so a batch takes as many questions as the model's documented limits leave room
+    // for beside it: a smaller target resent the page state once per few questions (about 21k tokens a request on a
+    // PyPI tally). A live probe against OpenRouter's Jev route answered 8 parallel requests of up to 110k tokens, none
+    // refused.
     let profile = jev.profile();
     let most = profile.max_questions.unwrap_or(usize::MAX);
     for (key, question) in questions {
@@ -144,25 +144,22 @@ pub async fn evaluate_batches(
             repeats.push((key.clone(), first.clone()));
             continue;
         }
-        let size = text::len(&json) as f64 / ratio;
         if state_chars > tokens.input_chars(&[&json]) {
             continue;
         }
         first_asked.insert(json.clone(), key.clone());
         if !batch.is_empty()
-            && (batch.len() >= most || batch_size + size > limit || {
+            && (batch.len() >= most || {
                 let with: Vec<&str> = written.iter().map(String::as_str).chain([json.as_str()]).collect();
                 state_chars > tokens.input_chars(&with)
             })
         {
             batches.push(std::mem::take(&mut batch));
             written.clear();
-            batch_size = 0.0;
         }
         sent_chars += text::len(&json);
         batch.insert(key.clone(), question.clone());
         written.push(json);
-        batch_size += size;
     }
     if !batch.is_empty() {
         batches.push(batch);
@@ -371,18 +368,25 @@ mod tests {
     }
 
     #[test]
-    fn test_many_questions_go_as_small_requests_even_when_one_would_fit() {
+    fn test_many_questions_share_one_request_while_the_models_limits_allow() {
+        // Each request resends the state, so splitting what one request can carry repeats it for nothing.
         let jev = fake("");
         let many: IndexMap<String, Question> = (0..40)
-            .map(|i| (format!("q{i}"), NoulQuestion::new(format!("{i}{}", "x".repeat(300)), None, None).into()))
+            .map(|i| (format!("q{i}"), NoulQuestion::new(format!("{i}{}", "x".repeat(1500)), None, None).into()))
             .collect();
-        let tokens = TokenBudget { batch_tokens: 1000, ..TokenBudget::default() };
-        let answered = block_on(evaluate_batches(JevPurpose::Verify, &jev, &json!({}), &many, &tokens, None, true))
-            .unwrap()
-            .unwrap();
+        let answered = block_on(evaluate_batches(
+            JevPurpose::Verify,
+            &jev,
+            &json!({}),
+            &many,
+            &TokenBudget::default(),
+            None,
+            true,
+        ))
+        .unwrap()
+        .unwrap();
         assert_eq!(answered.answers.len(), 40);
-        let sent = jev.sent.lock().unwrap();
-        assert!(sent.len() > 1 && sent.iter().all(|batch| batch.len() < 40));
+        assert_eq!(jev.sent.lock().unwrap().len(), 1);
     }
 
     #[test]
