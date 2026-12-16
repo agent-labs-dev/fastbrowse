@@ -35,12 +35,13 @@ impl DecisionClient for LiteralJudge {
                         // The summary is not one flight and cannot truthfully select a record's own price.
                         // Select its stated starting price if offered, including an offer of a group containing it.
                         let selected = if choice.instructions.contains("Cheapest from") {
+                            // The summary states its starting price across several records, offered as s<k>.
                             choice
                                 .criteria
                                 .iter()
-                                .find(|(_, criterion)| {
-                                    let words = criterion.as_str().unwrap_or_default();
-                                    words.contains("$864") && words.contains("across several")
+                                .find(|(key, criterion)| {
+                                    key.starts_with('s')
+                                        && criterion.as_str().is_some_and(|words| words.contains("$864"))
                                 })
                                 .map(|(key, _)| key.as_str())
                                 .unwrap_or("no_record")
