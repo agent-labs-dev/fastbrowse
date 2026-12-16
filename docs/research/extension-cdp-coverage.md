@@ -34,7 +34,7 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 
 | Method | Where | chrome.debugger | Non-CDP cover |
 |---|---|---|---|
-| `Runtime.evaluate` (snapshot, hit tests, geometry, cursor, liveness probe) | `page/mod.rs:2126-2178`, `page/act.rs:134,853`, `session.rs:1302-1365,1987,2624`, `cursor.rs:128`, `cdp.rs:545,567` | Yes (V8 untrusted mode, normal evaluation works) | `chrome.scripting.executeScript` (all frames, MAIN or ISOLATED world). This needs host permissions and cannot reach a context by id |
+| `Runtime.evaluate` (snapshot, hit tests, geometry, cursor, liveness probe, recording result card) | `page/mod.rs:2126-2178`, `page/act.rs:134,853`, `session.rs:1302-1365,1987,2624`, `cursor.rs:128`, `cdp.rs:545,567`, `recording.rs:280` | Yes (V8 untrusted mode, normal evaluation works) | `chrome.scripting.executeScript` (all frames, MAIN or ISOLATED world). This needs host permissions and cannot reach a context by id |
 | `Runtime.addBinding`, event `Runtime.bindingCalled` | `session.rs:1442,1925` | Yes | content script plus `chrome.runtime.sendMessage` |
 | `Runtime.releaseObject`, events `Runtime.executionContextCreated`, `executionContextDestroyed`, `executionContextsCleared` | `page/act.rs:857`, `session.rs:2234,2629`, `:1686-1716` | Yes | n/a |
 | `DOM.describeNode` (frame behind a hit) | `page/act.rs:856` | Yes | read the iframe's `src` from JS, or `webNavigation.getAllFrames` |
@@ -54,8 +54,8 @@ Legend: **Yes** means allowed as fastbrowse sends it. **Moved** means it works o
 
 | Method | Where | chrome.debugger | Non-CDP cover |
 |---|---|---|---|
-| `Page.captureScreenshot` | `page/mod.rs:1561`, `recording.rs:358` | Yes when taken from the surface, which is the default. `fromSurface:false` needs a trusted client (`page_handler.cc`) | `chrome.tabs.captureVisibleTab`: visible tab only, rate-limited, needs `<all_urls>` |
-| `Page.startScreencast`, `stopScreencast`, `screencastFrameAck`, event `screencastFrame` | `recording.rs:584,586`, `session.rs:619,1936,2117,2469,2483` | Yes for the page. Casting the browser window is refused (`page_handler.cc`) | `chrome.tabCapture` / `getMediaStreamId` plus an offscreen document (video, not JPEG frames) |
+| `Page.captureScreenshot` | `page/mod.rs:1561`, `recording.rs:370` | Yes when taken from the surface, which is the default. `fromSurface:false` needs a trusted client (`page_handler.cc`) | `chrome.tabs.captureVisibleTab`: visible tab only, rate-limited, needs `<all_urls>` |
+| `Page.startScreencast`, `stopScreencast`, `screencastFrameAck`, event `screencastFrame` | `recording.rs:596,598`, `session.rs:619,1936,2117,2469,2483` | Yes for the page. Casting the browser window is refused (`page_handler.cc`) | `chrome.tabCapture` / `getMediaStreamId` plus an offscreen document (video, not JPEG frames) |
 | Paint keeper: a second `Target.attachToTarget` on the same tab to run a one-frame cast (`show`, `wake`) | `session.rs:1171,1175,1198,1217`, params at `:168` | **No**: `attachToTarget` is refused, and a second client gives `kAlreadyAttachedError` | Run the keep-painting cast on the one session, or rely on focus emulation alone |
 | `Emulation.setFocusEmulationEnabled` | `session.rs:1466` | Yes | none |
 | `Emulation.setDeviceMetricsOverride` (width and height from the task's `viewport`, top-level session only) | `session.rs:1468-1478` | Yes: `emulation_handler.cc` has no client check, and the override is cleared when the client detaches | `chrome.windows.update({width, height})` resizes the user's whole window, which also changes its other tabs |

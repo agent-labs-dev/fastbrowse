@@ -494,15 +494,7 @@ async fn test_a_recording_result_card_renders_through_runtime_evaluate_and_holds
     let fake = FakeChrome::start().await;
     let session = fake.session_with(fake.connection(), SessionOptions::default()).await;
     let active = session.active_session_id().unwrap();
-    // The new blank document commits before Page.navigate returns, as Chrome reports with Page.frameNavigated.
-    fake.emit_on(
-        "Page.navigate",
-        json!({
-            "method": "Page.frameNavigated",
-            "sessionId": active,
-            "params": {"frame": {"id": "top", "parentId": null, "url": "about:blank"}},
-        }),
-    );
+    fake.queue("Page.navigate", [json!({"frameId": "top", "loaderId": "blank"})]);
     let mut recording = Recording::start(session.clone(), &path).await.unwrap();
     let result = ResultCard {
         status: "complete".into(),
@@ -516,14 +508,56 @@ async fn test_a_recording_result_card_renders_through_runtime_evaluate_and_holds
         steps: 1,
         known_dollars: 0.25,
     };
+    let committed = Arc::new(AtomicBool::new(false));
+    let eval_before_commit = Arc::new(AtomicBool::new(false));
+    {
+        let (committed, eval_before_commit) = (committed.clone(), eval_before_commit.clone());
+        fake.on_call(
+            "Runtime.evaluate",
+            Arc::new(move |_| {
+                if !committed.load(Ordering::SeqCst) {
+                    eval_before_commit.store(true, Ordering::SeqCst);
+                }
+            }),
+        );
+    }
     let began = std::time::Instant::now();
-    recording.show_result("Task <one> & two", &result).await.unwrap();
+    // Live Chrome answers Page.navigate before the new document commits through Page.frameNavigated. Dispatch the
+    // commit only after show_result has received the reply and entered its wait, so the wait loop is exercised.
+    let commit = async {
+        fake.sent("Page.navigate").await;
+        // Wait until the client has taken the navigation reply, so show_result is inside its commit wait.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while session.client().unwrap().pending() != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the navigation reply was not consumed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            fake.script().count("Runtime.evaluate"),
+            0,
+            "the card was written before the new document committed"
+        );
+        testing::dispatch(
+            &session,
+            "Page.frameNavigated",
+            json!({"frame": {"id": "top", "parentId": null, "url": "about:blank"}}),
+            Some(&active),
+        );
+        committed.store(true, Ordering::SeqCst);
+    };
+    let (shown, ()) = tokio::join!(recording.show_result("Task <one> & two", &result), commit);
+    shown.unwrap();
+    assert!(!eval_before_commit.load(Ordering::SeqCst), "Runtime.evaluate ran before the new document committed");
     assert!(began.elapsed() >= Duration::from_secs_f64(3.9), "the card must be held for RESULT_SECONDS");
     {
         let script = fake.script();
         let navigations = script.params_of("Page.navigate");
         assert_eq!(navigations, [json!({"url": "about:blank"})]);
         assert!(!navigations.iter().any(|params| params["url"].as_str().is_some_and(|url| url.starts_with("data:"))));
+        assert!(script.index("Page.navigate") < script.index("Runtime.evaluate"));
         let evaluations = script.params_of("Runtime.evaluate");
         let expression =
             evaluations.last().expect("the card is written by Runtime.evaluate")["expression"].as_str().unwrap();
@@ -541,6 +575,93 @@ async fn test_a_recording_result_card_renders_through_runtime_evaluate_and_holds
     let _ = recording.finish().await;
     session.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A card that fails to navigate, render or commit returns its error and warns even though the run layer ignores the
+/// Err. The warning names the failure without page or exception text.
+#[cfg(feature = "recording")]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_recording_result_card_failure_warns_without_page_text() {
+    use fastbrowse_browser::recording::{CardCitation, Recording, ResultCard};
+    const MODE: &str = "FASTBROWSE_TEST_CARD_WARNING";
+    if let Ok(mode) = std::env::var(MODE) {
+        assert!(
+            fastbrowse_browser::adapters::local_chrome::which("ffmpeg").is_some(),
+            "recording needs ffmpeg on PATH; CI's rust job installs it"
+        );
+        let dir = temp_dir("card-warning");
+        let path = dir.join("clip.mp4");
+        let fake = FakeChrome::start().await;
+        let session = fake.session_with(fake.connection(), SessionOptions::default()).await;
+        let active = session.active_session_id().unwrap();
+        if mode == "exception" {
+            fake.emit_on(
+                "Page.navigate",
+                json!({
+                    "method": "Page.frameNavigated",
+                    "sessionId": active,
+                    "params": {"frame": {"id": "top", "parentId": null, "url": "about:blank"}},
+                }),
+            );
+            fake.queue(
+                "Runtime.evaluate",
+                [json!({"exceptionDetails": {
+                    "lineNumber": 3, "columnNumber": 7, "text": "private card text",
+                    "exception": {"type": "object", "subtype": "error", "description": "TypeError: private card text"}
+                }})],
+            );
+        } else if mode == "navigate_error" {
+            fake.queue("Page.navigate", [json!({"errorText": "net::ERR_ABORTED"})]);
+        }
+        let mut recording = Recording::start(session.clone(), &path).await.unwrap();
+        let result = ResultCard {
+            status: "complete".into(),
+            answer: Some("Answer [1](<https://example.test/doc>)".into()),
+            error: None,
+            citations: vec![CardCitation { id: 1, url: "https://example.test/doc".into(), quote: "Quote".into() }],
+            steps: 1,
+            known_dollars: 0.25,
+        };
+        let began = std::time::Instant::now();
+        let error = tokio::time::timeout(Duration::from_secs(5), recording.show_result("Task <one>", &result))
+            .await
+            .expect("a failed card must not hang")
+            .unwrap_err();
+        match mode.as_str() {
+            "exception" => assert!(matches!(error, BrowserError::Script(_)), "{error:?}"),
+            "navigate_error" => assert!(error.to_string().contains("net::ERR_ABORTED"), "{error}"),
+            _ => {
+                assert!(error.to_string().contains("TimeoutError"), "{error}");
+                assert!(began.elapsed() >= Duration::from_secs_f64(1.5), "{:?}", began.elapsed());
+            }
+        }
+        let _ = recording.finish().await;
+        session.close().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    for mode in ["exception", "navigate_error", "timeout"] {
+        let began = std::time::Instant::now();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["test_a_recording_result_card_failure_warns_without_page_text", "--exact", "--nocapture"])
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{mode} failed: {stderr}");
+        assert!(began.elapsed() < Duration::from_secs(8), "{mode} took {:?}", began.elapsed());
+        assert!(stderr.contains("the recording result card"), "{mode}: {stderr}");
+        assert!(!stderr.contains("private card text"), "{mode} warning leaked exception text: {stderr}");
+        match mode {
+            "exception" => assert!(
+                stderr.contains("Runtime.evaluate failed (JavaScriptError): thrown at line 3, column 7"),
+                "{mode}: {stderr}"
+            ),
+            "navigate_error" => assert!(stderr.contains("Page.navigate/net::ERR_ABORTED"), "{mode}: {stderr}"),
+            "timeout" => assert!(stderr.contains("Page.navigate/TimeoutError"), "{mode}: {stderr}"),
+            _ => {}
+        }
+    }
 }
 
 // -- test_frame_callback.py ------------------------------------------------------------------------------------------

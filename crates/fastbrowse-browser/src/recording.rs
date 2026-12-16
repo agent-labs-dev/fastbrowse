@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use data_encoding::BASE64;
 use fastbrowse_core::models::{Decider, Operation, StepResult};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::task::JoinHandle;
@@ -41,7 +41,7 @@ const STILL_SECONDS: f64 = 1.0;
 /// Long enough to read a one-line answer in a shared clip.
 const RESULT_SECONDS: f64 = 4.0;
 /// How long the result card waits for the blank document its navigation starts to commit.
-const CARD_NAVIGATE_SECONDS: f64 = 5.0;
+const CARD_NAVIGATE_SECONDS: f64 = 2.0;
 
 /// ffmpeg is missing, or the run is scoped. Later failures are logged instead: a video is never worth a run's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,20 +245,55 @@ impl Recording {
         // Both methods are already relayed by extension 0.1.2, and the new document has no old page scripts,
         // styles or content policy to race or restyle the card.
         let mark = session.document_mark(&session_id);
-        let navigation = session.send("Page.navigate", json!({"url": "about:blank"}), Some(&session_id)).await?;
-        if let Some(error) = navigation["errorText"].as_str().filter(|error| !error.is_empty()) {
-            return Err(BrowserError::failed("Page.navigate/failed", format!("Page.navigate failed ({error})")));
+        let navigation = match session.send("Page.navigate", json!({"url": "about:blank"}), Some(&session_id)).await {
+            Ok(navigation) => navigation,
+            Err(error) => {
+                warn(&format!(
+                    "the recording result card for {} could not open a blank page ({})",
+                    self.path.display(),
+                    error.kind()
+                ));
+                return Err(error);
+            }
+        };
+        if let Some(reason) = navigation_failure(&navigation) {
+            warn(&format!(
+                "the recording result card for {} could not open a blank page (Page.navigate/{reason})",
+                self.path.display()
+            ));
+            return Err(BrowserError::failed("Page.navigate/failed", format!("Page.navigate failed ({reason})")));
         }
         // Page.navigate can answer before the new document commits, so wait for the tab's document mark before
         // evaluating; otherwise the write could land in the old page.
         let deadline = Instant::now() + secs(CARD_NAVIGATE_SECONDS);
         while session.document_mark(&session_id) == mark {
             if Instant::now() >= deadline {
+                warn(&format!(
+                    "the recording result card for {} timed out opening a blank page (Page.navigate/TimeoutError)",
+                    self.path.display()
+                ));
                 return Err(BrowserError::failed("Page.navigate/TimeoutError", "Page.navigate failed (TimeoutError)"));
             }
             sleep(secs(0.01)).await;
         }
-        session.send("Runtime.evaluate", json!({"expression": card_script(&card)}), Some(&session_id)).await?;
+        let reply = match session
+            .send("Runtime.evaluate", json!({"expression": card_script(&card)}), Some(&session_id))
+            .await
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                warn(&format!(
+                    "the recording result card for {} could not be rendered (Runtime.evaluate/{})",
+                    self.path.display(),
+                    error.kind()
+                ));
+                return Err(error);
+            }
+        };
+        if let Some(error) = card_exception(&reply) {
+            warn(&format!("the recording result card for {} could not be rendered ({error})", self.path.display()));
+            return Err(error);
+        }
         sleep(secs(RESULT_SECONDS)).await;
         Ok(())
     }
@@ -565,6 +600,26 @@ async fn cast(session: &BrowserSession, frames: &Mutex<Frames>, session_id: &str
     let mut frames = frames.lock().unwrap();
     frames.casting = Some(session_id.to_owned());
     frames.frame_at = Some(Instant::now());
+}
+
+/// The failure detail of a Runtime.evaluate reply that threw. The exception's text is page text and can carry a
+/// secret, so only its position is kept; BrowserError::Script already names where the script threw.
+fn card_exception(reply: &Value) -> Option<BrowserError> {
+    let details = reply.get("exceptionDetails")?;
+    let position = match (details["lineNumber"].as_u64(), details["columnNumber"].as_u64()) {
+        (Some(line), Some(column)) => format!("thrown at line {line}, column {column}"),
+        _ => "thrown at an unknown position".to_owned(),
+    };
+    Some(BrowserError::Script(position))
+}
+
+/// Chrome's own net error name from a Page.navigate reply, or a generic name for text that may quote a page.
+fn navigation_failure(reply: &Value) -> Option<String> {
+    let error = reply["errorText"].as_str().filter(|error| !error.is_empty())?;
+    let safe = error
+        .strip_prefix("net::ERR_")
+        .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_uppercase() || c == '_'));
+    Some(if safe { error.to_owned() } else { "NavigationError".to_owned() })
 }
 
 /// The closing card's HTML: the task, the answer with numbered citations, the cited sources and the outcome line.
@@ -1117,6 +1172,28 @@ mod tests {
         assert!(script.contains("Document.prototype.write"), "{script}");
         assert!(script.contains("<body>a 'b' &"), "{script}");
         assert!(!script.contains("data:text/html"));
+    }
+
+    #[test]
+    fn card_exception_keeps_only_the_throw_position() {
+        let reply = json!({"exceptionDetails": {
+            "lineNumber": 3, "columnNumber": 7, "text": "private card text",
+            "exception": {"type": "object", "subtype": "error", "description": "TypeError: private card text"}
+        }});
+        let error = card_exception(&reply).expect("exception details fail the card");
+        assert_eq!(error.to_string(), "Runtime.evaluate failed (JavaScriptError): thrown at line 3, column 7");
+        assert!(!error.to_string().contains("private"));
+        assert_eq!(card_exception(&json!({"result": {"value": null}})), None);
+    }
+
+    #[test]
+    fn navigation_failure_keeps_only_net_error_names() {
+        assert_eq!(navigation_failure(&json!({"errorText": "net::ERR_ABORTED"})).as_deref(), Some("net::ERR_ABORTED"));
+        assert_eq!(
+            navigation_failure(&json!({"errorText": "secret https://example.test/"})).as_deref(),
+            Some("NavigationError")
+        );
+        assert_eq!(navigation_failure(&json!({"frameId": "f"})), None);
     }
 
     #[test]
