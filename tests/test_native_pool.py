@@ -162,7 +162,7 @@ class Cancelled:
 
 
 # The caller's pool, smaller than the count's batches of questions, so some wait for a connection.
-CONNECTIONS = 4
+CONNECTIONS = 2
 # A long list the count can still ask about: a page of 600 rows needs more context than the decision model takes.
 ITEMS = 300
 
