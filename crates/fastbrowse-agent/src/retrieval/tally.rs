@@ -685,17 +685,24 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     // Every question repeats the same rules and option meanings, and a tally over a long page asks hundreds of them;
     // one question of 2.4k characters made a PyPI release history cost $0.06 a run in Jev input alone. The shared rule
     // stays in the instructions, option criteria state only their value and kind, and every semantic distinction the
-    // longer wording carried stays stated.
+    // longer wording carried stays stated. The option text still has to tell an own field from a stated extreme:
+    // with both printed as the bare value, Jev picked stated extremes as record fields, and the extreme check then
+    // rejected runs that had read every record or looped over detail pages that stated a higher price.
     let extreme = if tally.op == Op::Min { "lowest" } else { "highest" };
     let shown = |value: &str| if grouped { format!("one of {value}") } else { text::repr(value) };
     let mut criteria: IndexMap<String, serde_json::Value> = offers
         .iter()
         .enumerate()
-        .map(|(index, value)| (format!("{}{index}", if grouped { "g" } else { "n" }), json!(shown(value))))
+        .map(|(index, value)| {
+            (format!("{}{index}", if grouped { "g" } else { "n" }), json!(format!("{} is its {field}", shown(value))))
+        })
         .collect();
     if stated {
         for (index, value) in offers.iter().enumerate() {
-            criteria.insert(format!("s{index}"), json!(shown(value)));
+            criteria.insert(
+                format!("s{index}"),
+                json!(format!("{} is the {extreme} {field} stated across several {of}", shown(value))),
+            );
         }
     }
     // `of` carries the task's scope, such as "row in the second table" or "five-star-rated book in the Nonfiction
@@ -2354,8 +2361,28 @@ mod tests {
         let no_record = question.criteria[NO_RECORD].as_str().unwrap();
         assert!(no_record.contains("an entry the 'PyPI package' holds"), "{no_record}");
         let value = question.criteria["n0"].as_str().unwrap();
-        assert_eq!(value, "'May 19, 2023'");
+        assert_eq!(value, "'May 19, 2023' is its 'latest release date'");
         assert!(question.instructions.contains("not an entry it holds"));
+    }
+
+    #[test]
+    fn a_stated_extreme_option_is_told_from_a_records_own_field() {
+        let tally = Tally {
+            op: Op::Min,
+            of: "ticket".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$10".into(),
+        };
+        let row = json!({"text": "Cheapest from $10", "source_kind": "paragraph"});
+        let Question::Choice(question) = field_question(&tally, &row, &["$10".into()], false, true) else { panic!() };
+        let own = question.criteria["n0"].as_str().unwrap();
+        let stated = question.criteria["s0"].as_str().unwrap();
+        assert_eq!(own, "'$10' is its 'price'");
+        assert_eq!(stated, "'$10' is the lowest 'price' stated across several 'ticket'");
     }
 
     #[test]
