@@ -23,8 +23,8 @@
     "docs/assets/demo.gif": {
       "surface": "868cf66faee24aba1d64bb0b7ed9499fe4f8aa1da8f866cdfff13799c7d6807f",
       "shows": "A run on Sauce Demo, a public practice store: it signs in, adds the backpack and the bike light to the cart, checks out as Ada Lovelace, and answers with the order total, cited.",
-      "command": "uvx fastbrowse==0.10.0 \"...\" --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --local --authorize --record demo.mp4",
-      "recorded_at": "2026-11-10"
+      "command": "uvx fastbrowse==0.13.0 \"Log in as standard_user with password secret_sauce, add the Sauce Labs Backpack and the Sauce Labs Bike Light to the cart, and check out as Ada Lovelace, postcode EC1A 1BB. Finish the order and tell me the total.\" --start https://www.saucedemo.com/ --local --foreground --authorize --record demo.mp4",
+      "recorded_at": "2026-12-16"
     }
   }
 }

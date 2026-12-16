@@ -39,8 +39,9 @@ credentials, irreversible actions and spending under the control of code.
 
 ![fastbrowse signing in to Sauce Demo, adding a backpack and a bike light to the cart, checking out as Ada Lovelace, and answering with the order total cited to the page](docs/assets/demo.gif)
 
-Recorded on fastbrowse 0.10.0 and local Chrome against Sauce Demo, a public practice store: 16.4 seconds, 12 steps and
-$0.0149 in model calls. The full-resolution recording is [docs/assets/demo.mp4](docs/assets/demo.mp4).
+Recorded on fastbrowse 0.13.0 through its Chrome extension against Sauce Demo, a public practice store: 31.8
+seconds, 12 steps and $0.0025 in model calls. The full-resolution recording is
+[docs/assets/demo.mp4](docs/assets/demo.mp4).
 
 On 53 live tasks run three times each, against three other agents under the same limits on Browser Use cloud
 browsers, fastbrowse 0.10.0 passed 89.9% of its 159 attempts to the hosted Browser Use agent's 94.1%, Browser
