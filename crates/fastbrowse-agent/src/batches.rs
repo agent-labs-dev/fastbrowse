@@ -371,29 +371,20 @@ mod tests {
     fn test_many_questions_share_one_request_while_the_models_limits_allow() {
         // Each request resends the state, so splitting what one request can carry repeats it for nothing.
         let jev = fake("");
-<<<<<<< HEAD
         let many: IndexMap<String, Question> = (0..40)
-            .map(|i| (format!("q{i}"), NoulQuestion::new(format!("{i}{}", "x".repeat(300)), None, None).into()))
+            .map(|i| (format!("q{i}"), NoulQuestion::new(format!("{i}{}", "x".repeat(1500)), None, None).into()))
             .collect();
-        let tokens = TokenBudget { batch_tokens: 1000, ..TokenBudget::default() };
-        let answered = block_on(evaluate_batches(JevPurpose::Verify, &jev, &json!({}), &many, &tokens, None, true))
-            .unwrap()
-            .unwrap();
-||||||| parent of 9414d9a78 (perf(jev): send a pass's questions in as few requests as Jev's limits allow)
-        let many: IndexMap<String, Question> =
-            (0..40).map(|i| (format!("q{i}"), NoulQuestion::new("x".repeat(300), None, None).into())).collect();
-        let tokens = TokenBudget { batch_tokens: 1000, ..TokenBudget::default() };
-        let answered = block_on(evaluate_batches(JevPurpose::Verify, &jev, &json!({}), &many, &tokens, None, true))
-            .unwrap()
-            .unwrap();
-=======
-        let many: IndexMap<String, Question> =
-            (0..40).map(|i| (format!("q{i}"), NoulQuestion::new("x".repeat(1500), None, None).into())).collect();
-        let answered =
-            block_on(evaluate_batches(JevPurpose::Verify, &jev, &json!({}), &many, &TokenBudget::default(), None, true))
-                .unwrap()
-                .unwrap();
->>>>>>> 9414d9a78 (perf(jev): send a pass's questions in as few requests as Jev's limits allow)
+        let answered = block_on(evaluate_batches(
+            JevPurpose::Verify,
+            &jev,
+            &json!({}),
+            &many,
+            &TokenBudget::default(),
+            None,
+            true,
+        ))
+        .unwrap()
+        .unwrap();
         assert_eq!(answered.answers.len(), 40);
         assert_eq!(jev.sent.lock().unwrap().len(), 1);
     }
