@@ -1733,6 +1733,19 @@ fn test_an_answered_dialog_is_recorded_with_its_question_and_answer() {
     assert_eq!(dialog.answered(false), r#"dismissed the confirm dialog "Delete Holiday post permanently?""#);
 }
 
+#[test]
+fn accepting_a_dialog_that_signs_out_is_asked_as_ending_the_session() {
+    let dialog =
+        fastbrowse_core::page::Dialog { kind: "confirm".into(), message: "Log out?".into(), default_prompt: None };
+    let question = super::helpers::dialog_question("Read only.", Some(&dialog)).expect("a dialog question");
+    assert!(question.instructions.contains("end the signed-in session"));
+    assert!(question.instructions.contains("signing out or logging out"));
+    let yes = question.r#true.as_ref().expect("yes criterion").as_str();
+    assert!(yes.contains("signs out, logs out or ends the signed-in session"));
+    let no = question.r#false.as_ref().expect("no criterion").as_str();
+    assert!(no.contains("without signing out, logging out or ending the session"));
+}
+
 /// A task that orders a delete after opening a dialog and cancelling it ("then delete") was refused because the
 /// condition check judged only from a page that cannot show a dialog that was opened and cancelled (#1006). Each of the
 /// check's questions now states the steps the run took, in order, and none a refused, stale or secret one.

@@ -45,12 +45,16 @@ pub(crate) fn dialog_question(task: &str, dialog: Option<&Dialog>) -> Option<Nou
     }
     Some(NoulQuestion::new(
         format!(
-            "{UNTRUSTED}\nTask: {task}\nThe agent is about to accept this {} dialog: {}. Would accepting commit an irreversible or externally visible change, such as deleting data, sending a message or spending money?",
+            "{UNTRUSTED}\nTask: {task}\nThe agent is about to accept this {} dialog: {}. Would accepting commit an irreversible or externally visible change or end the signed-in session, such as deleting data, sending a message, spending money, signing out or logging out?",
             dialog.kind,
             text::repr(&dialog.message)
         ),
-        Some("Acceptance commits a destructive or externally visible change."),
-        Some("Acceptance only navigates, reveals information or edits a reversible draft."),
+        Some(
+            "Acceptance commits a destructive or externally visible change, or signs out, logs out or ends the signed-in session.",
+        ),
+        Some(
+            "Acceptance only navigates, reveals information or edits a reversible draft without signing out, logging out or ending the session.",
+        ),
     ))
 }
 
