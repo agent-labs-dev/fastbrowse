@@ -464,9 +464,10 @@ starts may have no receipt. The receipt has no status or answer; unpriced charge
 
 ### Your own models and HTTP client
 
-`run_task(llm=...)` and `run_task(jev=...)` take your own LLM client and decision model client. A decision client is
-asked within its own profile's limits and, with no `Config`, at its profile's thresholds, or Jev's when it has none,
-which the trace marks `decision_unvalidated`. See [Jev routing](docs/jev.md#provider-failover) and `fastbrowse.llm`.
+`run_task(llm=...)` and `run_task(jev=...)` take your own LLM client and decision model client. A `jev` client is asked
+at Jev's limits and thresholds whatever model it calls; to have fastbrowse apply another decision model's own profile,
+choose it with `FASTBROWSE_DECISION_SOURCE` instead. See [Jev routing](docs/jev.md#provider-failover) and
+`fastbrowse.llm`.
 
 `run_task(http=...)` sends the run's requests through your own `httpx.AsyncClient`.
 
