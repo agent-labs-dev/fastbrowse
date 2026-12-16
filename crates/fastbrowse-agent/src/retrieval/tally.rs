@@ -682,30 +682,20 @@ fn offers_stated(tally: &Tally, within: bool) -> bool {
 fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], grouped: bool, stated: bool) -> Question {
     let of = text::repr(&tally.records());
     let field = text::repr(tally.field.as_deref().unwrap_or("value"));
+    // Every question repeats the same rules and option meanings, and a tally over a long page asks hundreds of them;
+    // one question of 2.4k characters made a PyPI release history cost $0.06 a run in Jev input alone. The shared rule
+    // stays in the instructions, option criteria state only their value and kind, and every semantic distinction the
+    // longer wording carried stays stated.
+    let extreme = if tally.op == Op::Min { "lowest" } else { "highest" };
+    let shown = |value: &str| if grouped { format!("one of {value}") } else { text::repr(value) };
     let mut criteria: IndexMap<String, serde_json::Value> = offers
         .iter()
         .enumerate()
-        .map(|(index, value)| {
-            let key = format!("{}{index}", if grouped { "g" } else { "n" });
-            let value = if grouped { format!("one of {value}") } else { text::repr(value) };
-            (
-                key,
-                json!(format!(
-                    "{value} is its {field}: the note gives one {of} with its {field}, or the {field} of one, stated as that record's own {field}, not as a value of one entry the record holds, such as one item of a list it contains."
-                )),
-            )
-        })
+        .map(|(index, value)| (format!("{}{index}", if grouped { "g" } else { "n" }), json!(shown(value))))
         .collect();
     if stated {
-        let extreme = if tally.op == Op::Min { "lowest" } else { "highest" };
         for (index, value) in offers.iter().enumerate() {
-            let value = if grouped { format!("one of {value}") } else { text::repr(value) };
-            criteria.insert(
-                format!("s{index}"),
-                json!(format!(
-                    "{value} is the {extreme} {field} the note states across several {of}, such as the {extreme} a list of them is offered at, not one record's own {field}."
-                )),
-            );
+            criteria.insert(format!("s{index}"), json!(shown(value)));
         }
     }
     // `of` carries the task's scope, such as "row in the second table" or "five-star-rated book in the Nonfiction
@@ -714,7 +704,7 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     // took them in (table-total-due 0 of 6, stretch-books-nonfiction-five-star 2 of 6). With it, replayed on the
     // recorded questions, those score 0.07 and 0.21 on average and every member still 0.96 or more.
     criteria.insert(NO_RECORD.into(), json!(format!(
-        "The note is not one whole {of} and does not give the {field} of one. A name, label, heading, link or unrelated field alone is not a whole record. Several records, and a value stated across records such as a total or a starting price, are not one record. A note whose source_kind is heading or link and gives no quoted field value is a fragment naming the record, not a record with a missing field. A whole record that the note shows is outside {of}, in a group, place or state other than the one {of} names, is not one either. A note giving one entry the {of} holds, such as one item of a list it contains, is not one, and that entry's values are not the {field} of the {of}."
+        "not one whole {of}: a fragment, name, label or value alone, several records, a value across them (a total or starting price), an entry the {of} holds, or a record outside {of} or another label."
     )));
     // A record is not the entries it holds: asked whether a row of a package's release history gave the package's
     // "latest release date", Jev said yes to rows from 2023 (0.77) and to a pre-release (0.7), and the maximum chose
@@ -725,13 +715,13 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     // offered that, Jev split 51 to 49 on whether the heading "Clerkenwell Coffee" was a shop with no price, and a
     // correct cheapest shop was rejected for it.
     if !fragment(note) {
-        criteria.insert(NO_VALUE.into(), json!(format!("The note gives one whole {of}, but does not state its {field}. A name, label, heading, link or part alone is not a whole record.")));
+        criteria.insert(NO_VALUE.into(), json!(format!("one whole {of} without its {field}")));
     }
     Question::Choice(ChoiceQuestion::new(
         format!(
-            "{UNTRUSTED}\nDoes this note give exactly one whole {of}, or its {field}? If it does, which quoted value is that record's {field}? Judge the record against the scope of task as well as its kind. When task names a state that the page labels, use that label to distinguish qualifying records from records labelled as other states. A value on a differently labelled record does not make it the record in the requested state. source_kind is the captured block type. When it is heading or link, the text is that heading or link, not the whole record it names. A field absent from a heading or link is not thereby absent from its record. whole_record true proves that this text is all text rendered for one repeated item; without that proof the text may still describe a whole record. Absence from a fragment does not prove absence from its record. A number inside a name or label, such as the 2 in \"Cafe 2 Go\", is part of that name and is not a value of the record.{} Note: {}",
+            "{UNTRUSTED}\nIs this note exactly one whole {of}, or its {field}? If so, which value is that record's own {field}? Apply task scope and page labels: a differently labelled or out-of-scope record is not requested. source_kind is the captured block type: a heading or link is not the whole record it names and its missing field may be in its record. whole_record true proves one repeated item's full text; otherwise it may still be a whole record. A number in a name or label, or a value alone such as a version, is not the record's value.{}\nChoices: n/g<k> a stated own {field} value, not an entry it holds; s<k> the {extreme} {field} stated across several {of}; no_record not one whole {of}; none one whole {of} without its {field}. Note: {}",
             typed_rule(note),
-            dumps(note)
+            dumps(note),
         ),
         criteria,
     ))
@@ -2312,10 +2302,10 @@ mod tests {
         let Question::Choice(question) = field_question(&tally, &shown(&notes, &whole), &[], false, false) else {
             panic!("numeric fields use a choice");
         };
-        assert!(question.instructions.contains("Absence from a fragment does not prove absence from its record"));
-        assert!(question.instructions.contains("A number inside a name or label"));
-        assert!(question.criteria[NO_VALUE].as_str().unwrap().contains("does not state its"));
-        assert!(question.criteria[NO_RECORD].as_str().unwrap().contains("source_kind is heading or link"));
+        assert!(question.instructions.contains("A number in a name or label"));
+        assert!(question.criteria[NO_VALUE].as_str().unwrap().contains("without its"));
+        assert!(question.instructions.contains("source_kind is the captured block type"));
+        assert!(question.criteria[NO_RECORD].as_str().unwrap().contains("a fragment, name, label or value alone"));
     }
 
     /// A sum over "row in the second table" took in rows of the first table, which held the same rows: asked whether
@@ -2338,10 +2328,7 @@ mod tests {
             panic!()
         };
         let no_record = question.criteria[NO_RECORD].as_str().unwrap();
-        assert!(
-            no_record.contains("A whole record that the note shows is outside 'row in the second table', in a group, place or state other than the one 'row in the second table' names, is not one either."),
-            "{no_record}"
-        );
+        assert!(no_record.contains("a record outside 'row in the second table' or another label"), "{no_record}");
         let Question::Noul(member) = member_question(&tally, &row, None) else { panic!("membership is yes-or-no") };
         assert!(member.instructions.contains("exactly one whole 'row in the second table'"), "{}", member.instructions);
     }
@@ -2365,9 +2352,10 @@ mod tests {
             panic!()
         };
         let no_record = question.criteria[NO_RECORD].as_str().unwrap();
-        assert!(no_record.contains("A note giving one entry the 'PyPI package' holds"), "{no_record}");
+        assert!(no_record.contains("an entry the 'PyPI package' holds"), "{no_record}");
         let value = question.criteria["n0"].as_str().unwrap();
-        assert!(value.contains("not as a value of one entry the record holds"), "{value}");
+        assert_eq!(value, "'May 19, 2023'");
+        assert!(question.instructions.contains("not an entry it holds"));
     }
 
     #[test]
@@ -2389,8 +2377,8 @@ mod tests {
             else {
                 panic!()
             };
-            assert!(question.instructions.contains("Judge the record against the scope of task as well as its kind"));
-            assert!(question.instructions.contains("When task names a state that the page labels"));
+            assert!(question.instructions.contains("Apply task scope and page labels"));
+            assert!(question.instructions.contains("a differently labelled or out-of-scope record"));
         }
     }
 
@@ -3368,11 +3356,7 @@ mod tests {
                     // Each release is its own record, so no note without a price repeats one with it.
                     let selected = if choice.instructions.contains("Which of these notes holds the record") {
                         NO_VALUE
-                    } else if choice
-                        .criteria
-                        .values()
-                        .any(|value| value.as_str().is_some_and(|value| value.contains("is its 'price':")))
-                    {
+                    } else if choice.instructions.contains("or its 'price'?") {
                         choice
                             .criteria
                             .iter()
