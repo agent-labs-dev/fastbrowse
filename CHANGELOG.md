@@ -11,6 +11,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A minimum or maximum the answer names by its record, such as the most expensive book, now names the record code found at that value ([#1741](https://github.com/agent-labs-dev/fastbrowse/issues/1741)). The name was kept as the driver wrote it while the citation pointed at the record code computed, so a run could name one book and cite another. Jev is asked which of the computed records the name identifies, and done is refused when it identifies none of them, with the record code found quoted to the driver so it can name it.
+- A maximum or minimum over versions, such as the latest release on a PyPI release history, compares the versions. A version such as 0.29.0 was never offered as a release's value, so Jev took the release's date as its version, and the latest-version answer was refused for naming another release. Versions of three or more parts are offered whole and ordered by their parts.
+- A tally over a long page sends each distinct question to Jev once. Two notes with the same text and heading asked the same question in parallel requests before either answer was known, about one question in twelve on a PyPI release history.
 - A run whose action prompt the model provider refuses still reports what it read ([#1737](https://github.com/agent-labs-dev/fastbrowse/issues/1737)). OpenRouter relays OpenAI's moderation flag on a prompt as an HTTP 400, and a run that had built up page text over twenty pages ended `error` with no answer and no evidence. An LLM response with a 4xx status other than a refused key is now its own failure, `Llm.Refused/<provider>/<purpose>/http-<status>`, in place of `Llm.Failed`. When it refuses the action prompt, a run that composes its answer writes one from its notes, marked partial, and keeps the `error` status. Every other failure answers from the notes as they stand, as before.
 
 ## [0.13.0] - 2026-12-15

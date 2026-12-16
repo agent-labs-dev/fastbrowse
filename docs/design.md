@@ -291,7 +291,7 @@ An extreme can supply both its numeric result and requested fields from its winn
 A count, total, minimum or maximum, or a place after one such as the second cheapest, is never written or judged as a number. The response schema requires a field for sums, minima and maxima; only counts may omit it. Each claim the driver or composer writes also states `across`: whether it states a count or total of more than one record, or a record's place among them by a value, even when a page's order by that value or its summary shows it. An item's place in the order its page lists it is not across. A claim with `across` set and no tally is refused back to its writer, so a cheapest record named from its own quote is compared with every record read and with a lowest value the page states across them. A claim that repeats a count or total one page states as its own, such as a page's count of its results, is not across. The composer marks it as a tally with
 the kind of record, the scope the task gives those records in a field of its own (such as "by Albert Einstein" or
 "httpx or requests"), and the field, and Jev answers one question per note read: for a count, whether it holds exactly one
-such record, and for a total or extreme, whether it holds one with its field, then which number in it is the field. For a total or extreme, membership uses the task's scope as well as the draft's record kind, with the page's labels identifying the requested state. A date, ISO or a day, month name and year, is offered whole with its year beside it, and its day and month are not offered alone, since neither orders anything; code orders dates for an extreme and never adds them. A
+such record, and for a total or extreme, whether it holds one with its field, then which number in it is the field. For a total or extreme, membership uses the task's scope as well as the draft's record kind, with the page's labels identifying the requested state. A date, ISO or a day, month name and year, is offered whole with its year beside it, and its day and month are not offered alone, since neither orders anything; code orders dates for an extreme and never adds them. A version of three or more dotted parts, such as 0.29.0, is offered whole as well, and code orders versions by their parts, so 0.10.0 is above 0.9.5, and never adds them. A
 record's name, heading or a link to it holds no value, so it is not counted as a record without one. For a count per group, such as quotes
 per author, the composer names only the group its claim counts: the run's LLM copies each record's group from its
 quote, a read that is not text of that quote leaves the count unstated, and code groups the records, counts each group
@@ -299,7 +299,8 @@ and checks the claim's place among all of them. A record read
 from a screenshot or an element's markup is in the reader's words, so Jev is also asked which record on the same page
 it repeats, if any, and a repeat is not counted again. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
-answers with its record's name instead keeps that name.
+answers with its record's name instead keeps that name once Jev picks the record it names among the records code
+found at that value; a name that identifies none of them is refused, with the record code found quoted to the driver.
 Amounts retain their currency symbol or ISO 4217 code when extracted. Code adds or compares only matching units,
 including within each group's minimum or maximum, and refuses to relabel a calculated value with another currency.
 An amount without a currency cannot be mixed with one that states a currency. No conversion rate or equivalence

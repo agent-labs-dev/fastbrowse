@@ -319,18 +319,7 @@ async fn distinct_winners(
     if records.len() < 2 {
         return Ok(Some(records));
     }
-    let candidates: Option<Vec<Candidate>> = records
-        .iter()
-        .map(|ids| {
-            let parts: Option<Vec<_>> = ids.iter().map(|id| found.iter().find(|note| &note.id == id)).collect();
-            let parts = parts?;
-            Some(Candidate {
-                note: json!({"parts": parts.iter().map(|part| &part.note).collect::<Vec<_>>()}),
-                ..(*parts.first()?).clone()
-            })
-        })
-        .collect();
-    let Some(candidates) = candidates else { return Ok(None) };
+    let Some(candidates) = joined(&records, found) else { return Ok(None) };
     let mut questions = IndexMap::new();
     for (record, candidate) in candidates.iter().enumerate().skip(1) {
         let offered: Vec<_> = (0..record).collect();
@@ -383,6 +372,78 @@ async fn distinct_winners(
         merged.entry(roots[record]).or_default().extend(ids);
     }
     Ok(Some(merged.into_values().collect()))
+}
+
+/// Each record, given as the ids of its notes, as one candidate showing every note: a record's name and its compared
+/// value can be in separate notes of its page, so a question about the record shows them together. None when an id
+/// names no candidate.
+fn joined(records: &[Vec<String>], found: &[Candidate]) -> Option<Vec<Candidate>> {
+    records
+        .iter()
+        .map(|ids| {
+            let parts: Option<Vec<_>> = ids.iter().map(|id| found.iter().find(|note| &note.id == id)).collect();
+            let parts = parts?;
+            Some(Candidate {
+                note: json!({"parts": parts.iter().map(|part| &part.note).collect::<Vec<_>>()}),
+                ..(*parts.first()?).clone()
+            })
+        })
+        .collect()
+}
+
+/// Whether the record a minimum or maximum names by `written` is one of `winners`, the records code selected by
+/// their value; None when Jev left it unanswered. Code kept the driver's name as the claim's value and compared it
+/// with nothing: a run that kept its own running maximum over paged listings named "We Are Robin" at GBP 53.90 while
+/// code's winner, cited beside it, was another book at GBP 54.81, and the wrong name shipped (#1741). Whether a name
+/// identifies a record is a judgement, so Jev chooses among the winners, and code refuses the claim when it picks none.
+#[allow(clippy::too_many_arguments)]
+async fn names_winner(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claim: &str,
+    tally: &Tally,
+    winners: &[Vec<String>],
+    found: &[Candidate],
+    tokens: &TokenBudget,
+    ledger: Option<&Ledger>,
+) -> Result<Option<bool>> {
+    let Some(candidates) = joined(winners, found) else { return Ok(None) };
+    let question = format!(
+        "{UNTRUSTED}\nCode compared the {} of every {} read and selected the records in these notes at {}. The claim names its record by the text {}. Which of these notes holds the record that text identifies? Judge whether the text names the same individual record, not one with a similar name or value. Choose none when it names a record none of these notes holds.",
+        text::repr(tally.field.as_deref().unwrap_or("value")),
+        text::repr(&tally.records()),
+        place_phrase(tally),
+        text::repr(&tally.written),
+    );
+    let offered: Vec<usize> = (0..candidates.len()).collect();
+    let questions = same_record("named", &question, &offered, &candidates, jev.profile().max_choice_options);
+    let Some(answers) = ask(jev, &json!({"task": task, "claim": claim}), &questions, tokens, ledger).await? else {
+        return Ok(None);
+    };
+    let mut unanswered = false;
+    for (key, question) in &questions {
+        let Question::Choice(question) = question else { unreachable!("same_record asks choices") };
+        match answers.get(key) {
+            Some(Answer::Choice(answer))
+                if answer.choice != NO_VALUE && question.criteria.contains_key(&answer.choice) =>
+            {
+                return Ok(Some(true));
+            }
+            Some(Answer::Choice(answer)) if answer.choice == NO_VALUE => {}
+            _ => unanswered = true,
+        }
+    }
+    Ok((!unanswered).then_some(false))
+}
+
+/// The place a minimum or maximum selects, as a refusal names it.
+fn place_phrase(tally: &Tally) -> String {
+    let field = text::repr(tally.field.as_deref().unwrap_or("value"));
+    let extreme = if tally.op == Op::Min { "lowest" } else { "highest" };
+    match tally.place() {
+        1 => format!("the {extreme} {field}"),
+        place => format!("place {place} by {field}, counted from the {extreme}"),
+    }
 }
 
 /// `records` less each one Jev said repeats another, or None when Jev left one of those questions unanswered.
@@ -956,6 +1017,10 @@ async fn narrowed(
 /// date (#977); had it picked a day, code would have compared days. So a date's day and month are not offered alone,
 /// since neither orders anything on its own. Its year is: a year orders on its own, and a field such as a founding
 /// year is one, so a record dated "3 March 1998" is compared with another's "2001".
+///
+/// A version such as "0.29.0" is offered whole, after the dates: its parts are no number on their own, and with them left
+/// out Jev, asked for the latest httpx version on a release history, was offered only each row's date, picked it as
+/// the version, and code named the release published last as the latest.
 fn numbers(quote: &str) -> Vec<String> {
     let chars: Vec<char> = quote.chars().collect();
     let dated = dates(quote);
@@ -970,10 +1035,18 @@ fn numbers(quote: &str) -> Vec<String> {
             }
         }
     }
+    let mut taken: Vec<std::ops::Range<usize>> = dated.iter().map(|(start, end, _)| *start..*end).collect();
+    for (start, end, _) in versions(quote) {
+        let version: String = chars[start..end].iter().collect();
+        if !found.contains(&version) {
+            found.push(version);
+        }
+        taken.push(start..end);
+    }
     let rest: String = chars
         .iter()
         .enumerate()
-        .map(|(at, c)| if dated.iter().any(|(start, end, _)| (*start..*end).contains(&at)) { ' ' } else { *c })
+        .map(|(at, c)| if taken.iter().any(|span| span.contains(&at)) { ' ' } else { *c })
         .collect();
     found.extend(number_candidates(&rest));
     let cells = rest.lines().flat_map(|line| line.split(','));
@@ -1095,6 +1168,42 @@ fn dates(text: &str) -> Vec<(usize, usize, f64)> {
     found
 }
 
+/// Every version `text` writes, as code point spans with its parts: three or more runs of digits joined by dots, such as
+/// "0.29.0" or "2.31.0.1". Two runs are a decimal such as "34.50", so a version written with two parts reads as a
+/// number. A date written as day, month and year with dots, such as "06.12.2024", reads as a version too, and orders
+/// wrongly against another; one written year first orders correctly.
+fn versions(text: &str) -> Vec<(usize, usize, Vec<u64>)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let joined = |c: char| c.is_ascii_digit() || c == '.';
+        if !chars[at].is_ascii_digit() || at > 0 && (is_word(chars[at - 1]) || chars[at - 1] == '.') {
+            at += 1;
+            continue;
+        }
+        let mut end = at;
+        while end < chars.len() && joined(chars[end]) {
+            end += 1;
+        }
+        // A sentence's full stop after a version is not part of it.
+        let mut last = end;
+        while chars[last - 1] == '.' {
+            last -= 1;
+        }
+        let written: String = chars[at..last].iter().collect();
+        let parts: Option<Vec<u64>> = written.split('.').map(|part| part.parse().ok()).collect();
+        if let Some(parts) = parts
+            && parts.len() >= 3
+            && chars.get(end).is_none_or(|c| !is_word(*c))
+        {
+            found.push((at, last, parts));
+        }
+        at = end;
+    }
+    found
+}
+
 /// A day, month name and year, in either order: "May 14, 2026", "Dec. 6 2024" or "6 December, 2024".
 fn prose_date() -> Pat {
     let gap = || Pat::plus(Pat::class(|c| c == ' ' || c == '\t' || c == '\u{a0}'));
@@ -1119,16 +1228,47 @@ fn prose_date() -> Pat {
     ])
 }
 
-/// A number as written, as code reads it: its value, its decimal places, and the currency sign it carries. A date is
-/// one as well, valued so that a later date is a greater value, and is compared but never added.
+/// A number as written, as code reads it: its value, its decimal places, and the currency sign it carries. A date or a
+/// version is one as well, compared with others of its kind but never added: a date valued so that a later date is a
+/// greater value, a version by its parts in order.
 #[derive(Debug, Clone, PartialEq)]
 struct Amount {
     value: f64,
     places: usize,
     unit: Option<String>,
     written: String,
-    date: bool,
+    kind: Kind,
+    /// A version's parts, compared in order, so 0.10.0 is above 0.9.5; empty for any other kind.
+    parts: Vec<u64>,
     malformed_unit: bool,
+}
+
+/// What an amount is, so that only amounts of one kind are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Number,
+    Date,
+    Version,
+}
+
+impl Kind {
+    fn phrase(self) -> &'static str {
+        match self {
+            Kind::Number => "a number",
+            Kind::Date => "a date",
+            Kind::Version => "a version",
+        }
+    }
+}
+
+impl Amount {
+    /// The order of two amounts of one kind.
+    fn order(&self, other: &Amount) -> std::cmp::Ordering {
+        match (self.kind, other.kind) {
+            (Kind::Version, Kind::Version) => self.parts.cmp(&other.parts),
+            _ => self.value.total_cmp(&other.value),
+        }
+    }
 }
 
 /// `written` read as a number: one word of digits, beside at most currency signs and ISO 4217 codes such as "GBP".
@@ -1144,7 +1284,22 @@ fn amount(written: &str) -> Option<Amount> {
             places: 0,
             unit: None,
             written: trimmed.to_string(),
-            date: true,
+            kind: Kind::Date,
+            parts: Vec::new(),
+            malformed_unit: false,
+        });
+    }
+    if let [(0, end, parts)] = &versions(trimmed)[..]
+        && *end == trimmed.chars().count()
+    {
+        // A version orders by its parts; its value is never read.
+        return Some(Amount {
+            value: 0.0,
+            places: 0,
+            unit: None,
+            written: trimmed.to_string(),
+            kind: Kind::Version,
+            parts: parts.clone(),
             malformed_unit: false,
         });
     }
@@ -1178,7 +1333,15 @@ fn amount(written: &str) -> Option<Amount> {
     let digits: String = number?.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')).collect();
     let value = digits.parse::<f64>().ok()?;
     let places = digits.split_once('.').map_or(0, |(_, places)| places.len());
-    Some(Amount { value, places, unit, written: trimmed.to_string(), date: false, malformed_unit })
+    Some(Amount {
+        value,
+        places,
+        unit,
+        written: trimmed.to_string(),
+        kind: Kind::Number,
+        parts: Vec::new(),
+        malformed_unit,
+    })
 }
 
 /// The total after compatibility checks, retaining its currency unit and greatest decimal precision.
@@ -1323,7 +1486,7 @@ async fn select_records(
         }
     }
     let (answered, oversized) = by_page(jev, states, questions, tokens, ledger).await?;
-    let mut dated = None;
+    let mut kind: Option<Kind> = None;
     let mut values = Vec::new();
     let mut units: HashMap<String, Option<String>> = HashMap::new();
     for note in records {
@@ -1345,16 +1508,20 @@ async fn select_records(
             ))));
         }
         units.insert(groups[&note].clone(), value.unit.clone());
-        if dated.is_some_and(|date| date != value.date) {
+        if let Some(kind) = kind
+            && kind != value.kind
+        {
             return Ok(Err(Unworked::Draft(format!(
-                "The inner {} mixes dates and numbers, which code cannot compare.",
-                text::repr(&within.field)
+                "The inner {} mixes {} and {}, which code cannot compare.",
+                text::repr(&within.field),
+                kind.phrase(),
+                value.kind.phrase()
             ))));
         }
-        dated = Some(value.date);
-        values.push((note, groups[&note].clone(), value.value));
+        kind = Some(value.kind);
+        values.push((note, groups[&note].clone(), value));
     }
-    Ok(Ok(select_extremes(&values, within.op)))
+    Ok(Ok(select_extremes(&values, within.op, Amount::order)))
 }
 
 /// Each claim's tally worked out, by the claim's index; a claim without a tally has no entry. Every note read is asked
@@ -1476,7 +1643,9 @@ pub(super) async fn work_selected_with_slots(
             continue;
         }
         // Code writes a count or total over `written`, so words there would be lost.
-        if matches!(tally.op, Op::Count | Op::Sum) && amount(&tally.written).is_none_or(|amount| amount.date) {
+        if matches!(tally.op, Op::Count | Op::Sum)
+            && amount(&tally.written).is_none_or(|amount| amount.kind != Kind::Number)
+        {
             let reason = format!(
                 "Claim {index}'s tally.written {} is not a number, and code writes the worked number in its place. Set \
                  written to the {} as claim {index} writes it, and keep the record's name in the claim's text.",
@@ -1680,17 +1849,32 @@ pub(super) async fn work_selected_with_slots(
         if worked.contains_key(&index) {
             continue;
         }
-        // A date is compared, never added, and a date and a number have no order between them.
-        let dated: Vec<&str> =
-            amounts.iter().filter(|(_, amount)| amount.date).map(|(note, _)| found[*note].id.as_str()).collect();
-        if !dated.is_empty() && (tally.op == Op::Sum || dated.len() < amounts.len()) {
+        // A date or a version is compared, never added, and amounts of two kinds have no order between them.
+        let odd = [Kind::Date, Kind::Version].into_iter().find(|kind| {
+            let of_kind = amounts.iter().filter(|(_, amount)| amount.kind == *kind).count();
+            of_kind > 0 && (tally.op == Op::Sum || of_kind < amounts.len())
+        });
+        if let Some(kind) = odd {
             let field = text::repr(tally.field.as_deref().unwrap_or("value"));
-            let notes = dated.join(", ");
+            let notes: Vec<&str> = amounts
+                .iter()
+                .filter(|(_, amount)| amount.kind == kind)
+                .map(|(note, _)| found[*note].id.as_str())
+                .collect();
+            let notes = notes.join(", ");
+            let phrase = kind.phrase();
             let reason = if tally.op == Op::Sum {
-                format!("Notes {notes} give the {field} as a date, which a total cannot add.")
+                format!("Notes {notes} give the {field} as {phrase}, which a total cannot add.")
             } else {
+                let mut others: Vec<&str> = Vec::new();
+                for (_, amount) in &amounts {
+                    if amount.kind != kind && !others.contains(&amount.kind.phrase()) {
+                        others.push(amount.kind.phrase());
+                    }
+                }
                 format!(
-                    "Notes {notes} give the {field} as a date and other records' notes as a number, which code cannot compare."
+                    "Notes {notes} give the {field} as {phrase} and other records' notes as {}, which code cannot compare.",
+                    others.join(" or ")
                 )
             };
             worked.insert(index, Err(Unworked::Draft(reason)));
@@ -1724,9 +1908,9 @@ pub(super) async fn work_selected_with_slots(
             Op::Min | Op::Max => {
                 // Places count distinct values, so two records tied at the lowest are both first, and the next value
                 // is second.
-                let mut values: Vec<f64> = amounts.iter().map(|(_, amount)| amount.value).collect();
-                values.sort_by(|a, b| if tally.op == Op::Min { a.total_cmp(b) } else { b.total_cmp(a) });
-                values.dedup();
+                let mut values: Vec<&Amount> = amounts.iter().map(|(_, amount)| amount).collect();
+                values.sort_by(|a, b| if tally.op == Op::Min { a.order(b) } else { b.order(a) });
+                values.dedup_by(|a, b| a.order(b).is_eq());
                 let Some(&at) = values.get(tally.place() as usize - 1) else {
                     let reason = format!(
                         "The claim's tally asks for place {} among the {} of every {}, but the notes read give only {} \
@@ -1740,7 +1924,8 @@ pub(super) async fn work_selected_with_slots(
                     continue;
                 };
                 // Every record at that place is cited, so a tie is not settled by reading order.
-                let winners: Vec<&(usize, Amount)> = amounts.iter().filter(|(_, amount)| amount.value == at).collect();
+                let winners: Vec<&(usize, Amount)> =
+                    amounts.iter().filter(|(_, amount)| amount.order(at).is_eq()).collect();
                 let evidence_ids = kept.cited(winners.iter().map(|(note, _)| *note), &found);
                 let winner = &winners[0].1;
                 // A note judged to state the extreme across the records, beyond the one worked from the records read,
@@ -1754,9 +1939,9 @@ pub(super) async fn work_selected_with_slots(
                     })
                     .filter(|(_, stated)| {
                         amount(stated).is_some_and(|stated| {
-                            stated.date == winner.date
+                            stated.kind == winner.kind
                                 && stated.unit == winner.unit
-                                && if tally.op == Op::Min { stated.value < at } else { stated.value > at }
+                                && if tally.op == Op::Min { stated.order(at).is_lt() } else { stated.order(at).is_gt() }
                         })
                     })
                     .map(|(id, stated)| (id, stated.as_str()))
@@ -1780,22 +1965,45 @@ pub(super) async fn work_selected_with_slots(
                     worked.insert(index, Err(Unworked::Notes { reason, notes }));
                     continue;
                 }
+                let winner_records: Vec<Vec<String>> =
+                    winners.iter().map(|(note, _)| kept.cited([*note], &found)).collect();
+                if tally.names_record() {
+                    let claim = claims.iter().find(|(at, ..)| *at == index).map_or("", |(_, _, text, _)| *text);
+                    match names_winner(jev, task, claim, tally, &winner_records, &found, tokens, ledger).await? {
+                        Some(true) => {}
+                        Some(false) => {
+                            let reason = format!(
+                                "Claim {index} names {} as the {} at {}, but code compared that {} across every {} \
+                                 read, and the record at it, at {} (computed), is the one these notes give, which {} \
+                                 does not name. Write claim {index} naming that record, with tally.written its name as \
+                                 the notes write it.",
+                                text::repr(&tally.written),
+                                text::repr(&tally.records()),
+                                place_phrase(tally),
+                                text::repr(tally.field.as_deref().unwrap_or("value")),
+                                text::repr(&tally.records()),
+                                text::repr(&winner.written),
+                                text::repr(&tally.written),
+                            );
+                            worked.insert(index, Err(Unworked::Notes { reason, notes: evidence_ids }));
+                            continue;
+                        }
+                        None => {
+                            worked.insert(index, Err(Unworked::Unjudged));
+                            continue;
+                        }
+                    }
+                }
                 let value = if tally.names_record() {
                     tally.written.clone()
-                } else if winner.date {
-                    let same =
-                        amount(&tally.written).is_some_and(|claimed| claimed.date && claimed.value == winner.value);
+                } else if winner.kind != Kind::Number {
+                    let same = amount(&tally.written)
+                        .is_some_and(|claimed| claimed.kind == winner.kind && claimed.order(winner).is_eq());
                     if same { tally.written.clone() } else { winner.written.clone() }
                 } else {
                     winner.written.clone()
                 };
-                Worked {
-                    winner_records: winners.iter().map(|(note, _)| kept.cited([*note], &found)).collect(),
-                    winner_ids: None,
-                    value,
-                    evidence_ids,
-                    draft: None,
-                }
+                Worked { winner_records, winner_ids: None, value, evidence_ids, draft: None }
             }
             Op::Count => unreachable!("a count is worked out above"),
         };
@@ -1808,7 +2016,7 @@ pub(super) async fn work_selected_with_slots(
         let winner_fields_only = matches!(slots.get(&index), Some(OutputSlot::WinnerFields));
         if !winner_fields_only
             && !tally.names_record()
-            && let Some(result_amount) = amount(&result.value).filter(|amount| !amount.date)
+            && let Some(result_amount) = amount(&result.value).filter(|amount| amount.kind == Kind::Number)
             && amount(&tally.written).is_none_or(|written| written.malformed_unit || written.unit != result_amount.unit)
         {
             // Only the tally's own written value is compared: the prose around the computed part is the composer's
@@ -1825,12 +2033,14 @@ pub(super) async fn work_selected_with_slots(
             worked.insert(index, Ok(Worked { draft: Some(draft), ..result }));
             continue;
         }
-        let value =
-            if winner_fields_only || tally.names_record() || amount(&result.value).is_some_and(|value| value.date) {
-                result.value.clone()
-            } else {
-                as_written(&result.value, &tally.written)
-            };
+        let value = if winner_fields_only
+            || tally.names_record()
+            || amount(&result.value).is_some_and(|value| value.kind != Kind::Number)
+        {
+            result.value.clone()
+        } else {
+            as_written(&result.value, &tally.written)
+        };
         worked.insert(index, Ok(Worked { value, ..result }));
     }
     Ok(worked)
@@ -2497,7 +2707,7 @@ mod tests {
         assert_eq!(super::numbers(quote), ["May 14, 2026", "2026", "2026-05-14", "25", "26", "0000"]);
         assert_eq!(super::numbers("6 Dec. 2024, 3 files"), ["6 Dec. 2024", "2024", "3"]);
         let [later, earlier] = ["2026-05-14", "December 16, 2024"].map(|date| amount(date).unwrap());
-        assert!(later.date && earlier.date && later.value > earlier.value);
+        assert!(later.kind == Kind::Date && earlier.kind == Kind::Date && later.value > earlier.value);
         assert_eq!(amount("May 14, 2026").unwrap().value, later.value);
         assert_eq!(amount("2026-13-01"), None, "no thirteenth month");
         assert!(super::dates("2025-02-31 and February 29, 2025").is_empty(), "no day the month lacks");
@@ -3334,6 +3544,121 @@ mod tests {
         );
     }
 
+    /// Answers a release history's version questions with the option holding a version, as the page writes it.
+    struct ReadsVersions;
+
+    impl DecisionClient for ReadsVersions {
+        fn evaluate<'a>(
+            &'a self,
+            _: &'a serde_json::Value,
+            questions: &'a IndexMap<String, Question>,
+        ) -> fastbrowse_core::BoxFuture<
+            'a,
+            std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
+        > {
+            use fastbrowse_core::decision::{ChoiceAnswer, ChoiceTag, Evaluation};
+            let answers = questions
+                .iter()
+                .map(|(key, question)| {
+                    let Question::Choice(choice) = question else { panic!("a comparison asks choices") };
+                    assert!(!key.starts_with("named"), "a version is a value, not a record's name");
+                    let selected = if choice.instructions.contains("Which of these notes holds the record") {
+                        NO_VALUE.to_string()
+                    } else {
+                        choice
+                            .criteria
+                            .iter()
+                            .find(|(_, value)| value.as_str().is_some_and(|value| value.starts_with("'0.")))
+                            .map_or(NO_VALUE.to_string(), |(key, _)| key.clone())
+                    };
+                    let answer = ChoiceAnswer {
+                        kind: ChoiceTag,
+                        probabilities: IndexMap::from([(selected.clone(), 1.0)]),
+                        choice: selected,
+                        confidence: 1.0,
+                    };
+                    (key.clone(), Answer::Choice(answer))
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(Evaluation {
+                    model: "fixture".into(),
+                    answers,
+                    input_tokens: 1,
+                    cost: CostLine::new(CostComponent::Jev, CostBasis::Estimated, Some(0.0)),
+                    requests: 1,
+                })
+            })
+        }
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            fastbrowse_core::decision::DecisionProfile::jev()
+        }
+    }
+
+    /// Recorded on pypi-version: asked for the latest stable httpx, the driver answered '0.29.0', but each release row's
+    /// field question offered only its dates and times, Jev took the 0.28.1 row's date as its version and judged the
+    /// 0.29.0 row to hold none, and the claim was refused for not naming the 0.28.1 record until the driver answered
+    /// 0.28.1. A version is offered whole and compared by its parts, so the claim's '0.29.0' is the computed maximum.
+    #[tokio::test]
+    async fn a_version_is_offered_whole_and_compared_by_its_parts() {
+        use crate::memory::Fact;
+        use crate::retrieval::chunks::evidence;
+        use crate::retrieval::testing::capture;
+        use crate::retrieval::text::Page;
+        use fastbrowse_core::models::FactReader;
+
+        let mut captured = capture(&[
+            (
+                BlockKind::ListItem,
+                "This release\n0.29.0 This release\n\nNov 26, 2026 (2026-11-26T15:58:35+0000) 2 release files No provenance",
+            ),
+            (BlockKind::ListItem, "0.28.1\n\nDec 6, 2024 (2024-12-06T15:37:21+0000) 2 release files No provenance"),
+        ]);
+        captured.url = "https://pypi.org/project/httpx/#history".into();
+        let page = Page::new(&captured);
+        let mut notes = Notes::default();
+        let mut ids = Vec::new();
+        for block in &captured.blocks {
+            let fact = Fact::read("httpx", evidence(&page, block, block.start, block.end), FactReader::Code);
+            ids.push(fact_id(&fact));
+            notes.add(fact);
+        }
+        notes.remember_capture(&captured, 0);
+        let tally = Tally {
+            op: Op::Max,
+            of: "httpx release".into(),
+            scope: Some("stable (non-pre-release) releases".into()),
+            field: Some("version".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "0.29.0".into(),
+        };
+        assert!(!tally.names_record(), "a version is a value");
+        let task = "What is the latest stable version of httpx on PyPI?";
+        let claims = [(0, &tally, "The latest stable (non-pre-release) version of httpx is 0.29.0.", &[][..])];
+        let tokens = ReadsVersions.profile().fit(None).tokens;
+        let worked = work(&ReadsVersions, &ReadsGroups(&[]), task, &claims, &notes, &tokens, None).await.unwrap();
+        let done = worked[&0].as_ref().unwrap();
+        assert_eq!(done.value, "0.29.0");
+        assert_eq!(done.evidence_ids, vec![ids[0].clone()]);
+    }
+
+    #[test]
+    fn versions_order_by_their_parts() {
+        assert_eq!(
+            super::numbers("0.28.1\n\nDec 6, 2024 (2024-12-06T15:37:21+0000) 2 release files"),
+            ["Dec 6, 2024", "2024", "2024-12-06", "0.28.1", "37", "21", "0000", "2"]
+        );
+        assert_eq!(super::numbers("Totals 34.50 and 1.5"), ["34.50", "1.5"], "two parts are a decimal");
+        assert_eq!(super::numbers("Fixed in 2.31.0."), ["2.31.0"], "a full stop ends the version");
+        let [newer, older] = ["0.10.0", "0.9.5"].map(|version| amount(version).unwrap());
+        assert_eq!((newer.kind, newer.parts.as_slice()), (Kind::Version, [0, 10, 0].as_slice()));
+        assert!(newer.order(&older).is_gt(), "0.10.0 is after 0.9.5");
+        assert!(amount("0.29.0").unwrap().order(&amount("0.28.1").unwrap()).is_gt());
+        assert_eq!(amount("httpx 0.29.0"), None, "a name with a version is a name");
+    }
+
     /// A link "Galaxy Tab 4" was offered its '4' as the tablet's price and Jev took it at 0.55, so the cheapest-tablet
     /// minimum mixed it with '$69.99' and was refused as incompatible units, twice in three trials. The refusal names
     /// the values that differ so the driver learns which note is the odd one.
@@ -3749,7 +4074,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(failure, Err(Unworked::Draft(reason)) if reason.contains("mixes dates and numbers")));
+        assert!(matches!(failure, Err(Unworked::Draft(reason)) if reason.contains("mixes a number and a date")));
     }
 
     #[tokio::test]

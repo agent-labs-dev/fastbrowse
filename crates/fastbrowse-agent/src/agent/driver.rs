@@ -495,7 +495,8 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
 with across false has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, a claim with across true has no tally, or a tally's value is not the one code works out from every record read.
+tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
+or a minimum or maximum names a record other than the one code finds at that value.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -2163,6 +2164,9 @@ mod tests {
         assert!(SYSTEM.contains("A claim with across true always has a tally"));
         assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
         assert!(SYSTEM.contains("a claim with across true has no tally"));
+        // A maximum written as a book's name was never checked against the book code found, and the wrong name shipped
+        // beside the right book's citation (#1741): done is refused for it now, and the driver is told it can be.
+        assert!(SYSTEM.contains("or a minimum or maximum names a record other than the one code finds at that value"));
     }
 
     #[test]
