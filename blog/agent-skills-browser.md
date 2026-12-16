@@ -48,7 +48,7 @@ Behind the skill, the agent calls the CLI or an MCP server. Either way the run r
 
 ## Limits and writes
 
-The skill does not authorize writes. For a form, give the agent the URL and the values, and say whether to stop before submitting or to submit. Without that, an irreversible action stops at the confirmation step.
+The skill does not authorize writes or actions that end a session. For a form, give the agent the URL and the values, and say whether to stop before submitting or to submit. Without that, an irreversible action stops at the confirmation step.
 
 The skill sets no spending limits. Pass limits yourself, or put a budget in the task. A cloud browser's charge is added when it stops, separately from any cap on model spend.
 

@@ -8,7 +8,7 @@ verifiedAgainst: 0.14.0-dev
 verifiedOn: 2026-12-15
 ---
 
-A browser agent needs to distinguish a price lookup from a purchase. fastbrowse stops before actions classified as irreversible, such as submitting an order, paying, deleting data or sending a message, unless the run is authorized. It can still fill fields and make reversible changes. Classification can miss a change, so state read-only constraints in your task and check important actions yourself.
+A browser agent needs to distinguish a price lookup from a purchase. fastbrowse stops before actions classified as irreversible, such as submitting an order, paying, deleting data, sending a message or signing out, unless the run is authorized. It can still fill fields and make reversible changes. Classification can miss a change, so state read-only constraints in your task and check important actions yourself.
 
 ## The default is to stop
 
@@ -26,7 +26,7 @@ Only `complete` exits 0. The full table, including the statuses that stop before
 
 ## Opting in, one run at a time
 
-`--authorize` lets a run submit, pay, delete or send when Jev judges that the task asks for the action. It does not override a task that says to change nothing, not to download, or not to take an action, such as "do not click Upload", so a task carrying its own constraint is still refused. When a commit depends on an earlier step, Jev checks the page and action outcomes to see whether that step happened and, when the task waits on the site's answer to it, whether the page shows that answer; the commit goes ahead only once both hold. The the `requested` question receives the executed steps in order, so the task's word for a step reaches the button it names. After a run makes a requested commit, it refuses an extra unrequested commit and gives Jev a chance to choose another step or finish.
+`--authorize` lets a run submit, pay, delete, send or sign out when Jev judges that the task asks for the action. It does not override a task that says to change nothing, not to download, or not to take an action, such as "do not click Upload", so a task carrying its own constraint is still refused. When a commit depends on an earlier step, Jev checks the page and action outcomes to see whether that step happened and, when the task waits on the site's answer to it, whether the page shows that answer; the commit goes ahead only once both hold. The the `requested` question receives the executed steps in order, so the task's word for a step reaches the button it names. After a run makes a requested commit, it refuses an extra unrequested commit and gives Jev a chance to choose another step or finish.
 
 ```sh
 export SAUCE_PASSWORD=secret_sauce
