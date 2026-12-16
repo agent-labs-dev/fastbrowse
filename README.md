@@ -130,7 +130,7 @@ A run uses two models, and you pick each one:
   Ollama, LM Studio or vLLM server, or any OpenAI-compatible endpoint, and `FASTBROWSE_LLM_MODEL` names the model
   ([LLM providers](docs/llm-providers.md)).
 - **The decision model** answers the closed questions code gates on. Jev is the default.
-  `FASTBROWSE_DECISION_MODEL` pins any decision model OpenRouter serves, such as `google/gemini-decision-1`, and
+  `FASTBROWSE_DECISION_MODEL` pins any decision model OpenRouter serves on the OpenRouter route, such as `google/gemini-decision-1`, and
   `FASTBROWSE_DECISION_SOURCE` selects Telnyx, OpenAI's Decisions API, Perplexity, AIMLAPI, Ollama, any System One
   server, or the driver LLM itself
   ([other decision hosts](docs/jev.md#other-decision-hosts)).
@@ -464,8 +464,9 @@ starts may have no receipt. The receipt has no status or answer; unpriced charge
 
 ### Your own models and HTTP client
 
-`run_task(llm=...)` and `run_task(jev=...)` take your own LLM client and decision model client; a decision client is
-asked within its own profile's limits, at Jev's thresholds. See [Jev routing](docs/jev.md#provider-failover) and `fastbrowse.llm`.
+`run_task(llm=...)` and `run_task(jev=...)` take your own LLM client and decision model client. A decision client is
+asked within its own profile's limits and, with no `Config`, at its profile's thresholds, or Jev's when it has none,
+which the trace marks `decision_unvalidated`. See [Jev routing](docs/jev.md#provider-failover) and `fastbrowse.llm`.
 
 `run_task(http=...)` sends the run's requests through your own `httpx.AsyncClient`.
 
