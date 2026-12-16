@@ -23,8 +23,11 @@ credentials, irreversible actions and spending under the control of code.
 
 - **It acts on what the page has.** Each page is indexed into the controls it has, and an LLM is shown them by number,
   with what its last actions did, and names the actions to take. It cannot click something that is not on the page,
-  and there are no selectors to maintain. [Jev](https://typesafe.ai), a choice model, answers the questions code gates
-  on, such as whether a click is irreversible and whether the task asked for it.
+  and there are no selectors to maintain. A decision model answers the questions code gates on, such as whether a
+  click is irreversible and whether the task asked for it.
+- **Your models.** Both are yours to pick: any LLM from a hosted provider, a local server or any OpenAI-compatible
+  endpoint drives the run, and any supported decision model judges the gates, with [Jev](https://typesafe.ai) as the
+  default. One local model can do both. See [Choose your models](#choose-your-models).
 - **Answers you can check.** Every claim in a complete answer cites a verbatim quote from the page, with a link
   that scrolls to it. Pass a schema and get validated data back.
   A total a list states answers a count from the page that states it.
@@ -80,8 +83,8 @@ To **run it yourself**, follow the quickstart below.
 You need:
 
 - [uv](https://docs.astral.sh/uv/), which fetches Python 3.13 or newer itself.
-- An [OpenRouter](https://openrouter.ai/) key, which pays for the LLM that drives the run and for Jev, the model
-  that judges what code gates on.
+- An [OpenRouter](https://openrouter.ai/) key, which pays for the default models: the LLM that drives the run and
+  Jev, the decision model that judges what code gates on. [Choose your models](#choose-your-models) to use others.
 - The [fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop)
   in Chrome. Register it once with `uvx fastbrowse extension install`.
 
@@ -102,7 +105,8 @@ Other keys and what they do:
 |:--|:--|
 | `BROWSER_USE_API_KEY` | with `--cloud`, runs in a Browser Use Cloud browser, which passes bot checks and prints a URL to watch the run live |
 | `AI_GATEWAY_API_KEY` | serves the LLM through Vercel AI Gateway when `OPENROUTER_API_KEY` is unset; with both set, the automatically selected OpenRouter LLM moves to the gateway for the rest of the run if OpenRouter refuses its key |
-| `FASTBROWSE_DECISION_SOURCE` | picks another decision host for Jev, or `llm` to ask the run's own LLM instead; the gateway also serves Jev as a last resort |
+| `FASTBROWSE_LLM_PROVIDER`, `FASTBROWSE_LLM_MODEL` | picks the LLM that drives the run: a hosted provider, a local server or any OpenAI-compatible endpoint |
+| `FASTBROWSE_DECISION_SOURCE`, `FASTBROWSE_DECISION_MODEL` | picks the decision model: another Jev route, another decision host, or `llm` to ask the run's own LLM instead; the gateway also serves Jev as a last resort |
 
 [Jev routing](docs/jev.md#provider-failover) covers the order and [other hosts](docs/jev.md#other-decision-hosts).
 OpenRouter decision model pins use the catalog's context, price and image support, including for aliases.
@@ -117,11 +121,25 @@ Ways to install the command:
 - `npm install fastbrowse` gives Node.js the same agent with no Python.
 - `fastbrowse self-update` names how a copy was installed and prints the command that upgrades it.
 
-### Run with local models (no cloud API keys)
+### Choose your models
 
-fastbrowse needs both an **LLM driver** (to pick actions and compose answers) and a **decision model** (Jev or
-another System One classifier for safety gates). Both can run locally or on your internal network so prompts and page
-data stay on your network. The simplest setup asks one local model for both:
+A run uses two models, and you pick each one:
+
+- **The LLM driver** picks actions and composes answers. `FASTBROWSE_LLM_PROVIDER` selects OpenRouter (the default),
+  the Vercel AI Gateway, OpenAI, Anthropic, Gemini, Groq, Together, Mistral, DeepSeek, xAI, Fireworks, Azure, a local
+  Ollama, LM Studio or vLLM server, or any OpenAI-compatible endpoint, and `FASTBROWSE_LLM_MODEL` names the model
+  ([LLM providers](docs/llm-providers.md)).
+- **The decision model** answers the closed questions code gates on. Jev is the default.
+  `FASTBROWSE_DECISION_MODEL` pins any decision model OpenRouter serves, such as `google/gemini-decision-1`, and
+  `FASTBROWSE_DECISION_SOURCE` selects Telnyx, OpenAI's Decisions API, Perplexity, AIMLAPI, Ollama, any System One
+  server, or the driver LLM itself
+  ([other decision hosts](docs/jev.md#other-decision-hosts)).
+
+The gates' thresholds were measured on Jev; a run on a decision model they were not measured on says so in its trace
+with a `decision_unvalidated` event.
+
+Both models can run locally or on your internal network, so prompts and page data stay on your network. The simplest
+setup asks one local model for both:
 
 ```sh
 export FASTBROWSE_LLM_PROVIDER=ollama          # or lmstudio, vllm, custom
@@ -235,7 +253,7 @@ and decides nothing itself. It runs on macOS and Linux; see the [desktop app gui
 
 | | Browser Use agent (hosted) and BU Ultrafast | fastbrowse |
 |:--|:--|:--|
-| Choosing an action | hosted model and tools | an LLM picks from indexed controls, and Jev judges what code gates on |
+| Choosing an action | hosted model and tools | an LLM you choose picks from indexed controls, and a decision model (Jev by default) judges what code gates on |
 | Returns | an answer | an answer with quotes, or why it stopped |
 | Cited answers | not graded for citations here | answers backed by captured quotes |
 | Signing in | yes | `--secret` or a Bitwarden vault item; models see names only |
@@ -274,7 +292,7 @@ limitations, and [eval results and workflow](docs/evals.md) covers the diagnosti
   <img src="assets/architecture.svg" alt="The run opens its start page, or the LLM opens one; each turn indexes the page, the LLM names the actions to take, code gates them and acts; done quotes the page word for word, and the answer cites every claim.">
 </picture>
 
-One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. Jev judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also opens the first page itself when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
+One LLM conversation drives every run: each turn it is told what its last actions did, shown the page, and names the actions to take. Its `done` quotes the page word for word. The decision model, Jev by default, judges what code gates on: whether an action is irreversible and which records a count, total or extreme takes in. The LLM also opens the first page itself when none is given and writes an answer that has to be composed. Code owns the gates: irreversible actions stop without
 `--authorize`, secrets reach models by name only, and supported cookie banners are refused through autoconsent.
 More in [How it works](docs/how-it-works.md).
 
@@ -446,8 +464,8 @@ starts may have no receipt. The receipt has no status or answer; unpriced charge
 
 ### Your own models and HTTP client
 
-`run_task(jev=...)` and `run_task(llm=...)` take your own decision model or LLM client; a `jev` client is asked at
-Jev's limits and thresholds. See [Jev routing](docs/jev.md#provider-failover) and `fastbrowse.llm`.
+`run_task(llm=...)` and `run_task(jev=...)` take your own LLM client and decision model client; a decision client is
+asked within its own profile's limits, at Jev's thresholds. See [Jev routing](docs/jev.md#provider-failover) and `fastbrowse.llm`.
 
 `run_task(http=...)` sends the run's requests through your own `httpx.AsyncClient`.
 

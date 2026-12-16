@@ -42,7 +42,8 @@ Start a new agent session after installation.
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) for the CLI path, then set keys in the calling
 process environment or a local `.env`, outside the conversation:
 
-- `OPENROUTER_API_KEY`, the recommended route, serves Jev and the LLM.
+- `OPENROUTER_API_KEY`, the recommended route, serves the default LLM and Jev, the default decision model. Either
+  model can be swapped ([Models](cli.md#models)).
 - `TYPESAFE_API_KEY` is the direct Jev route.
 - `AI_GATEWAY_API_KEY` is the LLM fallback, and on its own also serves Jev as a last resort.
 - `BROWSER_USE_API_KEY` is needed only with `--cloud`, which selects Browser Use Cloud.

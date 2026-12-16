@@ -11,6 +11,10 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- The README and docs now present the LLM driver and the decision model as two choices you make: any LLM provider or
+  OpenAI-compatible endpoint drives the run, and Jev is the default decision model, replaceable by another decision
+  host or the driver LLM itself. Nothing about routing changed.
+
 ## [0.13.0] - 2026-12-16
 
 The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at

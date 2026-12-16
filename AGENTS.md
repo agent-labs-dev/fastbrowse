@@ -1,8 +1,8 @@
 # AGENTS.md
 
 A browser agent driven by one LLM conversation: every page is indexed into the controls it has, and the LLM is
-shown them by number, with what its last actions did, and picks the actions to take. [Jev](https://typesafe.ai), a
-choice model, answers the questions code gates on, such as whether a click is irreversible and whether the task
+shown them by number, with what its last actions did, and picks the actions to take. A decision
+model, [Jev](https://typesafe.ai) by default, answers the questions code gates on, such as whether a click is irreversible and whether the task
 asked for it. Code owns authorization gates, quote checks, secret resolution and cost limits, and states what it
 knows to the LLM instead of overruling it. The core is Rust in [crates/](crates); the Python package is a thin
 layer over it, so a behaviour change lands in the crates.
