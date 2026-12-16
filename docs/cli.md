@@ -55,7 +55,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 | Flag | Effect |
 |:--|:--|
-| `--authorize` | allow submit, pay, delete and send; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
+| `--authorize` | allow submit, pay, delete, send and sign out; otherwise the run stops at `needs_input`. It does not override a task that says to change nothing, not to download, or not to take an action |
 | `--secret NAME=ENV_VAR[@ORIGIN]` | let the agent type `$ENV_VAR` on `ORIGIN` (`https://*.site.com` covers its hosts), or on the `--start` origin; models see `NAME` only |
 | `--bitwarden ITEM` | use a vault login on the origin its saved URIs match, including its one-time code |
 

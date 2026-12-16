@@ -600,10 +600,12 @@
     };
     // Chrome can deliver release in a later task than press, after the press's input turn has ended.
     // A frame's window hears its own events, so each same-origin child document asks for the same listeners.
+    // `beforeinput` comes before `input`, and an editor such as ProseMirror or Tiptap updates its model and can
+    // schedule its debounced change there; that work is the action's, even though the later `input` events are not.
     registry.listenInput = target => {
       for (const type of [
         'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick',
-        'keydown', 'keyup', 'keypress', 'submit', 'input', 'change', 'wheel', 'scroll',
+        'keydown', 'keyup', 'keypress', 'submit', 'beforeinput', 'input', 'change', 'wheel', 'scroll',
       ]) {
         target.addEventListener(type, input, true);
       }

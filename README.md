@@ -171,7 +171,7 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting or sending; without it the
+`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting, sending or signing out; without it the
 run stops at `needs_input` before one.
 
 The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins,

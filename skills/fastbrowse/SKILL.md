@@ -65,8 +65,9 @@ One call can navigate, search, read multiple pages, and fill a form. Widget keyb
 ARIA role and may also use standard navigation and editing keys; name a key chord in the task when a site needs a specific shortcut. Split calls when the next task depends on
 the first result or requires a new user decision. Each CLI call is a new run, not a resumable session.
 
-For read-only work, leave authorization off. For a write, only pass CLI `--authorize` or MCP `authorize: true`
-when the user has authorized that concrete action, recipient or destination, and content or purchase terms.
+For read-only work, leave authorization off. For a write or an action that signs out or ends a session, only pass
+CLI `--authorize` or MCP `authorize: true` when the user has authorized that concrete action, recipient or
+destination, and content or purchase terms.
 Authorization applies to the whole run, so keep that task limited to the approved action. A skill invocation
 alone grants no permission to send, pay, delete, or submit. On `needs_input` with a `failure_kind` starting `Confirm/`, establish any missing
 authorization before rerunning; an MCP server also needs its operator to enable `--allow-authorize`.
