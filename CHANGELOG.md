@@ -16,7 +16,6 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one from this release refuse each other at
 `initialize`; upgrade both together.
 
-- A fill waits for page state an editor schedules from `beforeinput` ([#1735](https://github.com/agent-labs-dev/fastbrowse/issues/1735)). TipTap and ProseMirror update their model in `beforeinput` and debounce the page's change handler after it, so a fill returned before Save was enabled and the next click found the control redrawn; settle now counts work scheduled in `beforeinput` as the action's.
 - **Breaking: a config that carries `batch_tokens` no longer loads.** A pass of many Jev questions sends as few requests as the model's documented limits allow, instead of one request per 8,000 tokens of questions ([#1743](https://github.com/agent-labs-dev/fastbrowse/issues/1743)). Every request resends the page state, so a tally on a large page paid for about 21k tokens of state with each small batch. `batch_tokens` was a fitted target, set after a gateway shed 26k-token requests; it is removed from `TokenBudget` in Rust and Python, and an unknown key is refused. A live probe against OpenRouter's Jev route answered 8 parallel requests of up to 110k tokens with no refusal.
 - A minimum or maximum the answer names by its record, such as the most expensive book, now names the record code found at that value ([#1741](https://github.com/agent-labs-dev/fastbrowse/issues/1741)). The name was kept as the driver wrote it while the citation pointed at the record code computed, so a run could name one book and cite another. Jev is asked which of the computed records the name identifies, and done is refused when it identifies none of them, with the record code found quoted to the driver so it can name it.
 - A maximum or minimum over versions, such as the latest release on a PyPI release history, compares the versions. A version such as 0.29.0 was never offered as a release's value, so Jev took the release's date as its version, and the latest-version answer was refused for naming another release. Versions of three or more parts are offered whole and ordered by their parts.
@@ -115,6 +114,8 @@ The serve protocol moves from 5 to 10, so an SDK or binary from 0.12 and one fro
   quotes nothing on a task that asks to be told something is refused and the driver is told to quote the text that
   answers. Runs make no Jev read or field calls, so the reader `jev_choice` and the Jev purposes `read` and
   `relevance` are gone: text code cuts from a capture is read by `code`.
+
+- A fill waits for page state an editor schedules from `beforeinput` ([#1735](https://github.com/agent-labs-dev/fastbrowse/issues/1735)). TipTap and ProseMirror update their model in `beforeinput` and debounce the page's change handler after it, so a fill returned before Save was enabled and the next click found the control redrawn; settle now counts work scheduled in `beforeinput` as the action's.
 
 ## [0.12.2] - 2026-11-30
 
