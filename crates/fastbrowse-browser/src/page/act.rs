@@ -1855,6 +1855,7 @@ impl CdpPage {
         // accepted the event, not once the page ran it, and a tab in the background has dropped presses that were
         // answered all the same.
         let mut presses = self.session.watch_presses();
+        let clicks = self.session.watch_clicks();
         let mouse = |kind| {
             let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
             self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&target.0)))
@@ -1869,17 +1870,18 @@ impl CdpPage {
             // one whose listeners a document.open removed) a missing report proves nothing, so there is nothing to
             // wait for: one read that follows the press says whether it was reported, and the step is unconfirmed
             // when it was not. A page that answers neither is hung.
-            let silent = if watched {
+            let (mut released, silent) = (false, !watched);
+            let silent = silent || {
                 let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
-                matches!(self.until_dialog(arrival).await, Some(Err(_)))
-            } else {
-                true
+                let arrived = self.until_dialog(arrival).await;
+                released = matches!(arrived, Some(Ok(Ok(()))));
+                matches!(arrived, Some(Err(_)))
             };
             if silent {
                 let live = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
                 match self.until_dialog(live).await {
                     None | Some(Ok(Err(_))) => {}
-                    Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => {}
+                    Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => released = true,
                     Some(Ok(Ok(_))) if watched => {
                         return Ok((
                             StepOutcome::Failed,
@@ -1905,6 +1907,23 @@ impl CdpPage {
                             "a click was sent and the page answered neither a press report nor a read",
                         )));
                     }
+                }
+            }
+            // Chrome sends the click, when it sends one, in the release's own task, so a read the page answers after
+            // the release has seen its report. A release with no click is a press the page took and a control it
+            // never ran: a text box's blur redrew the Post it sat beside, and the first click on Post did nothing.
+            if released && self.session.pending_dialog().is_none() && !clicks.has_changed().unwrap_or(true) {
+                let read = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
+                if matches!(self.until_dialog(read).await, Some(Ok(Ok(_)))) && !clicks.has_changed().unwrap_or(true) {
+                    return Ok((
+                        StepOutcome::Failed,
+                        Some(
+                            "the page took the press and the release but Chrome sent no click, as it does when the \
+                             pressed element is replaced while held down, so the control was not pressed"
+                                .into(),
+                        ),
+                        Some(StepFailure::BrowserError),
+                    ));
                 }
             }
         }

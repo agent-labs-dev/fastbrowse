@@ -113,7 +113,7 @@ pub const INPUT_WORLD: &str = "fastbrowse-input";
 /// The binding the input watch calls, from its isolated world only, when the run's own input moved the page.
 pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
 /// The binding the input watch calls, from its isolated world only, for each trusted mouse release a page's
-/// document receives.
+/// document receives, and with `click` for each trusted click.
 pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// Whether the run's own input moved the page. A trusted input event's task, its promise reactions included, and
 /// the task after it are the run's: a form's submit() is planned as a task of its own, queued after the first
@@ -130,7 +130,10 @@ pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// The same watch reports each trusted mouse release to the press binding: it comes after the press and ahead of the
 /// click, in the task that runs the click handlers, so a report means the page has run the whole click. It is registered before any page
 /// script runs, so a page's capture handler that stops the event cannot hide it, and what the page does with a press
-/// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from.
+/// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from. Each
+/// trusted click is reported too: a release alone does not press the control, since a page that redraws it while it
+/// is held down (a text box's blur handler remounting the Post beside it) gets the press and the release, and Chrome
+/// then sends no click at all (#1723).
 pub const INPUT_HISTORY_JS: &str = concat!(
     "(() => { if (globalThis.__watching) return; globalThis.__watching = true; let input = 0; ",
     "addEventListener('fastbrowse-input-ping', ev => { if (globalThis.__listensSinceStart) ev.preventDefault(); }, ",
@@ -144,6 +147,9 @@ pub const INPUT_HISTORY_JS: &str = concat!(
     "addEventListener('mouseup', ev => { ",
     "const press = globalThis['__fastbrowseInputPress']; ",
     "if (ev.isTrusted && typeof press === 'function') press('1'); }, {capture: true, passive: true}); ",
+    "addEventListener('click', ev => { ",
+    "const press = globalThis['__fastbrowseInputPress']; ",
+    "if (ev.isTrusted && typeof press === 'function') press('click'); }, {capture: true, passive: true}); ",
     "if (globalThis.navigation) navigation.addEventListener('navigate', ev => { ",
     "if (!(ev.userInitiated || input > 0)) return; ",
     "const report = globalThis['__fastbrowseInputNavigation']; if (typeof report === 'function') report('1'); }); ",
@@ -443,6 +449,8 @@ pub(crate) struct Shared {
     pub(crate) dialog_opened: watch::Sender<u64>,
     /// Bumped for each trusted mouse release the input watch reports, on any page.
     pub(crate) input_presses: watch::Sender<u64>,
+    /// Bumped for each trusted click the input watch reports, on any page.
+    pub(crate) input_clicks: watch::Sender<u64>,
     /// File choosers opened whose input is not yet held by the page's registry.
     pub(crate) chooser_pins: watch::Sender<u32>,
     /// Bumped on every `Page.lifecycleEvent`: the page's own signal that it is still loading or has settled, so a
@@ -512,6 +520,7 @@ impl BrowserSession {
             state: Mutex::default(),
             dialog_opened: watch::channel(0).0,
             input_presses: watch::channel(0).0,
+            input_clicks: watch::channel(0).0,
             chooser_pins: watch::channel(0).0,
             lifecycle: watch::channel(0).0,
             snapshot,
@@ -1106,6 +1115,11 @@ impl BrowserSession {
     /// Counts the trusted mouse releases the pages receive from now on; it changes when the next one arrives.
     pub fn watch_presses(&self) -> watch::Receiver<u64> {
         self.0.input_presses.subscribe()
+    }
+
+    /// Counts the trusted clicks the pages receive from now on; it changes when the next one arrives.
+    pub fn watch_clicks(&self) -> watch::Receiver<u64> {
+        self.0.input_clicks.subscribe()
     }
 
     /// How many navigations to another document the run's own input has begun, on any page, so far.
@@ -1988,6 +2002,9 @@ impl Shared {
             }
             "Runtime.bindingCalled" if params["name"] == INPUT_NAVIGATION_BINDING => {
                 self.state.lock().unwrap().input_navigations += 1;
+            }
+            "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING && params["payload"] == "click" => {
+                self.input_clicks.send_modify(|n| *n += 1);
             }
             "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING => {
                 self.input_presses.send_modify(|n| *n += 1);
