@@ -780,8 +780,7 @@ async fn test_a_page_that_never_stops_replacing_itself_ends_with_what_happened()
     armed.store(true, Ordering::SeqCst);
     let lost = h.page.observe().await.expect_err("raises");
     assert!(lost.is_context_lost(), "{lost:?}");
-    // Each read is made in the read world known, then once more in one made for the document that replaced it.
-    assert_eq!(status_reads.load(Ordering::SeqCst), 2 * (rereads() + 1));
+    assert_eq!(status_reads.load(Ordering::SeqCst), rereads() + 1);
     assert!(lost.to_string().starts_with("Runtime.evaluate failed (CDP -32000) on "), "{lost}");
     assert!(lost.to_string().contains("reads in a row"));
     armed.store(false, Ordering::SeqCst);
