@@ -246,6 +246,9 @@ class Capture(Frozen):
     advice: tuple[tuple[int, int], ...] = Field(default=(), exclude_if=lambda advice: not advice)
     """Where code wrote its own advice into `text`, such as a link's title beside its label, as code point ranges with
     the space before each: words code added, not page text."""
+    viewport: tuple[int, int] | None = Field(default=None, exclude_if=lambda viewport: viewport is None)
+    """The code points of `text` the viewport shows, on a page read without a browser; it can end past the text. A page
+    a browser draws says which blocks it shows instead, by `Block.in_viewport`."""
 
 
 class DragPoint(Frozen):

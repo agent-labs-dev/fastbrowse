@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use fastbrowse_core::citations::{page_text, text_fragment};
 use fastbrowse_core::decision::DecisionClient;
-use fastbrowse_core::llm::{LLMClient, LLMError, Message, ResponseSchema, Typed};
+use fastbrowse_core::llm::{LLMClient, LLMError, Message, ResponseSchema, Typed, image_tokens};
 use fastbrowse_core::models::{Citation, Evidence, LLMPurpose, Link, UNTRUSTED};
 use fastbrowse_core::page::{BlockKind, ItemPlace};
 use fastbrowse_core::py::json::dumps;
@@ -823,13 +823,17 @@ fn compose_messages(task: &str, written: &[String]) -> [Message; 2] {
 /// tokens than bytes. The schema and envelope are counted too, so a prompt that fits this bound leaves the provider's
 /// context window enough room for the request framing that is outside `Message`.
 fn estimated_context_bytes(messages: &[Message]) -> usize {
-    request_bytes(messages, &Typed::<AnswerDraft>::default())
+    request_bytes(messages, &Typed::<AnswerDraft>::default(), &image_tokens)
 }
 
 /// The bytes of a request for `schema`, envelope included, as `estimated_context_bytes` counts them, with each image
-/// counted apart from the rest at the tokens its provider bills for it: serialized as it is held, PNG bytes are not
-/// UTF-8, and the driver's context check panicked on the turn after a screenshot.
-pub(crate) fn request_bytes(messages: &[Message], schema: &dyn ResponseSchema) -> usize {
+/// counted apart from the rest at the tokens `image_tokens` gives its width and height: serialized as it is held, PNG
+/// bytes are not UTF-8, and the driver's context check panicked on the turn after a screenshot.
+pub(crate) fn request_bytes(
+    messages: &[Message],
+    schema: &dyn ResponseSchema,
+    image_tokens: &dyn Fn(u64, u64) -> u64,
+) -> usize {
     // `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"}},` around each image's payload.
     const IMAGE_PART: usize = 67;
     let images: usize = messages
@@ -839,9 +843,7 @@ pub(crate) fn request_bytes(messages: &[Message], schema: &dyn ResponseSchema) -
             // A JPEG's header is not read here for its size, so one counts as the base64 text it is sent in.
             IMAGE_PART
                 + fastbrowse_core::decision::png_size(&image.0)
-                    .map_or(image.0.len().div_ceil(3) * 4, |(width, height)| {
-                        fastbrowse_core::llm::image_tokens(width, height) as usize
-                    })
+                    .map_or(image.0.len().div_ceil(3) * 4, |(width, height)| image_tokens(width, height) as usize)
         })
         .sum();
     let messages: Vec<Message> =

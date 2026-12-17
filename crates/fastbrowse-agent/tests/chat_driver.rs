@@ -1032,8 +1032,8 @@ async fn test_an_earlier_screenshot_leaves_the_request_when_the_next_does_not_fi
         json!({"next": "", "actions": [{"tool": "screenshot"}]}),
         give_up(),
     ];
-    // Each screenshot costs 10,000 tokens and the rest of the request about 19,000: one fits, two do not.
-    let driver = Arc::new(Driver { context: Some(34_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    // Each screenshot costs 25,501 tokens or more and the rest of the request about 19,000: one fits, two do not.
+    let driver = Arc::new(Driver { context: Some(60_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
     let result = run(page, driver.clone()).await;
     assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
     let sent = driver.sent.lock().unwrap();

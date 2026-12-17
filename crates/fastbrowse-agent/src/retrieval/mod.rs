@@ -63,6 +63,7 @@ pub(crate) mod testing {
             inaccessible_frames: 0,
             masked: Vec::new(),
             advice: Vec::new(),
+            viewport: None,
         }
     }
 }

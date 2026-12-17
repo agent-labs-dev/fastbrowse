@@ -6,6 +6,8 @@
 use std::collections::HashSet;
 
 use fastbrowse_core::page::{Block, BlockKind, Capture, Control, Observation, PathItem};
+use fastbrowse_core::py::text;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// `observation` as lines, with `seen` the control ids of the page the driver looked at before. `text` is the page's
 /// captured text, the text a quote is checked against; without it the observation's visible text goes instead.
@@ -14,10 +16,50 @@ pub(super) fn render(observation: &Observation, seen: &HashSet<String>, text: Op
 }
 
 /// The lines of the page text a viewport window shows, as indexes into the text's lines, both included.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct Window {
-    pub first: usize,
-    pub last: usize,
+    first: usize,
+    last: usize,
+    /// Where the window starts in its first line and ends in its last, as byte offsets into each: a line longer than a
+    /// screen is shown in part. `to` is None when the last line is shown to its end.
+    from: usize,
+    to: Option<usize>,
+}
+
+impl Window {
+    /// What the window shows of `lines`, the lines of the page text.
+    pub(super) fn shown(self, lines: &[&str]) -> String {
+        let mut shown = lines[self.first..=self.last].to_vec();
+        if let (Some(to), Some(last)) = (self.to, shown.last_mut()) {
+            *last = &last[..to];
+        }
+        shown[0] = &shown[0][self.from..];
+        shown.join("\n")
+    }
+
+    /// What the window leaves out of `lines`, as sentences without the last full stop.
+    pub(super) fn left_out(self, lines: &[&str]) -> String {
+        let mut said = match (self.first, lines.len() - 1 - self.last) {
+            (0, 0) => Vec::new(),
+            (0, below) => vec![format!("The last {below} lines are not shown")],
+            (above, 0) => vec![format!("The first {above} lines are not shown")],
+            (above, below) => vec![format!("The first {above} lines and the last {below} are not shown")],
+        };
+        for (at, line) in lines.iter().enumerate().take(self.last + 1).skip(self.first) {
+            let from = if at == self.first { self.from } else { 0 };
+            let to = self.to.filter(|_| at == self.last).unwrap_or(line.len());
+            if from > 0 || to < line.len() {
+                said.push(format!(
+                    "Line {} is shown only from its character {} to {} of {}",
+                    at + 1,
+                    text::len(&line[..from]) + 1,
+                    text::len(&line[..to]),
+                    text::len(line)
+                ));
+            }
+        }
+        said.join(". ")
+    }
 }
 
 /// Where in `page_text(capture)` the viewport is, with the screen above and below it. A scroll moves the page by one
@@ -26,6 +68,9 @@ pub(super) struct Window {
 /// page, so the place is the span of those blocks' lines. A capture that reports none has no place, and the page goes
 /// whole; a window that reaches both ends of the text is the whole page.
 pub(super) fn window_of(capture: &Capture) -> Option<Window> {
+    if let Some(viewport) = capture.viewport {
+        return window_at(capture, viewport);
+    }
     let mut line = 0;
     let mut span: Option<(usize, usize)> = None;
     for (block, shown) in shown_blocks(capture) {
@@ -39,17 +84,69 @@ pub(super) fn window_of(capture: &Capture) -> Option<Window> {
     let (first, last) = span?;
     let total = line - 1;
     let screen = last - first + 1;
-    let window = Window { first: first.saturating_sub(screen), last: (last + screen).min(total - 1) };
+    let window =
+        Window { first: first.saturating_sub(screen), last: (last + screen).min(total - 1), ..Window::default() };
     (window.first > 0 || window.last + 1 < total).then_some(window)
 }
 
-/// What `window` leaves out of a page text of `total` lines, as a sentence without its full stop.
-pub(super) fn left_out(window: Window, total: usize) -> String {
-    match (window.first, total - 1 - window.last) {
-        (0, below) => format!("The last {below} lines are not shown"),
-        (above, 0) => format!("The first {above} lines are not shown"),
-        (above, below) => format!("The first {above} lines and the last {below} are not shown"),
+/// `window_of` for a capture that says which code points of its text the viewport shows. Counted in lines, a paragraph
+/// of several screens was one line, so the first request held all of it and a scroll into it found no viewport and sent
+/// the whole page. A line that fits a screen is shown whole, so only a longer one is cut.
+fn window_at(capture: &Capture, (start, end): (i64, i64)) -> Option<Window> {
+    let screen = (end - start) as usize;
+    let mut page = String::new();
+    let mut at = 0;
+    let mut span: Option<(usize, usize)> = None;
+    for (block, shown) in shown_blocks(capture) {
+        if at > 0 {
+            page.push_str("\n\n");
+            at += 2;
+        }
+        let end_at = at + text::len(&shown);
+        if block.start < end && block.end > start {
+            // The marks come before the block's own text.
+            let own = end_at - (block.end - block.start) as usize;
+            let from = own + (start - block.start).max(0) as usize;
+            let to = own + (end.min(block.end) - block.start) as usize;
+            span = Some((span.map_or(from, |(first, _)| first), to));
+        }
+        page.push_str(&shown);
+        at = end_at;
     }
+    let (from, to) = span?;
+    let (from, to) = (from.saturating_sub(screen), to + screen);
+    let mut window: Option<Window> = None;
+    let mut at = 0;
+    let mut total = 0;
+    for (index, line) in page.split('\n').enumerate() {
+        let end_at = at + text::len(line);
+        if at < to && end_at > from {
+            let long = end_at - at > screen;
+            let window = window.get_or_insert_with(|| Window {
+                first: index,
+                from: if long && at < from { word_before(line, from - at) } else { 0 },
+                ..Window::default()
+            });
+            window.last = index;
+            window.to = (long && end_at > to).then(|| word_after(line, to - at)).filter(|to| *to < line.len());
+        }
+        at = end_at + 1;
+        total = index + 1;
+    }
+    window.filter(|window| window.first > 0 || window.last + 1 < total || window.from > 0 || window.to.is_some())
+}
+
+/// The byte offset in `line` of the start of the word its `chars`th code point is in: cut inside one, "1200" would read
+/// as "200".
+fn word_before(line: &str, chars: usize) -> usize {
+    let at = text::prefix(line, chars).len();
+    line.split_word_bound_indices().map(|(start, _)| start).take_while(|start| *start <= at).last().unwrap_or(0)
+}
+
+/// The byte offset in `line` of the end of the word its `chars`th code point is in.
+fn word_after(line: &str, chars: usize) -> usize {
+    let at = text::prefix(line, chars).len();
+    line.split_word_bound_indices().map(|(start, _)| start).find(|start| *start >= at).unwrap_or(line.len())
 }
 
 /// Whether a windowed page lists `control`: it is in the viewport or the screen each side, as the window's text is.
@@ -118,8 +215,8 @@ pub(super) fn render_view(
             window.last + 1,
             lines.len()
         );
-        out += &lines[window.first..=window.last].join("\n");
-        let left = left_out(window, lines.len());
+        out += &window.shown(&lines);
+        let left = window.left_out(&lines);
         out += &format!(
             "\n({left}: read_text(null, from, lines, null) reads any lines of the page, read_text(null, 1, lines, text) lists the lines holding text under their numbers, and scroll moves the viewport.)"
         );
@@ -378,13 +475,13 @@ mod tests {
     fn the_window_is_the_viewport_and_one_screen_each_side() {
         // Blocks are joined by a blank line, so block n is line 2n: the viewport is lines 16 to 20.
         let window = window_of(&capture_of(20, &[8, 9, 10], &[])).unwrap();
-        assert_eq!(window, Window { first: 11, last: 25 });
+        assert_eq!(window, Window { first: 11, last: 25, ..Window::default() });
     }
 
     #[test]
     fn a_repeated_label_is_placed_by_the_browsers_report_not_by_its_text() {
         let capture = capture_of(60, &[30, 31, 32], &[(0, "Add"), (30, "Add")]);
-        assert_eq!(window_of(&capture), Some(Window { first: 55, last: 69 }));
+        assert_eq!(window_of(&capture), Some(Window { first: 55, last: 69, ..Window::default() }));
     }
 
     /// A CurseForge-like thread: comment 3 of 20 with one reply nested in it, then comment 4 and the page's footer.
@@ -455,13 +552,48 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         // The viewport is comment 4 with its mark, lines 9 and 10, and a screen is two lines each side of it.
         assert_eq!(lines[9..=10], ["(item 4 of 20)", "linda535 1 day ago Thanks!"]);
-        assert_eq!(window_of(&capture), Some(Window { first: 7, last: 12 }));
+        assert_eq!(window_of(&capture), Some(Window { first: 7, last: 12, ..Window::default() }));
     }
 
     #[test]
     fn a_page_the_window_covers_or_cannot_place_goes_whole() {
         assert_eq!(window_of(&capture_of(3, &[0, 1, 2], &[])), None, "the window covers the page");
         assert_eq!(window_of(&capture_of(20, &[], &[])), None, "no block reports the viewport");
+    }
+
+    /// A paragraph of many screens is one line: placed by lines alone, all of it was in every window (#1774 review).
+    #[test]
+    fn a_line_longer_than_a_screen_is_shown_in_part_and_says_which_part() {
+        let long = (0..100).map(|n| format!("word{n:02}")).collect::<Vec<_>>().join(" ");
+        let mut capture = crate::retrieval::testing::capture(&[
+            (BlockKind::Heading, "Title"),
+            (BlockKind::Paragraph, &long),
+            (BlockKind::Paragraph, "Footer"),
+        ]);
+        // Screens of 50 code points; the paragraph starts at 7. Each bound is widened to the word it falls in.
+        capture.viewport = Some((100, 150));
+        let text = page_text(&capture);
+        let lines: Vec<&str> = text.lines().collect();
+        let window = window_of(&capture).unwrap();
+        let shown = window.shown(&lines);
+        assert!(shown.starts_with("word06 ") && shown.ends_with(" word27"), "{shown}");
+        assert_eq!(
+            window.left_out(&lines),
+            "The first 2 lines and the last 2 are not shown. Line 3 is shown only from its character 43 to 195 of 699"
+        );
+        capture.viewport = Some((0, 50));
+        let window = window_of(&capture).unwrap();
+        assert!(window.shown(&lines).starts_with("# Title\n\nword00 "));
+        assert!(
+            window
+                .left_out(&lines)
+                .starts_with("The last 2 lines are not shown. Line 3 is shown only from its character 1 ")
+        );
+        capture.viewport = Some((700, 750));
+        let window = window_of(&capture).unwrap();
+        assert!(window.shown(&lines).ends_with(" word99\n\nFooter"));
+        capture.viewport = Some((0, 5000));
+        assert_eq!(window_of(&capture), None, "the window covers the page");
     }
 
     #[test]

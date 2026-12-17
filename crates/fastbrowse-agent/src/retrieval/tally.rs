@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use fastbrowse_core::config::TokenBudget;
 use fastbrowse_core::decision::{Answer, ChoiceQuestion, DecisionClient, NoulQuestion, Question};
-use fastbrowse_core::llm::{LLMClient, Message, Typed};
+use fastbrowse_core::llm::{LLMClient, Message, Typed, image_tokens};
 use fastbrowse_core::models::{JevPurpose, LLMPurpose, UNTRUSTED};
 use fastbrowse_core::page::BlockKind;
 use fastbrowse_core::py::dump::Dump;
@@ -863,8 +863,9 @@ async fn read_groups(
         Some(context) => Some(context_limit(context)?),
         None => None,
     };
-    let fits =
-        |lines: &[String]| limit.is_none_or(|limit| request_bytes(&groups_messages(by, of, lines), &schema) <= limit);
+    let fits = |lines: &[String]| {
+        limit.is_none_or(|limit| request_bytes(&groups_messages(by, of, lines), &schema, &image_tokens) <= limit)
+    };
     let mut parts: Vec<Vec<String>> = Vec::new();
     for line in lines {
         match parts.last_mut() {
@@ -1401,7 +1402,9 @@ async fn select_records(
             shown.as_object_mut().expect("candidate note is an object").remove("headings");
         }
         let line = format!("r{note}: {}", dumps(&shown));
-        let fits = |lines: &[String]| limit.is_none_or(|limit| request_bytes(&messages(lines), &schema) <= limit);
+        let fits = |lines: &[String]| {
+            limit.is_none_or(|limit| request_bytes(&messages(lines), &schema, &image_tokens) <= limit)
+        };
         match parts.last_mut() {
             Some(part) if fits(&[part.as_slice(), std::slice::from_ref(&line)].concat()) => part.push(line),
             _ if fits(std::slice::from_ref(&line)) => parts.push(vec![line]),
@@ -1681,12 +1684,17 @@ pub(super) async fn work_selected_with_slots(
             }
         }
         let example = example(notes, cited);
-        // `written` is in `text` exactly once, checked above. A count per group asks one question per note for every
+        // A computed number is blanked at its own place: a claim can hold the same number earlier, and "Phase 2 contains
+        // 2 records" blanked at its first 2 asked about Phase N and gave the count away. Without a place, `written` is
+        // in `text` exactly once, checked above. A count per group asks one question per note for every
         // group its kind and field share, and its claim names one group: told "Ada wrote N quotes", Jev would leave
         // Bo's quotes out of the records Bo's claim is then worked from. Its records are the kind and scope alone,
         // and each one's group is read after.
-        let counted = (tally.grouped().is_none() && text.trim() != tally.written.trim())
-            .then(|| text.replacen(tally.written.as_str(), "N", 1));
+        let counted =
+            (tally.grouped().is_none() && text.trim() != tally.written.trim()).then(|| match slots.get(index) {
+                Some(OutputSlot::Numeric(slot)) => format!("{}N{}", &text[..slot.start], &text[slot.end..]),
+                _ => text.replacen(tally.written.as_str(), "N", 1),
+            });
         for (note, candidate) in found.iter().enumerate() {
             if !selections.contains_key(index) && !flat_ids.contains(&candidate.id) {
                 continue;

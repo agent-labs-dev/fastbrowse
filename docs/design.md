@@ -344,9 +344,11 @@ title and address, read again with `read_text`, since the model acts on the page
 as its viewport and the screen above and below it, with the lines and controls left out named and readable with
 `read_text` and `read_controls`. A page fetched over HTTP has no layout, so its reading order is cut into screens of
 3,600 characters, about what the run's 1280 by 900 window shows of running text, and its first screen is its viewport.
-A scroll moves that viewport a screen down or up, with no browser.
+A scroll moves that viewport a screen down or up, with no browser. A line longer than a screen is shown as far as the
+window reaches into it, with the characters shown named.
 The conversation is kept within the context window its provider lists for the model, with each screenshot counted at
-the tokens its provider bills for its pixels: earlier screenshots go first, oldest first, then the controls and text
+the tokens its model's provider documents for its pixels, or at the dearest documented rule for a model none names:
+earlier screenshots go first, oldest first, then the controls and text
 outside the viewport, which a scroll reaches, with a note saying they were left out. Jev's site-failure and sign-in
 questions are sent the page as the driver was shown it, its window with what it leaves out named.
 

@@ -1311,11 +1311,12 @@ impl Agent {
         let actions = Actions { record: chat.record.clone() };
         if let Some(tokens) = self.llm.context_tokens(LLMPurpose::Action).await {
             let limit = crate::retrieval::context_limit(tokens)?;
+            let image_tokens = |width, height| self.llm.image_tokens(LLMPurpose::Action, width, height);
             let fits = |messages: &[Message], page: &str, reads: &str| {
                 let mut messages = messages.to_vec();
                 let images = png.iter().map(|png| fastbrowse_core::models::Bytes(png.to_vec())).collect();
                 messages.push(Message { images, ..Message::user(turn_text(content, page, reads)) });
-                crate::retrieval::request_bytes(&messages, &actions) <= limit
+                crate::retrieval::request_bytes(&messages, &actions, &image_tokens) <= limit
             };
             // Kept while nothing could take them out, a screenshot of an earlier page held the request past the context
             // for the rest of the run (#1767).

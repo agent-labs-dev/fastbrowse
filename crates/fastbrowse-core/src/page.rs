@@ -524,6 +524,10 @@ pub struct Capture {
     /// not page text, so a quote that leaves them out still quotes the page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advice: Vec<(i64, i64)>,
+    /// The code points of `text` the viewport shows, on a page a run reads without drawing it; it can end past the text.
+    /// A page a browser draws says which blocks it shows, by `Block.in_viewport`, and leaves this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<(i64, i64)>,
 }
 
 /// Marks a reader writes around its own advice while it reads a block, such as a link's title beside its label, so
@@ -1052,6 +1056,7 @@ mod tests {
             inaccessible_frames: 0,
             masked: Vec::new(),
             advice: Vec::new(),
+            viewport: None,
         }
         .with_document_title();
         let mut redactor = crate::safety::Redactor::new();
@@ -1077,6 +1082,7 @@ mod tests {
             inaccessible_frames: 0,
             masked: Vec::new(),
             advice: Vec::new(),
+            viewport: None,
         };
         capture = capture.with_document_title();
         assert!(capture.text.starts_with("Body\n\n"));

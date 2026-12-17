@@ -853,7 +853,7 @@ async fn test_a_scroll_on_a_fetched_page_moves_its_viewport_without_a_browser() 
     assert_ne!(second.viewport_key, first.viewport_key);
     let capture = page.capture().await.expect("capture");
     let shown = capture.blocks.iter().filter(|block| block.in_viewport).collect::<Vec<_>>();
-    assert!(shown.iter().all(|block| block.start / 3600 == 1), "{shown:?}");
+    assert!(shown.iter().all(|block| block.start < 7200 && block.end > 3600), "{shown:?}");
     page.act(&Action::new(Operation::Scroll), &second).await.expect("scrolled");
     // At the end of the page a scroll moves nothing, as a wheel at a browser page's bottom does.
     let last = page.observe().await.expect("observe");

@@ -76,6 +76,18 @@ fn screen_of(start: i64) -> i32 {
     i32::try_from(start / SCREEN_CHARS).unwrap_or(i32::MAX)
 }
 
+/// The code points of the reading order `screen` holds. The last screen can end past the text.
+fn viewport_at(screen: i32) -> (i64, i64) {
+    let start = i64::from(screen) * SCREEN_CHARS;
+    (start, start + SCREEN_CHARS)
+}
+
+/// The screens some of `block` is on: placed on its first alone, a paragraph of several screens was no part of the
+/// later ones, and as the page's last block it kept the page from scrolling past its start.
+fn screens_of(block: &Block) -> std::ops::RangeInclusive<i32> {
+    screen_of(block.start)..=screen_of(block.start.max(block.end - 1))
+}
+
 /// Each control placed on the screen of the block it was read before (`places`), as a browser capture places a control
 /// by where it is drawn: placed nowhere, every control of a fetched page was listed in every turn.
 fn place_controls(capture: &Capture, controls: &mut [Control], places: &[usize]) {
@@ -132,6 +144,7 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
         inaccessible_frames: unread_frames as i64,
         masked: Vec::new(),
         advice,
+        viewport: Some(viewport_at(0)),
     }
     .with_document_title()
 }
@@ -423,12 +436,13 @@ impl Loaded {
     /// run to a browser it did not need (#1768). Whether the viewport moved.
     fn show(&mut self, screen: i32) -> bool {
         let read = |block: &Block| block.kind != BlockKind::DocumentTitle;
-        let last = self.capture.blocks.iter().filter(|block| read(block)).map(|block| screen_of(block.start)).max();
+        let last = self.capture.blocks.iter().filter(|block| read(block)).map(|block| *screens_of(block).end()).max();
         let screen = screen.clamp(0, last.unwrap_or(0));
         let moved = screen - self.screen;
         for block in self.capture.blocks.iter_mut().filter(|block| read(block)) {
-            block.in_viewport = screen_of(block.start) == screen;
+            block.in_viewport = screens_of(block).contains(&screen);
         }
+        self.capture.viewport = Some(viewport_at(screen));
         for control in &mut self.controls {
             control.screen -= moved;
             control.offscreen = control.screen != 0;

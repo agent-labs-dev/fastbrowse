@@ -1561,8 +1561,8 @@ impl Agent {
                 Observation {
                     viewport_text: format!(
                         "{}\n({}, and {} controls further than a screen from the viewport are not listed.)",
-                        lines[window.first..=window.last].join("\n"),
-                        super::render::left_out(window, lines.len()),
+                        window.shown(&lines),
+                        window.left_out(&lines),
                         outside.len()
                     ),
                     offscreen_text: String::new(),
