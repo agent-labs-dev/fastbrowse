@@ -173,9 +173,11 @@ offered as what it has. A disabled control is kept offering nothing, as a browse
 that fieldset's first legend), or by `aria-disabled="true"` on it or around it, so a disabled next link is no next page
 and a click on one follows nothing. A step only a browser can
 take starts one on the same page, and the run carries on with
-what it knows. The read keeps the cookies each response sets, a redirect's included, as a browser keeps them, and the
-browser starts with them: a single-use sign-in link that grants a session cookie once is not spent by the read and then
-denied to the browser. A served page is not the page a browser shows: it holds text a stylesheet hides and lacks what scripts
+what it knows. The read keeps the cookies each response sets, a redirect's included, as a browser keeps them. The
+browser starts with them at the last address the read asked for, past the redirects it followed, so a single-use sign-in
+link the read spent is not asked for again. Only a browser the run starts with no profile takes the cookies: a browser the caller handed over, the extension's
+and a profile keep their own sessions, which a cookie of the same name would overwrite. The driver is told the start it was given, and opens it again where a server
+sent a client that is not a browser somewhere else. A served page is not the page a browser shows: it holds text a stylesheet hides and lacks what scripts
 build. So a run over HTTP that took no step cannot finish a task that asks for one, whatever it asks to be told: a
 browser does it. A served page with no links or controls is stated to the driver as leading nowhere only when nothing a
 browser would add is missing from the read: no `<script>` the HTML standard runs (a classic script with a

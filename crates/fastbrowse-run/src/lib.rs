@@ -857,6 +857,13 @@ fn refused(kind: &str, message: &str) -> Refused {
     Refused { message: message.into(), unavailable: false, kind: Some(kind.into()) }
 }
 
+/// Whether `owned` is a browser the run started, with no `profile` of the caller's, so nothing in it is the caller's to
+/// keep. A handed browser (`cdp_url`, `cdp_port`, a host's `open_browser`), the extension's, a local profile and a cloud
+/// profile all hold the caller's own sessions.
+fn started_fresh(owned: Option<&Owned>, profile: bool) -> bool {
+    matches!(owned, Some(Owned::Local(_) | Owned::Cloud(_))) && !profile
+}
+
 /// Whether a run reads over HTTP before any browser starts. A browser it was told to use, or anything that only has a
 /// meaning from the first step in a browser (a recording, an attached window, a signed-in profile, a window to watch),
 /// goes straight to it.
@@ -1520,11 +1527,15 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
         }
         opened.open().await?;
         // The browser carries on from the read with the session the read was given: opening the read's address again
-        // without it repeats a request a site may answer only once, as a single-use sign-in link does (#1599).
-        if !handed_cookies.is_empty() {
+        // without it repeats a request a site may answer only once, as a single-use sign-in link does (#1599). Only a
+        // browser the run started takes them: one a caller handed over keeps its own sessions, which a cookie of the
+        // same name would overwrite.
+        if !handed_cookies.is_empty()
+            && started_fresh(owned.as_ref(), chrome.profile.is_some() || task.cloud_profile.is_some())
+        {
             let cookies: Vec<Value> = handed_cookies.iter().map(fetch::cookies::Cookie::cdp).collect();
-            // A browser that refuses them is left as it was before cookies were handed over: it opens the address
-            // again, which most sites answer as they did the read. The trace names the refusal.
+            // A browser that refuses them opens the read's address without them, as a handed browser does. The trace
+            // names the refusal.
             if let Err(error) = opened.send("Storage.setCookies", serde_json::json!({"cookies": cookies}), None).await {
                 http.trace.event("handoff_cookies_refused", || {
                     Map::from_iter([("error".into(), Value::from(error.failure_kind()))])

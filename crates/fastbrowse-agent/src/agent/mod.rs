@@ -587,7 +587,12 @@ impl Agent {
         // treating other opening failures as a run that reached its first page.
         if let Err(flow) = opened {
             match prepared {
-                Ok(state) if matches!(&flow, Flow::Browser(BrowserError::NeedsBrowser(_))) => {
+                Ok(mut state) if matches!(&flow, Flow::Browser(BrowserError::NeedsBrowser(_))) => {
+                    // The browser opens where the read reached: asking for the start again repeats a request the
+                    // server answered, and a single-use sign-in link refuses the second one (#1599).
+                    if let Some(reached) = self.page.browser_address() {
+                        state.started_url = Some(reached);
+                    }
                     self.seen().resume = Some(Resume { state, url: None });
                 }
                 Ok(_) | Err(_) => {}
