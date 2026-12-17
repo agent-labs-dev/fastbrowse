@@ -1549,15 +1549,38 @@ impl Agent {
     ) -> Step<bool> {
         let questions = IndexMap::from([(key.to_string(), Question::Noul(question))]);
         let context = self.verdict_context(state);
-        // The whole page, not only what is in view: an error panel below the fold reports the failure as plainly as one
-        // at the top, and the check this replaced read both.
-        let page = Observation {
-            viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ..observation.clone()
+        // What the driver is shown of the page: its window, with what lies outside it named. This one question was sent
+        // the whole page text and every control, however long the page, on every check (#1770).
+        let window = super::driving::shown_capture(state, observation)
+            .and_then(|capture| Some((super::render::page_text(capture), super::render::window_of(capture)?)));
+        let page = match window {
+            Some((text, window)) => {
+                let lines: Vec<&str> = text.lines().collect();
+                let (controls, outside): (Vec<_>, Vec<_>) =
+                    observation.controls.iter().cloned().partition(super::render::in_window);
+                Observation {
+                    viewport_text: format!(
+                        "{}\n({}, and {} controls further than a screen from the viewport are not listed.)",
+                        window.shown(&lines),
+                        window.left_out(&lines),
+                        outside.len()
+                    ),
+                    offscreen_text: String::new(),
+                    controls,
+                    ..observation.clone()
+                }
+            }
+            // A page the driver was not shown as text (a screenshot-only finish), or one the browser could not place
+            // in a viewport, goes as the observation reads it: capturing it again for this one question cost a browser
+            // read the driver never made, and a window the browser did not place would be a guess.
+            None => Observation {
+                viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                ..observation.clone()
+            },
         };
         let state_json = page_verdict_state(
             &page,

@@ -228,4 +228,8 @@ impl LLMClient for AnthropicLLM {
     fn context_tokens(&self, purpose: LLMPurpose) -> BoxFuture<'_, Option<i64>> {
         self.0.context_tokens(purpose)
     }
+
+    fn image_tokens(&self, purpose: LLMPurpose, width: u64, height: u64) -> u64 {
+        self.0.image_tokens(purpose, width, height)
+    }
 }

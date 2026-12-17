@@ -988,14 +988,26 @@ def test_capture_item_place_crosses_the_python_model_boundary() -> None:
         "captured_at": 0,
         "sha256": "capture-hash",
         "text": "Second",
-        "blocks": [{**block, "item_place": {"position": 2, "count": 3}}, {**block, "source_id": "s1"}],
+        "blocks": [
+            {
+                **block,
+                "item_place": {"position": 2, "count": 3},
+                "item_path": [{"item": "7", "position": 4, "count": 20}, {"item": "9", "position": 2, "count": 3}],
+            },
+            {**block, "source_id": "s1"},
+        ],
     }
     capture = Capture.model_validate(written)
     place = capture.blocks[0].item_place
     assert place is not None and (place.position, place.count) == (2, 3)
+    assert [(item.item, item.position, item.count) for item in capture.blocks[0].item_path] == [
+        ("7", 4, 20),
+        ("9", 2, 3),
+    ]
     assert capture.blocks[1].item_place is None
+    assert capture.blocks[1].item_path == ()
     assert Capture.model_validate_json(capture.model_dump_json()).blocks == capture.blocks
-    assert "item_place" not in capture.model_dump(mode="json")["blocks"][1]
+    assert {"item_place", "item_path"}.isdisjoint(capture.model_dump(mode="json")["blocks"][1])
 
 
 def test_capture_document_title_kind_crosses_the_python_model_boundary() -> None:

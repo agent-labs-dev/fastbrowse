@@ -206,6 +206,98 @@ impl Message {
     }
 }
 
+/// How a provider turns an image's pixels into input tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ImageRule {
+    /// `hundredths` of a token for each square of `side` pixels the image covers. The sizes a provider shrinks an image
+    /// to first are left out, which only ever counts more.
+    Squares { side: u64, hundredths: u64 },
+    /// `base` and then `tile` for each 512-pixel tile, once the image is shrunk to fit 2048 by 2048 and then to 768 on
+    /// its shorter side.
+    Tiles { base: u64, tile: u64 },
+}
+
+impl ImageRule {
+    /// Claude models (platform.claude.com, vision, "Resolution and token cost").
+    const ANTHROPIC: ImageRule = ImageRule::Squares { side: 28, hundredths: 100 };
+
+    /// The rule OpenAI documents for each of its vision models at `auto` detail, which a request naming none gets
+    /// (developers.openai.com, images and vision, "Calculating costs").
+    const OPENAI: [(&[&str], ImageRule); 9] = [
+        (
+            &[
+                "gpt-6-astra",
+                "gpt-5.6-sol",
+                "gpt-5.6-terra",
+                "gpt-5.6-luna",
+                "gpt-5.5",
+                "gpt-5.4",
+                "gpt-5.4-mini",
+                "gpt-5.4-nano",
+                "gpt-5.2",
+                "gpt-5-mini",
+            ],
+            ImageRule::Squares { side: 32, hundredths: 120 },
+        ),
+        (&["gpt-5-nano"], ImageRule::Squares { side: 32, hundredths: 150 }),
+        (&["gpt-4.1-mini"], ImageRule::Squares { side: 32, hundredths: 162 }),
+        (&["o4-mini"], ImageRule::Squares { side: 32, hundredths: 172 }),
+        (&["gpt-4.1-nano"], ImageRule::Squares { side: 32, hundredths: 246 }),
+        (&["gpt-5.1", "gpt-5"], ImageRule::Tiles { base: 70, tile: 140 }),
+        (&["o1", "o1-pro", "o3"], ImageRule::Tiles { base: 75, tile: 150 }),
+        (&["gpt-4o", "gpt-4.1"], ImageRule::Tiles { base: 85, tile: 170 }),
+        (&["gpt-4o-mini"], ImageRule::Tiles { base: 2833, tile: 5667 }),
+    ];
+
+    /// The rule documented for `model`, named as a provider or a gateway names it (`openai/gpt-5.2`, a dated
+    /// `gpt-5.2-2025-12-11`, a `:variant`). A model no rule names has none: its family's could be another.
+    fn of(model: &str) -> Option<ImageRule> {
+        let name = model.rsplit('/').next().unwrap_or(model);
+        let name = name.split(':').next().unwrap_or(name);
+        if name.starts_with("claude-") {
+            return Some(ImageRule::ANTHROPIC);
+        }
+        let undated = name.split_at_checked(name.len().saturating_sub(11)).map_or(name, |(head, date)| {
+            let dated = date.bytes().enumerate().all(|(at, byte)| match at {
+                0 | 5 | 8 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            });
+            if dated && !head.is_empty() { head } else { name }
+        });
+        ImageRule::OPENAI.iter().find(|(models, _)| models.contains(&undated)).map(|(_, rule)| *rule)
+    }
+
+    fn tokens(self, width: u64, height: u64) -> u64 {
+        match self {
+            ImageRule::Squares { side, hundredths } => {
+                (width.div_ceil(side) * height.div_ceil(side) * hundredths).div_ceil(100)
+            }
+            ImageRule::Tiles { base, tile } => {
+                let (short, long) = (width.min(height), width.max(height));
+                // Each shrink is rounded up to a whole pixel, so a side never counts a tile short.
+                let (short, long) = if long > 2048 { ((short * 2048).div_ceil(long), 2048) } else { (short, long) };
+                let (short, long) = if short > 768 { (768, (long * 768).div_ceil(short)) } else { (short, long) };
+                base + tile * short.div_ceil(512) * long.div_ceil(512)
+            }
+        }
+    }
+}
+
+/// The most input tokens any documented rule bills for an image `width` by `height` pixels: what an image is counted at
+/// when the model's own rule is not known. Counted at its base64 length instead, a screenshot weighed millions of
+/// tokens and ended a run with a 1.05M-token context `budget_exceeded` (#1767).
+pub fn image_tokens(width: u64, height: u64) -> u64 {
+    let rules = ImageRule::OPENAI.iter().map(|(_, rule)| *rule).chain([ImageRule::ANTHROPIC]);
+    rules.map(|rule| rule.tokens(width, height)).max().unwrap_or(0)
+}
+
+/// The most input tokens `model` is billed for an image `width` by `height` pixels: by the rule its provider documents,
+/// else `image_tokens`. Counted by one rule for every model, a square of 1024 pixels was reserved 1,369 tokens where
+/// gpt-4o-mini bills 25,501.
+pub fn image_tokens_of(model: &str, width: u64, height: u64) -> u64 {
+    ImageRule::of(model).map_or_else(|| image_tokens(width, height), |rule| rule.tokens(width, height))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Generation<T> {
     pub data: T,
@@ -418,6 +510,12 @@ pub trait LLMClient: Send + Sync {
     fn context_tokens(&self, _purpose: LLMPurpose) -> BoxFuture<'_, Option<i64>> {
         Box::pin(async { None })
     }
+
+    /// The most input tokens the model that answers `purpose` is billed for an image of this many pixels; a client that
+    /// does not know its model counts the dearest rule documented.
+    fn image_tokens(&self, _purpose: LLMPurpose, width: u64, height: u64) -> u64 {
+        image_tokens(width, height)
+    }
 }
 
 /// `generate` with the response type named, as Python's generic method has it.
@@ -449,6 +547,33 @@ impl<C: LLMClient + ?Sized> LLMClientExt for C {}
 mod tests {
     use super::*;
     use crate::py::dump::Dump;
+
+    /// A screenshot is billed by its pixels, as the model's provider documents (#1767).
+    #[test]
+    fn an_image_is_counted_at_the_tokens_its_model_bills_for_its_pixels() {
+        // 56 by 33 squares of 28 pixels.
+        assert_eq!(image_tokens_of("anthropic/claude-sonnet-5-5", 1568, 922), 1848);
+        // 49 by 29 squares of 32 pixels, times 1.2.
+        for model in ["gpt-5.6-luna", "openai/gpt-5.2-2025-12-11", "openai/gpt-5.4:nitro"] {
+            assert_eq!(image_tokens_of(model, 1568, 922), 1706, "{model}");
+        }
+        // Shrunk to 1307 by 768: 3 by 2 tiles. A 2800-pixel square shrinks to 2048 and then 768: 2 by 2.
+        assert_eq!(image_tokens_of("gpt-4o", 1568, 922), 85 + 6 * 170);
+        assert_eq!(image_tokens_of("gpt-5.1", 2800, 2800), 70 + 4 * 140);
+        assert_eq!(image_tokens_of("openai/gpt-4o-mini", 1024, 1024), 25_501);
+        assert_eq!(image_tokens_of("gpt-4o", 10, 3200), 85 + 4 * 170);
+    }
+
+    /// A model no rule names is counted at the dearest, not at the rule of a name it starts with.
+    #[test]
+    fn an_image_for_a_model_with_no_documented_rule_is_counted_at_the_dearest() {
+        for model in ["gpt-5.3-codex", "gpt-4o-mini-audio", "google/gemini-3-pro", ""] {
+            assert_eq!(image_tokens_of(model, 1024, 1024), image_tokens(1024, 1024), "{model}");
+        }
+        assert_eq!(image_tokens(1024, 1024), 25_501);
+        // Past the size tiles are shrunk to, the squares of the dearest rule count more.
+        assert_eq!(image_tokens(8192, 8192), 161_219);
+    }
 
     /// A client that hands back data without validating it against the schema it was given.
     struct Unvalidated;

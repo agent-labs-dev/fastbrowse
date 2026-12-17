@@ -109,7 +109,7 @@ active tab; none are sent without it), and the browser choices `chrome`, `cloudP
 without that default.
 
 A run reads pages over HTTP until the task needs a browser. `fetch: true` never starts one, and `browser: true`
-starts one from the first step; the server refuses the two together. A fetched page can only follow links, so the
+starts one from the first step; the server refuses the two together. A fetched page can only follow links and scroll, so the
 server also refuses `fetch: true` with the browser choices, `inputs`, `attachments`, any `secrets` or
 `authorization.irreversibleActions`. `authorization.irreversibleActions` allows the run to commit actions code
 judges irreversible, such as submitting, paying, deleting, sending or ending a signed-in session; without it an
