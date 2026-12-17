@@ -159,6 +159,7 @@ impl Chat {
         // The line that stands for a read once it no longer fits quotes its address, which the secret may be.
         if let Some(shown) = &mut self.page {
             shown.named = shown.named.map_plain(|plain| redactor.redact(plain));
+            shown.cut = shown.cut.map_plain(|plain| redactor.redact(plain));
             marks.entry(shown.at).or_default().extend([&mut shown.page, &mut shown.reads, &mut shown.end]);
         }
         for kept in &mut self.kept_reads {
@@ -846,7 +847,8 @@ pub(super) fn read_key(observation: &Observation) -> (String, String, String) {
 const KEPT_IMAGES: usize = 2;
 
 /// Where the latest turn's message holds its page and its reads: the page runs from byte `page` to `reads`, and the
-/// reads from there to `end`. `named` is the line naming each read, which stands for them once they no longer fit.
+/// reads from there to `end`. `named` is the line naming each read, which stands for them once they no longer fit, and
+/// `cut` the line that stands for the page once a later turn comes.
 #[derive(Debug, Clone)]
 struct Shown {
     at: usize,
@@ -854,6 +856,7 @@ struct Shown {
     reads: usize,
     end: usize,
     named: Text,
+    cut: Text,
 }
 
 /// The reads an earlier turn keeps, from byte `start` to `end` of message `at`, and the lines naming them.
@@ -869,16 +872,32 @@ struct KeptReads {
 /// among it, keeps its words, and what the model read after it stays as it was shown; with where those reads now are.
 fn without_page(message: &Text, shown: &Shown) -> (Text, Option<KeptReads>) {
     let (mut kept, rest) = message.split_at(shown.page);
-    let (page, rest) = rest.split_at(shown.reads - shown.page);
+    let (_, rest) = rest.split_at(shown.reads - shown.page);
     let (reads, rest) = rest.split_at(shown.end - shown.reads);
-    kept.push_plain(page.lines().next().unwrap_or_default());
-    kept.push_rule("\n(this page is shown only in the turn it came in: read_text with its address reads it again)");
+    kept.push(&shown.cut);
     let start = kept.len();
     kept.push(&reads);
     let held =
         (!reads.is_empty()).then(|| KeptReads { at: shown.at, start, end: kept.len(), named: shown.named.clone() });
     kept.push(&rest);
     (kept, held)
+}
+
+/// The line that stands for a page in the turns after the one that showed it, in code's words: a driver told only that
+/// the page was "shown only in the turn it came in" clicked back to it to quote its text, twice in one run (#1796),
+/// where `read_text` with its address reads it without leaving the page in front. The title and address are the
+/// page's, so only they are plain text a secret is blanked from.
+fn page_cut(title: &str, url: &str, redact: impl Fn(&str) -> String) -> Text {
+    let mut line = Text::default();
+    line.push_rule("(earlier page ");
+    line.push_plain(&redact(&serde_json::to_string(title).expect("a string serializes")));
+    line.push_rule(" at ");
+    line.push_plain(&redact(url));
+    line.push_rule(
+        ": its text is no longer shown here. read_text with that address reads it again without navigating, \
+whatever page is in front of you)",
+    );
+    line
 }
 
 /// Message `kept.at` with the reads it held replaced by the lines naming them.
@@ -1462,8 +1481,13 @@ impl Agent {
         for (read, count) in held.iter().zip(&kept) {
             named.push(&read.named(*count, |place| self.redact(place)));
         }
+        let cut = if page.is_empty() {
+            Text::default()
+        } else {
+            page_cut(&shown.title, &shown.url, |part| self.redact(part))
+        };
         let (start, end) = (content.len() + page.len(), content.len() + page.len() + reads.len());
-        chat.page = Some(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named });
+        chat.page = Some(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named, cut });
         chat.messages.push(Message::user(turn_text(content, &page, &reads)));
         Ok(whole)
     }
@@ -2094,7 +2118,7 @@ mod tests {
         chat.messages.push(Message::system(Text::default().rule("rules here")));
         chat.messages.push(Message::user(content));
         let end = chat.messages[1].content.len();
-        chat.page = Some(Shown { at: 1, page: start, reads: end, end, named: Text::default() });
+        chat.page = Some(Shown { at: 1, page: start, reads: end, end, named: Text::default(), cut: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "rules here");
         let rewritten = &chat.messages[1].content;
@@ -2115,7 +2139,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.messages.push(Message::user("é hello"));
         // Byte 1 is inside the 'é'.
-        chat.page = Some(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default() });
+        chat.page = Some(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default(), cut: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "é h[secret:pin]llo");
         assert_eq!(chat.page.unwrap().page, 1);
@@ -2132,17 +2156,42 @@ mod tests {
         let start = content.len();
         content.push_plain("Page: Café https://example.test/\nfirst line\nsecond line");
         let end = content.len();
-        let (cut, kept) =
-            without_page(&content, &Shown { at: 0, page: start, reads: end, end, named: Text::default() });
+        let line = page_cut("Café", "https://example.test/", str::to_string);
+        let shown = Shown { at: 0, page: start, reads: end, end, named: Text::default(), cut: line };
+        let (cut, kept) = without_page(&content, &shown);
         assert!(kept.is_none());
         assert_eq!(
             cut.as_str(),
-            "Note: done was refused: [secret:pin]\nPage: Café https://example.test/\n(this page is shown only in the turn it came in: read_text with its address reads it again)"
+            "Note: done was refused: [secret:pin]\n(earlier page \"Café\" at https://example.test/: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
         );
         // Masked at the boundary under a secret the rules contain, the rules still read, and the marker is not blanked.
         let mut masked = Redactor::new();
         masked.register("pin", "e", None);
-        assert!(masked.mask_text(&cut).starts_with("Note: done was refused: [secret:pin]\nPag"));
+        assert!(masked.mask_text(&cut).starts_with("Note: done was refused: [secret:pin]\n(earlier page \"Caf"));
+    }
+
+    /// The line naming a cut page sends the driver to read_text with that page's address, which works only while the
+    /// prompt says read_text takes the address of any page shown before, not just the page in front.
+    #[test]
+    fn the_driver_is_told_read_text_takes_an_earlier_pages_address() {
+        assert!(
+            SYSTEM
+                .contains("page is null for the page in front of you, else the address of a page shown to you before")
+        );
+    }
+
+    /// A page cut from an earlier turn is named by its title and address in code's words, with how to read it again
+    /// without going back to it; a secret blanks only the title and address, never the words around them (#1796).
+    #[test]
+    fn a_cut_page_is_named_with_how_to_read_it_again() {
+        let mut redactor = Redactor::new();
+        redactor.register("pin", "e", None);
+        let line = page_cut("About me", "https://site.test/about", |part| redactor.redact(part));
+        assert_eq!(
+            line.as_str(),
+            "(earlier page \"About m[secret:pin]\" at https://sit[secret:pin].t[secret:pin]st/about: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
+        );
+        assert!(redactor.mask_text(&line).contains("its text is no longer shown here. read_text with that address"));
     }
 
     /// What the driver read stays in the turn it was read in once the page beside it is cut: cut with the page, a
@@ -2166,10 +2215,11 @@ mod tests {
             lines: vec!["About here".into()],
         };
         let named = read.named(1, str::to_string);
-        let (cut, kept) = without_page(&content, &Shown { at: 0, page, reads, end, named });
+        let line = page_cut("Gallery", "https://a.test/", str::to_string);
+        let (cut, kept) = without_page(&content, &Shown { at: 0, page, reads, end, named, cut: line });
         assert_eq!(
             cut.as_str(),
-            "Did: read_text(\"https://b.test/\")\nPage: Gallery https://a.test/\n(this page is shown only in the turn it came in: read_text with its address reads it again)\nread_text shows lines 1 to 1 of 1 of https://b.test/:\nAbout here\n\n(the screenshot sent with this turn was removed)"
+            "Did: read_text(\"https://b.test/\")\n(earlier page \"Gallery\" at https://a.test/: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)\nread_text shows lines 1 to 1 of 1 of https://b.test/:\nAbout here\n\n(the screenshot sent with this turn was removed)"
         );
         let kept = kept.unwrap();
         assert_eq!(&cut[kept.start..kept.end], "\nread_text shows lines 1 to 1 of 1 of https://b.test/:\nAbout here\n");

@@ -8141,7 +8141,12 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
     let cut = resumed[fetched.len() - 1].content.to_string();
     let title = page.content.to_string();
     let title = &title[..title.find("\nControls:").unwrap()];
-    assert!(cut.starts_with(title) && cut.contains("shown only in the turn it came in"), "{cut}");
+    let (head, named) = title.split_once("Page: ").unwrap();
+    let (name, address) = named.rsplit_once(' ').unwrap();
+    let line = format!(
+        "{head}(earlier page {name} at {address}: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
+    );
+    assert!(cut.starts_with(&line), "{cut}");
     assert!(
         resumed[kept - 1].content.contains(r#""tool":"click""#),
         "the fetch run's own reply: {:?}",

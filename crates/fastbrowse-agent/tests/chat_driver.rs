@@ -1108,7 +1108,7 @@ async fn test_a_turn_sends_its_own_page_whole_and_earlier_pages_by_address() {
     assert!(
         !earlier.contains("comment comment")
             && earlier.ends_with(
-                "Page: \"Pick a date\" https://example.test/\n(this page is shown only in the turn it came in: read_text with its address reads it again)"
+                "(earlier page \"Pick a date\" at https://example.test/: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
             ),
         "{earlier}"
     );
@@ -1825,10 +1825,35 @@ async fn test_what_the_driver_read_stays_in_later_turns() {
     let sent = driver.sent.lock().unwrap();
     let earlier = sent[2].iter().rev().nth(2).unwrap().content.as_str();
     assert!(
-        earlier.contains("(this page is shown only in the turn it came in: read_text with its address reads it again)\nread_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
+        earlier.contains(" its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)\nread_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
         "{earlier}"
     );
     assert!(!earlier.contains("Page text, lines 1 to 6 of 203"), "the page beside it is cut: {earlier}");
+}
+
+/// The line naming a cut page says read_text with its address reads it again without navigating, and so it does: a
+/// driver told less went back to a page it had seen to quote it, and switched between two pages (#1796).
+#[tokio::test]
+async fn test_an_earlier_page_is_named_and_read_by_its_address_without_navigating() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        json!({"next": "", "actions": [{"tool": "read_text", "page": "https://quotes.test/page/1/", "from": 1, "lines": 2}]}),
+        give_up(),
+    ]);
+    let page = QuotesPage::new(0);
+    run_quotes(page.clone(), driver.clone(), "Read the quotes.").await;
+    let sent = driver.sent.lock().unwrap();
+    let earlier = sent[1].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(
+        earlier.contains(
+            "(earlier page \"Quotes\" at https://quotes.test/page/1/: its text is no longer shown here. \
+             read_text with that address reads it again without navigating, whatever page is in front of you)"
+        ) && !earlier.contains("Quote 1a by Ann"),
+        "{earlier}"
+    );
+    let read = sent[2].last().unwrap().content.as_str();
+    assert!(read.contains("of https://quotes.test/page/1/:\nQuote 1a by Ann\nQuote 1b by Bob"), "{read}");
+    assert_eq!(page.page(), 2, "the page in front stays page 2");
 }
 
 /// Kept reads leave the request, oldest first, when the next turn would not fit: each is named so it can be read again,
