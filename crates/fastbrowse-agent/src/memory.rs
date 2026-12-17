@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use fastbrowse_core::citations::{TableBlock, table_blocks};
 use fastbrowse_core::models::{Evidence, FactReader};
-use fastbrowse_core::page::{BlockKind, Capture, DOWNLOAD_SOURCE, ItemPlace, SourceField};
+use fastbrowse_core::page::{BlockKind, Capture, ControlState, DOWNLOAD_SOURCE, ItemPlace, SourceField};
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::{dumped_len, dumps, write_string};
@@ -381,6 +381,8 @@ pub struct Notes {
     masked: HashMap<CaptureIdentity, Arc<[(i64, i64)]>>,
     /// Where code wrote its own advice into each capture's text, which a citation of the page leaves out.
     advice: HashMap<CaptureIdentity, Arc<[(i64, i64)]>>,
+    /// What each captured page's controls were set to.
+    controls: HashMap<CaptureIdentity, Arc<[ControlState]>>,
     /// Each step that typed into a control, in order.
     typed: Vec<Typing>,
 }
@@ -502,6 +504,7 @@ impl Notes {
             self.tables.entry(identity.clone()).or_insert_with(|| table_blocks(capture).into());
             self.masked.entry(identity.clone()).or_insert_with(|| capture.masked.clone().into());
             self.advice.entry(identity.clone()).or_insert_with(|| capture.advice.clone().into());
+            self.controls.entry(identity.clone()).or_insert_with(|| capture.controls.clone().into());
             self.source_blocks.entry(identity).or_insert_with(|| Arc::new(blocks.into()));
         }
     }
@@ -610,6 +613,12 @@ impl Notes {
     pub fn advice(&self, evidence: &Evidence) -> &[(i64, i64)] {
         let key = (evidence.capture_sha256.clone(), evidence.url.clone(), evidence.captured_at);
         self.advice.get(&key).map_or(&[], |advice| advice)
+    }
+
+    /// What the controls of the page `evidence` was cut from were set to; none when that capture was never remembered.
+    pub fn controls(&self, evidence: &Evidence) -> Arc<[ControlState]> {
+        let key = (evidence.capture_sha256.clone(), evidence.url.clone(), evidence.captured_at);
+        self.controls.get(&key).cloned().unwrap_or_default()
     }
 
     /// How many of the run's steps that could change the site had been taken when `evidence` was read; None for a

@@ -253,7 +253,9 @@ question whose page context does not fit is not sent with missing notes, and the
 needs more context than the decision model accepts. A heading or link, or a quote that lies within one link's text such as a
 list item that is only a link, is never offered as a whole record that lacks the field, since it only names its record. For a total or extreme, one choice qualifies the record and selects its quoted
 numeric field together. A whole record with a missing field remains distinct from a note that is not a record,
-and withholds the result after deduplication. Questions narrowing large numeric offers receive the same source
+and withholds the result after deduplication. A question that asks for a lowest or highest the page states also gets what
+the page's controls were set to when the note was read, since a stated extreme covers only what those filters leave in;
+settings too large for the provider's input limits are left out of it. Questions narrowing large numeric offers receive the same source
 context; code computes the total or ordering. Each requested calculation is worked out
 independently, so a count and a maximum can both answer one task even when their record descriptions differ.
 

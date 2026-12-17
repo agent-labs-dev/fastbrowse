@@ -52,7 +52,7 @@ impl Agent {
             {
                 state.chat.shown.last().cloned().expect("a page was shown")
             }
-            None => self.capture().await?,
+            None => self.capture(observation).await?,
             Some(wanted) => {
                 let held = state.chat.shown.iter().map(|shown| shown.url.as_str());
                 match latest_page(held, wanted) {
