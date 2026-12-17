@@ -14,7 +14,9 @@
 //! future, so both requests run as spawned tasks: a `start` dropped mid-create leaves its task
 //! behind for `stop` to wait on, and a browser still known when this value drops is stopped by a task spawned then.
 
+use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +45,9 @@ const STOP_RETRY_SECONDS: f64 = 1.0;
 /// every attempt inside that window and gave up. The browser bills through the wait either way, so ten minutes, two
 /// edge delays, is worth spending to stop it; past that the run ends and the browser runs on to its timeout, logged.
 const STOP_WAIT_SECONDS: f64 = 600.0;
+/// How long `metering` waits between readings of a running browser's cost. The service moves its figure every ten
+/// seconds or more, so a reading twice as often is at most half a move behind it and costs one small request.
+const METERING_SECONDS: f64 = 5.0;
 // 520 to 524 are Cloudflare's edge failing to reach the provider behind it.
 pub use crate::cdp::RETRYABLE_STATUS;
 
@@ -264,6 +269,44 @@ impl BrowserUseCloudBrowser {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).cost.clone()
     }
 
+    /// Read what the running browser and its proxy have cost so far, in dollars, and hand each reading to
+    /// `on_reading`, until dropped. The service meters traffic some seconds after it happens, so a reading is a floor.
+    ///
+    /// A reading that fails leaves the last one standing and is tried again: an outage of the billing endpoint is not a
+    /// reason to end a run. The first of a row of failures is logged, since nothing holds the cost until one passes.
+    pub fn metering(
+        &self,
+        mut on_reading: impl FnMut(f64) + Send + 'static,
+    ) -> impl Future<Output = Infallible> + Send + 'static {
+        let (api, state) = (self.api.clone(), self.state.clone());
+        async move {
+            let mut failing = false;
+            let mut wait = METERING_SECONDS;
+            loop {
+                (api.sleep)(wait).await;
+                wait = METERING_SECONDS;
+                let Some(browser_id) = lock(&state).browser_id.clone() else { continue };
+                match read_cost(&api, &state, &browser_id).await {
+                    Ok(dollars) => {
+                        failing = false;
+                        on_reading(dollars);
+                    }
+                    Err(error) => {
+                        // A throttle names its own delay, and asking sooner is only throttled again.
+                        wait = error.retry_after().unwrap_or(wait).max(wait);
+                        if !failing {
+                            crate::warn(&format!(
+                                "the cost of Browser Use Cloud browser {browser_id} could not be read ({error}); the \
+                                 spend limit holds its last reading until one succeeds"
+                            ));
+                        }
+                        failing = true;
+                    }
+                }
+            }
+        }
+    }
+
     /// Create the browser and find its DevTools address. A browser created by a start that then fails is stopped
     /// before the error returns.
     pub async fn start(&mut self) -> Result<BrowserConnection, BrowserUseCloudError> {
@@ -373,7 +416,7 @@ fn ordered_object(fields: &[(&str, Value)]) -> String {
 }
 
 async fn create(api: &Api, state: &Shared, body: &str) -> Result<View, BrowserUseCloudError> {
-    let created = call(api, "POST", "/browsers", body).await?;
+    let created = call(api, "POST", "/browsers", Some(body)).await?;
     let raw: Value = serde_json::from_slice(&created.body)
         .map_err(|_| BrowserUseCloudError::Error("Browser Use Cloud POST /browsers did not answer JSON".into()))?;
     // Validation of optional fields must not lose the id needed for rollback.
@@ -385,6 +428,21 @@ async fn create(api: &Api, state: &Shared, body: &str) -> Result<View, BrowserUs
     })?;
     record_cost(state, &browser);
     Ok(browser)
+}
+
+/// The running browser's cost so far, browser and proxy together, kept as the latest lines too so a stop that fails
+/// still reports it.
+async fn read_cost(api: &Api, state: &Shared, browser_id: &str) -> Result<f64, BrowserUseCloudError> {
+    let path = format!("/browsers/{browser_id}");
+    let response = call(api, "GET", &path, None).await?;
+    let browser = serde_json::from_slice(&response.body).ok().as_ref().and_then(view);
+    // Either figure left out would read as a cost that fell.
+    let read = browser.and_then(|browser| Some((browser.browser_cost? + browser.proxy_cost?, browser)));
+    let Some((dollars, browser)) = read else {
+        return Err(BrowserUseCloudError::Error(format!("Browser Use Cloud GET {path} answered without its costs")));
+    };
+    record_cost(state, &browser);
+    Ok(dollars)
 }
 
 async fn finish(
@@ -426,7 +484,7 @@ async fn request_stop(api: &Api, browser_id: &str) -> Result<Response, BrowserUs
     let body = r#"{"action":"stop"}"#;
     let give_up = (api.clock)() + STOP_WAIT_SECONDS;
     for attempt in 0..STOP_ATTEMPTS - 1 {
-        match call(api, "PATCH", &path, body).await {
+        match call(api, "PATCH", &path, Some(body)).await {
             Ok(response) => return Ok(response),
             Err(error @ BrowserUseCloudError::Unavailable { .. }) => {
                 let remaining = give_up - (api.clock)();
@@ -440,7 +498,7 @@ async fn request_stop(api: &Api, browser_id: &str) -> Result<Response, BrowserUs
             Err(error) => return Err(error),
         }
     }
-    call(api, "PATCH", &path, body).await
+    call(api, "PATCH", &path, Some(body)).await
 }
 
 fn lock(state: &Shared) -> std::sync::MutexGuard<'_, State> {
@@ -462,10 +520,10 @@ fn record_cost(state: &Shared, browser: &View) {
     ];
 }
 
-async fn call(api: &Api, method: &str, path: &str, body: &str) -> Result<Response, BrowserUseCloudError> {
+async fn call(api: &Api, method: &str, path: &str, body: Option<&str>) -> Result<Response, BrowserUseCloudError> {
     let url = format!("{}{path}", api.root);
     let headers = [("X-Browser-Use-API-Key", api.api_key.as_str())];
-    let response = match http::request(method, &url, &headers, Some(body), api.http_timeout).await {
+    let response = match http::request(method, &url, &headers, body, api.http_timeout).await {
         Ok(response) => response,
         // The request carries the API key header; the message names the call and nothing the request held.
         Err(error) if error.is_transient() => {
@@ -860,6 +918,47 @@ mod tests {
             cloud.cost().iter().map(|line| line.basis).collect::<Vec<_>>(),
             [CostBasis::Metered, CostBasis::Unsettled]
         );
+    }
+
+    /// Proxy traffic was known only after the stop, so a $0.05 limit let a run spend $1.40 on it (#1797).
+    #[tokio::test]
+    async fn metering_hands_over_each_reading_and_keeps_the_last_through_a_failure() {
+        let reads = Arc::new(StdMutex::new(0));
+        let asked = reads.clone();
+        let server = FakeServer::start(move |r, base| {
+            if r.method != "GET" || r.path != "/api/v4/browsers/created" {
+                return created(base, "0");
+            }
+            let mut asked = asked.lock().unwrap();
+            *asked += 1;
+            let costs = |browser: Option<&str>, proxy: &str| {
+                reply(200, serde_json::json!({"id": "created", "browserCost": browser, "proxyCost": proxy}))
+            };
+            match *asked {
+                1 => costs(Some("0.01"), "0"),
+                2 => (429, vec![("Retry-After".into(), "30".into())], b"{}".to_vec()),
+                // A figure left out is not a cost of nothing.
+                3 => costs(None, "0.04"),
+                _ => costs(Some("0.01"), "0.05"),
+            }
+        })
+        .await;
+        let waits = Waits::default();
+        let mut cloud = cloud(&server, BrowserUseCloudOptions::default(), &waits);
+        cloud.start().await.unwrap();
+        let (tx, mut readings) = tokio::sync::mpsc::unbounded_channel();
+        let two = async { [readings.recv().await.unwrap(), readings.recv().await.unwrap()] };
+        let read = tokio::select! {
+            never = cloud.metering(move |dollars| { let _ = tx.send(dollars); }) => match never {},
+            read = two => read,
+        };
+        assert_eq!(read[0], 0.01);
+        assert!((read[1] - 0.06).abs() < 1e-12, "{read:?}");
+        assert_eq!(waits.waits()[..4], [METERING_SECONDS, METERING_SECONDS, 30.0, METERING_SECONDS]);
+        assert_eq!(dollars(&cloud), [Some(0.01), Some(0.05)]);
+        let reading = server.requests().into_iter().find(|r| r.path == "/api/v4/browsers/created").unwrap();
+        assert!(reading.body.is_empty());
+        assert!(reading.headers.iter().any(|(n, v)| n == "X-Browser-Use-API-Key" && v == "key"));
     }
 
     #[tokio::test]

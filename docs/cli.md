@@ -63,7 +63,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 | Flag | Effect |
 |:--|:--|
-| `--max-steps N`, `--max-dollars N` | bound steps and model spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
+| `--max-steps N`, `--max-dollars N` | bound steps and spend: model calls and, on a cloud browser the run starts, its browser and proxy charges; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--max-seconds N` | bound elapsed time; step and dollar limits do not. Set one for a run nobody watches |
 | `--max-llm-calls N`, `--max-jev-calls N` | bound the driver LLM's and Jev's calls |
 | `--output-schema FILE` | a JSON Schema file; a `complete` run returns `data` that fills it, printed after the answer and in `--json` |
@@ -434,6 +434,14 @@ A run's `proxy` cost line on a Browser Use Cloud browser has the basis `unsettle
 about 30 seconds after a browser stops, and a run returns without waiting, so the figure can read low. An unsettled
 line makes the total incomplete, even when it carries a provisional dollar figure. The `browser_id` in the run's
 browser event reads the settled figure from `GET /browsers/{id}` once that time has passed.
+
+With `--max-dollars`, a run on a cloud browser it starts reads the browser's cost so far from the service every five
+seconds while it runs and holds it, with the model calls, against the limit, so a page that keeps loading video or
+animated images ends the run `budget_exceeded` with what it found. The reading is the service's own figure, not a count
+of ours, and it trails the traffic: the service meters proxy data some seconds after it flows, in steps of about 10 MB on the media-heavy pages measured (about $0.05 at $5/GB), and the limit is checked between actions, so a run can pass it by about one such step plus what was still unmetered when it stopped. A reading that fails keeps the last one, logs a warning and is tried
+again. A browser handed to the run (`--cdp-url`, `--cdp-port`) is billed outside it and not read. Loading is not
+changed: a cloud run fetches every image and video a page asks for, as a person's browser would, so screenshots, the
+live view and recordings show the page as it is.
 
 ## Updating
 

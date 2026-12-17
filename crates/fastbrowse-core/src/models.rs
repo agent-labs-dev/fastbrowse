@@ -1161,7 +1161,8 @@ pub struct Limits {
     pub max_jev_calls: Option<i64>,
     #[serde(default, deserialize_with = "lax::opt_int_gt0")]
     pub max_llm_calls: Option<i64>,
-    /// Bounds Jev and LLM spend as it happens. A cloud browser bills after the run, so it cannot stop the run.
+    /// Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has
+    /// metered so far.
     #[serde(default, deserialize_with = "lax::opt_float_gt0")]
     pub max_dollars: Option<f64>,
     /// Stops active work at the time budget. Returning also waits for owned request and browser cleanup.
@@ -1195,7 +1196,7 @@ impl Schema for Limits {
                     .doc("Logical Jev evaluations. A retried request adds cost but not a call."),
                 Field::default("max_llm_calls", int(), Value::Null),
                 Field::default("max_dollars", float(), Value::Null).doc(
-                    "Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its\ncost is reported in the result but cannot stop the run that incurred it.",
+                    "Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has\nmetered so far. Metering trails the traffic, so a page heavy with media can pass the limit before the run stops.",
                 ),
                 Field::default("max_seconds", float(), Value::Null).doc(
                     "Stops active work at the time budget. Returning also waits for owned request and browser cleanup.",

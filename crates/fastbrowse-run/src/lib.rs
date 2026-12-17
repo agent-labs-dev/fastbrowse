@@ -1119,6 +1119,23 @@ fn browser_used(owned: &Owned, task: &RunTask, chrome: &LocalChrome) -> BrowserU
     BrowserUsed { via, profile, browser }
 }
 
+/// Drives `run` to its end, holding what its cloud browser costs against the ledger's dollar limit as the service meters
+/// it. The bill used to be read only after the stop, so a page that loads video for as long as it is open spent $1.40 of
+/// proxy traffic under a $0.05 limit (#1797). With no dollar limit, or a browser the run did not start, there is nothing
+/// to hold or no bill to read.
+async fn metered<T>(run: impl Future<Output = T>, owned: Option<&Owned>, ledger: &Arc<Ledger>, trace: &Trace) -> T {
+    let Some(Owned::Cloud(remote)) = owned.filter(|_| ledger.limits.max_dollars.is_some()) else { return run.await };
+    let (held, trace) = (ledger.clone(), trace.clone());
+    let metering = remote.metering(move |dollars| {
+        held.state().browser_dollars = dollars;
+        trace.event("browser_metered", || Map::from_iter([("dollars".into(), Value::from(dollars))]));
+    });
+    tokio::select! {
+        result = run => result,
+        never = metering => match never {},
+    }
+}
+
 /// Stop what the run started, keeping the cloud browser's last reported cost.
 async fn stop(owned: Owned, cost: &mut Vec<CostLine>) {
     match owned {
@@ -1566,7 +1583,8 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             until: host.until.clone(),
             resume: resume.take(),
         };
-        let result = agent.run(&task.task, run).await.map_err(|error| Refused {
+        let running = metered(agent.run(&task.task, run), owned.as_ref(), &ledger, &http.trace);
+        let result = running.await.map_err(|error| Refused {
             kind: Some(error.failure_kind()),
             message: error.to_string(),
             unavailable: false,
@@ -2242,6 +2260,58 @@ mod tests {
         drop(listener);
     }
 
+    /// A stand-in Browser Use Cloud whose browser starts at once and costs one cent more at each reading.
+    async fn a_cloud_that_bills_a_cent_a_reading() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut cents = 0;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut asked = vec![0; 8192];
+                let read = socket.read(&mut asked).await.unwrap_or(0);
+                if asked[..read].starts_with(b"GET ") {
+                    cents += 1;
+                }
+                let body = format!(
+                    r#"{{"id":"b1","cdpUrl":"ws://cdp.test","browserCost":"0","proxyCost":"{}"}}"#,
+                    f64::from(cents) / 100.0
+                );
+                let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        origin
+    }
+
+    #[tokio::test]
+    async fn a_cloud_browsers_bill_reaches_the_dollar_limit_while_the_run_goes_on() {
+        let mut remote = cloud(&a_cloud_that_bills_a_cent_a_reading().await);
+        remote.start().await.unwrap();
+        let owned = Owned::Cloud(Box::new(remote));
+        let trace = Trace::default();
+        let ledger = Arc::new(Ledger::new(Limits { max_dollars: Some(0.05), ..Limits::default() }));
+        // Stands in for the agent's loop, which checks the ledger before each step.
+        let run = async {
+            loop {
+                if let Err(stop) = ledger.check(0.0) {
+                    return stop;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let running = metered(run, Some(&owned), &ledger, &trace);
+        let stop = tokio::time::timeout(Duration::from_secs(10), running).await.expect("the limit ends the run");
+        assert_eq!(stop.budget, BudgetStop { resource: BudgetResource::Dollars, limit: 0.05 });
+        // The bill the stop reports is the browser's only cost line.
+        assert!(ledger.breakdown().lines.is_empty());
+
+        // With no dollar limit nothing is read.
+        let unlimited = Arc::new(Ledger::new(Limits::default()));
+        metered(tokio::time::sleep(Duration::from_millis(50)), Some(&owned), &unlimited, &trace).await;
+        assert_eq!(unlimited.state().browser_dollars, 0.0);
+    }
+
     #[test]
     fn a_figure_read_too_early_can_only_grow_and_a_start_never_made_has_no_line() {
         let metered = CostLine::new(CostComponent::Browser, CostBasis::Metered, Some(0.02));
@@ -2263,6 +2333,7 @@ mod tests {
             // A call the attempt cancelled as it ended is counted with no line of its own.
             jev_calls: 2,
             llm_calls: 2,
+            browser_dollars: 0.0,
         };
         let unpriced =
             LedgerState { lines: vec![CostLine::new(CostComponent::Jev, CostBasis::Unknown, None)], ..priced.clone() };

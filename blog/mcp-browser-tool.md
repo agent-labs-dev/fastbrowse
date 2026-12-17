@@ -3,9 +3,9 @@ title: MCP browser server with spending limits
 description: fastbrowse-mcp serves one browse tool over MCP with its limits set on the server. What each flag fixes, and what a calling model can and cannot change.
 topic: Coding agents and MCP
 published: 2026-11-01
-updated: 2026-12-11
-verifiedAgainst: v0.12.2
-verifiedOn: 2026-12-11
+updated: 2026-12-17
+verifiedAgainst: v0.13.0
+verifiedOn: 2026-12-17
 ---
 
 `fastbrowse-mcp` serves one `browse` tool over MCP. Its limits are set when the server starts. A call can ask for less, never more.
@@ -28,7 +28,7 @@ A calling model cannot override these:
 
 Choose the server browser with the selection flags listed by `fastbrowse-mcp --help` for the installed version. That choice is fixed for every call.
 
-With `--allow-authorize` off, every irreversible action stops for confirmation. The dollar ceiling covers model and optional web-search spend. Cloud browser charges are added when the browser stops and can exceed that ceiling.
+With `--allow-authorize` off, every irreversible action stops for confirmation. The dollar ceiling covers model and optional web-search spend, and a cloud browser's charges as the service meters them. Metering trails the traffic, so a page that keeps loading video can pass the ceiling by about $0.05 before the run stops.
 
 ## Stdio or HTTP
 

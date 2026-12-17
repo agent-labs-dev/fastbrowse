@@ -20,9 +20,9 @@ The result names the resource that ran out in `budget.resource` and the limit it
 
 - Model calls, which pick each action and write the answer.
 - Verification calls, which check each claim against the page text it cites.
-- The browser. A cloud browser is billed by time and added when the run stops.
+- The browser. A cloud browser is billed by time and its proxy by data, and the service's final figure is added when the run stops.
 
-`--max-dollars` caps model spend and `--max-steps` caps the number of actions. Neither changes the browser bill. Steps default to 100 and dollars to unlimited, so set a dollar cap when a task is one of many.
+`--max-dollars` caps model spend and, on a cloud browser the run starts, the browser and proxy charges the service has metered so far, read every five seconds while the run goes on. The service meters proxy data some seconds after it flows, so a page that keeps loading video can pass the cap by about $0.05 before the run stops. `--max-steps` caps the number of actions. Steps default to 100 and dollars to unlimited, so set a dollar cap when a task is one of many.
 
 ```sh
 uvx fastbrowse "find the cheapest nonstop flight to Lisbon next Friday" \
