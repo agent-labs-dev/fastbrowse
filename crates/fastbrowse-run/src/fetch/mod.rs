@@ -11,6 +11,7 @@
 //! Anything a page builds with scripts is likewise invisible here, and a document with no readable text is read as
 //! exactly that: [`NotFetched`], with the browser left as the only reader.
 
+pub mod cookies;
 pub mod html;
 
 use std::borrow::Cow;
@@ -33,6 +34,7 @@ use fastbrowse_core::page::{
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::{sha256_hex, text};
 
+use cookies::{Cookie, Jar};
 use html::{Found, Frame, FrameDocument, clean, join, read};
 
 /// A page that never finishes arriving would hold a run for its whole deadline, so the read is bounded.
@@ -198,9 +200,10 @@ pub async fn fetch_document(
     url: &str,
     allowed_origins: Option<&[String]>,
     seconds: f64,
+    jar: &Jar,
 ) -> Result<Fetched, NotFetched> {
     let Served { url, title, mut found, mut controls, frames, mut scripts } =
-        serve(http, url, allowed_origins, seconds).await?;
+        serve(http, url, allowed_origins, seconds, jar).await?;
     let origin = origin_of(&url);
     let mut unread = 0;
     let mut framed = Vec::new();
@@ -215,7 +218,7 @@ pub async fn fetch_document(
                 Some((found, controls))
             }
             FrameDocument::Address(address) if origin.is_some() && origin_of(&address) == origin => {
-                match serve(http, &address, allowed_origins, seconds).await {
+                match serve(http, &address, allowed_origins, seconds, jar).await {
                     Ok(inner) => {
                         unread += inner.frames.len();
                         scripts |= inner.scripts;
@@ -260,7 +263,13 @@ pub async fn fetch_document(
 }
 
 /// `url`'s own document over HTTP, its frames unread.
-async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, seconds: f64) -> Result<Served, NotFetched> {
+async fn serve(
+    http: &Http,
+    url: &str,
+    allowed_origins: Option<&[String]>,
+    seconds: f64,
+    jar: &Jar,
+) -> Result<Served, NotFetched> {
     eligible(url, allowed_origins)?;
     // The codings this decodes. A server may compress whatever it is asked, as python.org's CDN gzips a
     // request for identity, so asking for these costs nothing a refusal would have saved.
@@ -285,10 +294,21 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
             return Err(refused("the page redirects further than this follows"));
         }
         hops += 1;
+        let mut sent = headers.to_vec();
+        sent.extend(jar.header(&target).map(|cookie| ("cookie".to_string(), cookie)));
         let response = http
-            .get_bounded(&target, &headers, seconds, Some(MAX_BYTES))
+            .get_bounded(&target, &sent, seconds, Some(MAX_BYTES))
             .await
             .map_err(|error| refused(format!("the fetch failed: {}", error.name())))?;
+        // Kept from every hop, a redirect's included: a grant often arrives as a cookie on the redirect itself.
+        jar.store(
+            &target,
+            response
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, value)| value.as_str()),
+        );
         let location = response.header("location").map(str::to_string);
         match location {
             Some(location) if REDIRECTS.contains(&response.status) => {
@@ -389,6 +409,7 @@ pub struct FetchedPage {
     origins: Option<Vec<String>>,
     check_access: Option<CheckAccess>,
     loaded: Mutex<Loaded>,
+    jar: Jar,
     needed_browser: AtomicBool,
     /// Whether a step this page refuses opens a browser on it, which a run limited to fetching never does.
     browser: bool,
@@ -401,6 +422,7 @@ impl FetchedPage {
             origins: allowed_origins,
             check_access,
             loaded: Mutex::new(Loaded::default()),
+            jar: Jar::default(),
             needed_browser: AtomicBool::new(false),
             browser: true,
         }
@@ -422,6 +444,11 @@ impl FetchedPage {
         self.needed_browser.load(Ordering::Relaxed)
     }
 
+    /// The cookies the read was given, which a browser carrying on from it starts with.
+    pub fn cookies(&self) -> Vec<Cookie> {
+        self.jar.cookies()
+    }
+
     /// The address a click on `id` opens: a link to another document. A link to a place in this one, or one a script
     /// answers, is the browser's to follow.
     fn link_target(&self, id: &str) -> Option<String> {
@@ -439,7 +466,7 @@ impl FetchedPage {
     }
 
     async fn open(&self, url: &str) -> Result<(), NotFetched> {
-        let fetched = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS).await?;
+        let fetched = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS, &self.jar).await?;
         let mut loaded = self.loaded.lock().unwrap();
         loaded.capture = fetched.capture;
         loaded.requested = Some(url.to_string());
