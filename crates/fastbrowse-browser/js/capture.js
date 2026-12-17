@@ -439,7 +439,7 @@
     text = shown;
     blocks.push({
       kind, text, heading_path: [...path], frame_path: framePath, source_path: sourcePath,
-      control_context: controlOf(nodes), ...itemPlace(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
+      control_context: controlOf(nodes), ...itemPlace(at), ...itemPath(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
       ...(inherited ? { href: hrefOf(link), links: [{ text, href: link.href }, ...(extra.links ?? [])] } : {}),
       ...(advice.length ? { advice } : {}),
     });
@@ -812,17 +812,18 @@
   const flatAll = (root, selector) =>
     flatChildren(root).flatMap(n => (n.nodeType === 1 ? [...(n.matches(selector) ? [n] : []), ...flatAll(n, selector)] : []));
   const holdsPlaced = e => flatAll(e, PLACED).length > 0;
-  function itemPlace(node) {
-    const el = node && flatClosest(node, PLACED);
-    if (!el) return {};
+  // An item's place, or null where it has none: a size of 0 is one the page says it does not know. Read once per item,
+  // since every block inside an item, and inside the items nested in it, asks for it.
+  const places = new Map();
+  function placeOf(el) {
+    if (places.has(el)) return places.get(el);
     const declared = Number.parseInt(el.getAttribute('aria-posinset'), 10);
-    // The page says it does not know its list's size, so no count is stated for the item.
-    if (el.getAttribute('aria-setsize')?.trim() === '-1') return {};
+    const unsized = el.getAttribute('aria-setsize')?.trim() === '-1';
     let position;
     let count;
     if (declared > 0) {
       position = declared;
-      count = Number.parseInt(el.getAttribute('aria-setsize'), 10);
+      count = unsized ? 0 : Number.parseInt(el.getAttribute('aria-setsize'), 10) || 0;
     } else {
       // The items its nearest list owns, through any layout wrappers between them, but not those of a list nested in it.
       const list = flatClosest(flatParent(el), LIST);
@@ -837,9 +838,37 @@
         return true;
       }) : [];
       position = siblings.indexOf(el) + 1;
-      count = siblings.length;
+      count = unsized ? 0 : siblings.length;
     }
-    return position > 0 && count > 1 && position <= count ? { item_place: { position, count } } : {};
+    const place = position > 0 && (count === 0 || position <= count) ? { position, count } : null;
+    places.set(el, place);
+    return place;
+  }
+  // A quote's place is stated only where it tells the item apart: a list of one has no place to state, and a list of
+  // unknown size no count.
+  function itemPlace(node) {
+    const el = node && flatClosest(node, PLACED);
+    const place = el && placeOf(el);
+    return place?.count > 1 ? { item_place: place } : {};
+  }
+  // Which item an element is, within this capture: places alone do not tell items apart, since the only items of two
+  // one-item lists are both the first of one, and a page that puts each comment in a list of its own read as one
+  // comment running on.
+  const itemIds = new Map();
+  const itemId = el => {
+    if (!itemIds.has(el)) itemIds.set(el, String(itemIds.size));
+    return itemIds.get(el);
+  };
+  // Every item a block sits inside, outermost first, lists of one included. Without them the page text ran a reply
+  // into the comments around it: CurseForge's "Hide 1 Reply" was followed by the next top-level comment with nothing
+  // to say the reply had ended, and a run counting the five newest comments skipped that one as the reply (#1763).
+  function itemPath(node) {
+    const path = [];
+    for (let at = node && flatClosest(node, PLACED); at; at = flatClosest(flatParent(at), PLACED)) {
+      const place = placeOf(at);
+      if (place) path.unshift({ item: itemId(at), ...place });
+    }
+    return path.length ? { item_path: path } : {};
   }
 
   function block(el) {

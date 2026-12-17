@@ -9,7 +9,7 @@ use fastbrowse_browser::session::CheckAccess;
 use fastbrowse_clients::http::{Http, Request, Response, TransportError};
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::Operation;
-use fastbrowse_core::page::{Action, BlockKind, BrowserError, Page, Unread};
+use fastbrowse_core::page::{Action, BlockKind, BrowserError, Observation, Page, Unread};
 use fastbrowse_core::py::sha256_hex;
 use fastbrowse_run::fetch::cookies::Jar;
 use fastbrowse_run::fetch::html::{ELEMENT_HANDLERS, WINDOW_HANDLERS, blocks, scripts};
@@ -898,4 +898,67 @@ fn test_the_jar_keeps_cookies_as_a_browser_does() {
     assert_eq!(jar.header("http://login.example.com/").as_deref(), Some("site=1"));
     jar.store("https://login.example.com/", ["site=; Domain=example.com; Max-Age=0"]);
     assert_eq!(jar.header("https://www.example.com/"), None);
+}
+
+/// A fetched page had no viewport, so the driver was sent all of a Hacker News thread every turn, 222k tokens (#1768):
+/// its blocks and controls are placed on screens of its reading order, as a browser places them where it draws them,
+/// and its first screen is its viewport.
+#[tokio::test]
+async fn test_a_fetched_page_is_placed_on_screens_with_its_first_as_the_viewport() {
+    let paragraphs =
+        |word: &str| (0..40).map(|n| format!("<p>{word} {n} {}</p>", "text ".repeat(35))).collect::<String>();
+    let body = format!(
+        "<a href=/top>Top</a>{}<iframe srcdoc='<a href=/framed>Framed</a>'></iframe>{}<a href=/bottom>Bottom</a>",
+        paragraphs("Early"),
+        paragraphs("Late")
+    );
+    let page = FetchedPage::new(html(&body), None, None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let observation = page.observe().await.expect("observe");
+    let placed: Vec<(&str, i32, bool)> = observation
+        .controls
+        .iter()
+        .map(|control| (control.label.as_str(), control.screen, control.offscreen))
+        .collect();
+    // A frame's controls follow the page's own in the list, each placed where its frame stands in the text.
+    assert_eq!(placed, [("Top", 0, false), ("Bottom", 4, true), ("Framed", 2, true)]);
+    let capture = page.capture().await.expect("capture");
+    let text = |block: &fastbrowse_core::page::Block| &capture.text[block.start as usize..block.end as usize];
+    let shown: Vec<&str> = capture.blocks.iter().filter(|block| block.in_viewport).map(text).collect();
+    assert!(shown.first().is_some_and(|first| first.starts_with("Top")), "{shown:?}");
+    assert!(shown.iter().all(|block| !block.starts_with("Late")), "{shown:?}");
+    assert!(capture.blocks.iter().any(|block| !block.in_viewport));
+}
+
+/// The driver of a windowed fetched page is told that scroll moves the viewport, so a scroll moves it a screen of the
+/// reading order: refused, it sent the run to a browser it did not need (#1768).
+#[tokio::test]
+async fn test_a_scroll_on_a_fetched_page_moves_its_viewport_without_a_browser() {
+    let paragraphs =
+        |word: &str| (0..40).map(|n| format!("<p>{word} {n} {}</p>", "text ".repeat(35))).collect::<String>();
+    let body = format!("<a href=/top>Top</a>{}<a href=/bottom>Bottom</a>", paragraphs("Early"));
+    let page = FetchedPage::new(html(&body), None, None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let screens = |observation: &Observation| -> Vec<(i32, bool)> {
+        observation.controls.iter().map(|control| (control.screen, control.offscreen)).collect()
+    };
+    let first = page.observe().await.expect("observe");
+    assert_eq!(screens(&first), [(0, false), (2, true)]);
+    let down = page.act(&Action::new(Operation::Scroll), &first).await.expect("scrolled");
+    assert!(down.page_changed && !down.moved);
+    let second = page.observe().await.expect("observe");
+    assert_eq!(screens(&second), [(-1, true), (1, true)]);
+    assert_ne!(second.viewport_key, first.viewport_key);
+    let capture = page.capture().await.expect("capture");
+    let shown = capture.blocks.iter().filter(|block| block.in_viewport).collect::<Vec<_>>();
+    assert!(shown.iter().all(|block| block.start < 7200 && block.end > 3600), "{shown:?}");
+    page.act(&Action::new(Operation::Scroll), &second).await.expect("scrolled");
+    // At the end of the page a scroll moves nothing, as a wheel at a browser page's bottom does.
+    let last = page.observe().await.expect("observe");
+    assert_eq!(screens(&last), [(-2, true), (0, false)]);
+    assert!(!page.act(&Action::new(Operation::Scroll), &last).await.expect("scrolled").page_changed);
+    let up = page.act(&Action::new(Operation::ScrollUp), &last).await.expect("scrolled up");
+    assert!(up.page_changed);
+    assert_eq!(screens(&page.observe().await.expect("observe")), [(-1, true), (1, true)]);
+    assert!(!page.needed_browser());
 }

@@ -1143,3 +1143,10 @@ enum Shot {
     /// For a caller: a step frame or the final frame.
     Frame,
 }
+
+/// The capture the driver was last shown, while the page is still as its plan found it.
+pub(super) fn shown_capture<'a>(state: &'a RunState, observation: &Observation) -> Option<&'a Capture> {
+    (state.chat.planned_on.as_ref() == Some(&super::driver::read_key(observation)))
+        .then(|| state.chat.shown.last().filter(|shown| shown.url == observation.url))
+        .flatten()
+}

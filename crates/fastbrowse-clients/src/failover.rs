@@ -218,4 +218,9 @@ impl LLMClient for FailoverLLMClient {
             primary.into_iter().chain(backup).min()
         })
     }
+
+    /// The larger of the two counts, for the same reason.
+    fn image_tokens(&self, purpose: LLMPurpose, width: u64, height: u64) -> u64 {
+        self.primary.image_tokens(purpose, width, height).max(self.backup.image_tokens(purpose, width, height))
+    }
 }

@@ -1138,9 +1138,115 @@
     }
     return names.size === 1 ? [...names][0] : '';
   };
+  // A vector shape a page draws in an SVG and listens on has no name, text or class to go by: Leaflet's blue triangle
+  // and red circle were two controls called "button", and a run told to click the triangle dragged the map or clicked
+  // the marker instead (#1765). What the shape is and how it is painted is what tells one from another, so that is its
+  // label: its kind, read from its geometry, and its fill and outline colours as the browser computes them.
+  const POLYGON_NAMES = { 3: 'triangle', 4: 'quadrilateral', 5: 'pentagon', 6: 'hexagon' };
+  const polygonName = corners => POLYGON_NAMES[corners] || `${corners}-sided polygon`;
+  // Where a path's straight edges meet, and whether any edge curves, read from its `d` as SVG defines the commands.
+  const pathShape = d => {
+    const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) || [];
+    const ARGS = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+    const parts = [];
+    let part = null;
+    let x = 0, y = 0, command = '', at = 0;
+    while (at < tokens.length) {
+      if (/[a-z]/i.test(tokens[at])) command = tokens[at++];
+      else if (!command) return null;
+      const upper = command.toUpperCase();
+      const relative = command !== upper;
+      const args = tokens.slice(at, at + ARGS[upper]).map(Number);
+      if (args.length < ARGS[upper] || args.some(Number.isNaN)) return null;
+      at += ARGS[upper];
+      if (upper === 'Z') {
+        if (part) {
+          part.closed = true;
+          [x, y] = part.points[0];
+        }
+        command = '';
+        continue;
+      }
+      const end = { H: [args[0], relative ? 0 : y], V: [relative ? 0 : x, args[0]] }[upper] ?? args.slice(-2);
+      x = relative ? x + end[0] : end[0];
+      y = relative ? y + end[1] : end[1];
+      if (upper === 'M') {
+        parts.push((part = { points: [[x, y]], curved: false, arcs: [], closed: false }));
+        // Pairs after a moveto are linetos.
+        command = relative ? 'l' : 'L';
+        continue;
+      }
+      if (!part) return null;
+      if ('CSQTA'.includes(upper)) part.curved = true;
+      part.arcs.push(upper === 'A' ? [args[0], args[1]] : null);
+      part.points.push([x, y]);
+    }
+    return parts;
+  };
+  const shapeKind = e => {
+    const length = name => e[name]?.baseVal?.value;
+    switch (e.localName) {
+      case 'circle': return 'circle';
+      case 'ellipse': return length('rx') === length('ry') ? 'circle' : 'ellipse';
+      case 'rect': return length('width') === length('height') ? 'square' : 'rectangle';
+      case 'line': return 'line';
+      case 'polyline': return e.points.length > 2 ? `line through ${e.points.length} points` : 'line';
+      case 'polygon': return polygonName(e.points.length);
+      case 'path': break;
+      default: return 'shape';
+    }
+    const parts = pathShape(e.getAttribute('d') || '');
+    if (!parts?.length) return 'shape';
+    if (parts.length > 1) return `shape in ${parts.length} parts`;
+    const [{ points, curved, arcs, closed }] = parts;
+    // Relative commands add up in floating point, so a path that returns to its start can miss it by a rounding error.
+    const returns = points.length > 2 && points[0].every((value, i) => Math.abs(value - points.at(-1)[i]) < 1e-6);
+    const shut = closed || returns;
+    if (!curved) {
+      const corners = points.length - (returns ? 1 : 0);
+      if (!shut) return corners > 2 ? `line through ${corners} points` : 'line';
+      if (corners === 4) {
+        // A map draws a rectangle as a four-cornered path, so its kind is read from its corners' angles and sides.
+        const sides = points.slice(0, 4).map((p, i) => {
+          const q = points[(i + 1) % 4];
+          return [q[0] - p[0], q[1] - p[1]];
+        });
+        // Within float rounding of zero, against the size of what is compared.
+        const nearZero = (a, b) => Math.abs(a) <= 1e-6 * Math.max(1, Math.abs(b));
+        const length = ([x, y]) => Math.hypot(x, y);
+        const right = sides.every((v, i) => {
+          const w = sides[(i + 1) % 4];
+          return nearZero(v[0] * w[0] + v[1] * w[1], length(v) * length(w));
+        });
+        if (right) return nearZero(length(sides[0]) - length(sides[1]), length(sides[0])) ? 'square' : 'rectangle';
+      }
+      return corners > 2 ? polygonName(corners) : 'line';
+    }
+    // Arcs of one radius that close on themselves and span twice that radius each way trace one circle, as Leaflet
+    // draws its circles: two half-circle arcs. The box is compared within a pixel, the precision it is drawn to.
+    const radius = arcs[0]?.[0];
+    if (shut && radius > 0 && arcs.every(arc => arc && arc[0] === radius && arc[1] === radius)) {
+      const box = e.getBBox();
+      if (Math.abs(box.width - 2 * radius) < 1 && Math.abs(box.height - 2 * radius) < 1) return 'circle';
+    }
+    return shut ? 'closed curved shape' : 'curve';
+  };
+  // A computed paint as the browser serializes it: `rgb()` or `rgba()`, `none`, or a `url()` to a gradient or pattern.
+  const paintOf = value => {
+    const rgb = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(value || '');
+    if (!rgb) return value && value !== 'none' ? 'a pattern' : '';
+    if (rgb[4] !== undefined && Number(rgb[4]) === 0) return '';
+    return `#${rgb.slice(1, 4).map(n => Number(n).toString(16).padStart(2, '0')).join('')}`;
+  };
+  const shapeLabel = e => {
+    if (!(e instanceof e.ownerDocument.defaultView.SVGGeometryElement)) return '';
+    const fill = paintOf(styleProperty(e, 'fill'));
+    const stroke = parseFloat(styleProperty(e, 'strokeWidth')) > 0 ? paintOf(styleProperty(e, 'stroke')) : '';
+    return [shapeKind(e), fill && `filled ${fill}`, stroke && `outlined ${stroke}`].filter(Boolean).join(', ');
+  };
   // The label a control is offered under when it has no name, short of its bare role. The guard reads it too, so a
   // `.delete-button` turned into an `.edit-button` between observing and acting is stale.
-  const fallbackLabel = e => iconLabel(e) || describedBy(e) || classLabel(e);
+  const fallbackLabel = e => iconLabel(e) || describedBy(e) || classLabel(e) || shapeLabel(e);
   // A name taken from content reads only what is shown: a card's hidden "Report fraud item" button named the card.
   // A hidden element named through aria-labelledby is read whole, since it is hidden only to serve as the label.
   // An svg's <title> never renders, yet it is the graphic's name.

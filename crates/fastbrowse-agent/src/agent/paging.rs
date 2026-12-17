@@ -3,7 +3,7 @@
 use fastbrowse_core::page::Observation;
 
 use super::Agent;
-use super::driver::{Act, Read, read_key};
+use super::driver::{Act, Read};
 use super::notice::Notice;
 use super::render::{line, page_text};
 use super::state::{RunState, Step};
@@ -47,12 +47,10 @@ impl Agent {
         self.drop_after_reads(state);
         let capture = match page {
             // The page as the model was shown it, unless it has changed since: each read captured it again.
-            None if state.chat.planned_on.as_ref() == Some(&read_key(observation))
-                && state.chat.shown.last().is_some_and(|shown| shown.url == observation.url) =>
-            {
-                state.chat.shown.last().cloned().expect("a page was shown")
-            }
-            None => self.capture().await?,
+            None => match super::driving::shown_capture(state, observation) {
+                Some(shown) => shown.clone(),
+                None => self.capture().await?,
+            },
             Some(wanted) => {
                 let held = state.chat.shown.iter().map(|shown| shown.url.as_str());
                 match latest_page(held, wanted) {

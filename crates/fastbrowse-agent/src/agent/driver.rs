@@ -74,9 +74,12 @@ pub(super) struct Chat {
     /// reuses `main:47` for another control, which kept the old number and was not marked new.
     numbers: HashMap<(String, String), usize>,
     ids: Vec<(String, String)>,
-    /// Each earlier turn's message and where its page render starts in it, so a conversation that outgrows the
-    /// model's context can drop the pages the model has moved on from, as browser-use keeps only the latest state.
-    pages: Vec<(usize, usize)>,
+    /// The latest turn's message and where its page render starts in it. The next turn cuts that page to its title and
+    /// address, so the conversation holds the page in front of the model in full and each earlier turn as what was done
+    /// and what changed, as browser-use keeps only the latest state; `read_text` with an earlier page's address reads
+    /// it again. Kept until the model's whole context filled, every earlier page was sent again with every later turn,
+    /// a fifth of the driver's spend (#1769).
+    page: Option<(usize, usize)>,
     /// Each page state the model was shown, as captured then: a value it saw before an action moved on, such as an
     /// order's total on the page Finish replaces, was not on the page done is called on, and the run ended
     /// unverified with the total in its conversation (saucedemo-checkout).
@@ -96,8 +99,8 @@ pub(super) struct Chat {
     /// latest of the page done is called on.
     pictures: Vec<((String, String, String), Vec<u8>)>,
     /// What `read_text` and `read_controls` showed since the last turn. It goes after the page in the next request, so
-    /// it is dropped with that page when the conversation outgrows the model's context, as the page's own render is:
-    /// kept as a notice it was permanent, and a few long slices filled the context for the rest of the run.
+    /// it is cut with that page at the turn after, as the page's own render is: kept as a notice it was permanent, and a
+    /// few long slices filled the context for the rest of the run.
     pub(super) reads: Vec<Read>,
 }
 
@@ -147,7 +150,7 @@ impl Chat {
     /// redacted, so a one-character secret leaves every earlier turn's rules as readable as the newest.
     fn redact_messages(&mut self, redactor: &Redactor) {
         // A turn's page render starts at a byte offset, which a name replacing a value moves.
-        let mut starts: HashMap<usize, &mut usize> = self.pages.iter_mut().map(|(at, start)| (*at, start)).collect();
+        let mut starts: HashMap<usize, &mut usize> = self.page.iter_mut().map(|(at, start)| (*at, start)).collect();
         for (at, message) in self.messages.iter_mut().enumerate() {
             let start = starts.get_mut(&at);
             // A start that is not a place this text can be cut stays as it was: the whole message is redacted as
@@ -418,7 +421,9 @@ const NOT_FIT: &str =
 /// The fixed instructions every request starts with, kept unchanged across a run so its prefix is cached.
 pub(super) const SYSTEM: &str = "You operate a web browser to complete the user's task. Each turn you are told what \
 your previous actions did, then the current page: its title and address, one line per control as \
-`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# `. A long page \
+`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# `. A line \
+such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items it is nested in, and `(end of list)` \
+ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
 read_text and read_controls show. An id starting with `*` was not on \
 the page you last saw: it is what your last action opened or loaded. Controls in a layer drawn over the page, such \
@@ -496,7 +501,9 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 with across false has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
-or a minimum or maximum names a record other than the one code finds at that value.
+or a minimum or maximum names a record other than the one code finds at that value. A refused tally quotes the records \
+code counted: when one is not a record the claim counts, set tally.scope to the records the task names rather than \
+copying code's value.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -798,9 +805,12 @@ const KEPT_IMAGES: usize = 2;
 fn without_page(message: &Text, start: usize) -> Text {
     let (mut kept, page) = message.split_at(start);
     kept.push_plain(page.lines().next().unwrap_or_default());
-    kept.push_rule("\n(this page is no longer shown, to keep the conversation within your context)");
+    kept.push_rule("\n(this page is shown only in the turn it came in: read_text with its address reads it again)");
     kept
 }
+
+/// What stands where a screenshot was taken out of an earlier turn.
+const SCREENSHOT_REMOVED: &str = "\n(the screenshot sent with this turn was removed)";
 
 /// A turn's message: what code said and quoted, then the page and what was read.
 fn turn_text(content: &Text, page: &str, reads: &str) -> Text {
@@ -816,7 +826,7 @@ fn attach(messages: &mut [Message], png: Vec<u8>) {
     last.images = vec![fastbrowse_core::models::Bytes(png)];
     for message in chat_images(messages).rev().skip(KEPT_IMAGES) {
         message.images.clear();
-        message.content.push_rule("\n(the screenshot sent with this turn was removed)");
+        message.content.push_rule(SCREENSHOT_REMOVED);
     }
 }
 
@@ -1218,12 +1228,13 @@ impl Agent {
         let page = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window));
         // A page the model was shown whole is read: it answers from what it saw. Counted unread, every page of a list
         // it paged through left the list unread, and code reopened page 2 after it answered from all ten.
-        let whole = match self.fit(&mut state.chat, &content, page, reads, &shown, &seen).await {
+        // A turn that fails keeps the screenshot for the next, so the request is counted with a copy of it.
+        let png = state.chat.image.clone();
+        let whole = match self.fit(&mut state.chat, &content, page, reads, png.as_deref(), &shown, &seen).await {
             Ok(whole) => whole,
             Err(error) => {
                 let (messages, reported, secrets_told, notices, images_told) = untold;
                 state.chat.messages.truncate(messages);
-                state.chat.pages.retain(|(at, _)| *at < messages);
                 (state.chat.reported, state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
                     (reported, secrets_told, notices, images_told);
                 return Err(error);
@@ -1269,20 +1280,27 @@ impl Agent {
         Ok(first)
     }
 
-    /// Appends the turn's message, `content` then `page`, kept within the driver model's context window, the limit its
-    /// provider lists. Every page shown in full overflowed it once a long comment thread opened (hn-comments: a refused
-    /// request billed $1.66). Earlier pages go first, each left as its title and address, since the model acts on the
-    /// page in front of it; then this page's text outside the viewport, which a scroll still reaches. True when the page
-    /// went whole.
+    /// Appends the turn's message, `content` then `page`, counted with the screenshot `png` attached to it after, kept
+    /// within the driver model's context window, the limit its provider lists. The page the last turn showed is cut to
+    /// its title and address first, since the model acts on the page in front of it. Every page shown in full
+    /// overflowed the context once a long comment thread opened (hn-comments: a refused request billed $1.66): what
+    /// goes next is an earlier turn's screenshot, oldest first, then this page's text outside the viewport, which a
+    /// scroll still reaches. True when the page went whole.
+    #[allow(clippy::too_many_arguments)]
     async fn fit(
         &self,
         chat: &mut Chat,
         content: &Text,
         mut page: String,
         held: Vec<Read>,
+        png: Option<&[u8]>,
         shown: &Observation,
         seen: &HashSet<String>,
     ) -> Step<bool> {
+        if let Some((at, start)) = chat.page.take() {
+            let message = &mut chat.messages[at].content;
+            *message = without_page(message, start);
+        }
         let mut whole = true;
         let mut kept: Vec<usize> = held.iter().map(|read| read.lines.len()).collect();
         let shown_reads = |kept: &[usize], cut: bool| {
@@ -1293,16 +1311,19 @@ impl Agent {
         let actions = Actions { record: chat.record.clone() };
         if let Some(tokens) = self.llm.context_tokens(LLMPurpose::Action).await {
             let limit = crate::retrieval::context_limit(tokens)?;
+            let image_tokens = |width, height| self.llm.image_tokens(LLMPurpose::Action, width, height);
             let fits = |messages: &[Message], page: &str, reads: &str| {
                 let mut messages = messages.to_vec();
-                messages.push(Message::user(turn_text(content, page, reads)));
-                crate::retrieval::request_bytes(&messages, &actions) <= limit
+                let images = png.iter().map(|png| fastbrowse_core::models::Bytes(png.to_vec())).collect();
+                messages.push(Message { images, ..Message::user(turn_text(content, page, reads)) });
+                crate::retrieval::request_bytes(&messages, &actions, &image_tokens) <= limit
             };
+            // Kept while nothing could take them out, a screenshot of an earlier page held the request past the context
+            // for the rest of the run (#1767).
             while !fits(&chat.messages, &page, &reads) {
-                let Some((at, start)) = chat.pages.first().copied() else { break };
-                chat.pages.remove(0);
-                let message = &mut chat.messages[at].content;
-                *message = without_page(message, start);
+                let Some(message) = chat_images(&mut chat.messages).next() else { break };
+                message.images.clear();
+                message.content.push_rule(SCREENSHOT_REMOVED);
             }
             // A fetched page has no viewport to cut it to: a Hacker News thread of 2923 comments was fetched whole and
             // stayed past the driver model's context. A browser lays it out, and what is past the viewport goes.
@@ -1348,7 +1369,7 @@ impl Agent {
                 return Err(AgentError::Budget(BudgetExceeded { reason, budget }).into());
             }
         }
-        chat.pages.push((chat.messages.len(), content.len()));
+        chat.page = Some((chat.messages.len(), content.len()));
         chat.messages.push(Message::user(turn_text(content, &page, &reads)));
         Ok(whole)
     }
@@ -1978,7 +1999,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.messages.push(Message::system(Text::default().rule("rules here")));
         chat.messages.push(Message::user(content));
-        chat.pages.push((1, start));
+        chat.page = Some((1, start));
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "rules here");
         let rewritten = &chat.messages[1].content;
@@ -1986,7 +2007,7 @@ mod tests {
             rewritten.as_str(),
             "Note: click(\"Sav[secret:pin] [secret:pin]\") was refused: the page lets nothing act on it.\nPag[secret:pin]: héllo h[secret:pin]r[secret:pin]"
         );
-        assert_eq!(&rewritten[chat.pages[0].1..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
+        assert_eq!(&rewritten[chat.page.unwrap().1..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
         assert!(rewritten.contains("was refused: the page lets nothing act on it."));
     }
 
@@ -1999,10 +2020,10 @@ mod tests {
         let mut chat = Chat::default();
         chat.messages.push(Message::user("é hello"));
         // Byte 1 is inside the 'é'.
-        chat.pages.push((0, 1));
+        chat.page = Some((0, 1));
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "é h[secret:pin]llo");
-        assert_eq!(chat.pages[0].1, 1);
+        assert_eq!(chat.page.unwrap().1, 1);
     }
 
     /// Cutting a page out of an earlier turn keeps the notice before it, multibyte text included, and its words
@@ -2018,7 +2039,7 @@ mod tests {
         let cut = without_page(&content, start);
         assert_eq!(
             cut.as_str(),
-            "Note: done was refused: [secret:pin]\nPage: Café https://example.test/\n(this page is no longer shown, to keep the conversation within your context)"
+            "Note: done was refused: [secret:pin]\nPage: Café https://example.test/\n(this page is shown only in the turn it came in: read_text with its address reads it again)"
         );
         // Masked at the boundary under a secret the rules contain, the rules still read, and the marker is not blanked.
         let mut masked = Redactor::new();
@@ -2154,6 +2175,14 @@ mod tests {
         assert_eq!(chat.id_of("two", "1"), "1", "a number from the document before names nothing here");
     }
 
+    /// Shown a reply and the comment after it with nothing between them, a run read the comment as the reply (#1763):
+    /// the page text marks each list item, and the driver is told what those lines are.
+    #[test]
+    fn the_system_prompt_explains_the_item_lines() {
+        assert!(SYSTEM.contains("such as `(item 1 of 2, in item 3 of 20)` starts each list item"));
+        assert!(SYSTEM.contains("`(end of list)` ends them; these lines are not the page's words"));
+    }
+
     /// The driver ended a flights search complete on Google's "Oops, something went wrong. Reload" panel, which it
     /// named as an error: told nothing about site failures, it took the error for the search's outcome.
     /// A datepicker run set Date Picker 2 to 31/01/2027 and ended stuck: each done quoted the field's control line
@@ -2178,6 +2207,10 @@ mod tests {
         // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
+        // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
+        assert!(
+            SYSTEM.contains("when one is not a record the claim counts, set tally.scope to the records the task names")
+        );
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
         assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));
@@ -2260,7 +2293,7 @@ mod tests {
         }
         let images: Vec<usize> = messages.iter().map(|message| message.images.len()).collect();
         assert_eq!(images, [0, 1, 1]);
-        assert!(messages[0].content.ends_with("(the screenshot sent with this turn was removed)"));
+        assert!(messages[0].content.ends_with(SCREENSHOT_REMOVED));
     }
 
     /// A long field edited in part keeps every character of the rest, copied by code (#1434).

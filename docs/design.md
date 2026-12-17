@@ -5,7 +5,7 @@ to use it, read [How it works](how-it-works.md).
 
 fastbrowse splits a browser agent into four owners:
 
-- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. Reads change nothing, so reads planned together all run; an action planned behind a read waits and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
+- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. Reads change nothing, so reads planned together all run; an action planned behind a read waits and the model is told. Each turn shows its own page, and an earlier page stays as its title and address, read again with `read_text`; a request past the model's context loses its earlier screenshots first, then the text outside the viewport.
 - **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, and which notes are a tally's records and which number in each is its field. It never picks a step of the run;
 - **An LLM helps where nothing can be copied.** With no start page given, the driver is told no page is open and opens one with `goto`. It writes an answer that has to be composed from the notes.
 - **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
@@ -110,6 +110,10 @@ a container whose listener hears its children's clicks while one of them is pres
 counts as held, so a custom dropdown whose focus target has no box is still offered as the element around it. Listeners on the window, the
 document, the root element and the body hear the whole page, so they mark nothing.
 
+A listened SVG shape with no name, icon, description or class name to go by (a map's drawn polygon or circle) is
+labelled by what it is: its kind, read from its geometry (a triangle, a square, a circle a path draws as two arcs), and
+its fill and outline colours as the browser computes them, such as `triangle, filled #3388ff, outlined #3388ff`.
+
 The browser visits each changed frame, then transfers unchanged control rows by their existing node
 ids and sends only changed rows and guards. The receiver reconstructs the ordered controls against the exact
 document and previous read named by the delta. Each request names the receiver's baseline; a missing or mismatched
@@ -146,7 +150,7 @@ hover, scroll and guard passes read the same facts again when the walk no longer
 snapshots, without allocating new comparison arrays. Repeated heading and scope text reuses its normalized
 lines only when a fresh native read returns the exact same text.
 
-A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
+A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. It also carries `item_path`, every list item it sits inside, outermost first, lists of one included, each naming which item it is (a count of 0 is a size the page says it does not know); the driver's page text writes a line such as `(item 1 of 1, in item 3 of 20)` where an item starts and `(end of list)` where the items end, so a reply reads as part of the comment it answers. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
 The optional `invalid` flag reports `aria-invalid` or a failed native constraint on a field that participates
 in form validation. It describes the current field, without claiming that a submission occurred. A field
 that fails a native constraint also carries `validation_message`, the browser's own words for why, which
@@ -342,9 +346,18 @@ fields, partial field quotes and context fragments. Other source parts must stil
 oldest actions first and then has its long texts cut, each cut saying what it left out. Cut page text carries a marker
 when there is room for one; an excerpt too small to carry the marker is empty.
 
-The driver's conversation is kept within the context window its provider lists for the model. Earlier pages go first,
-each left as its title and address, since the model acts on the page in front of it; then the controls and text outside
-the viewport, which a scroll reaches, with a note saying they were left out.
+The driver's conversation shows each page whole in the turn it came in, and from the next turn on leaves it as its
+title and address, read again with `read_text`, since the model acts on the page in front of it. A long page is shown
+as its viewport and the screen above and below it, with the lines and controls left out named and readable with
+`read_text` and `read_controls`. A page fetched over HTTP has no layout, so its reading order is cut into screens of
+3,600 characters, about what the run's 1280 by 900 window shows of running text, and its first screen is its viewport.
+A scroll moves that viewport a screen down or up, with no browser. A line longer than a screen is shown as far as the
+window reaches into it, with the characters shown named.
+The conversation is kept within the context window its provider lists for the model, with each screenshot counted at
+the tokens its model's provider documents for its pixels, or at the dearest documented rule for a model none names:
+earlier screenshots go first, oldest first, then the controls and text
+outside the viewport, which a scroll reaches, with a note saying they were left out. Jev's site-failure and sign-in
+questions are sent the page as the driver was shown it, its window with what it leaves out named.
 
 A money, time or step limit keeps collected facts and their citations in a partial answer. The status stays
 `budget_exceeded`. A run whose answer must be composed can make reporting calls after its last browser step;
