@@ -5,16 +5,18 @@
 //! key's account, so this command only submits it, shows its steps as they land and prints the result (#1583).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fastbrowse_clients::environment::ConfigurationError;
+use fastbrowse_clients::environment::{ConfigurationError, dotenv, parse_dotenv};
 use fastbrowse_clients::http::{Http, Response};
 use fastbrowse_core::models::Status;
 use fastbrowse_core::py::json::{self, Style};
-use fastbrowse_core::safety::origin_of;
+use fastbrowse_core::safety::{learnt, live, origin_of};
+use fastbrowse_core::telemetry::Trace;
 use serde_json::{Map, Value, json};
 
-use crate::cli::{Args, Context, exit_code};
+use crate::cli::{Args, Context, Holds, exit_code};
 use crate::options;
 
 pub const KEY_ENV: &str = "FASTBROWSE_API_KEY";
@@ -22,6 +24,9 @@ pub const BASE_URL_ENV: &str = "FASTBROWSE_BASE_URL";
 const DEFAULT_BASE_URL: &str = "https://api.fastbrowse.ai";
 const POLL: Duration = Duration::from_secs(2);
 const REQUEST_SECONDS: f64 = 60.0;
+/// The most a submission or a cancel takes from start to end, a silence bound alone leaving a reply that trickles in
+/// unbounded: an interrupted command holds itself open this long for each (`Holds`).
+const REQUEST: Duration = Duration::from_secs(60);
 /// How long the API may stay unreachable before the wait gives up. A deploy or a network blip passes within it; past
 /// it the run is still going on the service, so the error names the run to look up rather than guessing its end.
 const UNREACHABLE: Duration = Duration::from_secs(120);
@@ -61,13 +66,18 @@ fn not_carried(args: &Args) -> Vec<&'static str> {
     .collect()
 }
 
-/// The API's address and key. The key travels in a header, so a plain `http` address is refused except on this
-/// machine, as the hosted SDK refuses it.
-fn endpoint(environ: &HashMap<String, String>) -> Result<(String, String), ConfigurationError> {
-    let key = environ.get(KEY_ENV).filter(|key| !key.is_empty()).ok_or_else(|| {
+/// The API's address and key, from the process environment over the `.env` file the settings are read from. The key
+/// travels in a header, so a plain `http` address is refused except on this machine, as the hosted SDK refuses it.
+fn endpoint(process: &HashMap<String, String>) -> Result<(String, String), ConfigurationError> {
+    let dotenv = dotenv().map(|text| parse_dotenv(&text)).unwrap_or_default();
+    let read = |name: &str| {
+        let written = || dotenv.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value);
+        process.get(name).or_else(written).filter(|value| !value.is_empty())
+    };
+    let key = read(KEY_ENV).ok_or_else(|| {
         ConfigurationError(format!("--hosted needs {KEY_ENV}: make a key at https://console.fastbrowse.ai"))
     })?;
-    let base = environ.get(BASE_URL_ENV).filter(|url| !url.is_empty()).map_or(DEFAULT_BASE_URL, String::as_str);
+    let base = read(BASE_URL_ENV).map_or(DEFAULT_BASE_URL, String::as_str);
     let parsed = url::Url::parse(base).map_err(|error| ConfigurationError(format!("{BASE_URL_ENV}: {error}")))?;
     let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if parsed.scheme() != "https" && !(parsed.scheme() == "http" && local) {
@@ -144,12 +154,16 @@ fn refused(what: &str, response: &Response) -> String {
 }
 
 /// A submitted run the command has not seen end. Dropped before then (Ctrl-C, SIGTERM), it asks the service to cancel,
-/// since the run otherwise keeps browsing and billing on the service with no one waiting for it.
+/// since the run otherwise keeps browsing and billing on the service with no one waiting for it, and holds the
+/// command open until the cancel is answered or its deadline passes.
 struct Submitted {
     http: Http,
     url: String,
     headers: Vec<(String, String)>,
     ended: bool,
+    holds: Holds,
+    /// The submission's hold, dropped after the cancel's is taken so the command is held throughout.
+    _held: Arc<()>,
 }
 
 impl Drop for Submitted {
@@ -159,32 +173,54 @@ impl Drop for Submitted {
         }
         let (http, url, headers) = (self.http.clone(), format!("{}/cancel", self.url), self.headers.clone());
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let held = self.holds.hold(Instant::now() + REQUEST);
             handle.spawn(async move {
-                let _ = http.post_json(&url, &json!({}), &headers, REQUEST_SECONDS).await;
+                let _held = held;
+                let _ =
+                    tokio::time::timeout(REQUEST, http.post_json(&url, &json!({}), &headers, REQUEST_SECONDS)).await;
             });
         }
     }
 }
 
 /// Submit the run. Spawned as a task of its own, because the service can accept a run whose response has not arrived:
-/// interrupted then, the command would not know the run to cancel. The task outlives the interrupt, and with no one left
-/// to take its output, the accepted run is dropped and so cancelled.
+/// interrupted then, the command would not know the run to cancel. The task outlives the interrupt, held open by
+/// `holds` until its deadline, and with no one left to take its output, the accepted run is dropped and so cancelled.
+/// The service offers no cancel that needs no run id, so seeing the response through is the only way to stop the run.
 async fn submit(
     http: Http,
     base: String,
     headers: Vec<(String, String)>,
     body: Value,
+    holds: Holds,
+    held: Arc<()>,
 ) -> Result<(Submitted, Value), ConfigurationError> {
-    let response = http
-        .post_json(&format!("{base}/v1/runs"), &body, &headers, REQUEST_SECONDS)
-        .await
-        .map_err(|error| ConfigurationError(format!("the hosted API could not be reached ({})", error.name())))?;
+    let unreached = |why: &str| ConfigurationError(format!("the hosted API could not be reached ({why})"));
+    let response =
+        tokio::time::timeout(REQUEST, http.post_json(&format!("{base}/v1/runs"), &body, &headers, REQUEST_SECONDS))
+            .await
+            .map_err(|_| unreached("Timeout"))?
+            .map_err(|error| unreached(error.name()))?;
     if !response.is_success() {
         return Err(ConfigurationError(refused("run", &response)));
     }
     let run = response.json_value().unwrap_or_default();
     let id = run.get("id").and_then(Value::as_str).unwrap_or_default();
-    Ok((Submitted { http, url: format!("{base}/v1/runs/{id}"), headers, ended: false }, run))
+    Ok((Submitted { http, url: format!("{base}/v1/runs/{id}"), headers, ended: false, holds, _held: held }, run))
+}
+
+/// The client the run's requests go through, its trace redacted of every secret the run sends and every credential an
+/// address in it carries, request and response alike, as a local run's is: the process-wide trace
+/// (`FASTBROWSE_TRACE`) took the submission with each secret's value in it.
+fn client(body: &Value) -> Http {
+    let mut redactor = learnt(body);
+    for secret in body.get("secrets").and_then(Value::as_array).into_iter().flatten() {
+        let field = |name: &str| secret.get(name).and_then(Value::as_str).unwrap_or_default();
+        redactor.declare(field("name"), field("value"));
+    }
+    let redactor = Arc::new(Mutex::new(redactor));
+    live(&redactor);
+    Http::hyper().with_trace(Trace::disabled().redacting(redactor))
 }
 
 /// The status a finished run reports, or the one its state implies when the service stopped it before the agent
@@ -208,9 +244,11 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     }
     let (base, key) = endpoint(&context.environ)?;
     let body = request(args, &context.environ)?;
-    let http = Http::hyper();
+    let http = client(&body);
     let headers = vec![("authorization".to_owned(), format!("Bearer {key}"))];
-    let (mut submitted, mut run) = match tokio::spawn(submit(http, base, headers, body)).await {
+    let holds = context.holds.clone();
+    let held = holds.hold(Instant::now() + REQUEST);
+    let (mut submitted, mut run) = match tokio::spawn(submit(http, base, headers, body, holds, held)).await {
         Ok(accepted) => accepted?,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     };

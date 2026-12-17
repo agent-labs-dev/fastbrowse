@@ -140,6 +140,7 @@ fn context(environ: &[(&str, &str)], recorder: &Recorder) -> (Context, Buffer, B
         streams: Streams { out: Arc::new(Mutex::new(out.clone())), err: Arc::new(Mutex::new(err.clone())) },
         build: Build::default(),
         kept_at: Default::default(),
+        holds: Default::default(),
     };
     (context, out, err)
 }

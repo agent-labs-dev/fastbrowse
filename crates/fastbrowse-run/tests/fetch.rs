@@ -900,6 +900,23 @@ fn test_the_jar_keeps_cookies_as_a_browser_does() {
     assert_eq!(jar.header("https://www.example.com/"), None);
 }
 
+/// Strict secure cookies (RFC 6265bis section 5.7): a plain HTTP response within a Secure cookie's scope neither
+/// replaces nor deletes it, so a network attacker cannot swap the HTTPS session a read and its browser carry.
+#[test]
+fn test_an_http_response_cannot_replace_or_delete_a_secure_cookie() {
+    let jar = Jar::default();
+    jar.store("https://account.example.com/", ["session=authenticated; Secure; Path=/"]);
+    jar.store("http://account.example.com/", ["session=attacker; Path=/"]);
+    jar.store("http://www.account.example.com/app", ["session=attacker; Domain=account.example.com; Path=/app"]);
+    jar.store("http://account.example.com/", ["session=; Max-Age=0"]);
+    assert_eq!(jar.header("https://account.example.com/").as_deref(), Some("session=authenticated"));
+    // A name no Secure cookie holds, or a scope none overlaps, is still the insecure response's to set.
+    jar.store("http://account.example.com/", ["theme=dark"]);
+    jar.store("http://other.example.com/", ["session=elsewhere"]);
+    assert_eq!(jar.header("http://account.example.com/").as_deref(), Some("theme=dark"));
+    assert_eq!(jar.header("http://other.example.com/").as_deref(), Some("session=elsewhere"));
+}
+
 /// A fetched page had no viewport, so the driver was sent all of a Hacker News thread every turn, 222k tokens (#1768):
 /// its blocks and controls are placed on screens of its reading order, as a browser places them where it draws them,
 /// and its first screen is its viewport.
