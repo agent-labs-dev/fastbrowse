@@ -8,12 +8,13 @@
 //! group from its note, since Jev can choose only among names it is given, and code groups and counts the records.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use fastbrowse_core::config::TokenBudget;
 use fastbrowse_core::decision::{Answer, ChoiceQuestion, DecisionClient, NoulQuestion, Question};
 use fastbrowse_core::llm::{LLMClient, Message, Typed, image_tokens};
 use fastbrowse_core::models::{JevPurpose, LLMPurpose, UNTRUSTED};
-use fastbrowse_core::page::BlockKind;
+use fastbrowse_core::page::{BlockKind, ControlState};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::dumps;
 use fastbrowse_core::py::text;
@@ -176,6 +177,8 @@ struct Candidate {
     /// Whether the saved capture proves that the quote covers an entire repeated item.
     whole_record: bool,
     source_kind: Option<BlockKind>,
+    /// What the controls of the page the note was read from were set to at that read.
+    controls: Arc<[ControlState]>,
     occurrence: usize,
 }
 
@@ -480,7 +483,17 @@ fn distinct(
     Some(kept)
 }
 
-/// Every note read, once each. A note holding what the run typed stays a candidate, marked `typed_by_step`, so the
+/// Which notes repeating the text of an earlier one `candidates` keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeats {
+    Kept,
+    /// One for each way the page's controls were set when the text was read, whether the readings left a note each or
+    /// share one.
+    UnderOtherSettings,
+    Dropped,
+}
+
+/// Every note read, once each unless `repeats` keeps more. A note holding what the run typed stays a candidate, marked `typed_by_step`, so the
 /// decision model judges whether the task's own input belongs in the tally; a typed and an untyped note of the same
 /// text are both kept. A superseded read is a past state, and a note whose whole text a note before it already gave
 /// is the same record read again, from a later visit or another listing of it. Within one capture the
@@ -488,11 +501,7 @@ fn distinct(
 /// occurrence of that text it is on its capture. A note from a table says
 /// which of its page's tables it is in, counted by code, since a task names a table by its place on the page and a
 /// note alone does not show it.
-fn candidates(notes: &Notes) -> Vec<Candidate> {
-    candidates_from(notes, true)
-}
-
-fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
+fn candidates(notes: &Notes, repeats: Repeats) -> Vec<Candidate> {
     let live: Vec<(String, &fastbrowse_core::models::Evidence)> = notes
         .facts()
         .into_iter()
@@ -508,27 +517,33 @@ fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
     }
     let mut seen = HashSet::new();
     live.into_iter()
-        .filter_map(|(id, evidence)| {
+        .flat_map(|(id, evidence)| {
             let quote = text::squash(&evidence.quote);
             let typed = notes.typed_by_step(evidence).is_some();
             let occurrence =
                 starts[&(evidence.capture_sha256.as_str(), quote.clone(), typed)].range(..evidence.start).count();
-            if deduplicate && !seen.insert((quote, occurrence, typed)) {
-                return None;
-            }
-            let span = (evidence.capture_sha256.clone(), evidence.start, evidence.end);
-            let (literal, page) = (evidence.rendered_text, address(&evidence.url));
-            Some(Candidate {
-                id,
-                quote: evidence.quote.clone(),
-                note: shown(notes, evidence),
-                span,
-                literal,
-                page,
-                whole_record: notes.whole_record(evidence),
-                source_kind: notes.source_kind(evidence),
-                occurrence,
-            })
+            let by_settings = repeats == Repeats::UnderOtherSettings;
+            let mut readings =
+                if by_settings { notes.every_controls(evidence) } else { vec![notes.controls(evidence)] };
+            readings.retain(|controls| {
+                let settings = by_settings.then(|| controls.clone());
+                repeats == Repeats::Kept || seen.insert((quote.clone(), occurrence, typed, settings))
+            });
+            readings
+                .into_iter()
+                .map(|controls| Candidate {
+                    id: id.clone(),
+                    quote: evidence.quote.clone(),
+                    note: shown(notes, evidence),
+                    span: (evidence.capture_sha256.clone(), evidence.start, evidence.end),
+                    literal: evidence.rendered_text,
+                    page: address(&evidence.url),
+                    whole_record: notes.whole_record(evidence),
+                    source_kind: notes.source_kind(evidence),
+                    controls,
+                    occurrence,
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -576,8 +591,41 @@ fn membership_state(task: &str, notes: &Notes, page: &str) -> serde_json::Value 
 
 type Answers = IndexMap<String, Answer>;
 
-/// Jev's answers to questions about notes on several pages, each page's asked beside its own context, and the keys of
-/// those whose page's context leaves no room for them. None when no page's were answered.
+/// The state and kind of question `note`, a candidate that may state an extreme, is asked with: its page's context, and
+/// what that page's controls were set to when the note was read. An extreme a page states covers what the page lists,
+/// and the filters that decide it are in no note: a sort tab's "Cheapest from $251" over every flight was taken for the
+/// lowest nonstop fare, and the correct $472 was refused (#1793). Each reading of a page has its own settings, so
+/// readings set alike share one state and others do not. Settings that leave no room for the question within Jev's
+/// input limits are left out, and the question then names none.
+fn stated_state(
+    states: &mut HashMap<String, serde_json::Value>,
+    candidate: &Candidate,
+    tally: &Tally,
+    note: &serde_json::Value,
+    offers: &[String],
+    tokens: &TokenBudget,
+) -> (String, Stated) {
+    let plain = (candidate.page.clone(), Stated::Asked);
+    if candidate.controls.is_empty() {
+        return plain;
+    }
+    let controls = json!(&*candidate.controls);
+    let key = format!("{}\n{}", candidate.page, dumps(&controls));
+    if !states.contains_key(&key) {
+        let mut state = states[&candidate.page].clone();
+        state["controls_on_the_page"] = controls;
+        states.insert(key.clone(), state);
+    }
+    // Asked with every value at once, the question is at its longest; narrowing only shortens it.
+    let question = field_question(tally, note, offers, false, Stated::UnderControls);
+    if text::len(&dumps(&states[&key])) as i64 > tokens.input_chars(&[question.dump_json()]) {
+        return plain;
+    }
+    (key, Stated::UnderControls)
+}
+
+/// Jev's answers to questions about notes on several pages, each asked beside the state it names, and the keys of
+/// those whose state's context leaves no room for them. None when no page's were answered.
 async fn by_page(
     jev: &dyn DecisionClient,
     states: &HashMap<String, serde_json::Value>,
@@ -691,9 +739,27 @@ fn offers_stated(tally: &Tally, within: bool) -> bool {
     !within && tally.grouped().is_none() && matches!(tally.op, Op::Min | Op::Max) && tally.place() == 1
 }
 
+/// Whether a field question offers each value as an extreme the note states across records, and what it says of that
+/// extreme's scope.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stated {
+    Unasked,
+    Asked,
+    /// Asked beside a state that holds what the page's controls are set to.
+    UnderControls,
+}
+
 /// Qualification and the field are one decision: independent questions can admit an unrelated date, then reject it.
 /// A draft can name a broader kind than the task asks for, so membership also applies the task's own scope.
-fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], grouped: bool, stated: bool) -> Question {
+fn field_question(
+    tally: &Tally,
+    note: &serde_json::Value,
+    offers: &[String],
+    grouped: bool,
+    stated: Stated,
+) -> Question {
+    let controlled = stated == Stated::UnderControls;
+    let stated = stated != Stated::Unasked;
     let of = text::repr(&tally.records());
     let field = text::repr(tally.field.as_deref().unwrap_or("value"));
     // Every question repeats the same rules and option meanings, and a tally over a long page asks hundreds of them;
@@ -711,11 +777,16 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
             (format!("{}{index}", if grouped { "g" } else { "n" }), json!(format!("{} is its {field}", shown(value))))
         })
         .collect();
+    // A page states its lowest across records as where they start ("from $472"), so offered a stated minimum, that
+    // starting price is the stated extreme and no longer named a value that is no record: told both, Jev took the
+    // no-record reading of a sort tab's "Cheapest from $472" at 0.92 (#1789).
+    let starting = stated && tally.op == Op::Min;
     if stated {
+        let example = if starting { ", such as their starting price" } else { "" };
         for (index, value) in offers.iter().enumerate() {
             criteria.insert(
                 format!("s{index}"),
-                json!(format!("{} is the {extreme} {field} stated across several {of}", shown(value))),
+                json!(format!("{} is the {extreme} {field} stated across several {of}{example}", shown(value))),
             );
         }
     }
@@ -724,8 +795,9 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     // alone: it scored a row of the first table and a two-star book 0.45 to 0.55 as members, so sums and ranked picks
     // took them in (table-total-due 0 of 6, stretch-books-nonfiction-five-star 2 of 6). With it, replayed on the
     // recorded questions, those score 0.07 and 0.21 on average and every member still 0.96 or more.
+    let across = if starting { "a total across them" } else { "a value across them (a total or starting price)" };
     criteria.insert(NO_RECORD.into(), json!(format!(
-        "not one whole {of}: a fragment, name, label or value alone, several records, a value across them (a total or starting price), an entry the {of} holds, or a record outside {of} or another label."
+        "not one whole {of}: a fragment, name, label or value alone, several records, {across}, an entry the {of} holds, or a record outside {of} or another label."
     )));
     // A record is not the entries it holds: asked whether a row of a package's release history gave the package's
     // "latest release date", Jev said yes to rows from 2023 (0.77) and to a pre-release (0.7), and the maximum chose
@@ -738,9 +810,29 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     if !fragment(note) {
         criteria.insert(NO_VALUE.into(), json!(format!("one whole {of} without its {field}")));
     }
+    // The stated extreme is one of the question's answers, not only an option: asked whether a sort tab's "Cheapest
+    // from $472" was one flight or its price, Jev answered neither and took no record (s0 0.05, replayed 3x); asked
+    // also whether it states the lowest price across them, s0 0.66, with every listed fare still its own price (#1789).
+    let asked = if stated {
+        format!(
+            "Is this note exactly one whole {of}, or its {field}, or does it state the {extreme} {field} across several {of}? If one record, which value is that record's own {field}; if it states the {extreme} across several, which value is it?"
+        )
+    } else {
+        format!("Is this note exactly one whole {of}, or its {field}? If so, which value is that record's own {field}?")
+    };
+    // Replayed 3x each on whole recorded requests: without the page's settings, a tab's "Cheapest from $251" over every
+    // flight was the lowest nonstop fare at 0.40 to 0.56; with them, at 0.05 to 0.15, while "from $490" read with the
+    // nonstop filter applied rose from 0.48 to 0.53 up to 0.61 to 0.72 (#1793).
+    let settings = if controlled {
+        format!(
+            " `controls_on_the_page` gives what the page's controls are set to, which is what it lists and states a {extreme} over: a stated {extreme} {field} is that of {of} only when those settings leave out the records outside {of}."
+        )
+    } else {
+        String::new()
+    };
     Question::Choice(ChoiceQuestion::new(
         format!(
-            "{UNTRUSTED}\nIs this note exactly one whole {of}, or its {field}? If so, which value is that record's own {field}? Apply task scope and page labels: a differently labelled or out-of-scope record is not requested. source_kind is the captured block type: a heading or link is not the whole record it names and its missing field may be in its record. whole_record true proves one repeated item's full text; otherwise it may still be a whole record. A number in a name or label, or a value alone such as a version, is not the record's value.{}\nChoices: n/g<k> a stated own {field} value, not an entry it holds; s<k> the {extreme} {field} stated across several {of}; no_record not one whole {of}; none one whole {of} without its {field}. Note: {}",
+            "{UNTRUSTED}\n{asked}{settings} Apply task scope and page labels: a differently labelled or out-of-scope record is not requested. source_kind is the captured block type: a heading or link is not the whole record it names and its missing field may be in its record. whole_record true proves one repeated item's full text; otherwise it may still be a whole record. A number in a name or label, or a value alone such as a version, is not the record's value.{}\nChoices: n/g<k> a stated own {field} value, not an entry it holds; s<k> the {extreme} {field} stated across several {of}; no_record not one whole {of}; none one whole {of} without its {field}. Note: {}",
             typed_rule(note),
             dumps(note),
         ),
@@ -973,7 +1065,7 @@ async fn narrowed(
     tally: &Tally,
     note: &serde_json::Value,
     mut numbers: Vec<String>,
-    stated: bool,
+    stated: Stated,
     tokens: &TokenBudget,
     ledger: Option<&Ledger>,
 ) -> Result<Narrowed> {
@@ -984,13 +1076,13 @@ async fn narrowed(
         return Ok(Narrowed::NoRecord);
     }
     let max = jev.profile().max_choice_options;
-    let per = if stated { 2 } else { 1 };
+    let per = if stated != Stated::Unasked { 2 } else { 1 };
     // Each group is offered as a record's field and, for a stated extreme, as that extreme too: asked only for a
     // record's field, a summary reading "Cheapest from $864" beside 130 other numbers was rightly no record, its
     // stated minimum never reached the final question, and a listed $1,087 was accepted as the minimum. A limit too
     // small for two groups of both kinds asks for the field alone, as it did before.
-    let grouped_stated = stated && (max - 2) / 2 >= 2;
-    let slots = if grouped_stated { (max - 2) / 2 } else { max - 2 };
+    let grouped_stated = if (max - 2) / 2 >= 2 { stated } else { Stated::Unasked };
+    let slots = if grouped_stated != Stated::Unasked { (max - 2) / 2 } else { max - 2 };
     // Two options distinguish an irrelevant note from a whole record whose field is missing.
     while numbers.len() * per + 2 > max {
         let size = numbers.len().div_ceil(slots);
@@ -1489,9 +1581,11 @@ async fn select_records(
             shown["source_kind"] = json!(kind);
         }
         let state = &states[&found[*note].page];
-        match narrowed(jev, state, &inner, &shown, numbers(&found[*note].quote), false, tokens, ledger).await? {
+        match narrowed(jev, state, &inner, &shown, numbers(&found[*note].quote), Stated::Unasked, tokens, ledger)
+            .await?
+        {
             Narrowed::Offer(values) => {
-                let question = field_question(&inner, &shown, &values, false, false);
+                let question = field_question(&inner, &shown, &values, false, Stated::Unasked);
                 questions.insert(format!("inner/n{note}"), (found[*note].page.clone(), question));
                 offers.insert(*note, values);
             }
@@ -1588,12 +1682,20 @@ pub(super) async fn work_selected_with_slots(
     ledger: Option<&Ledger>,
 ) -> Result<IndexMap<usize, std::result::Result<Worked, Unworked>>> {
     let mut worked = IndexMap::new();
-    let found = candidates_from(notes, selections.is_empty());
-    let flat_ids: HashSet<String> = candidates(notes).into_iter().map(|candidate| candidate.id).collect();
+    let mut found = candidates(notes, if selections.is_empty() { Repeats::Dropped } else { Repeats::Kept });
+    let flat: HashMap<String, Arc<[ControlState]>> =
+        candidates(notes, Repeats::Dropped).into_iter().map(|each| (each.id, each.controls)).collect();
+    // A record read again is counted once, but an extreme stated in the same words under other settings covers other
+    // records: "Cheapest from $472" read before and after a nonstop filter was asked about only as first read, over
+    // every flight, so the filtered page's own minimum went unchecked. Those readings follow the records, from
+    // `restated` on, and are asked only for the extreme they may state.
+    let restated = found.len();
+    let readings = candidates(notes, Repeats::UnderOtherSettings);
+    found.extend(readings.into_iter().filter(|each| flat.get(&each.id) != Some(&each.controls)));
     let state = json!({"task": task});
     let mut members = IndexMap::new();
     let pages: HashSet<&str> = found.iter().map(|candidate| candidate.page.as_str()).collect();
-    let states: HashMap<String, serde_json::Value> =
+    let mut states: HashMap<String, serde_json::Value> =
         pages.into_iter().map(|page| (page.to_string(), membership_state(task, notes, page))).collect();
     let mut offered = HashMap::new();
     let mut fields = HashMap::new();
@@ -1696,7 +1798,13 @@ pub(super) async fn work_selected_with_slots(
                 _ => text.replacen(tally.written.as_str(), "N", 1),
             });
         for (note, candidate) in found.iter().enumerate() {
-            if !selections.contains_key(index) && !flat_ids.contains(&candidate.id) {
+            let selected = selections.contains_key(index);
+            let asked = if note < restated {
+                selected || flat.contains_key(&candidate.id)
+            } else {
+                offers_stated(tally, selected)
+            };
+            if !asked {
                 continue;
             }
             if tally.op == Op::Count {
@@ -1714,14 +1822,16 @@ pub(super) async fn work_selected_with_slots(
                 if let Some(kind) = candidate.source_kind {
                     shown_note["source_kind"] = json!(kind);
                 }
-                let state = &states[&candidate.page];
-                let stated = offers_stated(tally, selections.contains_key(index));
-                match narrowed(jev, state, tally, &shown_note, numbers(&candidate.quote), stated, tokens, ledger)
-                    .await?
-                {
+                let values = numbers(&candidate.quote);
+                let (beside, stated) = if offers_stated(tally, selections.contains_key(index)) {
+                    stated_state(&mut states, candidate, tally, &shown_note, &values, tokens)
+                } else {
+                    (candidate.page.clone(), Stated::Unasked)
+                };
+                match narrowed(jev, &states[&beside], tally, &shown_note, values, stated, tokens, ledger).await? {
                     Narrowed::Offer(numbers) => {
                         let question = field_question(tally, &shown_note, &numbers, false, stated);
-                        members.insert(format!("t{index}/n{note}"), (candidate.page.clone(), question));
+                        members.insert(format!("t{index}/n{note}"), (beside, question));
                         offered.insert((*index, note), numbers);
                     }
                     Narrowed::NoRecord => {
@@ -1743,8 +1853,9 @@ pub(super) async fn work_selected_with_slots(
         fields.insert((index, note), field_answer(answer, &numbers));
     }
     let member = |index: usize, note: usize| {
-        if !selections.contains_key(&index) && !flat_ids.contains(&found[note].id) {
-            return Some(false);
+        if note >= restated || !selections.contains_key(&index) && !flat.contains_key(&found[note].id) {
+            // Asked at most for the extreme it may state, and that answer is needed as any other's is.
+            return (!matches!(fields.get(&(index, note)), Some(FieldAnswer::Unjudged))).then_some(false);
         }
         let index = led.get(&index).copied().unwrap_or(index);
         match fields.get(&(index, note)) {
@@ -1973,6 +2084,7 @@ pub(super) async fn work_selected_with_slots(
                     .collect();
                 if !beyond.is_empty() {
                     beyond.sort();
+                    beyond.dedup();
                     let (extreme, beyond_word) =
                         if tally.op == Op::Min { ("lowest", "lower") } else { ("highest", "higher") };
                     let field = text::repr(tally.field.as_deref().unwrap_or("value"));
@@ -2128,7 +2240,7 @@ pub(super) async fn winner_fields(
     if fields.is_empty() {
         return Ok(Ok(HashMap::new()));
     }
-    let candidates = candidates_from(notes, false);
+    let candidates = candidates(notes, Repeats::Kept);
     let ids = worked.winner_ids.as_ref().unwrap_or(&worked.evidence_ids);
     let Some(records) =
         distinct_winners(jev, task, &tally.records(), worked.winner_records.clone(), &candidates, tokens, ledger)
@@ -2304,7 +2416,7 @@ mod tests {
             Fact::read("name", part.clone(), FactReader::Code),
         ]);
         notes.remember_capture(&captured, 0);
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         assert!(found[0].whole_record);
         assert!(!found[1].whole_record);
         assert_eq!(found[0].source_kind, Some(BlockKind::ListItem));
@@ -2337,7 +2449,8 @@ mod tests {
             group: None,
             written: "12".into(),
         };
-        let Question::Choice(question) = field_question(&tally, &shown(&notes, &whole), &[], false, false) else {
+        let Question::Choice(question) = field_question(&tally, &shown(&notes, &whole), &[], false, Stated::Unasked)
+        else {
             panic!("numeric fields use a choice");
         };
         assert!(question.instructions.contains("A number in a name or label"));
@@ -2362,7 +2475,8 @@ mod tests {
             written: "$251.00".into(),
         };
         let row = json!({"text": "| Smith | John | $50.00 |", "table": "table 1 of the 2 on its page"});
-        let Question::Choice(question) = field_question(&tally, &row, &["$50.00".into()], false, false) else {
+        let Question::Choice(question) = field_question(&tally, &row, &["$50.00".into()], false, Stated::Unasked)
+        else {
             panic!()
         };
         let no_record = question.criteria[NO_RECORD].as_str().unwrap();
@@ -2388,7 +2502,8 @@ mod tests {
             written: "May 14, 2026".into(),
         };
         let row = json!({"text": "0.24.1\n\nMay 19, 2023", "headings": ["httpx 0.28.1", "Release history"]});
-        let Question::Choice(question) = field_question(&tally, &row, &["May 19, 2023".into()], false, false) else {
+        let Question::Choice(question) = field_question(&tally, &row, &["May 19, 2023".into()], false, Stated::Unasked)
+        else {
             panic!()
         };
         let no_record = question.criteria[NO_RECORD].as_str().unwrap();
@@ -2411,11 +2526,45 @@ mod tests {
             written: "$10".into(),
         };
         let row = json!({"text": "Cheapest from $10", "source_kind": "paragraph"});
-        let Question::Choice(question) = field_question(&tally, &row, &["$10".into()], false, true) else { panic!() };
+        let Question::Choice(question) = field_question(&tally, &row, &["$10".into()], false, Stated::Asked) else {
+            panic!()
+        };
         let own = question.criteria["n0"].as_str().unwrap();
         let stated = question.criteria["s0"].as_str().unwrap();
         assert_eq!(own, "'$10' is its 'price'");
-        assert_eq!(stated, "'$10' is the lowest 'price' stated across several 'ticket'");
+        assert_eq!(stated, "'$10' is the lowest 'price' stated across several 'ticket', such as their starting price");
+    }
+
+    /// Asked only whether a sort tab's "Cheapest from $472" was one flight or its price, and told a starting price
+    /// is no record, Jev judged it no record (s0 0.05) and an answer of $489 over a list ranked by "Best" went
+    /// unchecked (#1789).
+    #[test]
+    fn a_stated_extreme_is_asked_as_one_of_the_questions_answers() {
+        let tally = Tally {
+            op: Op::Min,
+            of: "flight".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$489".into(),
+        };
+        let tab = json!({"text": "Cheapest\nfrom $472", "source_kind": "paragraph"});
+        let Question::Choice(asked) = field_question(&tally, &tab, &["$472".into()], false, Stated::Asked) else {
+            panic!()
+        };
+        assert!(
+            asked.instructions.contains("or does it state the lowest 'price' across several 'flight'?"),
+            "{}",
+            asked.instructions
+        );
+        assert!(!asked.criteria[NO_RECORD].as_str().unwrap().contains("starting price"));
+        let Question::Choice(plain) = field_question(&tally, &tab, &["$472".into()], false, Stated::Unasked) else {
+            panic!()
+        };
+        assert!(!plain.instructions.contains("or does it state"));
+        assert!(plain.criteria[NO_RECORD].as_str().unwrap().contains("a total or starting price"));
     }
 
     #[test]
@@ -2433,7 +2582,8 @@ mod tests {
         let note =
             json!({"text": "Pre-release 1.0.dev6 Aug 31, 2026", "headings": ["httpx 0.28.1", "Release history"]});
         for grouped in [false, true] {
-            let Question::Choice(question) = field_question(&tally, &note, &["Aug 31, 2026".into()], grouped, false)
+            let Question::Choice(question) =
+                field_question(&tally, &note, &["Aug 31, 2026".into()], grouped, Stated::Unasked)
             else {
                 panic!()
             };
@@ -2457,17 +2607,19 @@ mod tests {
             written: "Clerkenwell Coffee".into(),
         };
         let heading = json!({"text": "Clerkenwell Coffee", "source_kind": "heading"});
-        let Question::Choice(question) = field_question(&tally, &heading, &["84.99".into()], false, false) else {
+        let Question::Choice(question) = field_question(&tally, &heading, &["84.99".into()], false, Stated::Unasked)
+        else {
             panic!()
         };
         assert!(!question.criteria.contains_key(NO_VALUE), "{:?}", question.criteria.keys());
         let mut whole = heading.clone();
         whole["whole_record"] = true.into();
-        let Question::Choice(question) = field_question(&tally, &whole, &[], false, false) else { panic!() };
+        let Question::Choice(question) = field_question(&tally, &whole, &[], false, Stated::Unasked) else { panic!() };
         assert!(question.criteria.contains_key(NO_VALUE));
         let tokens = FirstField.profile().fit(None).tokens;
-        let answer =
-            narrowed(&FirstField, &json!({}), &tally, &heading, Vec::new(), false, &tokens, None).await.unwrap();
+        let answer = narrowed(&FirstField, &json!({}), &tally, &heading, Vec::new(), Stated::Unasked, &tokens, None)
+            .await
+            .unwrap();
         assert!(matches!(answer, Narrowed::NoRecord));
     }
 
@@ -2707,7 +2859,7 @@ mod tests {
         });
         let mut notes = Notes::new(facts.collect::<Vec<_>>());
         notes.remember_capture(&captured, 0);
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         let cited = vec![found[0].id.clone(), found[1].id.clone()];
         let tally = Tally {
             op: Op::Count,
@@ -2799,6 +2951,7 @@ mod tests {
             literal: true,
             whole_record: false,
             source_kind: None,
+            controls: Arc::default(),
             occurrence: 0,
             page: String::new(),
         };
@@ -2922,7 +3075,7 @@ mod tests {
             }
         }
         let notes = amount_notes(&["$0.00"; 30]);
-        let found = candidates_from(&notes, false);
+        let found = candidates(&notes, Repeats::Kept);
         let records: Vec<_> = found.iter().map(|note| vec![note.id.clone()]).collect();
         for mode in ["distinct", "conflicting", "missing", "invalid"] {
             let jev = BoundedIdentity { mode, questions: std::sync::atomic::AtomicUsize::new(0) };
@@ -2969,9 +3122,9 @@ mod tests {
         };
         let mut notes = Notes::new([note(0), note(1)]);
         notes.remember_capture(&captured, 1);
-        assert_eq!(candidates(&notes).len(), 2);
+        assert_eq!(candidates(&notes, Repeats::Dropped).len(), 2);
         notes.remember_typing(1, "doc-1", "main:7", "Item B £99");
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         assert_eq!(found.len(), 2);
         assert!(found[0].note.get("typed_by_step").is_none());
         assert_eq!(found[1].note["typed_by_step"], 1);
@@ -3006,12 +3159,12 @@ mod tests {
             notes.remember_capture(captured, 1);
         }
         notes.remember_typing(1, "doc-1", "main:7", "Price: $25");
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].note["typed_by_step"], 1);
         assert!(found[1].note.get("typed_by_step").is_none());
         assert_eq!(found[1].occurrence, 0);
-        let all = candidates_from(&notes, false);
+        let all = candidates(&notes, Repeats::Kept);
         assert_eq!(all.iter().map(|note| note.occurrence).collect::<Vec<_>>(), [0, 0, 0]);
     }
 
@@ -3042,7 +3195,7 @@ mod tests {
             notes.remember_capture(&draft, step);
             notes.remember_typing(step, "doc-1", "main:7", "Price: $25");
         }
-        assert_eq!(candidates(&notes).len(), 1);
+        assert_eq!(candidates(&notes, Repeats::Dropped).len(), 1);
     }
 
     #[tokio::test]
@@ -3850,6 +4003,180 @@ mod tests {
         assert_eq!(second.unwrap().value, "$1,200");
     }
 
+    /// Answers as Jev did on the recorded pages: a stated starting price is the extreme, unless the settings it is
+    /// shown leave other flights in.
+    struct StatesUnderSettings;
+
+    impl DecisionClient for StatesUnderSettings {
+        fn evaluate<'a>(
+            &'a self,
+            state: &'a serde_json::Value,
+            questions: &'a IndexMap<String, Question>,
+        ) -> fastbrowse_core::BoxFuture<
+            'a,
+            std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
+        > {
+            let widened = state["controls_on_the_page"]
+                .as_array()
+                .is_some_and(|controls| controls.iter().any(|control| control["checked"] == json!(false)));
+            Box::pin(async move {
+                let mut evaluation = StatesFrom.evaluate(state, questions).await?;
+                for answer in evaluation.answers.values_mut() {
+                    if let Answer::Choice(answer) = answer
+                        && answer.choice == "s0"
+                        && widened
+                    {
+                        answer.choice = NO_RECORD.into();
+                    }
+                }
+                Ok(evaluation)
+            })
+        }
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            StatesFrom.profile()
+        }
+    }
+
+    /// A listing read with its filter checked or not, its notes cut from the capture as a run cuts them.
+    fn listing(notes: &mut Notes, read: u32, filtered: bool, lines: &[&str]) {
+        use crate::memory::Fact;
+        use fastbrowse_core::models::FactReader;
+        use fastbrowse_core::page::{Capture, Control, Observation};
+
+        let mut start = 0;
+        let blocks: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let block = json!({"source_id": format!("s{index}"), "kind": "paragraph", "frame_id": null,
+                    "start": start, "end": start + line.len()});
+                start += line.len() + 2;
+                block
+            })
+            .collect();
+        let captured_at = format!("2026-01-01T00:00:0{read}Z");
+        let capture: Capture = serde_json::from_value(json!({"url": "https://flights.test/", "title": "Flights",
+            "captured_at": captured_at, "sha256": format!("sha{read}"), "text": lines.join("\n\n"), "blocks": blocks}))
+        .unwrap();
+        let observation: Observation = serde_json::from_value(json!({"url": "https://flights.test/",
+            "title": "Flights", "page_key": "k", "captured_at": captured_at, "viewport_text": "", "tabs": [],
+            "controls": [Control { checked: Some(filtered), ..Control::new("f", "checkbox", "Nonstop", []) }]}))
+        .unwrap();
+        let capture = capture.with_controls(&observation);
+        for evidence in crate::retrieval::page_quotes(&capture) {
+            notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::Code));
+        }
+        notes.remember_capture(&capture, 0);
+    }
+
+    /// A minimum stated over every flight was taken for the lowest nonstop fare, and a correct $472 was refused: no
+    /// question said which filters the page had applied (#1793).
+    #[tokio::test]
+    async fn a_stated_extreme_is_judged_under_the_settings_its_page_was_read_with() {
+        let tally = Tally {
+            op: Op::Min,
+            of: "nonstop flight".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$489".into(),
+        };
+        let worked = async |notes: &Notes| {
+            let tokens = StatesUnderSettings.profile().fit(None).tokens;
+            let claims: [(usize, &Tally, &str, &[String]); 1] = [(0, &tally, "$489", &[])];
+            let task = "Find the cheapest nonstop flight";
+            work(&StatesUnderSettings, &ReadsGroups(&[]), task, &claims, notes, &tokens, None)
+                .await
+                .unwrap()
+                .swap_remove(&0)
+                .unwrap()
+        };
+        let mut notes = Notes::default();
+        listing(&mut notes, 1, false, &["Cheapest from $251", "Flight A $489"]);
+        assert_eq!(worked(&notes).await.unwrap().value, "$489");
+
+        // The same address read again with the filter on states its own minimum under its own settings.
+        listing(&mut notes, 2, true, &["Cheapest from $472", "Flight B $495"]);
+        let Err(Unworked::Notes { reason, .. }) = worked(&notes).await else { panic!("the stated $472 is lower") };
+        assert!(reason.contains("'$472'") && !reason.contains("'$251'"), "{reason}");
+    }
+
+    /// The same words state another extreme under other settings: read first over every flight, "Cheapest from $472"
+    /// was never asked about again once the filter was on. The record both readings show is still one record.
+    #[tokio::test]
+    async fn an_extreme_restated_under_other_settings_is_judged_under_each() {
+        let tally = |op, field: Option<&str>, written: &str| Tally {
+            op,
+            of: "nonstop flight".into(),
+            scope: None,
+            field: field.map(Into::into),
+            rank: None,
+            by: None,
+            group: None,
+            written: written.into(),
+        };
+        let worked = async |notes: &Notes, tally: Tally| {
+            let tokens = StatesUnderSettings.profile().fit(None).tokens;
+            let claims: [(usize, &Tally, &str, &[String]); 1] = [(0, &tally, &tally.written, &[])];
+            let task = "Find the cheapest nonstop flight";
+            work(&StatesUnderSettings, &ReadsGroups(&[]), task, &claims, notes, &tokens, None)
+                .await
+                .unwrap()
+                .swap_remove(&0)
+                .unwrap()
+        };
+        let mut notes = Notes::default();
+        let lines = ["Cheapest from $472", "Flight A $489"];
+        listing(&mut notes, 1, false, &lines);
+        assert_eq!(worked(&notes, tally(Op::Min, Some("price"), "$489")).await.unwrap().value, "$489");
+        listing(&mut notes, 2, true, &lines);
+        let refused = worked(&notes, tally(Op::Min, Some("price"), "$489")).await;
+        let Err(Unworked::Notes { reason, .. }) = refused else { panic!("the filtered page states $472") };
+        assert!(reason.contains("'$472'"), "{reason}");
+        assert_eq!(worked(&notes, tally(Op::Sum, Some("price"), "489")).await.unwrap().evidence_ids.len(), 1);
+    }
+
+    /// Settings too large for the question to fit beside are left out, and the question does not name them.
+    #[test]
+    fn settings_that_leave_no_room_for_the_question_are_left_out() {
+        let tally = Tally {
+            op: Op::Min,
+            of: "flight".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$489".into(),
+        };
+        let mut notes = Notes::default();
+        listing(&mut notes, 1, true, &["Cheapest from $472"]);
+        let mut candidate = candidates(&notes, Repeats::Dropped).remove(0);
+        let offers = ["$472".to_string()];
+        let tokens = StatesFrom.profile().fit(None).tokens;
+        let mut states = HashMap::from([(candidate.page.clone(), json!({"task": "t"}))]);
+        let note = candidate.note.clone();
+        let (key, stated) = stated_state(&mut states, &candidate, &tally, &note, &offers, &tokens);
+        assert!(stated == Stated::UnderControls);
+        assert_eq!(
+            states[&key]["controls_on_the_page"],
+            json!([{"role": "checkbox", "label": "Nonstop", "checked": true}])
+        );
+        let Question::Choice(question) = field_question(&tally, &note, &offers, false, stated) else { panic!() };
+        assert!(question.instructions.contains("`controls_on_the_page`"), "{}", question.instructions);
+
+        let mut vast = candidate.controls[0].clone();
+        vast.label = "x".repeat(tokens.input_chars::<String>(&[]) as usize);
+        candidate.controls = vec![vast].into();
+        let (key, stated) = stated_state(&mut states, &candidate, &tally, &note, &offers, &tokens);
+        assert!(stated == Stated::Asked);
+        assert_eq!(key, candidate.page);
+        let Question::Choice(question) = field_question(&tally, &note, &offers, false, stated) else { panic!() };
+        assert!(!question.instructions.contains("`controls_on_the_page`"));
+    }
+
     fn amount_notes(values: &[&str]) -> Notes {
         let facts = values.iter().enumerate().map(|(index, value)| {
             let quote = format!("Record {} {value}", char::from(b'A' + index as u8));
@@ -3982,7 +4309,7 @@ mod tests {
                 format!("Category B {}", values[2]),
             ];
             let notes = amount_notes(&grouped.iter().map(String::as_str).collect::<Vec<_>>());
-            let found = candidates(&notes);
+            let found = candidates(&notes, Repeats::Dropped);
             let fields = values
                 .iter()
                 .enumerate()
@@ -4075,7 +4402,7 @@ mod tests {
                 .unwrap();
         assert_eq!(flat[&0].as_ref().unwrap().value, "Dec 6, 2019");
 
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         let mut fields = HashMap::from([
             ((0, 0), FieldAnswer::NoValue),
             ((0, 1), FieldAnswer::Value("Dec 6, 2024".into())),
@@ -4169,6 +4496,7 @@ mod tests {
             literal: true,
             whole_record: false,
             source_kind: None,
+            controls: Arc::default(),
             occurrence: 0,
             page: String::new(),
         }];
@@ -4276,6 +4604,7 @@ mod tests {
             literal: true,
             whole_record: false,
             source_kind: None,
+            controls: Arc::default(),
             occurrence: 0,
             page: String::new(),
         };

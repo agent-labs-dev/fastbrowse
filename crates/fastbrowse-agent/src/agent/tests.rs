@@ -2843,8 +2843,12 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
         .with_trace(trace.clone());
     agent.redactor().register("password", "hunter2", None);
     let mut state = run_state();
-    let masked = agent.capture().await.expect("capture");
+    let mut filter = button("Remove hunter2");
+    filter.value = Some("hunter2".to_owned());
+    let masked = agent.capture(&observation(&[filter])).await.expect("capture");
     assert!(!masked.text.contains("hunter2"));
+    assert_eq!(masked.controls.len(), 1);
+    assert!(!serde_json::to_string(&masked.controls).unwrap().contains("hunter2"));
     quote_read(&agent, &mut state, masked.clone(), &observation(&[]), &[field]);
 
     let events = trace.events();
@@ -7748,7 +7752,7 @@ async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential
     let agent = sent.agent(Arc::new(Captured(page)));
     assert!(!agent.images_withheld());
     let frame = Some(png(10, 10));
-    agent.capture().await.unwrap();
+    agent.capture(&observation(&[])).await.unwrap();
     assert!(agent.images_withheld());
     let step = StepResult {
         index: 0,

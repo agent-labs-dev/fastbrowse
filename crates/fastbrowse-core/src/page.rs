@@ -528,6 +528,29 @@ pub struct Capture {
     /// A page a browser draws says which blocks it shows, by `Block.in_viewport`, and leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<(i64, i64)>,
+    /// The page's controls as the observation taken with this capture read them (`Capture::with_controls`). What a
+    /// page lists is scoped by what its controls are set to, a filter chip's "Nonstop, Stops, Selected" or a checked
+    /// box, which is no part of its text: a sort tab's "Cheapest from $251" reads the same whether it covers every
+    /// flight or only the nonstop ones (#1793).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<ControlState>,
+}
+
+/// One control as a capture keeps it: what it is, its name, and what it is set to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlState {
+    pub role: String,
+    pub label: String,
+    /// What tells it from a control reading the same (`Control::context`), for one that holds a setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
 }
 
 /// Marks a reader writes around its own advice while it reads a block, such as a link's title beside its label, so
@@ -573,6 +596,36 @@ pub fn unmark_advice(text: &str, advised: impl Fn(&str) -> bool) -> (String, Vec
 }
 
 impl Capture {
+    /// This capture with the controls of `observation`, taken of the same page state, that can set what the page
+    /// shows. A link goes to another page rather than setting this one, so one is kept only when the page marks it
+    /// checked or selected, as a facet link for the current filter is; a listing's every result is a link, and kept,
+    /// they repeated its records beside them. A sensitive field sets nothing a page lists and its value is a secret's.
+    /// One with a setting keeps its context: an "Any" under Brand and an "Any" under Rating are two settings. One
+    /// without, such as an "Add to cart" per product, is kept once, whichever product it is in.
+    pub fn with_controls(mut self, observation: &Observation) -> Self {
+        let mut kept = std::collections::HashSet::new();
+        self.controls = observation
+            .controls
+            .iter()
+            .filter(|control| !control.sensitive)
+            .filter(|control| control.role != "link" || control.checked == Some(true) || control.selected == Some(true))
+            .map(|control| {
+                let value = control.value.clone().filter(|value| !value.is_empty());
+                let set = value.is_some() || control.checked.is_some() || control.selected.is_some();
+                ControlState {
+                    role: control.role.clone(),
+                    label: control.label.clone(),
+                    context: control.context.clone().filter(|_| set),
+                    value,
+                    checked: control.checked,
+                    selected: control.selected,
+                }
+            })
+            .filter(|control| kept.insert(control.clone()))
+            .collect();
+        self
+    }
+
     /// A document title is otherwise context only: a reader cannot cite it when it is absent from the body.
     pub fn with_document_title(mut self) -> Self {
         if self.title.trim().is_empty() {
@@ -1051,6 +1104,44 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_keeps_the_controls_that_set_what_its_page_shows() {
+        let captured = DateTime::now_utc();
+        let mut sensitive = Control::new("e", "textbox", "Card number", []);
+        sensitive.sensitive = true;
+        let observation: Observation = serde_json::from_value(serde_json::json!({
+            "url": "https://shop.test/", "title": "Shop", "page_key": "k", "captured_at": captured,
+            "viewport_text": "", "tabs": [], "controls": [
+                Control { checked: Some(true), ..Control::new("a", "checkbox", "In stock", []) },
+                Control { value: Some(String::new()), ..Control::new("b", "textbox", "Search", []) },
+                Control::new("c", "link", "Product A", []),
+                Control { selected: Some(true), ..Control::new("d", "link", "Shoes", []) },
+                sensitive,
+                Control { context: Some("Product A".into()), ..Control::new("f", "button", "Add to cart", []) },
+                Control { context: Some("Product B".into()), ..Control::new("g", "button", "Add to cart", []) },
+                Control { context: Some("Brand".into()), checked: Some(true), ..Control::new("h", "radio", "Any", []) },
+                Control { context: Some("Rating".into()), checked: Some(true), ..Control::new("i", "radio", "Any", []) },
+            ],
+        }))
+        .unwrap();
+        let capture: Capture = serde_json::from_value(serde_json::json!({
+            "url": "https://shop.test/", "title": "Shop", "captured_at": captured, "sha256": "s", "text": "", "blocks": [],
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(&capture).unwrap().get("controls").is_none());
+        assert_eq!(
+            serde_json::to_value(capture.with_controls(&observation)).unwrap()["controls"],
+            serde_json::json!([
+                {"role": "checkbox", "label": "In stock", "checked": true},
+                {"role": "textbox", "label": "Search"},
+                {"role": "link", "label": "Shoes", "selected": true},
+                {"role": "button", "label": "Add to cart"},
+                {"role": "radio", "label": "Any", "context": "Brand", "checked": true},
+                {"role": "radio", "label": "Any", "context": "Rating", "checked": true},
+            ])
+        );
+    }
+
+    #[test]
     fn document_title_secret_masking_keeps_the_title_span_valid() {
         let mut capture = Capture {
             url: "https://docs.test/".into(),
@@ -1062,6 +1153,7 @@ mod tests {
             inaccessible_frames: 0,
             masked: Vec::new(),
             advice: Vec::new(),
+            controls: Vec::new(),
             viewport: None,
         }
         .with_document_title();
@@ -1088,6 +1180,7 @@ mod tests {
             inaccessible_frames: 0,
             masked: Vec::new(),
             advice: Vec::new(),
+            controls: Vec::new(),
             viewport: None,
         };
         capture = capture.with_document_title();

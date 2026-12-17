@@ -855,8 +855,9 @@ impl Agent {
         Ok(masked)
     }
 
-    pub(super) async fn capture(&self) -> Step<Capture> {
-        let capture = self.trace.phase("capture", self.page.capture()).await?;
+    /// The page in front, read whole, with the controls of `observation`, taken of it before this capture.
+    pub(super) async fn capture(&self, observation: &Observation) -> Step<Capture> {
+        let capture = self.trace.phase("capture", self.page.capture()).await?.with_controls(observation);
         if let Ok(shown) = serde_json::to_value(&capture) {
             self.learn_credentials_shown(&shown);
         }
