@@ -398,7 +398,7 @@ pub(crate) struct State {
     /// (session, request id) -> bytes of a declared body still to arrive, for each open request whose response has come.
     pub(crate) request_bytes_due: HashMap<(String, String), i64>,
     /// Session -> context id -> unique id, for each page world of a document that session shows: its own and every
-    /// same-process frame's, each of which reads its own listeners (snapshot.js `reader`).
+    /// same-process frame's, each of which reads its own listeners (page_world.js `listens`).
     pub(crate) main_worlds: HashMap<String, HashMap<i64, String>>,
     /// Session -> frame id -> the `READ_WORLD` Chrome last reported creating in that frame's document.
     pub(crate) read_worlds: HashMap<String, HashMap<String, ReadWorld>>,

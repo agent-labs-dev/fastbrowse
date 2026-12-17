@@ -1645,7 +1645,7 @@ impl CdpPage {
         let read = "(() => { const navigation = performance.getEntriesByType('navigation')[0]; \
                     return {url: location.href, document_key: String(performance.timeOrigin), \
                     entry: navigation?.name ?? null, status: navigation?.responseStatus || null}; })()";
-        let raw = self.evaluate_in(&session_id, read, None, None).await?;
+        let raw = self.evaluate(&session_id, read).await?;
         Ok(self.answered(&session_id, parse(raw, "_DocumentResponse")?))
     }
 
@@ -2078,32 +2078,9 @@ impl CdpPage {
 
     #[doc(hidden)]
     pub async fn evaluate(&self, session_id: &str, expression: &str) -> Result<Value, BrowserError> {
-        self.evaluate_in(session_id, expression, None, None).await
-    }
-
-    async fn evaluate_in(
-        &self,
-        session_id: &str,
-        expression: &str,
-        context_id: Option<i64>,
-        unique_context_id: Option<&str>,
-    ) -> Result<Value, BrowserError> {
-        let mut params = json!({"expression": expression, "returnByValue": true, "awaitPromise": true});
-        if let Some(context) = context_id {
-            params["contextId"] = context.into();
-        }
-        if let Some(unique) = unique_context_id {
-            params["uniqueContextId"] = unique.into();
-        }
-        // Every read the run makes is in the read world, on the browser's own built-ins, unless the caller names a world.
-        let read = context_id.is_none() && unique_context_id.is_none();
-        let run = |params: Value| async move {
-            if read {
-                self.session.evaluate_read(session_id, params).await
-            } else {
-                self.session.send("Runtime.evaluate", params, Some(session_id)).await
-            }
-        };
+        let params = json!({"expression": expression, "returnByValue": true, "awaitPromise": true});
+        // Every read the run makes is in the read world, on the browser's own built-ins.
+        let run = |params: Value| self.session.evaluate_read(session_id, params);
         let mut out = run(params.clone()).await?;
         if out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(SNAPSHOT_UNINSTALLED)) {
             // A document older than the session never ran the script that installs snapshot.js. The call threw as it
