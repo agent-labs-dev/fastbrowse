@@ -623,6 +623,22 @@ async fn test_a_block_carries_every_item_it_sits_inside() {
     h.close().await;
 }
 
+/// The only items of two one-item lists have equal places, so each step of a path names which item it is: compared by
+/// place, a page that puts each comment in a list of its own read as one comment running on.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_the_only_items_of_two_lists_are_different_items() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(&h.session, "<ul><li><p>alice Great mod.</p></li></ul><ul><li><p>bob Crashes on load.</p></li></ul>")
+        .await;
+    let capture = content_capture(&h.page).await;
+    let path = |text: &str| capture.blocks.iter().find(|b| text_of(&capture, b) == text).unwrap().item_path.clone();
+    let (alice, bob) = (path("alice Great mod."), path("bob Crashes on load."));
+    assert_eq!((alice[0].position, alice[0].count, bob[0].position, bob[0].count), (1, 1, 1, 1));
+    assert_ne!(alice, bob);
+    h.close().await;
+}
+
 /// A block inside an item is a part of it: a card item that is not a leaf, or an ARIA list item, gives its place to the
 /// blocks read inside it, and a declared size of -1 is an unknown count, not the rendered one.
 #[tokio::test(flavor = "multi_thread")]

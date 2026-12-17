@@ -28,7 +28,8 @@ use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{Artifact, Link, Operation, StepOutcome};
 use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::{
-    ActResult, Action, Block, BlockKind, BrowserError, Capture, Control, Observation, Page, PageResult, Tab, Unread,
+    ActResult, Action, Block, BlockKind, BrowserError, Capture, Control, Observation, Page, PageResult, PathItem, Tab,
+    Unread,
 };
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::{sha256_hex, text};
@@ -266,6 +267,12 @@ pub async fn fetch_document(
                 let blocks = blocks.into_iter().map(|block| Found {
                     heading_path: headings.iter().chain(&block.heading_path).cloned().collect(),
                     frame_id: Some(frame_id.clone()),
+                    // A frame's document numbers its own items, so the frame names them within the page's.
+                    item_path: block
+                        .item_path
+                        .iter()
+                        .map(|step| PathItem { item: format!("{frame_id}/{}", step.item), ..step.clone() })
+                        .collect(),
                     ..block
                 });
                 framed.push((at, blocks.collect::<Vec<_>>()));
@@ -406,6 +413,29 @@ struct Loaded {
     controls: Vec<Control>,
     scripts: bool,
     generation: u64,
+    /// The screen of the reading order the viewport shows, counted from the top of the document.
+    screen: i32,
+}
+
+impl Loaded {
+    /// Move the viewport to `screen`, clamped to the document's screens, placing each block and control from it as a
+    /// browser does after a scroll: told that scroll moves the viewport, a fetched page that could not scroll sent the
+    /// run to a browser it did not need (#1768). Whether the viewport moved.
+    fn show(&mut self, screen: i32) -> bool {
+        let read = |block: &Block| block.kind != BlockKind::DocumentTitle;
+        let last = self.capture.blocks.iter().filter(|block| read(block)).map(|block| screen_of(block.start)).max();
+        let screen = screen.clamp(0, last.unwrap_or(0));
+        let moved = screen - self.screen;
+        for block in self.capture.blocks.iter_mut().filter(|block| read(block)) {
+            block.in_viewport = screen_of(block.start) == screen;
+        }
+        for control in &mut self.controls {
+            control.screen -= moved;
+            control.offscreen = control.screen != 0;
+        }
+        self.screen = screen;
+        moved != 0
+    }
 }
 
 impl Default for Loaded {
@@ -417,6 +447,7 @@ impl Default for Loaded {
             controls: Vec::new(),
             scripts: false,
             generation: 0,
+            screen: 0,
         }
     }
 }
@@ -489,6 +520,7 @@ impl FetchedPage {
         loaded.controls = fetched.controls;
         loaded.scripts = fetched.scripts;
         loaded.generation += 1;
+        loaded.screen = 0;
         Ok(())
     }
 }
@@ -534,11 +566,11 @@ impl Page for FetchedPage {
                 document_key: capture.sha256.clone(),
                 controls: loaded.controls.clone(),
                 viewport_text: capture.text.clone(),
-                viewport_key: capture.sha256.clone(),
+                // The viewport's place is the screen it shows, so a scroll reads as a new place, as on a browser.
+                viewport_key: format!("{}#{}", capture.sha256, loaded.screen),
                 offscreen_text: String::new(),
                 visual_content: false,
                 media: Vec::new(),
-                // Nothing here can be scrolled, clicked or looked at, so no step may be chosen to do it.
                 tabs: loaded
                     .requested
                     .iter()
@@ -591,6 +623,22 @@ impl Page for FetchedPage {
     fn act<'a>(&'a self, action: &'a Action, _observation: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
         Box::pin(async move {
             self.gate().await?;
+            // The page scrolls by a screen of its reading order, as a browser's page scrolls by its window. A scroll
+            // area is drawn by a browser, so a fetched page has none to scroll.
+            if matches!(action.operation, Operation::Scroll | Operation::ScrollUp) && action.target_id.is_none() {
+                let step = if action.operation == Operation::ScrollUp { -1 } else { 1 };
+                let mut loaded = self.loaded.lock().unwrap();
+                let screen = loaded.screen + step;
+                let moved = loaded.show(screen);
+                return Ok(ActResult {
+                    outcome: StepOutcome::Executed,
+                    failure: None,
+                    page_changed: moved,
+                    detail: None,
+                    moved: false,
+                    landed: None,
+                });
+            }
             // An address the run chose opens as a link does: a whole-list task's next page is read from an earlier
             // page, so it is no link on this one.
             let link = match action.operation {

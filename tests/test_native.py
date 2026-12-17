@@ -980,7 +980,7 @@ def test_capture_item_place_crosses_the_python_model_boundary() -> None:
             {
                 **block,
                 "item_place": {"position": 2, "count": 3},
-                "item_path": [{"position": 4, "count": 20}, {"position": 2, "count": 3}],
+                "item_path": [{"item": "7", "position": 4, "count": 20}, {"item": "9", "position": 2, "count": 3}],
             },
             {**block, "source_id": "s1"},
         ],
@@ -988,7 +988,10 @@ def test_capture_item_place_crosses_the_python_model_boundary() -> None:
     capture = Capture.model_validate(written)
     place = capture.blocks[0].item_place
     assert place is not None and (place.position, place.count) == (2, 3)
-    assert [(item.position, item.count) for item in capture.blocks[0].item_path] == [(4, 20), (2, 3)]
+    assert [(item.item, item.position, item.count) for item in capture.blocks[0].item_path] == [
+        ("7", 4, 20),
+        ("9", 2, 3),
+    ]
     assert capture.blocks[1].item_place is None
     assert capture.blocks[1].item_path == ()
     assert Capture.model_validate_json(capture.model_dump_json()).blocks == capture.blocks

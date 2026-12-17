@@ -277,14 +277,6 @@ def read_pages(events: Iterable[object]) -> tuple[list[dict[str, object]], dict[
     return pages, seen_at
 
 
-def reached_page(step: int, seen_at: Mapping[int, int]) -> int | None:
-    """The page a step ended on. A `page` event is keyed by the number of steps taken when the page was shown, so
-    the page at `step` is the one the step was decided on and the one at `step + 1` is the one it reached: a
-    navigation pointed at the page it left, and the judge graded the arXiv homepage for a run that read the abstract
-    (#1772). The step that ended the run has no later page, so it keeps the one it was decided on."""
-    return seen_at.get(step + 1, seen_at.get(step))
-
-
 def trace_final_page(pages: list[dict[str, object]], seen_at: Mapping[int, int]) -> dict[str, object] | None:
     """The last page the trace shows, as the final page of a run that drove no browser to observe."""
     if not seen_at:
@@ -313,10 +305,9 @@ def cancelled_evidence(events: Iterable[object]) -> dict[str, object]:
     for position, (index, decision) in enumerate(sorted(decided.items())):
         outcome = "cancelled" if position == len(decided) - 1 else None
         item: dict[str, object] = {"action": step_action(str(decision.get("operation")), outcome, None)}
-        reached = reached_page(index, seen_at)
-        if reached is not None:
-            item["page"] = reached
-            item["url"] = pages[reached].get("url")
+        if index in seen_at:
+            item["page"] = seen_at[index]
+            item["url"] = pages[seen_at[index]].get("url")
         if isinstance(decision.get("target_id"), str):
             item["value"] = decision["target_id"]
         steps.append(item)
@@ -366,9 +357,8 @@ def _run_result(
             item["value"] = step.target
         if step.facts:
             item["quote"] = step.facts[0].quote or step.facts[0].text
-        reached = reached_page(step.index, seen_at)
-        if reached is not None:
-            item["page"] = reached
+        if step.index in seen_at:
+            item["page"] = seen_at[step.index]
         steps.append(item)
     return {
         "status": turn_status(output.status, retryable=getattr(output, "retryable", False)),

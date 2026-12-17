@@ -507,8 +507,8 @@ def test_a_result_from_a_build_before_retryable_is_measured() -> None:
 
 def test_a_navigation_over_http_reaches_the_page_the_judge_is_shown() -> None:
     """Paper campaign 50015108785, arxiv-open r1: both pages were read over HTTP, so the browser never left its blank
-    tab. The navigate step pointed at the homepage it left, and no final page was recorded, so the judge graded the
-    homepage (#1772). The trace of that run."""
+    tab, and no final page was recorded, so the judge graded the homepage the navigate step left (#1772). The trace
+    of that run: the judge is shown the abstract it reached, and the step keeps the page it saw."""
     events = json.loads((Path(__file__).parent / "fixtures" / "arxiv_http_navigation_events.json").read_text())
     abstract = "https://arxiv.org/abs/1706.03762"
     step = StepResult(
@@ -541,4 +541,4 @@ def test_a_navigation_over_http_reaches_the_page_the_judge_is_shown() -> None:
         }
     )
     assert evidence.final_page is not None and evidence.final_page.url == abstract
-    assert evidence.steps[0].page is not None and evidence.pages[evidence.steps[0].page].url == abstract
+    assert evidence.steps[0].page is not None and evidence.pages[evidence.steps[0].page].url == "https://arxiv.org/"

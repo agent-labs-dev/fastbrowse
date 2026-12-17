@@ -1232,7 +1232,6 @@ impl Agent {
             Err(error) => {
                 let (messages, reported, secrets_told, notices, images_told) = untold;
                 state.chat.messages.truncate(messages);
-                state.chat.page = state.chat.page.filter(|(at, _)| *at < messages);
                 (state.chat.reported, state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
                     (reported, secrets_told, notices, images_told);
                 return Err(error);

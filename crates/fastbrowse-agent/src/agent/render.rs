@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use fastbrowse_core::page::{Block, BlockKind, Capture, Control, ItemPlace, Observation};
+use fastbrowse_core::page::{Block, BlockKind, Capture, Control, Observation, PathItem};
 
 /// `observation` as lines, with `seen` the control ids of the page the driver looked at before. `text` is the page's
 /// captured text, the text a quote is checked against; without it the observation's visible text goes instead.
@@ -158,7 +158,7 @@ pub(super) fn page_text(capture: &Capture) -> String {
 /// the items around it change.
 fn shown_blocks(capture: &Capture) -> Vec<(&Block, String)> {
     let page = crate::retrieval::text::Page::new(capture);
-    let mut items: &[ItemPlace] = &[];
+    let mut items: &[PathItem] = &[];
     let mut shown = Vec::new();
     for block in read_blocks(capture) {
         let text = page.slice(block.start, block.end);
@@ -185,14 +185,16 @@ fn read_blocks(capture: &Capture) -> impl Iterator<Item = &Block> {
 /// inside `now`, both outermost first; None when they are the same items. Shown items one after another with nothing
 /// between them, a run on CurseForge read a reply as the top-level comment after it and left that comment out of the
 /// five newest (#1763). An item nested in another names the items around it, since a window can start inside one.
-fn item_mark(before: &[ItemPlace], now: &[ItemPlace]) -> Option<String> {
+/// Items are told apart by which item they are, not their places: the only items of two one-item lists have equal
+/// places, and compared by place a page that puts each comment in a list of its own ran them together.
+fn item_mark(before: &[PathItem], now: &[PathItem]) -> Option<String> {
     if before == now {
         return None;
     }
     if now.is_empty() {
         return Some("(end of list)".to_string());
     }
-    let place = |item: &ItemPlace| match item.count {
+    let place = |item: &PathItem| match item.count {
         0 => format!("item {}", item.position),
         count => format!("item {} of {count}", item.position),
     };
@@ -219,7 +221,7 @@ fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
 /// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's marks.
 pub(super) fn quoted_in(capture: &Capture, quote: &str) -> Option<fastbrowse_core::models::Evidence> {
     crate::retrieval::quoted(capture, quote).or_else(|| {
-        let mut items: &[ItemPlace] = &[];
+        let mut items: &[PathItem] = &[];
         let mut marks = HashSet::new();
         for block in read_blocks(capture) {
             marks.extend(item_mark(items, &block.item_path));
@@ -387,7 +389,7 @@ mod tests {
 
     /// A CurseForge-like thread: comment 3 of 20 with one reply nested in it, then comment 4 and the page's footer.
     fn thread() -> Capture {
-        let place = |position, count| ItemPlace { position, count };
+        let place = |item: &str, position, count| PathItem { item: item.into(), position, count };
         let mut capture = crate::retrieval::testing::capture(&[
             (BlockKind::Paragraph, "user_wa1 2 days ago Does it work in caves?"),
             (BlockKind::Paragraph, "cjber 1 day ago Yes."),
@@ -395,8 +397,13 @@ mod tests {
             (BlockKind::Paragraph, "linda535 1 day ago Thanks!"),
             (BlockKind::Paragraph, "Terms of service"),
         ]);
-        let paths =
-            [vec![place(3, 20)], vec![place(3, 20), place(1, 1)], vec![place(3, 20)], vec![place(4, 20)], vec![]];
+        let paths = [
+            vec![place("c3", 3, 20)],
+            vec![place("c3", 3, 20), place("r1", 1, 1)],
+            vec![place("c3", 3, 20)],
+            vec![place("c4", 4, 20)],
+            vec![],
+        ];
         for (block, path) in capture.blocks.iter_mut().zip(paths) {
             block.item_path = path;
         }
@@ -413,9 +420,23 @@ mod tests {
              (item 4 of 20)\nlinda535 1 day ago Thanks!\n\n\
              (end of list)\nTerms of service"
         );
-        let unknown = ItemPlace { position: 41, count: 0 };
-        assert_eq!(item_mark(&[], &[unknown]).as_deref(), Some("(item 41)"));
-        assert_eq!(item_mark(&[unknown], &[unknown]), None);
+        let unknown = PathItem { item: "u".into(), position: 41, count: 0 };
+        assert_eq!(item_mark(&[], std::slice::from_ref(&unknown)).as_deref(), Some("(item 41)"));
+        assert_eq!(item_mark(std::slice::from_ref(&unknown), std::slice::from_ref(&unknown)), None);
+    }
+
+    /// A page that wraps each comment in a list of its own: `<ul><li>A</li></ul><ul><li>B</li></ul>`. Both items are
+    /// the first of one, so compared by place nothing marked where A ended and B began.
+    #[test]
+    fn the_only_items_of_two_lists_are_marked_apart() {
+        let mut capture = crate::retrieval::testing::capture(&[
+            (BlockKind::ListItem, "alice Great mod."),
+            (BlockKind::ListItem, "bob Crashes on load."),
+        ]);
+        for (block, item) in capture.blocks.iter_mut().zip(["a", "b"]) {
+            block.item_path = vec![PathItem { item: item.into(), position: 1, count: 1 }];
+        }
+        assert_eq!(page_text(&capture), "(item 1 of 1)\nalice Great mod.\n\n(item 1 of 1)\nbob Crashes on load.");
     }
 
     #[test]

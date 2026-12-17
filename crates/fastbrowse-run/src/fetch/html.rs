@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use encoding_rs::{Encoding, UTF_8};
 use fastbrowse_core::models::Operation;
-use fastbrowse_core::page::{ADVICE_CLOSE, ADVICE_OPEN, BlockKind, Control, ItemPlace, unmark_advice};
+use fastbrowse_core::page::{ADVICE_CLOSE, ADVICE_OPEN, BlockKind, Control, ItemPlace, PathItem, unmark_advice};
 use fastbrowse_core::py::text;
 use html5ever::Attribute;
 use html5ever::tendril::StrTendril;
@@ -509,12 +509,12 @@ fn positive(value: Option<String>) -> Option<i64> {
 }
 
 /// A list item and the tag token that closes it, which ends the item's hold on the blocks read inside it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct OpenItem {
     place: Option<ItemPlace>,
-    /// The item's place with lists of one and unknown sizes (count 0) kept, as `capture.js` writes each step of a
+    /// The item and its place with lists of one and unknown sizes (count 0) kept, as `capture.js` writes each step of a
     /// block's item path.
-    step: Option<ItemPlace>,
+    step: Option<PathItem>,
     close: usize,
 }
 
@@ -597,6 +597,8 @@ impl Tree {
             // An item with no place worth stating is still the nearest item around what it holds, so an inner one
             // does not lend its enclosing item's place to the blocks inside it.
             let place = step.filter(|place| place.count > 1);
+            // The item is named by its element, since two items' places can be equal.
+            let step = step.map(|ItemPlace { position, count }| PathItem { item: i.to_string(), position, count });
             places.insert(element.start, OpenItem { place, step, close: element.close });
         }
         places
@@ -822,7 +824,7 @@ pub struct Found {
     /// The place of the list item the block is or sits inside, as `capture.js` states it.
     pub item_place: Option<ItemPlace>,
     /// Every list item the block sits inside, outermost first, as `capture.js` states it.
-    pub item_path: Vec<ItemPlace>,
+    pub item_path: Vec<PathItem>,
     pub fields: Vec<fastbrowse_core::page::SourceField>,
     /// Where this read wrote its own advice into the block's text, as code point ranges with the space before each.
     pub advice: Vec<(i64, i64)>,
@@ -1032,8 +1034,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Every item open around what is read now, outermost first.
-    fn item_path(&self) -> Vec<ItemPlace> {
-        self.places.iter().filter_map(|open| open.step).collect()
+    fn item_path(&self) -> Vec<PathItem> {
+        self.places.iter().filter_map(|open| open.step.clone()).collect()
     }
 
     /// Ends the items the tag token at `at` closes. An item can end with no block break after it (an inline item, or one
@@ -2716,6 +2718,18 @@ mod tests {
         assert_eq!(path("linda535 thanks"), [(2, 2)]);
         assert_eq!(path("Footer"), []);
         assert_eq!(path("Unsized"), [(1, 0)]);
+    }
+
+    /// The only items of two one-item lists have equal places, so each step of a path names which item it is: compared
+    /// by place, a page that puts each comment in a list of its own read as one comment running on.
+    #[test]
+    fn the_only_items_of_two_lists_are_different_items() {
+        let (_, found) =
+            blocks("<ul><li>alice Great mod.</li></ul><ul><li>bob Crashes on load.</li></ul>", "https://example.test/");
+        let path = |text: &str| found.iter().find(|block| block.text == text).unwrap().item_path.clone();
+        let (alice, bob) = (path("alice Great mod."), path("bob Crashes on load."));
+        assert_eq!((alice[0].position, alice[0].count, bob[0].position, bob[0].count), (1, 1, 1, 1));
+        assert_ne!(alice, bob);
     }
 
     /// An item belongs to its nearest list: layout wrappers between a list and its items do not take them from it, and

@@ -850,6 +850,14 @@
     const place = el && placeOf(el);
     return place?.count > 1 ? { item_place: place } : {};
   }
+  // Which item an element is, within this capture: places alone do not tell items apart, since the only items of two
+  // one-item lists are both the first of one, and a page that puts each comment in a list of its own read as one
+  // comment running on.
+  const itemIds = new Map();
+  const itemId = el => {
+    if (!itemIds.has(el)) itemIds.set(el, String(itemIds.size));
+    return itemIds.get(el);
+  };
   // Every item a block sits inside, outermost first, lists of one included. Without them the page text ran a reply
   // into the comments around it: CurseForge's "Hide 1 Reply" was followed by the next top-level comment with nothing
   // to say the reply had ended, and a run counting the five newest comments skipped that one as the reply (#1763).
@@ -857,7 +865,7 @@
     const path = [];
     for (let at = node && flatClosest(node, PLACED); at; at = flatClosest(flatParent(at), PLACED)) {
       const place = placeOf(at);
-      if (place) path.unshift(place);
+      if (place) path.unshift({ item: itemId(at), ...place });
     }
     return path.length ? { item_path: path } : {};
   }

@@ -418,6 +418,20 @@ pub struct ItemPlace {
     pub count: i64,
 }
 
+/// One list item a block sits inside: which item it is, and its place. Two items' places can be equal, as the only
+/// items of two one-item lists are, so `item` tells them apart: a page that wraps each comment in a list of its own
+/// read as one item running on (#1763).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathItem {
+    /// The item's identity within the capture: the same for every block inside it, and no other item's.
+    pub item: String,
+    #[serde(deserialize_with = "lax::int_ge0")]
+    pub position: i64,
+    #[serde(deserialize_with = "lax::int_ge0")]
+    pub count: i64,
+}
+
 /// One structured value's exact place in the rendered capture, in Unicode code points.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -480,7 +494,7 @@ pub struct Block {
     /// ends and a nested one starts, which `item_place` alone does not say. A count of 0 is a size the page says it
     /// does not know.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub item_path: Vec<ItemPlace>,
+    pub item_path: Vec<PathItem>,
     /// Some of this block is drawn inside the viewport when the page is captured, so the viewport's place in
     /// `Capture.text` is the span of the blocks that say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

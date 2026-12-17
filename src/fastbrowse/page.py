@@ -195,6 +195,14 @@ class ItemPlace(Frozen):
     count: int = Field(ge=0)
 
 
+class PathItem(Frozen):
+    """One list item a block sits inside: which item it is within the capture, and its place in its list."""
+
+    item: str
+    position: int = Field(ge=0)
+    count: int = Field(ge=0)
+
+
 class Block(Frozen):
     source_id: str
     source_url: str | None = None
@@ -217,7 +225,7 @@ class Block(Frozen):
     so its kind does not say this."""
     item_place: ItemPlace | None = Field(default=None, exclude_if=lambda place: place is None)
     """The place of the list item this block is, or sits inside: a label does not say it is the third of the list."""
-    item_path: tuple[ItemPlace, ...] = Field(default=(), exclude_if=lambda path: not path)
+    item_path: tuple[PathItem, ...] = Field(default=(), exclude_if=lambda path: not path)
     """Every list item this block sits inside, outermost first, its own included, with lists of one: where one item
     ends and a nested one starts. A count of 0 is a size the page says it does not know."""
     in_viewport: bool = Field(default=False, exclude_if=lambda shown: not shown)
