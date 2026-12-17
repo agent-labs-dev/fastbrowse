@@ -1884,8 +1884,8 @@ impl CdpPage {
             // one whose listeners a document.open removed) a missing report proves nothing, so there is nothing to
             // wait for: one read that follows the press says whether it was reported, and the step is unconfirmed
             // when it was not. A page that answers neither is hung.
-            let (mut released, silent) = (false, !watched);
-            let silent = silent || {
+            let mut released = false;
+            let silent = !watched || {
                 let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
                 let arrived = self.until_dialog(arrival).await;
                 released = matches!(arrived, Some(Ok(Ok(()))));

@@ -916,9 +916,7 @@
     try {
       inner = e.contentDocument;
       body = inner?.body;
-    } catch {
-      body = null;
-    }
+    } catch {}
     if (!body || !granted(inner, e)) {
       inaccessible++;
       return;
