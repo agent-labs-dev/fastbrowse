@@ -137,7 +137,13 @@ impl Agent {
             }
             // Told to repeat the action that led to a failed send, the driver sent a message again, which can make it
             // twice when the first went through.
-            let reason = if sent {
+            let reason = if !sent && state.built_address(&observation.url) {
+                // A 404 at an address the driver made up says the address may be wrong, not that the site failed; told
+                // to reload it, the driver opened the same one three times.
+                "The page reports a failure, but this address is one the run built itself: the task did not write it \
+                and no page the run was shown linked to it, so the address may be what is wrong, not the site. Go back \
+                to an address the task or a page gave and carry on from there, or give up."
+            } else if sent {
                 "The site's reply to what the run sent reports a failure, so the task is not done and whether it went \
                 through is unknown: sending it again can make it twice. Look for its result where the site shows it, or, \
                 when it is nowhere to see, give_up as site_failed: a sign-in or other wall met while looking for it does \
