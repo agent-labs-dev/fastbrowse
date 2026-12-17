@@ -894,6 +894,13 @@ _INTENDED: dict[str, str] = {
     "heldout-turtles-discoverer": "Carettochelyidae, the Pig-nosed turtle, was first discovered in 1887 by Boulenger.",
     "heldout-rfc-421": "Section 15.5.20, titled 421 Misdirected Request.",
     "heldout-python-bit-count": "int.bit_count() was added in Python 3.10.",
+    # The header's thumbnail shows on every tab of the listing, so a judge shown an empty Gallery tab took it for one
+    # gallery image and passed a count of 1 (#1778).
+    "sweep-wago-listing": (
+        "The gallery count is the number of images the Gallery tab's own content lists, across its pages. The addon's"
+        " thumbnail in the page header shows on every tab, About included, and is not a gallery image, so a Gallery"
+        " tab that lists no images holds 0."
+    ),
 }
 
 
