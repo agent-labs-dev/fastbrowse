@@ -1,6 +1,8 @@
 mod common;
 
-use common::{control, eval_active, harness, turn};
+use common::{control, eval_active, harness, harness_with, turn};
+use fastbrowse_browser::session::SessionOptions;
+use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{Operation, StepOutcome};
 use fastbrowse_core::page::Action;
 
@@ -325,5 +327,96 @@ async fn a_page_getter_learns_nothing_of_the_question_that_reads_it() {
     assert_ne!(count, "0", "the page's getter never ran");
     assert!(names.chars().all(|c| c == '|'), "{names}");
     assert_eq!(eval_active(&h.session, "window.errors.join()").await, "");
+    h.close().await;
+}
+
+/// What the page's world keeps for the run is looked up by name, and a name it has not set yet was answered by the
+/// page's `Object.prototype`: a value there stood for Chrome's listener API, so no listener was ever read, and a setter
+/// there was handed that API.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_neither_blocks_nor_receives_the_listener_api() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let mut wrong = Vec::new();
+    for inherited in [
+        "Object.prototype.listeners = null",
+        "Object.prototype.listeners = () => ({})",
+        "Object.defineProperty(Object.prototype, 'listeners', { set(value) { window.got.push(typeof value); } })",
+        "Object.defineProperty(Object.prototype, 'value', { get() { return 1; }, set(value) { window.got.push(typeof value); } })",
+        "Object.defineProperty(window, 'getEventListeners', { configurable: true, get() { window.got.push('read'); } })",
+    ] {
+        h.goto("/icons.html").await;
+        let script = r##"(() => {
+          window.got = [];
+          document.body.innerHTML = '<span id="cart">Open cart</span>';
+          document.querySelector('#cart').addEventListener('click', () => {});
+          INHERITED;
+        })()"##;
+        eval_active(&h.session, &script.replace("INHERITED", inherited)).await;
+        let observation = h.observe().await;
+        let got = eval_active(&h.session, "window.got.join()").await;
+        // A page that defines the global itself answers for its own elements.
+        let own = inherited.contains("getEventListeners");
+        let found = observation.controls.iter().any(|control| control.label == "Open cart");
+        if got != "" || !(found || own) {
+            wrong.push(format!("{inherited}: got {got}, control found {found}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    h.close().await;
+}
+
+/// A page's own `getEventListeners` was called as a method of what its world keeps for the run, so it got that object
+/// as `this`, and the built-in collections there looked their methods up on prototypes the page can replace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_function_is_never_handed_what_its_world_keeps_for_the_run() {
+    let _turn = turn().await;
+    // The cookie banner script runs in the page's world too, on the page's own collections.
+    let options = SessionOptions { refuse_cookie_banners: false, ..SessionOptions::default() };
+    let Some(h) = harness_with(Config::default(), options).await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h.session,
+        r##"(() => {
+          window.calls = 0;
+          window.handed = [];
+          window.getEventListeners = function () {
+            'use strict';
+            window.calls++;
+            if (this !== undefined && this !== window) window.handed.push('getEventListeners');
+            return { click: [{}] };
+          };
+          document.body.innerHTML = '<button id="cart">Open cart</button>';
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => { document.body.append('delivered'); };
+          document.querySelector('#cart').addEventListener('click', () => {
+            port2.postMessage(1);
+            clearTimeout(setTimeout(() => {}, 50));
+            requestAnimationFrame(() => setTimeout(() => { document.body.append('drawn'); }, 5));
+          });
+          for (const type of [Map, Set, WeakMap, Array]) {
+            for (const name of Object.getOwnPropertyNames(type.prototype)) {
+              const native = Object.getOwnPropertyDescriptor(type.prototype, name).value;
+              if (typeof native !== 'function' || name === 'constructor') continue;
+              type.prototype[name] = function (...given) {
+                window.handed[window.handed.length] = `${type.name}.${name}`;
+                return Reflect.apply(native, this, given);
+              };
+            }
+          }
+        })()"##,
+    )
+    .await;
+    let observation = h.observe().await;
+    let action =
+        Action { target_id: Some(control(&observation, "Open cart").id.clone()), ..Action::new(Operation::Click) };
+    let result = h.page.act(&action, &observation).await.expect("click");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    h.observe().await;
+    let text = eval_active(&h.session, "document.body.innerText").await;
+    let text = text.as_str().expect("the page's text");
+    assert!(text.contains("delivered") && text.contains("drawn"), "{text}");
+    let handed = "`${window.calls > 0} ${JSON.stringify(window.handed)}`";
+    assert_eq!(eval_active(&h.session, handed).await, "true []");
     h.close().await;
 }

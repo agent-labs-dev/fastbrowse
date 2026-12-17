@@ -10,32 +10,63 @@
 // with a `reply` event dispatched on the same target, which the asker hears there. A string detail crosses worlds and
 // an object does not. The witness is registered on the window, capturing, before any page script runs, and stops the
 // event there, so no page listener hears a question. Everything it calls is a built-in taken before the page's scripts
-// ran. Its answers are page data, as the page's own DOM is: nothing that gates authorization or a secret reads them.
+// ran, and everything it keeps has no prototype the page can reach: a value or setter the page put on
+// `Object.prototype` stood in for, or was handed, what this world had not set yet, and a method it replaced got our
+// collection as its receiver. Strict, so a page function called from here cannot walk `caller` up to the question's
+// event. Its answers are page data, as the page's own DOM is: nothing that gates authorization or a secret reads them.
 // biome-ignore format: session.rs appends arguments to this parenthesized expression.
 ((mode, ask, reply, own) => {
+  'use strict';
+  const { apply } = Reflect;
+  const { getOwnPropertyDescriptor, setPrototypeOf } = Object;
+  // The page's own property only: one it inherits, or an element whose id is the name, is not what was put there.
+  const ownValue = (object, name) => {
+    const found = getOwnPropertyDescriptor(object, name);
+    return found && setPrototypeOf(found, null).value;
+  };
   if (!own.installed) {
     own.installed = true;
-    const registry = (window.__fastbrowse ||= {});
-    const apply = Reflect.apply;
+    const { set: assign, defineProperty, ownKeys } = Reflect;
+    const { isExtensible, keys } = Object;
+    // Shared with a later run in this document and with the autoconsent bundle.
+    let registry = ownValue(window, '__fastbrowse');
+    if (typeof registry !== 'object' || !registry || !isExtensible(registry)) {
+      registry = { __proto__: null };
+      defineProperty(window, '__fastbrowse', {
+        __proto__: null, value: registry, writable: true, enumerable: true, configurable: true,
+      });
+    }
     const { stopImmediatePropagation, composedPath } = Event.prototype;
-    const eventType = Object.getOwnPropertyDescriptor(Event.prototype, 'type').get;
-    const detailOf = Object.getOwnPropertyDescriptor(CustomEvent.prototype, 'detail').get;
+    const eventType = getOwnPropertyDescriptor(Event.prototype, 'type').get;
+    const detailOf = getOwnPropertyDescriptor(CustomEvent.prototype, 'detail').get;
     const dispatch = EventTarget.prototype.dispatchEvent;
     const listen = EventTarget.prototype.addEventListener;
-    const frameDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument').get;
+    const frameDocument = getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument').get;
     const unlisten = EventTarget.prototype.removeEventListener;
     const NativeCustomEvent = CustomEvent;
     const NativeEvent = Event;
     const NativeEventTarget = EventTarget;
     const { parse, stringify } = JSON;
     const isArray = Array.isArray;
-    const { keys, setPrototypeOf } = Object;
     const startsWith = String.prototype.startsWith;
     const now = performance.now.bind(performance);
-    const connected = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get;
+    const connected = getOwnPropertyDescriptor(Node.prototype, 'isConnected').get;
     const NativeWeakRef = WeakRef;
     const { deref } = WeakRef.prototype;
-    const { get: mapGet, set: mapSet, delete: mapDelete } = Map.prototype;
+    // What an answer is built of, and every list of ours, has no prototype: `JSON.stringify` calls a `toJSON` it
+    // inherits, and one the page defined for arrays sent the event types as one string, where a search for `click`
+    // found `dblclick`.
+    const list = () => setPrototypeOf([], null);
+    // A collection of ours keeps the built-in methods for itself.
+    const methods = ({ prototype }) => {
+      const kept = { __proto__: null };
+      const names = ownKeys(prototype);
+      for (let i = 0; i < names.length; i++)
+        defineProperty(kept, names[i], setPrototypeOf(getOwnPropertyDescriptor(prototype, names[i]), null));
+      return kept;
+    };
+    const [arrayMethods, mapMethods, setMethods, weakMapMethods] = [Array, Map, Set, WeakMap].map(methods);
+    const currentTarget = getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
     // Kept for the autoconsent bundle, which runs in this world and must not hold a settle with its own waits.
     registry.nativeSetTimeout ||= window.setTimeout.bind(window);
     registry.nativeClearTimeout ||= window.clearTimeout.bind(window);
@@ -46,7 +77,7 @@
     // action started (a poll that reschedules itself, an animation frame chain) belongs to that action, so it must not
     // hold every later one. `action` numbers the run's actions: the first input after a read opens the next one.
     if (!registry.pendingWork) {
-      registry.pendingWork = new Set();
+      registry.pendingWork = setPrototypeOf(new Set(), setMethods);
       registry.action = 0;
       // The action whose input the running task descends from, or null. It lasts to the next task, so the promise
       // reactions and observer callbacks the task queued count as its work too. `turnInFrame` says the task is a frame
@@ -67,32 +98,38 @@
       // asks for the next frame is the page drawing, which never has to end: it holds only while `drawing`, which the
       // settle answers as it does for mutations, by its quiet window.
       registry.pendingBefore = (deadline, drawing) => {
-        for (const work of registry.pendingWork)
-          if (work.action === registry.action && work.due <= deadline && (drawing || !work.nextFrame)) return true;
-        return false;
+        let held = false;
+        registry.pendingWork.forEach(work => {
+          held ||= work.action === registry.action && work.due <= deadline && (drawing || !work.nextFrame);
+        });
+        return held;
       };
       // `delayed` says whether the second argument is a delay: a frame callback is due at the next frame.
       const wrap = (schedule, cancel, delayed) => {
-        const pending = new Map();
+        const pending = setPrototypeOf(new Map(), mapMethods);
         const start = (callback, ...args) => {
-          if (registry.turn === null || typeof callback !== 'function') return schedule(callback, ...args);
+          const sent = list();
+          sent[0] = callback;
+          for (let i = 0; i < args.length; i++) sent[i + 1] = args[i];
+          if (registry.turn === null || typeof callback !== 'function') return apply(schedule, undefined, sent);
           // Web IDL converts a timer delay to a signed long. Convert once: an object's valueOf can change the page
           // or return another delay on a second call, so tracking and Chrome must receive the same number.
-          if (delayed && args.length) args[0] = +args[0] | 0;
+          if (delayed && args.length) sent[1] = +args[0] | 0;
           const work = {
             action: registry.turn,
-            due: performance.now() + (delayed ? Math.max(0, args[0] || 0) : 0),
+            due: now() + (delayed && sent[1] > 0 ? sent[1] : 0),
             nextFrame: !delayed && registry.turnInFrame,
           };
           registry.pendingWork.add(work);
           let id;
           try {
-            id = schedule(function (...values) {
+            sent[0] = function (...values) {
               pending.delete(id);
               registry.pendingWork.delete(work);
               registry.inputTurn(work.action, !delayed);
-              return Reflect.apply(callback, this, values);
-            }, ...args);
+              return apply(callback, this, values);
+            };
+            id = apply(schedule, undefined, sent);
           } catch (error) {
             registry.pendingWork.delete(work);
             throw error;
@@ -108,14 +145,15 @@
         };
         return [start, stop];
       };
-      [window.setTimeout, window.clearTimeout] = wrap(registry.nativeSetTimeout, registry.nativeClearTimeout, true);
+      // A page that made one of these read-only keeps its own.
+      const timers = wrap(registry.nativeSetTimeout, registry.nativeClearTimeout, true);
+      assign(window, 'setTimeout', timers[0]);
+      assign(window, 'clearTimeout', timers[1]);
       // HTML timers share one handle map, so clearInterval can cancel a setTimeout too.
-      window.clearInterval = window.clearTimeout;
-      [window.requestAnimationFrame, window.cancelAnimationFrame] = wrap(
-        registry.nativeRequestAnimationFrame,
-        registry.nativeCancelAnimationFrame,
-        false,
-      );
+      assign(window, 'clearInterval', timers[1]);
+      const frames = wrap(registry.nativeRequestAnimationFrame, registry.nativeCancelAnimationFrame, false);
+      assign(window, 'requestAnimationFrame', frames[0]);
+      assign(window, 'cancelAnimationFrame', frames[1]);
       // React's scheduler runs the update a click starts, and the client-side navigation a router begins with it, in
       // a task it posts through a MessageChannel rather than a timer. A settle that held only timers and frames answered
       // before such a navigation began, so the run read the page it was leaving beside a screenshot of the next one,
@@ -124,14 +162,14 @@
       // another context delivers there, never here, so a transferred port's messages stop holding a settle.
       const NativeChannel = window.MessageChannel;
       if (NativeChannel) {
-        const peers = new WeakMap();
+        const peers = setPrototypeOf(new WeakMap(), weakMapMethods);
         // Each port's undelivered messages in the order they were posted: the work of the action each was posted in, or
         // null for one posted outside any action's turn. Every post is listed because every delivery takes the oldest:
         // a list of action posts alone handed a background message's delivery the click's entry, and the settle answered
         // before the click's render.
-        const inboxes = new WeakMap();
+        const inboxes = setPrototypeOf(new WeakMap(), weakMapMethods);
         const deliver = event => {
-          const work = inboxes.get(event.currentTarget)?.shift();
+          const work = inboxes.get(apply(currentTarget, event, []))?.shift();
           if (!work) return;
           registry.pendingWork.delete(work);
           registry.inputTurn(work.action);
@@ -139,36 +177,38 @@
         // A port that closes or leaves for another context delivers nothing more here, so what waits at it is no one's
         // work, and later posts to it are not tracked.
         const forget = port => {
-          for (const work of inboxes.get(port) ?? []) if (work) registry.pendingWork.delete(work);
+          inboxes.get(port)?.forEach(work => work && registry.pendingWork.delete(work));
           inboxes.delete(port);
           peers.delete(port);
         };
-        const listen = EventTarget.prototype.addEventListener;
-        window.MessageChannel = class MessageChannel extends NativeChannel {
+        const track = (port, peer) => {
+          peers.set(port, peer);
+          inboxes.set(port, setPrototypeOf([], arrayMethods));
+          // Registered before the page can set its own handler, so the delivery's turn is open when it runs.
+          apply(listen, port, ['message', deliver]);
+        };
+        assign(window, 'MessageChannel', class MessageChannel extends NativeChannel {
           constructor() {
             super();
-            peers.set(this.port1, this.port2);
-            peers.set(this.port2, this.port1);
-            for (const port of [this.port1, this.port2]) {
-              inboxes.set(port, []);
-              // Registered before the page can set its own handler, so the delivery's turn is open when it runs.
-              listen.call(port, 'message', deliver);
-            }
+            const { port1, port2 } = this;
+            track(port1, port2);
+            track(port2, port1);
           }
-        };
+        });
         // The transfer list in `args[at]`, read once and handed to Chrome as read: an options getter or an iterable can
         // change the page or answer differently on a second read, so the ports tracked must be the ports sent. `list`
         // says the argument may be the list itself, which Chrome takes when it is iterable; `keys` names the options
         // members Chrome reads, in its order, or is empty where only a list is taken.
         const transferred = (args, at, list, keys) => {
-          const given = args[at];
+          const given = at < args.length ? args[at] : undefined;
           if (given === null || typeof given !== 'object') return undefined;
           const iterable = value =>
             value !== null && typeof value === 'object' && typeof value[Symbol.iterator] === 'function';
           if (list && iterable(given)) return (args[at] = [...given]);
           if (!keys.length) return undefined;
-          const options = {};
-          for (const key of keys) {
+          const options = { __proto__: null };
+          for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
             const value = given[key];
             if (value !== undefined) options[key] = key === 'transfer' && iterable(value) ? [...value] : value;
           }
@@ -177,36 +217,34 @@
         };
         // Run only once Chrome has sent the message: a send that throws, such as a DataCloneError, leaves the ports here.
         const away = list => {
-          if (Array.isArray(list)) for (const port of list) if (inboxes.has(port)) forget(port);
+          if (isArray(list)) for (let i = 0; i < list.length; i++) if (inboxes.has(list[i])) forget(list[i]);
         };
         const nativeClose = MessagePort.prototype.close;
-        MessagePort.prototype.close = function () {
+        assign(MessagePort.prototype, 'close', function (...args) {
           const peer = peers.get(this);
           forget(this);
           // Closing a sender stops new posts, but its peer can still deliver messages already queued there.
           if (peer) peers.delete(peer);
-          return Reflect.apply(nativeClose, this, arguments);
-        };
+          return apply(nativeClose, this, args);
+        });
         const nativePost = MessagePort.prototype.postMessage;
-        MessagePort.prototype.postMessage = function () {
-          const args = [...arguments];
+        assign(MessagePort.prototype, 'postMessage', function (...args) {
           const list = transferred(args, 1, true, ['transfer']);
-          const result = Reflect.apply(nativePost, this, args);
+          const result = apply(nativePost, this, args);
           away(list);
           const inbox = inboxes.get(peers.get(this));
           if (inbox) {
             const work =
-              registry.turn === null ? null : { action: registry.turn, due: performance.now(), nextFrame: false };
+              registry.turn === null ? null : { action: registry.turn, due: now(), nextFrame: false };
             if (work) registry.pendingWork.add(work);
             inbox.push(work);
           }
           return result;
-        };
-        for (const target of [window, window.Worker?.prototype, window.ServiceWorker?.prototype]) {
+        });
+        const watchPosts = target => {
           const post = target?.postMessage;
-          if (typeof post !== 'function') continue;
-          target.postMessage = function () {
-            const args = [...arguments];
+          if (typeof post !== 'function') return;
+          assign(target, 'postMessage', function (...args) {
             // window.postMessage(message, targetOrigin, transfer) takes a list third, and (message, options) options
             // second; a worker takes a list or options second.
             const list =
@@ -215,11 +253,14 @@
                 : args.length > 2
                   ? transferred(args, 2, true, [])
                   : transferred(args, 1, false, ['targetOrigin', 'transfer']);
-            const result = Reflect.apply(post, this, args);
+            const result = apply(post, this, args);
             away(list);
             return result;
-          };
-        }
+          });
+        };
+        watchPosts(window);
+        watchPosts(window.Worker?.prototype);
+        watchPosts(window.ServiceWorker?.prototype);
       }
     }
     // `quiet` is set by a read and cleared by input, so the first input since a read is a new action's. A read asks
@@ -246,9 +287,6 @@
       'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick',
       'keydown', 'keyup', 'keypress', 'submit', 'beforeinput', 'input', 'change', 'wheel', 'scroll',
     ];
-    // What an answer is built of has no prototype: `JSON.stringify` calls a `toJSON` it inherits, and one the page
-    // defined for arrays sent the event types as one string, where a search for `click` found `dblclick`.
-    const list = () => setPrototypeOf([], null);
     // The event types Chrome's `getEventListeners` finds a listener for on `e`. React 17+ attaches no listener to an
     // element: its root hears every event and calls the handler the element's current props name, which it keeps on a
     // `__reactProps$<id>` expando (`__reactEventHandlers$<id>` before 17), React's own record of the handlers it will
@@ -256,7 +294,7 @@
     const listens = e => {
       let listeners = null;
       try {
-        listeners = own.listeners?.(e);
+        listeners = own.listeners && apply(own.listeners, undefined, [e]);
       } catch {}
       const types = list();
       if (!listeners) return types;
@@ -295,8 +333,8 @@
     // The elements the read world has asked about, by the number each was answered with, so a later look asks about all
     // of them in one crossing: a crossing each was a third of an unchanged calendar's read. Held weakly, as an element
     // the page dropped is never asked again.
-    const asked = new Map();
-    const forgotten = new FinalizationRegistry(number => apply(mapDelete, asked, [number]));
+    const asked = setPrototypeOf(new Map(), mapMethods);
+    const forgotten = new FinalizationRegistry(number => asked.delete(number));
     const remember = FinalizationRegistry.prototype.register;
     let numbered = 0;
     const answer = (question, target) => {
@@ -306,7 +344,7 @@
         // All a look asks of one element, and the number that asks it again.
         case 'element': {
           const number = ++numbered;
-          apply(mapSet, asked, [number, new NativeWeakRef(target)]);
+          asked.set(number, new NativeWeakRef(target));
           apply(remember, forgotten, [target, number]);
           return { __proto__: null, facts: facts(target, question[1]), number };
         }
@@ -316,7 +354,7 @@
           const found = list();
           const numbers = question[2];
           for (let i = 0; i < numbers.length; i++) {
-            const ref = apply(mapGet, asked, [numbers[i]]);
+            const ref = asked.get(numbers[i]);
             const e = ref && apply(deref, ref, []);
             found[i] = e && apply(connected, e, []) ? facts(e, question[1]) : null;
           }
@@ -389,10 +427,12 @@
   own.listen();
   // Chrome's `getEventListeners` exists only in an evaluate with the command line API, so that evaluate (this mode,
   // once per document) hands it over, where the page cannot reach it. A page that defines a global of that name
-  // answers for its own elements, as its cursor and `onclick` do. Read from `window`, which a page cannot redefine:
-  // Salesforce's sandbox points its frame's `globalThis` at the page's window, where the API is not lent.
+  // answers for its own elements, as its cursor and `onclick` do, but a getter of that name is not called: the rest of
+  // the API is lent while it runs, and `queryObjects` finds every function of this world. Read from `window`, which a
+  // page cannot redefine: Salesforce's sandbox points its frame's `globalThis` at the page's window, where the API is
+  // not lent.
   if (mode === 'listeners') {
-    const read = window.getEventListeners;
+    const read = ownValue(window, 'getEventListeners');
     own.listeners = typeof read === 'function' ? read : null;
     own.reportSilence();
   }

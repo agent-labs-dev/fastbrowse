@@ -101,8 +101,8 @@ impl SnapshotScript {
             // frame unread and the page without its listener reader (#1780). The event names are held in a closure, as a
             // page can read a function's source.
             page_declare: format!(
-                "const {page_function} = ((page, ask, reply) => {{ const own = {{}}; \
-                 return mode => page(mode, ask, reply, own); }})({PAGE_WORLD_JS}, {ask}, {reply});"
+                "const {page_function} = ((page, ask, reply) => {{ 'use strict'; \
+                 const own = {{ __proto__: null }}; return mode => page(mode, ask, reply, own); }})({PAGE_WORLD_JS}, {ask}, {reply});"
             ),
             page_function,
         }
