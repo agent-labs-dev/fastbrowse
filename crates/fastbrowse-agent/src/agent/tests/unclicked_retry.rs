@@ -109,6 +109,26 @@ async fn test_a_retry_of_an_approved_press_that_sent_no_click_is_put_to_the_pers
     assert!(asked[0].reason.contains("Chrome sent no click for that press"), "{}", asked[0].reason);
 }
 
+/// Authorization covers what the task asks for, and the first Post went ahead on the person's word instead: its retry
+/// goes back to them, though an authorized run needs no one's word for a press the task asked for.
+#[tokio::test]
+async fn test_an_authorized_retry_of_a_press_only_the_person_approved_is_put_to_the_person() {
+    let (approve, asked) = approving();
+    let mut history = typed_then_posted(true);
+    let (gated, _, state) = retry_post(history.clone(), true, Some(approve.clone()), MET).await;
+    gated.expect("the retry of a requested press is checked against the page");
+    assert!(state.committing && !state.approved);
+    assert!(asked.lock().unwrap().is_empty());
+    history.last_mut().unwrap().approved = true;
+    let (gated, jev, state) = retry_post(history, true, Some(approve), MET).await;
+    gated.expect("the person approved the retry");
+    assert!(state.committing && state.approved);
+    assert_eq!(jev.asked.lock().unwrap().len(), 1, "the person decides it, not the page check");
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].reason.contains("Chrome sent no click for that press"), "{}", asked[0].reason);
+}
+
 /// A Post Chrome sent a click for is a commit made: one more is refused without asking (#1317).
 #[tokio::test]
 async fn test_a_retry_of_a_clicked_commit_is_refused_without_asking() {
@@ -245,6 +265,12 @@ impl Page for Replying {
 /// approved the first Post is asked about the second, and the reply is posted once.
 #[tokio::test]
 async fn test_a_run_asks_the_person_again_after_a_press_chrome_sent_no_click_for() {
+    for authorized in [false, true] {
+        asks_again_after_an_unclicked_press(authorized).await;
+    }
+}
+
+async fn asks_again_after_an_unclicked_press(authorized: bool) {
     use std::sync::atomic::Ordering::SeqCst;
     const ASKED: &[(&str, f64)] = &[("irreversible", 0.9), ("requested", 0.0)];
     let script = "click Post; click Post";
@@ -259,6 +285,7 @@ async fn test_a_run_asks_the_person_again_after_a_press_chrome_sent_no_click_for
     let options = crate::agent::RunOptions {
         start: Some("https://forum.test/thread".into()),
         limits: Some(Limits { max_steps: Some(2), ..Limits::default() }),
+        authorization: Some(Authorization { irreversible_actions: authorized }),
         ..Default::default()
     };
     agent.run("Reply 'Thanks' to the newest comment", options).await.unwrap();

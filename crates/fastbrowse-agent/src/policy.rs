@@ -92,6 +92,10 @@ pub struct HistoryEntry {
     /// commit counted for it was made only if the control acted on the press. Stated to the authorization questions.
     #[serde(skip)]
     pub no_click: bool,
+    /// The person let this commit go ahead, where the gate did not read the task as asking for it: a retry of it is
+    /// theirs to decide too.
+    #[serde(skip)]
+    pub approved: bool,
 }
 
 /// The scope of a form or field group. A local form id can be reused in other frames or documents.
@@ -255,6 +259,7 @@ impl HistoryEntry {
             place: None,
             put: None,
             no_click: false,
+            approved: false,
         }
     }
 
