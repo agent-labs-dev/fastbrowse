@@ -5,14 +5,14 @@
 //! key's account, so this command only submits it, shows its steps as they land and prints the result (#1583).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use fastbrowse_clients::environment::{ConfigurationError, dotenv, parse_dotenv};
 use fastbrowse_clients::http::{Http, Response};
 use fastbrowse_core::models::Status;
 use fastbrowse_core::py::json::{self, Style};
-use fastbrowse_core::safety::{learnt, live, origin_of};
+use fastbrowse_core::safety::{Redactor, learnt, live, origin_of};
 use fastbrowse_core::telemetry::Trace;
 use serde_json::{Map, Value, json};
 
@@ -143,14 +143,16 @@ fn request(args: &Args, environ: &HashMap<String, String>) -> Result<Value, Conf
 }
 
 /// The refusal a response that is not a success carries: the API states its reason in `detail`.
-fn refused(what: &str, response: &Response) -> String {
+/// The API may echo the submission back in it (a 422 holding a secret's value), so it is redacted like the trace.
+fn refused(what: &str, response: &Response, redactor: &Mutex<Redactor>) -> String {
     let detail = response.json_value().and_then(|body| body.get("detail").cloned());
     let detail = match detail {
         Some(Value::String(text)) => text,
         Some(other) => json::write(&other, Style::HTTPX),
         None => response.text(),
     };
-    format!("the hosted API refused the {what} (HTTP {}): {detail}", response.status)
+    let text = format!("the hosted API refused the {what} (HTTP {}): {detail}", response.status);
+    redactor.lock().unwrap_or_else(PoisonError::into_inner).redact(&text)
 }
 
 /// A submitted run the command has not seen end. Dropped before then (Ctrl-C, SIGTERM), it asks the service to cancel,
@@ -160,6 +162,7 @@ struct Submitted {
     http: Http,
     url: String,
     headers: Vec<(String, String)>,
+    redactor: Arc<Mutex<Redactor>>,
     ended: bool,
     holds: Holds,
     /// The submission's hold, dropped after the cancel's is taken so the command is held throughout.
@@ -192,6 +195,7 @@ async fn submit(
     base: String,
     headers: Vec<(String, String)>,
     body: Value,
+    redactor: Arc<Mutex<Redactor>>,
     holds: Holds,
     held: Arc<()>,
 ) -> Result<(Submitted, Value), ConfigurationError> {
@@ -202,17 +206,20 @@ async fn submit(
             .map_err(|_| unreached("Timeout"))?
             .map_err(|error| unreached(error.name()))?;
     if !response.is_success() {
-        return Err(ConfigurationError(refused("run", &response)));
+        return Err(ConfigurationError(refused("run", &response, &redactor)));
     }
     let run = response.json_value().unwrap_or_default();
     let id = run.get("id").and_then(Value::as_str).unwrap_or_default();
-    Ok((Submitted { http, url: format!("{base}/v1/runs/{id}"), headers, ended: false, holds, _held: held }, run))
+    Ok((
+        Submitted { http, url: format!("{base}/v1/runs/{id}"), headers, redactor, ended: false, holds, _held: held },
+        run,
+    ))
 }
 
 /// The client the run's requests go through, its trace redacted of every secret the run sends and every credential an
 /// address in it carries, request and response alike, as a local run's is: the process-wide trace
 /// (`FASTBROWSE_TRACE`) took the submission with each secret's value in it.
-fn client(body: &Value) -> Http {
+fn client(body: &Value) -> (Http, Arc<Mutex<Redactor>>) {
     let mut redactor = learnt(body);
     for secret in body.get("secrets").and_then(Value::as_array).into_iter().flatten() {
         let field = |name: &str| secret.get(name).and_then(Value::as_str).unwrap_or_default();
@@ -220,7 +227,7 @@ fn client(body: &Value) -> Http {
     }
     let redactor = Arc::new(Mutex::new(redactor));
     live(&redactor);
-    Http::hyper().with_trace(Trace::disabled().redacting(redactor))
+    (Http::hyper().with_trace(Trace::disabled().redacting(redactor.clone())), redactor)
 }
 
 /// The status a finished run reports, or the one its state implies when the service stopped it before the agent
@@ -244,11 +251,11 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     }
     let (base, key) = endpoint(&context.environ)?;
     let body = request(args, &context.environ)?;
-    let http = client(&body);
+    let (http, redactor) = client(&body);
     let headers = vec![("authorization".to_owned(), format!("Bearer {key}"))];
     let holds = context.holds.clone();
     let held = holds.hold(Instant::now() + REQUEST);
-    let (mut submitted, mut run) = match tokio::spawn(submit(http, base, headers, body, holds, held)).await {
+    let (mut submitted, mut run) = match tokio::spawn(submit(http, base, headers, body, redactor, holds, held)).await {
         Ok(accepted) => accepted?,
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     };
@@ -283,7 +290,7 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
             }
             Ok(response) if response.status != 429 && response.status < 500 => {
                 submitted.ended = true;
-                return Err(ConfigurationError(refused(&format!("read of run {id}"), &response)));
+                return Err(ConfigurationError(refused(&format!("read of run {id}"), &response, &submitted.redactor)));
             }
             // A busy or restarting service, or a dropped connection: the run goes on there, so the wait does too.
             _ => {

@@ -126,3 +126,38 @@ fn an_interrupted_slow_submission_is_cancelled_before_the_command_exits() {
     assert_eq!(child.wait().unwrap().code(), Some(130));
     assert!(server.join().unwrap(), "the accepted run was left running on the service without a cancel");
 }
+
+/// A refusal that echoes the submitted input (a 422 detail holding a secret's value) reaches stderr and `--json`
+/// stdout through the error text, so the hosted client redacts it as it does the trace.
+#[test]
+fn a_hosted_refusal_echoing_a_secret_keeps_it_out_of_the_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let secret = "hosted-refusal-password-7f3a";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let Ok((mut socket, _)) = listener.accept() else { return };
+        request(&mut socket);
+        let body = serde_json::json!({"detail": [{"loc": ["body", "secrets", 0], "msg": "Invalid secret",
+            "input": {"name": "password", "value": secret, "origins": ["https://example.com"]}}]})
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 422 Unprocessable\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(response.as_bytes());
+    });
+    let output = fastbrowse(directory.path())
+        .env("FASTBROWSE_API_KEY", "fbh_test_refusal")
+        .env("FASTBROWSE_BASE_URL", base)
+        .env("HOSTED_PASSWORD", secret)
+        .args(["Report done", "--hosted", "--json", "--start", "https://example.com/"])
+        .args(["--secret", "password=HOSTED_PASSWORD"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(secret), "the refusal leaked the secret: {text}");
+    }
+}
