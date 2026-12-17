@@ -310,6 +310,11 @@ pub(crate) struct RunState {
     pub commits: usize,
     /// The addresses of pages read, so Jev can be told which links lead back to one.
     pub read_urls: HashSet<String>,
+    /// The addresses the pages the model was shown offered as links, each as a browser reads it with no fragment.
+    pub offered: HashSet<String>,
+    /// The addresses the driver opened with goto that nothing gave it: not written in the task or its context, not
+    /// the start, and not a link any page it was shown offered. Such an address is the driver's own construction.
+    pub built: HashSet<String>,
     /// The address of the link the last click followed, until the next observation shows where it landed.
     pub followed: Option<String>,
     /// The page a followed link landed on, by `read_key`, with that link's address. A site can redirect a link to
@@ -423,6 +428,52 @@ impl RunState {
         self.read_urls.insert(observation.url.clone());
     }
 
+    /// A browser's reading of an address, with no fragment: the form addresses are compared in.
+    fn read_address(address: &str) -> String {
+        url::Url::parse(address).map_or_else(
+            |_| address.to_string(),
+            |mut parsed| {
+                parsed.set_fragment(None);
+                String::from(parsed)
+            },
+        )
+    }
+
+    /// Note the links `observation` offers, so a later goto to one is told from an address the driver built itself.
+    pub fn note_offered(&mut self, observation: &Observation) {
+        let Ok(here) = url::Url::parse(&observation.url) else { return };
+        for href in observation.controls.iter().filter_map(|control| control.href.as_deref()) {
+            if let Ok(leads_to) = here.join(href) {
+                // A page that offers an address the driver first built has since confirmed it.
+                let address = Self::read_address(leads_to.as_str());
+                self.built.remove(&address);
+                self.offered.insert(address);
+            }
+        }
+    }
+
+    /// Note that the driver opened `address` with goto, and keep it as built when nothing gave it to the driver.
+    pub fn note_opened(&mut self, address: &str) {
+        let address = Self::read_address(address);
+        let written = std::iter::once(self.raw_task.as_str()).chain(self.raw_context.as_deref()).any(|text| {
+            fastbrowse_core::navigation::task_urls(text, self.caller_start.as_deref(), true)
+                .iter()
+                .any(|given| Self::read_address(given) == address)
+        });
+        let start = [&self.started_url, &self.caller_start, &self.start_landing_url]
+            .into_iter()
+            .flatten()
+            .any(|start| Self::read_address(start) == address);
+        if !written && !start && !self.offered.contains(&address) {
+            self.built.insert(address);
+        }
+    }
+
+    /// Whether the driver built `address` itself, as `note_opened` tells.
+    pub fn built_address(&self, address: &str) -> bool {
+        self.built.contains(&Self::read_address(address))
+    }
+
     /// Mark each link that leads to a page already read, and each that leads to another site than the one the browser
     /// opened for the task. A mark on the link itself tells apart links that share a label, as every quote's "(about)"
     /// does, where a list of labels could not. Shown only hrefs, a run checking a page followed its store button off
@@ -510,6 +561,8 @@ impl RunState {
             dialog_form: None,
             commits: 0,
             read_urls: HashSet::new(),
+            offered: HashSet::new(),
+            built: HashSet::new(),
             followed: None,
             arrived_by: None,
             started_url: None,

@@ -12,10 +12,11 @@ use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, NO_RESPONSE_AWAITED,
-    RESPONDED, allowed_question, asks_for_credentials, changes_a_value, changes_credentials, conditional_question,
-    control_action, downloads_question, edit_fact, edits_question, forbidden_question, happened_question,
-    irreversible_question, lasting_question, may_be_irreversible, met_question, origin_of, page_description,
-    prohibits_question, requested_question, resolve_secret, responded_question, starts_download, values_question,
+    NOT_MET, RESPONDED, allowed_question, asks_for_credentials, changes_a_value, changes_credentials,
+    conditional_question, control_action, downloads_question, edit_fact, edits_question, forbidden_question,
+    happened_question, irreversible_question, lasting_question, may_be_irreversible, met_question, origin_of,
+    page_description, prohibits_question, requested_question, resolve_secret, responded_question, starts_download,
+    values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -29,7 +30,12 @@ use crate::memory::Notes;
 use crate::policy::{Decision, Given, HistoryEntry, screenshot_reference};
 use crate::verification::{page_state, page_verdict_state};
 
-/// Why a conditional commit is refused when the page does not show its condition met.
+/// Why a conditional commit is refused when the page does not show its condition met, by which of Jev's answers
+/// refused it: a refusal that said only "the page does not show it" left a driver that had read the condition off the
+/// page (a test-mode badge) unable to tell whether the page showed another state or showed too little, so it could not
+/// know what to read or do next (#1603).
+const SHOWN_OTHER_STATE: &str = "depends on a condition the task sets, and the page was judged to show a state in which the task says not to do this, or to do something else first: if the state it needs is on the page, read it, otherwise do what the task asks first, or finish";
+const UNHAPPENED_STEP: &str = "depends on a condition the task sets: it uses values the task gives for once something happens, and the steps taken so far do not show that it happened: do what the task asks first, or finish";
 const UNSHOWN_CONDITION: &str = "depends on a condition the task sets, and the page does not show it allows this: read the page to check it, or finish";
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -1146,6 +1152,10 @@ impl Agent {
             Some(
                 "has already been done by this run, and the task does not ask for it again: check the page shows it, or finish",
             )
+        } else if met.as_deref() == Some(NOT_MET) {
+            Some(SHOWN_OTHER_STATE)
+        } else if met.as_deref() == Some(MET) && waits && !happened {
+            Some(UNHAPPENED_STEP)
         } else if met.as_deref() != Some(MET) || (waits && !happened) {
             Some(UNSHOWN_CONDITION)
         } else {

@@ -535,7 +535,7 @@ userinfo may hold (RFC 3986 sub-delims), so in free prose `https://a.test,b@c.te
 read as one address whose userinfo is `a.test,b` or `a.test)b`, which is masked and learnt; a literal escape in free prose
 (`\u0040`, `&#64;` typed as characters) is not decoded. A caller's JSON is decoded before the run reads it, and a page's
 character references are decoded by the browser or the HTTP reader before the run sees its text, so neither is a form
-to register. A password written bare inside an attachment's contents is not known to be one: an attachment's bytes go
+to register. An attachment's `content` is bytes in Python and the SDKs and base64 in a JSON document. A password written bare inside an attachment's contents is not known to be one: an attachment's bytes go
 only to the page's file input, and its name reaches Jev only through the masked boundary. Base64 wrapped across lines,
 a value percent-encoded twice, hex and a credential split across a page's text nodes are not forms the run registers
 or matches.
