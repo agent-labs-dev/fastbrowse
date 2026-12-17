@@ -444,7 +444,10 @@ impl RunState {
         let Ok(here) = url::Url::parse(&observation.url) else { return };
         for href in observation.controls.iter().filter_map(|control| control.href.as_deref()) {
             if let Ok(leads_to) = here.join(href) {
-                self.offered.insert(Self::read_address(leads_to.as_str()));
+                // A page that offers an address the driver first built has since confirmed it.
+                let address = Self::read_address(leads_to.as_str());
+                self.built.remove(&address);
+                self.offered.insert(address);
             }
         }
     }

@@ -2380,6 +2380,17 @@ async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
     assert!(refused.contains("give_up as site_failed"), "{refused}");
 }
 
+/// An address the driver built stops being its own construction once a page links to it.
+#[test]
+fn test_a_page_linking_to_a_built_address_confirms_it() {
+    let link = |href: &str| Control { href: Some(href.into()), ..Control::new("l", "link", "l", [Operation::Click]) };
+    let mut state = run_state();
+    state.note_opened("https://example.test/b/comments");
+    assert!(state.built_address("https://example.test/b/comments"));
+    state.note_offered(&at("https://example.test/b", &[link("/b/comments")]));
+    assert!(!state.built_address("https://example.test/b/comments"));
+}
+
 /// A task wrote one comments address; a page showed another project's comments there, and the driver built a sibling
 /// address nobody gave it (#1663). It answered 404, and told the site failed the run reloaded the same address three
 /// times. The address is the driver's own construction, which the refusal says; an address the task or a page gave
