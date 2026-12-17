@@ -53,8 +53,9 @@ jobs:
     if: github.repository == 'agent-labs-dev/fastbrowse'
     runs-on: ubuntu-24.04
     permissions: {contents: read}
-    # A full mock repeat is minutes, not hours, but a stuck cloud browser must not hold a runner for a day.
-    timeout-minutes: 90
+    # A full mock repeat is minutes, not hours, but a stuck cloud browser must not hold a runner for a day. A run on
+    # other models gets longer: a slower driver that also answers the decision questions took 90 minutes for 97 of 123.
+    timeout-minutes: ${{ inputs.models != '' && 180 || 90 }}
     env:
       EVAL_REPEAT: ${{ inputs.repeat || '3' }}
       EVAL_BUDGET: ${{ inputs.budget }}

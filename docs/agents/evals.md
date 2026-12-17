@@ -16,7 +16,8 @@ the agent stops itself as `budget_exceeded` with its evidence before the client'
 The Evals workflow's `models` input runs the fixture suites on other models than the build's defaults, as
 space-separated `FASTBROWSE_LLM_PROVIDER`, `FASTBROWSE_LLM_MODEL`, `FASTBROWSE_DECISION_SOURCE` and
 `FASTBROWSE_DECISION_MODEL` settings. The judge stays on Jev, so runs on different models compare. Such a run is
-titled `Evals models ...`, never counts toward a release, and is not tracked in Langfuse:
+titled `Evals models ...`, never counts toward a release, and is not tracked in Langfuse. It gets 180 minutes rather than
+90, since a slower driver that also answers the decision questions needs them:
 
 ```sh
 gh workflow run evals.yml -f repeat=3 \
