@@ -1812,6 +1812,25 @@ async fn test_a_long_page_goes_as_its_window_with_the_rest_named_and_readable() 
     assert!(third.contains("read_controls shows controls 1 to 1 of 1") && third.contains("link \"Terms\""), "{third}");
 }
 
+/// A read stays in the turn it was read in after the page beside it is cut: cut with the page, the driver was shown
+/// none of the About text it had read, read it again, and went back and forth until its steps ran out (#1796).
+#[tokio::test]
+async fn test_what_the_driver_read_stays_in_later_turns() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 40, "lines": 2}]}),
+        json!({"next": "", "actions": [{"tool": "scroll", "id": null, "down": true}]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let sent = driver.sent.lock().unwrap();
+    let earlier = sent[2].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(
+        earlier.contains("(this page is shown only in the turn it came in: read_text with its address reads it again)\nread_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
+        "{earlier}"
+    );
+    assert!(!earlier.contains("Page text, lines 1 to 6 of 203"), "the page beside it is cut: {earlier}");
+}
+
 #[tokio::test]
 async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers() {
     let driver = Driver::new([
