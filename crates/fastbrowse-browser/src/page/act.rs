@@ -2738,12 +2738,20 @@ impl CdpPage {
     }
 }
 
+/// Whether a node shows its own text as what is edited. A native field inside an editing host, or in a document in design
+/// mode, is content editable as its host is, but shows its value, and its `innerText` is always empty.
+const EDITS_TEXT_JS: &str = "(n => n.isContentEditable && !['INPUT', 'TEXTAREA'].includes(n.tagName))";
+
 /// What a field holds, as strings, with what it shows last: an input's value, and for an editing host its text. A custom
 /// element's class can define `value` as HTML, as what it held when it was last left, as a number or as a method, so
 /// beside an editing host's text a `value` is only a second way of matching, and one that is no string is none.
-const FIELD_TEXTS_JS: &str = "n => { const texts = [window.__fastbrowse.property(n, 'value')]; \
-     if (n.isContentEditable || typeof texts[0] !== 'string') texts.push(n.innerText); \
-     return texts.filter(t => typeof t === 'string'); }";
+static FIELD_TEXTS_JS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "n => {{ const texts = [window.__fastbrowse.property(n, 'value')]; \
+         if ({EDITS_TEXT_JS}(n) || typeof texts[0] !== 'string') texts.push(n.innerText); \
+         return texts.filter(t => typeof t === 'string'); }}"
+    )
+});
 
 /// Records, before the field's own handlers run, which field the insert reached as the browser made it: the target of
 /// the first trusted `input` event that holds exactly the typed text, before any handler of the page can format, cut or
@@ -2761,7 +2769,7 @@ static WATCH_INSERT_JS: LazyLock<String> = LazyLock::new(|| {
      if (n && (FIELD_TEXTS_JS)(n).includes(text)) seen.target = n; }; \
      view.addEventListener('input', on, true); \
      reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }"
-        .replace("FIELD_TEXTS_JS", FIELD_TEXTS_JS)
+        .replace("FIELD_TEXTS_JS", &FIELD_TEXTS_JS)
 });
 
 /// Stops watching for the insert and forgets what it saw, returning the receipt it held (or `undefined`): the field
@@ -2802,9 +2810,9 @@ fn landed_js(local_id: i64, text: &str) -> String {
     format!(
         "((e, text) => {{ const reached = ({UNWATCH_INSERT_JS})(); \
          const holds = n => {{ if (!n) return false; \
-         const held = ({FIELD_TEXTS_JS})(n), shown = held.at(-1) ?? ''; \
+         const held = ({texts})(n), shown = held.at(-1) ?? ''; \
          const lines = t => t.split(/\\r?\\n/).filter(l => l.trim()).join('\\n'); \
-         return held.includes(text) || (n.isContentEditable && lines(text) !== '' && lines(shown) === lines(text)) || \
+         return held.includes(text) || ({EDITS_TEXT_JS}(n) && lines(text) !== '' && lines(shown) === lines(text)) || \
          (text !== '' && reached?.target === n && shown !== '' && shown !== reached.before); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
@@ -2812,7 +2820,8 @@ fn landed_js(local_id: i64, text: &str) -> String {
          const r = now.getBoundingClientRect(); \
          const inPlace = was.x >= r.left && was.x <= r.right && was.y >= r.top && was.y <= r.bottom; \
          return inPlace && holds(now); }})(window.__fastbrowse?.nodes.get({local_id}), {})",
-        py_json(&json!(text))
+        py_json(&json!(text)),
+        texts = *FIELD_TEXTS_JS,
     )
 }
 

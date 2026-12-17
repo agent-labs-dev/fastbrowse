@@ -499,6 +499,27 @@ async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
         ("", "e.value = '100'; e.addEventListener('input', () => { e.value = '100'; });", StepOutcome::Failed),
         // A controlled input that keeps a reformatted edit over a previous value lands.
         ("abc", "e.value = '100'; e.addEventListener('input', () => { e.value = 'ABC'; });", StepOutcome::Executed),
+        // A native field inside an editing host, or in a document in design mode, is editable as its host is, but what
+        // it shows is its value: its innerText is always empty.
+        (
+            "12345678",
+            "document.designMode = 'on'; e.addEventListener('input', () => { e.value = '1234 5678'; });",
+            StepOutcome::Executed,
+        ),
+        (
+            "12345678",
+            "const host = document.createElement('div'); host.contentEditable = 'true'; document.body.append(host); \
+             host.append(e); e.addEventListener('input', () => { e.value = '1234 5678'; });",
+            StepOutcome::Executed,
+        ),
+        // Such a field holds its blank lines as typed ones, where an editing host's text cannot tell them from a margin.
+        (
+            "one\ntwo",
+            "document.body.innerHTML = '<div contenteditable=true><textarea aria-label=Masked></textarea></div>'; \
+             const t = document.querySelector('textarea'); t.value = 'one\\n\\ntwo'; \
+             t.addEventListener('beforeinput', ev => ev.preventDefault());",
+            StepOutcome::Failed,
+        ),
     ] {
         let Some(h) = harness().await else { return };
         h.goto("/dispatch.html").await;
