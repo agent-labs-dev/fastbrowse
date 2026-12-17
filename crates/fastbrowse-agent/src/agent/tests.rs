@@ -1336,7 +1336,8 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             // page the condition allowed (#1776).
             let question = &requests[2].1["allowed"];
             assert!(question.contains("Leave aside what `task` says not to do whatever the page shows"), "{case}");
-            assert!(question.contains("on the way to the one it is, fails nothing"), "{case}");
+            assert!(question.contains("that page showing anything else, an error or another item included, fails it"), "{case}");
+            assert!(question.contains("one the agent passes through to reach it, fails nothing"), "{case}");
             assert!(requests[2].0["page"].get("text").is_some(), "{case}: the page's content is asked about");
         }
         if let Some(question) = requests[1].1.get("forbidden") {
