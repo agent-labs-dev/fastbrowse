@@ -277,6 +277,24 @@ def read_pages(events: Iterable[object]) -> tuple[list[dict[str, object]], dict[
     return pages, seen_at
 
 
+def reached_page(step: int, seen_at: Mapping[int, int]) -> int | None:
+    """The page a step ended on. A `page` event is keyed by the number of steps taken when the page was shown, so
+    the page at `step` is the one the step was decided on and the one at `step + 1` is the one it reached: a
+    navigation pointed at the page it left, and the judge graded the arXiv homepage for a run that read the abstract
+    (#1772). The step that ended the run has no later page, so it keeps the one it was decided on."""
+    return seen_at.get(step + 1, seen_at.get(step))
+
+
+def trace_final_page(pages: list[dict[str, object]], seen_at: Mapping[int, int]) -> dict[str, object] | None:
+    """The last page the trace shows, as the final page of a run that drove no browser to observe."""
+    if not seen_at:
+        return None
+    last = pages[seen_at[max(seen_at)]]
+    return {key: last[key] for key in ("url", "title", "text", "controls") if last.get(key) is not None} | {
+        "title": last.get("title") or ""
+    }
+
+
 def cancelled_evidence(events: Iterable[object]) -> dict[str, object]:
     """`pages` and `step_log`, as `_run_result` reports them, rebuilt from the trace of a run that never returned."""
     events = list(events)
@@ -295,9 +313,10 @@ def cancelled_evidence(events: Iterable[object]) -> dict[str, object]:
     for position, (index, decision) in enumerate(sorted(decided.items())):
         outcome = "cancelled" if position == len(decided) - 1 else None
         item: dict[str, object] = {"action": step_action(str(decision.get("operation")), outcome, None)}
-        if index in seen_at:
-            item["page"] = seen_at[index]
-            item["url"] = pages[seen_at[index]].get("url")
+        reached = reached_page(index, seen_at)
+        if reached is not None:
+            item["page"] = reached
+            item["url"] = pages[reached].get("url")
         if isinstance(decision.get("target_id"), str):
             item["value"] = decision["target_id"]
         steps.append(item)
@@ -334,6 +353,9 @@ def _run_result(
     # The models that served the run, once each in the order they first appeared.
     actual_models = list(dict.fromkeys(entry["model"] for entry in usage if entry["model"]))
     pages, seen_at = read_pages(events)
+    if page is None:
+        # A run that read over HTTP drove no browser to observe: the last page its trace shows is where it ended.
+        page = trace_final_page(pages, seen_at)
     steps = []
     for step in output.steps:
         item: dict[str, object] = {
@@ -344,8 +366,9 @@ def _run_result(
             item["value"] = step.target
         if step.facts:
             item["quote"] = step.facts[0].quote or step.facts[0].text
-        if step.index in seen_at:
-            item["page"] = seen_at[step.index]
+        reached = reached_page(step.index, seen_at)
+        if reached is not None:
+            item["page"] = reached
         steps.append(item)
     return {
         "status": turn_status(output.status, retryable=getattr(output, "retryable", False)),
