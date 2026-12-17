@@ -91,14 +91,15 @@ pub enum CdpError {
     Protocol { code: i64, failure: Option<ProtocolFailure>, reason: Option<String> },
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolFailure {
     NavigationDenied,
     /// Chrome refused a Page-domain command because the session no longer has a page behind it.
     NotAttached,
-    /// Chrome found no context with the `uniqueContextId` a command named: the document that world belonged to is
-    /// gone. Chrome answers it with -32602, not the -32000 a stale context id gets, so it is named here.
+    /// Chrome found no context with the id a command named: the document that world belonged to was gone before the
+    /// command started, so nothing of it ran. A context destroyed while its script ran is not this. Chrome answers an
+    /// unknown `uniqueContextId` with -32602 and an unknown `contextId` with -32000.
     ContextNotFound,
 }
 
@@ -107,7 +108,7 @@ impl ProtocolFailure {
     fn of_chrome_message(message: &str) -> Option<Self> {
         match message {
             "Not attached to an active page" => Some(Self::NotAttached),
-            "uniqueContextId not found" => Some(Self::ContextNotFound),
+            "uniqueContextId not found" | "Cannot find context with specified id" => Some(Self::ContextNotFound),
             _ => None,
         }
     }
@@ -315,6 +316,16 @@ impl Cdp {
     /// `_BrowserClient.send_raw`: a command under the reply, liveness and command deadlines, its failure mapped to
     /// the browser error a run reports.
     pub async fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
+        self.answer(method, params, session).await?.map_err(|error| browser_error(method, &error, true))
+    }
+
+    /// [`Cdp::send`], keeping an error the browser answered with as it came, for a caller that must know which it was.
+    pub(crate) async fn answer(
+        &self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<Result<Value, CdpError>, BrowserError> {
         let deadlines = session.map_or(0, |id| self.deadlines().get(id).copied().unwrap_or(0));
         if deadlines >= CDP_DEADLINES_BEFORE_STOP {
             return Err(BrowserError::PageUnresponsive(Failure::new(
@@ -392,19 +403,11 @@ impl Cdp {
                 }
             }
         };
-        match outcome {
-            Ok(value) => {
-                self.0.answered.store(true, Ordering::Relaxed);
-                Ok(value)
-            }
-            Err(error) => {
-                if matches!(error, CdpError::Protocol { .. }) {
-                    // An error reply is an answer too: the browser is there and reading the connection.
-                    self.0.answered.store(true, Ordering::Relaxed);
-                }
-                Err(browser_error(method, &error, true))
-            }
+        // An error reply is an answer too: the browser is there and reading the connection.
+        if !matches!(outcome, Err(CdpError::Closed(_))) {
+            self.0.answered.store(true, Ordering::Relaxed);
         }
+        Ok(outcome)
     }
 
     fn deadlines(&self) -> MutexGuard<'_, HashMap<String, u32>> {
@@ -673,12 +676,25 @@ mod tests {
     }
 
     /// A world named by its unique id after its document went was a failed step, not a lost context, so a read made
-    /// as a page navigated failed the run where a context id's -32000 is read again in the new document.
+    /// as a page navigated failed the run where a context id's -32000 is read again in the new document. A context
+    /// destroyed under a running script is lost too, and is told apart, since that script has run.
     #[tokio::test]
-    async fn an_unknown_unique_context_is_a_lost_context() {
-        for (message, lost) in [("uniqueContextId not found", true), ("invalid uniqueContextId", false)] {
-            let response = serde_json::json!({"id": 7, "error": {"code": -32602, "message": message}});
-            let public = browser_error("Runtime.evaluate", &error_of(response).await, true);
+    async fn an_unknown_context_is_a_lost_context_whose_script_never_ran() {
+        for (code, message, lost, unstarted) in [
+            (-32602, "uniqueContextId not found", true, true),
+            (-32602, "invalid uniqueContextId", false, false),
+            (-32000, "Cannot find context with specified id", true, true),
+            (-32000, "Execution context was destroyed.", true, false),
+        ] {
+            let response = serde_json::json!({"id": 7, "error": {"code": code, "message": message}});
+            let error = error_of(response).await;
+            let failure = Some(ProtocolFailure::ContextNotFound);
+            assert_eq!(
+                matches!(&error, CdpError::Protocol { failure: f, .. } if *f == failure),
+                unstarted,
+                "{error:?}"
+            );
+            let public = browser_error("Runtime.evaluate", &error, true);
             assert_eq!(public.is_context_lost(), lost, "{public:?}");
         }
     }

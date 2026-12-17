@@ -3583,3 +3583,103 @@ async fn test_a_click_whose_receipt_goes_unanswered_is_unconfirmed_not_failed() 
     assert!(matches!(&error, BrowserError::PageUnresponsive(_)), "{error:?}");
     h.close().await;
 }
+
+/// Chrome's refusal of `value`, a command's message or its reply, in place of either.
+fn refused(value: &Value, code: i64, message: &str) -> Value {
+    let mut failed = json!({"id": value["id"], "error": {"code": code, "message": message}});
+    if let Some(session) = value.get("sessionId") {
+        failed["sessionId"] = session.clone();
+    }
+    failed
+}
+
+/// A script cut off by a navigation has run, so sending it again acts a second time, in a document the action never
+/// looked at. Only a script whose world was gone before it started is sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_script_is_sent_again_only_when_its_world_was_gone_before_it_started() {
+    const MARK: &str = "/* counted */ 7";
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let sends = Arc::new(AtomicUsize::new(0));
+    let refusal = Arc::new(Mutex::new((0, "")));
+    let (count, next) = (sends.clone(), refusal.clone());
+    let hook: Hook = Arc::new(move |toward, value| {
+        if toward == Toward::Browser && expression(&value) == MARK && count.fetch_add(1, Ordering::SeqCst) == 0 {
+            let (code, message) = *next.lock().unwrap();
+            return Some((refused(&value, code, message), Duration::ZERO));
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/").await;
+    for (code, message, again) in [
+        (-32602, "uniqueContextId not found", true),
+        (-32000, "Cannot find context with specified id", true),
+        (-32000, "Execution context was destroyed.", false),
+        (-32000, "Inspected target navigated or closed", false),
+    ] {
+        sends.store(0, Ordering::SeqCst);
+        *refusal.lock().unwrap() = (code, message);
+        let params = json!({"expression": MARK, "returnByValue": true});
+        let out = h.session.evaluate_read(&active(&h), params).await;
+        assert_eq!(sends.load(Ordering::SeqCst), if again { 2 } else { 1 }, "{message}");
+        match out {
+            Ok(value) => assert!(again && value["result"]["value"] == 7, "{message}: {value}"),
+            Err(error) => assert!(!again && error.is_context_lost(), "{message}: {error:?}"),
+        }
+    }
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_script_its_navigation_cuts_off_runs_once() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    let script = "(async () => { sessionStorage.runs = Number(sessionStorage.runs ?? 0) + 1; \
+                  if (!location.search) location.href = '/icons.html?next'; \
+                  await new Promise(resolve => setTimeout(resolve, 3000)); })()";
+    let params = json!({"expression": script, "returnByValue": true, "awaitPromise": true});
+    let out = h.session.evaluate_read(&active(&h), params).await;
+    wait_until(|| async { eval_active(&h, "location.search").await == "?next" }).await;
+    assert_eq!(eval_active(&h, "sessionStorage.runs").await, "1", "{out:?}");
+    assert!(out.is_err_and(|error| error.is_context_lost()));
+    h.close().await;
+}
+
+/// The same through an action: choosing in a list that allows several toggles the option, so a second run of the script
+/// undid the choice the first had made.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_select_whose_reply_is_lost_chooses_once() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let chosen = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let ids = chosen.clone();
+    let hook: Hook = Arc::new(move |toward, value| {
+        let id = value["id"].as_i64();
+        if toward == Toward::Browser && expression(&value).contains("e.tagName !== 'SELECT'") {
+            ids.lock().unwrap().extend(id);
+        }
+        if toward == Toward::Client && id.is_some_and(|id| ids.lock().unwrap().first() == Some(&id)) {
+            return Some((refused(&value, -32000, "Execution context was destroyed."), Duration::ZERO));
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h,
+        "document.body.innerHTML = '<select multiple size=3 aria-label=Categories><option>Bags<option>Quests</select>'; \
+         window.changes = 0; document.querySelector('select').addEventListener('change', () => window.changes++); 0",
+    )
+    .await;
+    let observation = h.observe().await;
+    let target = find(&observation, "Categories");
+    let action =
+        Action { target_id: Some(target.id.clone()), text: Some("Quests".into()), ..Action::new(Operation::Select) };
+    let result = h.page.act(&action, &observation).await;
+    let state = eval_active(&h, "`${window.changes} ${document.querySelector('select').value}`").await;
+    assert_eq!(state, "1 Quests", "{result:?}");
+    assert_eq!(chosen.lock().unwrap().len(), 1);
+    h.close().await;
+}

@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
-use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, Event, secs};
+use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, CdpError, Event, ProtocolFailure, browser_error, secs};
 use crate::error::BrowserError;
 use crate::page::LOAD_AWAITED_SECONDS;
 use crate::urlsplit::urlsplit;
@@ -1469,21 +1469,22 @@ impl BrowserSession {
 
     /// `Runtime.evaluate` with `params` in the read world of the document `session_id` shows. A navigation can replace
     /// the document between Chrome's report of its world and this call, which then finds no world: the call is made
-    /// once more in the world the new document has.
+    /// once more in the world the new document has. Only then: a script cut off as it ran has acted, and sent again it
+    /// acted twice, so a choice in a list that allows several was undone.
     pub async fn evaluate_read(&self, session_id: &str, params: Value) -> Result<Value, BrowserError> {
         let mut retried = false;
         loop {
             let world = self.read_world(session_id).await?;
             let mut call = params.clone();
             world.address(&mut call);
-            match self.send("Runtime.evaluate", call, Some(session_id)).await {
-                Err(error) if error.is_context_lost() && !retried => {
+            match self.client()?.answer("Runtime.evaluate", call, Some(session_id)).await? {
+                Err(CdpError::Protocol { failure: Some(ProtocolFailure::ContextNotFound), .. }) if !retried => {
                     retried = true;
                     if let Some(worlds) = self.0.state.lock().unwrap().read_worlds.get_mut(session_id) {
                         worlds.retain(|_, known| known.id != world.id);
                     }
                 }
-                out => return out,
+                out => return out.map_err(|error| browser_error("Runtime.evaluate", &error, true)),
             }
         }
     }
