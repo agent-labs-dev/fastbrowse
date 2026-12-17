@@ -3,12 +3,12 @@ version = 1
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-agent/src/agent/acting.rs"
-sig = "0c30c72ce07e28d1"
+sig = "deb41a91f95e825f"
 
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-cli/src/cli.rs"
-sig = "83c0e2474d16c3f0"
+sig = "8c6af11ff2d5defb"
 
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
@@ -28,7 +28,7 @@ sig = "e9f9130a415ed07d"
 [[bindings]]
 doc = "blog/agent-credentials-scoped.md"
 target = "crates/fastbrowse-cli/src/cli.rs"
-sig = "83c0e2474d16c3f0"
+sig = "8c6af11ff2d5defb"
 
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
@@ -38,7 +38,7 @@ sig = "15f6ae9aecc84288"
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
 target = "skills/fastbrowse/SKILL.md"
-sig = "c20624af6d84e703"
+sig = "660199423388e15c"
 
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"
@@ -53,12 +53,12 @@ sig = "6eff7f5b8b225be2"
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
 target = "crates/fastbrowse-browser/src/session.rs"
-sig = "f30f70626f7fd095"
+sig = "500a5a91623974ca"
 
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
 target = "crates/fastbrowse-cli/src/cli.rs"
-sig = "83c0e2474d16c3f0"
+sig = "8c6af11ff2d5defb"
 
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
@@ -68,7 +68,7 @@ sig = "ea46c68716ad66ca"
 [[bindings]]
 doc = "blog/browser-automation-cost-per-run.md"
 target = "crates/fastbrowse-cli/src/cli.rs"
-sig = "83c0e2474d16c3f0"
+sig = "8c6af11ff2d5defb"
 
 [[bindings]]
 doc = "blog/browser-automation-cost-per-run.md"
@@ -88,7 +88,7 @@ sig = "1c3a2e8167a45e6c"
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"
 target = "crates/fastbrowse-cli/src/cli.rs"
-sig = "83c0e2474d16c3f0"
+sig = "8c6af11ff2d5defb"
 
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"
@@ -98,7 +98,7 @@ sig = "dc2bb74a8cc0bb10"
 [[bindings]]
 doc = "blog/verify-browser-agent-results.md"
 target = "crates/fastbrowse-cli/src/cli.rs"
-sig = "83c0e2474d16c3f0"
+sig = "8c6af11ff2d5defb"
 
 [[bindings]]
 doc = "blog/verify-browser-agent-results.md"
