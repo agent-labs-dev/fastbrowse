@@ -468,6 +468,7 @@ impl Agent {
             form_id: decision.target.as_ref().and_then(|target| target.form_id.clone()),
             frame_id: decision.target.as_ref().and_then(|target| target.frame_id.clone()),
             place: decision.target.as_ref().and_then(fastbrowse_core::safety::item_place),
+            no_click: act.no_click,
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)

@@ -579,6 +579,7 @@ impl Page for FetchedPage {
                 detail: None,
                 moved: true,
                 landed: None,
+                no_click: false,
             })
         })
     }

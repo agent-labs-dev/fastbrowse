@@ -132,6 +132,7 @@ impl Page for FakeSite {
             detail: None,
             moved: false,
             landed: None,
+            no_click: false,
         };
         if action.operation == Operation::Navigate
             && let Some(screen) = action.url.as_deref().and_then(|url| self.site["urls"][url].as_str())

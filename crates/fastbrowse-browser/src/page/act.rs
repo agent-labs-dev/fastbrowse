@@ -434,6 +434,7 @@ impl CdpPage {
             detail: Some(detail.to_owned()),
             moved: false,
             landed: None,
+            no_click: false,
         };
         let Some(last) = self.last().filter(|last| last.page_key == observation.page_key) else {
             return Ok(result(StepOutcome::Stale, false, "observation is out of date", None));
@@ -589,6 +590,7 @@ impl CdpPage {
             None => None,
         };
         let (outcome, mut detail, failure) = dispatched?;
+        let no_click = std::mem::take(&mut self.state.lock().unwrap().no_click);
         let landed = match action.operation {
             Operation::Fill => {
                 self.state.lock().unwrap().fill_receiver.take().filter(|_| outcome == StepOutcome::Executed)
@@ -614,6 +616,7 @@ impl CdpPage {
                         detail: Some(format!("opened a new tab, now active, whose page failed to load: {error}")),
                         moved: true,
                         landed: None,
+                        no_click: false,
                     });
                 }
                 Ok(()) => {}
@@ -625,6 +628,7 @@ impl CdpPage {
                 detail: Some("opened a new tab, now active".into()),
                 moved: true,
                 landed: None,
+                no_click: false,
             });
         }
         if outcome != StepOutcome::Executed {
@@ -635,6 +639,7 @@ impl CdpPage {
                 detail,
                 moved: false,
                 landed: None,
+                no_click: false,
             });
         }
         if action.operation == Operation::Click
@@ -657,6 +662,7 @@ impl CdpPage {
                 detail: Some("opened a new tab, now active".into()),
                 moved: true,
                 landed: None,
+                no_click: false,
             });
         }
         let moved = self.moved_by_input(document);
@@ -677,7 +683,15 @@ impl CdpPage {
                 })
             });
         }
-        Ok(ActResult { outcome: StepOutcome::Executed, failure: None, page_changed: changed, detail, moved, landed })
+        Ok(ActResult {
+            outcome: StepOutcome::Executed,
+            failure: None,
+            page_changed: changed,
+            detail,
+            moved,
+            landed,
+            no_click,
+        })
     }
 
     /// Whether a download landed since `since`, waiting the capture's own task out briefly.
@@ -1918,6 +1932,7 @@ impl CdpPage {
             if released && self.session.pending_dialog().is_none() && !clicks.has_changed().unwrap_or(true) {
                 let read = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
                 if matches!(self.until_dialog(read).await, Some(Ok(Ok(_)))) && !clicks.has_changed().unwrap_or(true) {
+                    self.state.lock().unwrap().no_click = true;
                     return Ok((
                         StepOutcome::Executed,
                         Some(

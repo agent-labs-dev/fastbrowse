@@ -36,8 +36,11 @@ async fn press_post(editor: &str) -> (common::Harness, fastbrowse_core::page::Ac
     (h, first)
 }
 
+/// The driver is told, and the run's record carries it, so a commit counted for the press is known to be uncertain.
 fn says_no_click(result: &fastbrowse_core::page::ActResult) -> bool {
-    result.detail.as_deref().is_some_and(|d| d.contains("sent no click") && d.contains("read the page"))
+    let told = result.detail.as_deref().is_some_and(|d| d.contains("sent no click") && d.contains("read the page"));
+    assert_eq!(told, result.no_click, "{result:?}");
+    told
 }
 
 #[tokio::test(flavor = "multi_thread")]
