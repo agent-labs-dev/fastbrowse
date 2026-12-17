@@ -1641,10 +1641,13 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     assert!(
         told.contains(
             "done was refused: A claim's count, total or extreme is not the one code works out from every \
-             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3'"
+             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3' from these \
+             3 records read: 'Quote 1a by Ann"
         ),
         "{told}"
     );
+    // The driver is told which notes code counted, and how to say when one is not a record the claim counts (#1764).
+    assert!(told.contains("set its tally.scope to the records the task names"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }

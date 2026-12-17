@@ -496,7 +496,9 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 with across false has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
-or a minimum or maximum names a record other than the one code finds at that value.
+or a minimum or maximum names a record other than the one code finds at that value. A refused tally quotes the records \
+code counted: when one is not a record the claim counts, set tally.scope to the records the task names rather than \
+copying code's value.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -2172,6 +2174,10 @@ mod tests {
         // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
+        // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
+        assert!(
+            SYSTEM.contains("when one is not a record the claim counts, set tally.scope to the records the task names")
+        );
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
         assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));

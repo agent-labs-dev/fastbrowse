@@ -1471,10 +1471,16 @@ async fn worked_claims(
         .enumerate()
         .filter_map(|(index, claim)| match (worked.get(&index), claim.tally.as_ref()) {
             (Some(Ok(done)), Some(tally)) if done.draft.is_none() && driver_wrote && done.value != tally.written => {
-                let from = done
-                    .winner_ids
-                    .as_deref()
-                    .map_or_else(|| format!("the {} records read", done.evidence_ids.len()), quoted);
+                // The records are quoted so the driver can see what code counted: told only "from the 2 records
+                // read", it copied 2, then 1, then 6 as notes were read, though each was an advert or a logo and its
+                // own answer of 0 was right (#1764).
+                let from = done.winner_ids.as_deref().map_or_else(
+                    || match done.evidence_ids.len() {
+                        0 => "no record read".to_string(),
+                        n => format!("these {n} records read: {}", quoted(&done.evidence_ids)),
+                    },
+                    quoted,
+                );
                 disagreed.push(format!(
                     "the claim {} writes {} where code worked out {} from {from}",
                     text::repr(&claim.text),
@@ -1535,7 +1541,9 @@ async fn worked_claims(
     if !disagreed.is_empty() {
         problems.push(format!(
             "A claim's count, total or extreme is not the one code works out from every note read: {}. Write each \
-             claim with the value code found and the record it belongs to.",
+             claim with the value code found and the record it belongs to, or, when a record quoted is not one the \
+             claim counts, set its tally.scope to the records the task names, such as where they are, and code asks \
+             about every note again.",
             disagreed.join("; ")
         ));
     }

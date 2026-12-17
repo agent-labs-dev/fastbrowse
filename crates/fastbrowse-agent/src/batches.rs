@@ -97,6 +97,20 @@ tokio::task_local! {
     static KNOWN: Arc<Known>;
 }
 
+/// The answer the run already has to `question`, asked about `subject` rather than beside one exact state. A subject
+/// is not a state's JSON, so the two never share answers.
+pub fn recall(subject: &str, question: &Question) -> Option<Answer> {
+    let known = KNOWN.try_with(|known| known.beside(subject)).ok()?;
+    answers(&known).get(&question.dump_json()).cloned()
+}
+
+/// Keep Jev's `answer` to `question` about `subject` for the rest of the run.
+pub fn remember(subject: &str, question: &Question, answer: &Answer) {
+    if let Ok(known) = KNOWN.try_with(|known| known.beside(subject)) {
+        answers(&known).insert(question.dump_json(), answer.clone());
+    }
+}
+
 /// Run `future` with `known` answering the questions its passes repeat. A run holds one for its whole length.
 pub async fn knowing<F: Future>(known: Arc<Known>, future: F) -> F::Output {
     KNOWN.scope(known, future).await
