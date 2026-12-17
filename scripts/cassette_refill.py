@@ -18,6 +18,7 @@ become code.
 """
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -225,10 +226,22 @@ def _spent(entry: Mapping[str, Any]) -> float | None:
     return float(spent)
 
 
-def fill_verdict(report: Mapping[str, Any] | None, tasks: Sequence[str], budget: float, exit_code: int) -> FillVerdict:
-    """Judge a `bench fill` run of `tasks`. It is accepted only when every task is complete, converged and graded
-    passed, no exchange is unpriced, and the spend is within the budget. A task that passed is committable even when
-    others did not, unless the fill is wrong as a whole (over budget, an unknown spend, an unrequested task)."""
+def fill_verdict(
+    report: Mapping[str, Any] | None,
+    tasks: Sequence[str],
+    budget: float,
+    exit_code: int,
+    shards: Sequence[Sequence[str]] | None = None,
+) -> FillVerdict:
+    """Judge a `bench fill` run of `tasks`, given to its jobs as `shards` (one job when absent). It is accepted only
+    when every task is complete, converged and graded passed, no exchange is unpriced, and each shard stayed within
+    its share of the budget. A task that passed is committable even when others did not, unless the fill is wrong as
+    a whole (over budget, an unknown spend, an unrequested task).
+
+    Each shard's `bench fill` stops spending once it has reached its share, but the last request it sent can carry
+    it past by that one request's price (`Spend`). So a shard is over budget only when what it spent before its last
+    reported task is itself over its share: that task holds the overshoot. Judging the sum against the whole budget
+    would void every shard whenever each overshot a little, since the overshoots add up."""
     entries = {entry["task"]: entry for entry in (report or {}).get("tasks", [])}
     results: list[TaskResult] = []
     for task in tasks:
@@ -269,6 +282,19 @@ def fill_verdict(report: Mapping[str, Any] | None, tasks: Sequence[str], budget:
             spent += _spent(entry) or 0
         except ValueError as error:
             reasons.append(f"the spend is unknown: {error}")
+    shards = shards or [tasks]
+    total = sum(len(shard) for shard in shards) or 1
+    for shard in shards:
+        share = budget * len(shard) / total
+        paid: list[float] = []
+        for entry in (entries[t] for t in shard if t in entries):
+            with contextlib.suppress(ValueError):  # an unknown spend is already named above
+                paid.append(_spent(entry) or 0)
+        before_last = sum(paid[:-1])
+        if before_last > share * (1 + 1e-9):
+            reasons.append(
+                f"over budget: ${before_last:.4f} spent before a shard's last task, of its ${share:.2f} share"
+            )
     complete = set(entries) == set(tasks)
     if report is None:
         reasons.append("the fill wrote no report")
@@ -277,8 +303,6 @@ def fill_verdict(report: Mapping[str, Any] | None, tasks: Sequence[str], budget:
         reasons.append(f"the fill exited {exit_code}")
     if report is not None and not complete and set(entries) - set(tasks):
         reasons.append(f"the fill ran tasks nobody asked for: {', '.join(sorted(set(entries) - set(tasks)))}")
-    if spent > budget:
-        reasons.append(f"over budget: ${spent:.4f} spent of ${budget:.2f}")
     return FillVerdict(
         tasks=tuple(results),
         spent=spent,
@@ -805,7 +829,10 @@ FILL_POLL_SECONDS = 5.0
 def save_result(exit_code: int | None, report: Mapping[str, Any] | None) -> None:
     """The shard's result, `exit_code` null while `bench fill` still runs, so a job cancelled mid-way still uploads
     the report of the tasks it finished."""
-    (OUT / "result.json").write_text(json.dumps({"exit_code": exit_code, "report": report}, indent=1) + "\n", "utf-8")
+    # Replaced whole, so a job cancelled mid-write uploads the last complete result, never half a JSON.
+    partial = WORK / "result.json.tmp"
+    partial.write_text(json.dumps({"exit_code": exit_code, "report": report}, indent=1) + "\n", "utf-8")
+    partial.replace(OUT / "result.json")
 
 
 def read_report(path: Path) -> dict[str, Any] | None:
@@ -1014,8 +1041,12 @@ def merge_shards(
         if not path.is_file() or path.is_symlink():
             code = 1
             continue
+        try:
+            result = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            code = 1  # a job cancelled mid-write: its result is missing, the healthy shards still count
+            continue
         found = True
-        result = json.loads(path.read_text(encoding="utf-8"))
         code = code or (result["exit_code"] if result["exit_code"] is not None else 1)
         entries += [
             entry
@@ -1063,7 +1094,7 @@ def publish() -> int:
     budget = positive(env["REFILL_BUDGET"])
     artifact = Path(env["ARTIFACT_DIR"])
     report, code = merge_shards(artifact, shards, tasks)
-    verdict = fill_verdict(report, tasks, budget, code)
+    verdict = fill_verdict(report, tasks, budget, code, shards)
     committed: tuple[str, ...] = ()
     links: list[str] = []
     if report is None:
@@ -1110,8 +1141,9 @@ def publish() -> int:
     outcome += left_over(verdict, committed)
     existing = find_comment(repo, number, token)
     attempted = attempted_shas(existing["body"]) if existing else [sha]
-    if verdict.unreached and not links:
-        # Nothing was kept of a fill that stopped short, so the head is not spent: a rerun of its CI refills it.
+    if verdict.unreached and not links and not verdict.spent:
+        # A fill that stopped short having paid for nothing leaves the head unspent: a rerun of its CI refills it.
+        # Once money was spent the head stays marked, so a head is refilled at most once.
         attempted = [tried for tried in attempted if tried != sha]
     body = render_comment(
         head_sha=sha, tasks=tasks, verdict=verdict, outcome=outcome, attempted=attempted, run_url=env["RUN_URL"]
