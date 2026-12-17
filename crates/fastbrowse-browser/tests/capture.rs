@@ -859,6 +859,26 @@ async fn test_inline_line_breaks_keep_labels_with_values() {
     h.close().await;
 }
 
+/// #1789: a sort tab laid out as two blocks, "Cheapest" over "from $476", was read as two notes, and the value alone
+/// no longer said it was the lowest across the list. A button, and a role whose children are presentational, is one
+/// label; a plain region laid out the same way still reads block by block.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_control_laid_out_in_blocks_reads_as_one_label() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<div role='tablist'><div role='tab'><div>Best</div></div>\
+         <div role='tab'><div>Cheapest</div><div>from $476</div></div></div>\
+         <button><span style='display:block'>Sort</span><span style='display:block'>by price</span></button>\
+         <div><div>Plain</div><div>region</div></div>",
+    )
+    .await;
+    let capture = content_capture(&h.page).await;
+    assert_eq!(texts(&capture), ["Best", "Cheapest\nfrom $476", "Sort\nby price", "Plain", "region"]);
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_link_wrapping_blocks_keeps_its_destination() {
     let Some(h) = harness().await else { return };

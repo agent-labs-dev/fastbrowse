@@ -479,6 +479,8 @@
   // chosen was refused as unanswered because "the dates chosen" had nothing to quote. A filled control reads as
   // "Label: value" after the text around it. Password and agent-typed secret values never leave the page.
   const CONTROLS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
+  // WAI-ARIA 1.2 marks these roles' children presentational, and HTML lets a button hold phrasing content only.
+  const ONE_LABEL = `button,${roleSelector(['button', 'tab', 'option', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'])}`;
   const UNFILLED = new Set(['hidden', 'password', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file']);
   const nameOf = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
@@ -922,6 +924,14 @@
       return;
     }
     if (CONTROLS.has(el.tagName)) {
+      pushFields(el);
+      return;
+    }
+    // A button and the ARIA roles whose children are presentational have one label, however its parts are laid out.
+    // A sort tab's "Cheapest" and "from $476" read as two blocks: the value lost what it was the lowest of, Jev judged
+    // it no stated minimum, and an answer over a list ranked otherwise went unchecked against it (#1789).
+    if (el.matches(ONE_LABEL) && !holdsPlaced(el) && !el.querySelector('h1,h2,h3,h4,h5,h6,table,iframe,frame')) {
+      push('paragraph', textOf(el), { links: linksIn([el]) }, [el]);
       pushFields(el);
       return;
     }
