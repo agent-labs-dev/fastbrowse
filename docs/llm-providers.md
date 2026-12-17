@@ -10,7 +10,8 @@ export OPENAI_API_KEY=...
 export FASTBROWSE_LLM_MODEL=...      # the model id the provider serves
 ```
 
-Jev still needs its own key ([jev.md](jev.md)); the provider choice is the LLM's alone.
+The decision model is chosen separately ([other decision hosts](jev.md#other-decision-hosts)), and
+`FASTBROWSE_DECISION_SOURCE=llm` asks this same LLM its questions, so one provider and one key can serve a whole run.
 
 ## What each preset sends
 

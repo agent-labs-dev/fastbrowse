@@ -11,7 +11,8 @@ npm install fastbrowse
 export OPENROUTER_API_KEY=...
 ```
 
-`OPENROUTER_API_KEY` is the recommended route for Jev and the LLM. Without it, the LLM uses `AI_GATEWAY_API_KEY`
+`OPENROUTER_API_KEY` is the recommended route for the default LLM and Jev, the default decision model; either can
+be swapped for another ([Models](https://fastbrowse.ai/docs/models)). Without it, the LLM uses `AI_GATEWAY_API_KEY`
 and Jev uses `TYPESAFE_API_KEY` when set. OpenRouter model pins in `FASTBROWSE_DECISION_MODEL` use the
 model's catalog limits and image support.
 
