@@ -123,6 +123,18 @@ async fn composed_shadow_text_keeps_values_destinations_and_boundaries() {
             "root.textContent = 'pre'",
             "First\nPrice: pre total",
         ),
+        (
+            "one-label",
+            "<button style='display:flex'><span>Cheapest from</span><span id=host></span></button>",
+            "root.textContent = '$476'",
+            "Cheapest from\n$476",
+        ),
+        (
+            "one-label-blocks",
+            "<button style='display:flex'><span>Cheapest from</span><span id=host></span></button>",
+            "root.innerHTML = '<div>$476</div><div>nonstop</div>'",
+            "nonstop",
+        ),
     ];
     for (name, body, shadow, expected) in cases {
         set_body(&h.session, body).await;

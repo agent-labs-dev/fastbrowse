@@ -519,6 +519,9 @@ pub struct Capture {
 pub struct ControlState {
     pub role: String,
     pub label: String,
+    /// What tells it from a control reading the same (`Control::context`), for one that holds a setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -574,8 +577,8 @@ impl Capture {
     /// shows. A link goes to another page rather than setting this one, so one is kept only when the page marks it
     /// checked or selected, as a facet link for the current filter is; a listing's every result is a link, and kept,
     /// they repeated its records beside them. A sensitive field sets nothing a page lists and its value is a secret's.
-    /// A control the page repeats unchanged, such as one "Add to cart" per product, is kept once: it states the same
-    /// setting each time.
+    /// One with a setting keeps its context: an "Any" under Brand and an "Any" under Rating are two settings. One
+    /// without, such as an "Add to cart" per product, is kept once, whichever product it is in.
     pub fn with_controls(mut self, observation: &Observation) -> Self {
         let mut kept = std::collections::HashSet::new();
         self.controls = observation
@@ -583,12 +586,17 @@ impl Capture {
             .iter()
             .filter(|control| !control.sensitive)
             .filter(|control| control.role != "link" || control.checked == Some(true) || control.selected == Some(true))
-            .map(|control| ControlState {
-                role: control.role.clone(),
-                label: control.label.clone(),
-                value: control.value.clone().filter(|value| !value.is_empty()),
-                checked: control.checked,
-                selected: control.selected,
+            .map(|control| {
+                let value = control.value.clone().filter(|value| !value.is_empty());
+                let set = value.is_some() || control.checked.is_some() || control.selected.is_some();
+                ControlState {
+                    role: control.role.clone(),
+                    label: control.label.clone(),
+                    context: control.context.clone().filter(|_| set),
+                    value,
+                    checked: control.checked,
+                    selected: control.selected,
+                }
             })
             .filter(|control| kept.insert(control.clone()))
             .collect();
@@ -1078,8 +1086,10 @@ mod tests {
                 Control::new("c", "link", "Product A", []),
                 Control { selected: Some(true), ..Control::new("d", "link", "Shoes", []) },
                 sensitive,
-                Control::new("f", "button", "Add to cart", []),
-                Control::new("g", "button", "Add to cart", []),
+                Control { context: Some("Product A".into()), ..Control::new("f", "button", "Add to cart", []) },
+                Control { context: Some("Product B".into()), ..Control::new("g", "button", "Add to cart", []) },
+                Control { context: Some("Brand".into()), checked: Some(true), ..Control::new("h", "radio", "Any", []) },
+                Control { context: Some("Rating".into()), checked: Some(true), ..Control::new("i", "radio", "Any", []) },
             ],
         }))
         .unwrap();
@@ -1095,6 +1105,8 @@ mod tests {
                 {"role": "textbox", "label": "Search"},
                 {"role": "link", "label": "Shoes", "selected": true},
                 {"role": "button", "label": "Add to cart"},
+                {"role": "radio", "label": "Any", "context": "Brand", "checked": true},
+                {"role": "radio", "label": "Any", "context": "Rating", "checked": true},
             ])
         );
     }

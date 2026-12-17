@@ -931,9 +931,10 @@
     // A sort tab's "Cheapest" and "from $476" read as two blocks: the value lost what it was the lowest of, Jev judged
     // it no stated minimum, and an answer over a list ranked otherwise went unchecked against it (#1789).
     // Pages nest more than a label in one all the same, and what has a block or a place of its own keeps it: a fare
-    // option's repeated perks are records, and a link has a destination.
-    if (el.matches(ONE_LABEL) && !flatAll(el, '*').some(c => c.matches(OWN_BLOCK) || recordText(c) !== null)) {
-      push('paragraph', textOf(el), { links: linksIn([el]) }, [el]);
+    // option's repeated perks are records, a link has a destination, and a shadow tree of blocks is read as those.
+    const apart = c => c.matches(OWN_BLOCK) || shadowBlocks(c) || recordText(c) !== null;
+    if (el.matches(ONE_LABEL) && !shadowBlocks(el) && !flatAll(el, '*').some(apart)) {
+      push('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, [el]);
       pushFields(el);
       return;
     }

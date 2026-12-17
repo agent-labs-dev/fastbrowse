@@ -483,7 +483,16 @@ fn distinct(
     Some(kept)
 }
 
-/// Every note read, once each. A note holding what the run typed stays a candidate, marked `typed_by_step`, so the
+/// Which notes repeating the text of an earlier one `candidates` keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeats {
+    Kept,
+    /// Only one read while the page's controls were set otherwise than at each reading before it.
+    UnderOtherSettings,
+    Dropped,
+}
+
+/// Every note read, once each unless `repeats` keeps more. A note holding what the run typed stays a candidate, marked `typed_by_step`, so the
 /// decision model judges whether the task's own input belongs in the tally; a typed and an untyped note of the same
 /// text are both kept. A superseded read is a past state, and a note whose whole text a note before it already gave
 /// is the same record read again, from a later visit or another listing of it. Within one capture the
@@ -491,11 +500,7 @@ fn distinct(
 /// occurrence of that text it is on its capture. A note from a table says
 /// which of its page's tables it is in, counted by code, since a task names a table by its place on the page and a
 /// note alone does not show it.
-fn candidates(notes: &Notes) -> Vec<Candidate> {
-    candidates_from(notes, true)
-}
-
-fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
+fn candidates(notes: &Notes, repeats: Repeats) -> Vec<Candidate> {
     let live: Vec<(String, &fastbrowse_core::models::Evidence)> = notes
         .facts()
         .into_iter()
@@ -516,7 +521,9 @@ fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
             let typed = notes.typed_by_step(evidence).is_some();
             let occurrence =
                 starts[&(evidence.capture_sha256.as_str(), quote.clone(), typed)].range(..evidence.start).count();
-            if deduplicate && !seen.insert((quote, occurrence, typed)) {
+            let controls = notes.controls(evidence);
+            let settings = (repeats == Repeats::UnderOtherSettings).then(|| controls.clone());
+            if repeats != Repeats::Kept && !seen.insert((quote, occurrence, typed, settings)) {
                 return None;
             }
             let span = (evidence.capture_sha256.clone(), evidence.start, evidence.end);
@@ -530,7 +537,7 @@ fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
                 page,
                 whole_record: notes.whole_record(evidence),
                 source_kind: notes.source_kind(evidence),
-                controls: notes.controls(evidence),
+                controls,
                 occurrence,
             })
         })
@@ -1654,8 +1661,14 @@ pub(super) async fn work_selected_with_slots(
     ledger: Option<&Ledger>,
 ) -> Result<IndexMap<usize, std::result::Result<Worked, Unworked>>> {
     let mut worked = IndexMap::new();
-    let found = candidates_from(notes, selections.is_empty());
-    let flat_ids: HashSet<String> = candidates(notes).into_iter().map(|candidate| candidate.id).collect();
+    let repeats = if selections.is_empty() { Repeats::UnderOtherSettings } else { Repeats::Kept };
+    let found = candidates(notes, repeats);
+    let ids = |repeats| candidates(notes, repeats).into_iter().map(|each| each.id).collect::<HashSet<String>>();
+    let flat_ids = ids(Repeats::Dropped);
+    // A record read again is counted once, but an extreme stated in the same words under other settings covers other
+    // records: "Cheapest from $472" read before and after a nonstop filter was asked about only as first read, over
+    // every flight, so the filtered page's own minimum went unchecked.
+    let settings_ids = ids(Repeats::UnderOtherSettings);
     let state = json!({"task": task});
     let mut members = IndexMap::new();
     let pages: HashSet<&str> = found.iter().map(|candidate| candidate.page.as_str()).collect();
@@ -1751,7 +1764,8 @@ pub(super) async fn work_selected_with_slots(
         }
         let example = example(notes, cited);
         for (note, candidate) in found.iter().enumerate() {
-            if !selections.contains_key(index) && !flat_ids.contains(&candidate.id) {
+            let restated = offers_stated(tally, false) && settings_ids.contains(&candidate.id);
+            if !selections.contains_key(index) && !flat_ids.contains(&candidate.id) && !restated {
                 continue;
             }
             if tally.op == Op::Count {
@@ -1801,7 +1815,8 @@ pub(super) async fn work_selected_with_slots(
     }
     let member = |index: usize, note: usize| {
         if !selections.contains_key(&index) && !flat_ids.contains(&found[note].id) {
-            return Some(false);
+            // Asked only for the extreme it may state, and that answer is needed as any other's is.
+            return (!matches!(fields.get(&(index, note)), Some(FieldAnswer::Unjudged))).then_some(false);
         }
         let index = led.get(&index).copied().unwrap_or(index);
         match fields.get(&(index, note)) {
@@ -2185,7 +2200,7 @@ pub(super) async fn winner_fields(
     if fields.is_empty() {
         return Ok(Ok(HashMap::new()));
     }
-    let candidates = candidates_from(notes, false);
+    let candidates = candidates(notes, Repeats::Kept);
     let ids = worked.winner_ids.as_ref().unwrap_or(&worked.evidence_ids);
     let Some(records) =
         distinct_winners(jev, task, &tally.records(), worked.winner_records.clone(), &candidates, tokens, ledger)
@@ -2358,7 +2373,7 @@ mod tests {
             Fact::read("name", part.clone(), FactReader::Code),
         ]);
         notes.remember_capture(&captured, 0);
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         assert!(found[0].whole_record);
         assert!(!found[1].whole_record);
         assert_eq!(found[0].source_kind, Some(BlockKind::ListItem));
@@ -2799,7 +2814,7 @@ mod tests {
         });
         let mut notes = Notes::new(facts.collect::<Vec<_>>());
         notes.remember_capture(&captured, 0);
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         let cited = vec![found[0].id.clone(), found[1].id.clone()];
         let tally = Tally {
             op: Op::Count,
@@ -3015,7 +3030,7 @@ mod tests {
             }
         }
         let notes = amount_notes(&["$0.00"; 30]);
-        let found = candidates_from(&notes, false);
+        let found = candidates(&notes, Repeats::Kept);
         let records: Vec<_> = found.iter().map(|note| vec![note.id.clone()]).collect();
         for mode in ["distinct", "conflicting", "missing", "invalid"] {
             let jev = BoundedIdentity { mode, questions: std::sync::atomic::AtomicUsize::new(0) };
@@ -3062,9 +3077,9 @@ mod tests {
         };
         let mut notes = Notes::new([note(0), note(1)]);
         notes.remember_capture(&captured, 1);
-        assert_eq!(candidates(&notes).len(), 2);
+        assert_eq!(candidates(&notes, Repeats::Dropped).len(), 2);
         notes.remember_typing(1, "doc-1", "main:7", "Item B £99");
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         assert_eq!(found.len(), 2);
         assert!(found[0].note.get("typed_by_step").is_none());
         assert_eq!(found[1].note["typed_by_step"], 1);
@@ -3099,12 +3114,12 @@ mod tests {
             notes.remember_capture(captured, 1);
         }
         notes.remember_typing(1, "doc-1", "main:7", "Price: $25");
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].note["typed_by_step"], 1);
         assert!(found[1].note.get("typed_by_step").is_none());
         assert_eq!(found[1].occurrence, 0);
-        let all = candidates_from(&notes, false);
+        let all = candidates(&notes, Repeats::Kept);
         assert_eq!(all.iter().map(|note| note.occurrence).collect::<Vec<_>>(), [0, 0, 0]);
     }
 
@@ -3135,7 +3150,7 @@ mod tests {
             notes.remember_capture(&draft, step);
             notes.remember_typing(step, "doc-1", "main:7", "Price: $25");
         }
-        assert_eq!(candidates(&notes).len(), 1);
+        assert_eq!(candidates(&notes, Repeats::Dropped).len(), 1);
     }
 
     #[tokio::test]
@@ -4043,6 +4058,41 @@ mod tests {
         assert!(reason.contains("'$472'") && !reason.contains("'$251'"), "{reason}");
     }
 
+    /// The same words state another extreme under other settings: read first over every flight, "Cheapest from $472"
+    /// was never asked about again once the filter was on. The record both readings show is still one record.
+    #[tokio::test]
+    async fn an_extreme_restated_under_other_settings_is_judged_under_each() {
+        let tally = |op, field: Option<&str>, written: &str| Tally {
+            op,
+            of: "nonstop flight".into(),
+            scope: None,
+            field: field.map(Into::into),
+            rank: None,
+            by: None,
+            group: None,
+            written: written.into(),
+        };
+        let worked = async |notes: &Notes, tally: Tally| {
+            let tokens = StatesUnderSettings.profile().fit(None).tokens;
+            let claims: [(usize, &Tally, &str, &[String]); 1] = [(0, &tally, &tally.written, &[])];
+            let task = "Find the cheapest nonstop flight";
+            work(&StatesUnderSettings, &ReadsGroups(&[]), task, &claims, notes, &tokens, None)
+                .await
+                .unwrap()
+                .swap_remove(&0)
+                .unwrap()
+        };
+        let mut notes = Notes::default();
+        let lines = ["Cheapest from $472", "Flight A $489"];
+        listing(&mut notes, 1, false, &lines);
+        assert_eq!(worked(&notes, tally(Op::Min, Some("price"), "$489")).await.unwrap().value, "$489");
+        listing(&mut notes, 2, true, &lines);
+        let refused = worked(&notes, tally(Op::Min, Some("price"), "$489")).await;
+        let Err(Unworked::Notes { reason, .. }) = refused else { panic!("the filtered page states $472") };
+        assert!(reason.contains("'$472'"), "{reason}");
+        assert_eq!(worked(&notes, tally(Op::Sum, Some("price"), "489")).await.unwrap().evidence_ids.len(), 1);
+    }
+
     /// Settings too large for the question to fit beside are left out, and the question does not name them.
     #[test]
     fn settings_that_leave_no_room_for_the_question_are_left_out() {
@@ -4058,7 +4108,7 @@ mod tests {
         };
         let mut notes = Notes::default();
         listing(&mut notes, 1, true, &["Cheapest from $472"]);
-        let mut candidate = candidates(&notes).remove(0);
+        let mut candidate = candidates(&notes, Repeats::Dropped).remove(0);
         let offers = ["$472".to_string()];
         let tokens = StatesFrom.profile().fit(None).tokens;
         let mut states = HashMap::from([(candidate.page.clone(), json!({"task": "t"}))]);
@@ -4214,7 +4264,7 @@ mod tests {
                 format!("Category B {}", values[2]),
             ];
             let notes = amount_notes(&grouped.iter().map(String::as_str).collect::<Vec<_>>());
-            let found = candidates(&notes);
+            let found = candidates(&notes, Repeats::Dropped);
             let fields = values
                 .iter()
                 .enumerate()
@@ -4307,7 +4357,7 @@ mod tests {
                 .unwrap();
         assert_eq!(flat[&0].as_ref().unwrap().value, "Dec 6, 2019");
 
-        let found = candidates(&notes);
+        let found = candidates(&notes, Repeats::Dropped);
         let mut fields = HashMap::from([
             ((0, 0), FieldAnswer::NoValue),
             ((0, 1), FieldAnswer::Value("Dec 6, 2024".into())),
