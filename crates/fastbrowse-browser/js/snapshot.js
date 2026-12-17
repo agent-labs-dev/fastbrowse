@@ -1541,7 +1541,8 @@
     for (const e of registry.selfUpdating) if (scope.contains(e)) text = text.replace(innerTextOf(e) || '', '');
     // An editor's text is its value, and a field's value is not in innerText either: kept, a fill into a rich editor
     // turned the editor and every control beside it stale, so the key press sent right after it was refused (#1773).
-    for (const e of scope.querySelectorAll('[contenteditable],[role="textbox"],[role="searchbox"]'))
+    // The editors come from the kept query, so an unchanged card is not searched again when only its neighbour changed.
+    for (const e of descendants(scope, '[contenteditable],[role="textbox"],[role="searchbox"]'))
       if (textIsValue(e) && !e.parentElement?.closest('[contenteditable]')?.isContentEditable)
         text = text.replace(innerTextOf(e) || '', '');
     return digest(text.slice(0, GUARD_TEXT_CHARS));
