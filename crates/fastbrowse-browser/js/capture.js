@@ -28,9 +28,10 @@
     return source;
   };
   const registry = (window.__fastbrowse ||= { ids: new WeakMap(), nodes: new Map(), next: 1 });
-  const granted = doc => {
+  // `frame` is the frame the walk came through, not `frameElement`: Salesforce's sandbox frame answers that with null,
+  // and a frame with no `src` whose document was written from a granted page was read as the page itself (#1780).
+  const granted = (doc, frame) => {
     if (allowedOrigins === null) return true;
-    const frame = doc.defaultView.frameElement;
     if (frame) {
       if (frame.hasAttribute('srcdoc') || !frame.getAttribute('src')) return false;
       const source = new URL(frame.src);
@@ -908,18 +909,22 @@
   const enteredShadows = new WeakSet();
   function enter(e, headings) {
     entered.add(e);
+    // Reading a cross-origin frame's document throws, and so does any read of a document the page hands out as a
+    // proxy it has revoked, as Salesforce's sandbox frame does (#1780): either is a frame the read cannot see into.
     let inner = null;
+    let body = null;
     try {
       inner = e.contentDocument;
+      body = inner?.body;
     } catch {
-      inner = null;
+      body = null;
     }
-    if (!inner?.body || !granted(inner)) {
+    if (!body || !granted(inner, e)) {
       inaccessible++;
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;
-    scope(inner.body, child, child, headings);
+    scope(body, child, child, headings);
   }
 
   // `text` false reads only what the root's elements observe: its text was read in a run around its host.

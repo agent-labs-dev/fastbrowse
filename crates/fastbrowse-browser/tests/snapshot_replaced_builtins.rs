@@ -83,5 +83,7 @@ async fn a_frame_whose_document_is_a_revoked_proxy_is_left_out() {
     let labels: Vec<_> = observation.controls.iter().map(|c| c.label.as_str()).collect();
     assert!(labels.contains(&"Outside"), "{labels:?}");
     assert!(h.page.fingerprint().await.is_ok(), "the fingerprint read the revoked document");
+    let capture = h.page.capture().await.expect("capture a frame whose document is a revoked proxy");
+    assert!(capture.text.contains("Outside"), "{}", capture.text);
     h.close().await;
 }
