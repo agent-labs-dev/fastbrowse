@@ -642,6 +642,15 @@ def test_the_project_editor_opens_on_what_was_last_saved(browser: tuple[Browser,
     assert "# New &lt;text&gt;" in caller.get("/project/edit")[1]
 
 
+def test_the_rich_text_editor_opens_on_what_was_last_saved(browser: tuple[Browser, Site]) -> None:
+    """A reload showed the document unbolded though bold was saved, so a driver checking its save bolded it again."""
+    caller, _ = browser
+    assert 'const state = {"bold": false' in caller.get("/visual/editor")[1]
+    caller.post("/visual/editor", {"text": "Notes <b>", "bold": "true", "italic": "false", "underline": "false"})
+    body = caller.get("/visual/editor")[1]
+    assert 'const state = {"bold": true' in body and "font-weight:700" in body and "Notes &lt;b&gt;" in body
+
+
 def test_the_long_description_grader_needs_the_markdown_saved_exactly() -> None:
     task = next(t for t in TASKS if t.id == "mock-long-description")
     assert len(LONG_DESCRIPTION) > 10_000 and task.task.endswith(LONG_DESCRIPTION)
