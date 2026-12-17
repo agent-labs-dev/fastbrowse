@@ -285,12 +285,31 @@ fn test_the_steps_taken_keep_their_words_under_a_one_character_secret() {
     let mut redactor = fastbrowse_core::safety::Redactor::new();
     redactor.register("pin", "e", None);
     let history = [executed(Some(Operation::Click), Some("Delete"), true)];
-    let steps = super::acting::steps_taken(&history).map_plain(|quoted| redactor.redact(quoted));
+    let steps = super::acting::steps_taken(&history, None).map_plain(|quoted| redactor.redact(quoted));
     let masked = redactor.mask_text(&steps);
     assert_eq!(
         masked,
         "The steps this run has already taken, in order:\n- click 'D[secret:pin]l[secret:pin]t[secret:pin]'\n"
     );
+}
+
+/// The step that opened the dialog open now says so: a bare "upload 'Logo'" read as the requested attach already done,
+/// and the crop dialog's Save As Logo it opened as an extra change (#1779). A dialog that is not the one open now, or one
+/// on another document, is not claimed.
+#[test]
+fn test_the_steps_taken_name_the_dialog_a_step_opened_while_it_is_open() {
+    let mut upload = executed(Some(Operation::Upload), Some("Logo"), false);
+    upload.opened_modal = Some(("Crop Image".into(), "d".into()));
+    let history = [executed(Some(Operation::Fill), Some("Name"), false), upload];
+    let steps = super::acting::steps_taken(&history, Some(("Crop Image", "d")));
+    assert_eq!(
+        steps.as_str(),
+        "The steps this run has already taken, in order:\n- fill 'Name'\n- upload 'Logo', which opened the dialog 'Crop \
+         Image', open now\n"
+    );
+    for open in [None, Some(("Settings", "d")), Some(("Crop Image", "other"))] {
+        assert!(!super::acting::steps_taken(&history, open).as_str().contains("opened"), "{open:?}");
+    }
 }
 
 /// A reply posted on a page the site redraws only on a load left the sent text absent, and Jev, told only what changed,
