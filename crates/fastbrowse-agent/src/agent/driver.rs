@@ -465,7 +465,7 @@ checking the browser. The next turn tells you whether it changed.
 - dialog() answers the open dialog: it is accepted when it goes ahead with what the task asks, dismissed otherwise.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
 answer is the answer to what the task asks to be told, as claims in reading order, each {text, across, quotes, pages, \
-tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
+tally, within, excluded}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
@@ -489,7 +489,7 @@ has a tally: code checks its value against every record read and against an extr
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
 pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
-what else the claim states, or are empty. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
+what else the claim states, or are empty. A count of 0 has no record to cite, so it quotes what shows there are none, such as the empty list's heading or its message. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
 of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value; scope holds every qualifier the task puts on the records, such as a category, rating, price limit or state, including one a pronoun such as \"them\" or \"those\" refers back to, and is null only when the task puts no qualifier), field (the \
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
@@ -498,12 +498,14 @@ authors with the most quotes, is one such claim per group with its rank, never a
 the value it computes; for a minimum or maximum that names the record, the record's name; do not repeat the written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
-with across false has tally and within null.
+with across false has tally and within null. excluded is empty until a refusal quotes a record the claim does not count.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
-or a minimum or maximum names a record other than the one code finds at that value. A refused tally quotes the records \
-code counted: when one is not a record the claim counts, set tally.scope to the records the task names rather than \
-copying code's value.
+a count of 0 quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
+refused tally quotes the records code counted, each judged a record from its text, which does not prove it is one. \
+When each is a record the claim counts, write code's value. When one is not, do not copy code's value: copy that \
+record's text into excluded, one entry for each such record, or set tally.scope to the records the task names, and \
+write the value of the records left. Every later done repeats excluded.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -2192,7 +2194,7 @@ mod tests {
     /// by its order or summary is one, and a page's own count it repeats is not.
     #[test]
     fn the_driver_is_told_a_claim_across_records_always_has_a_tally() {
-        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within}"));
+        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within, excluded}"));
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
@@ -2208,9 +2210,10 @@ mod tests {
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
         // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
-        assert!(
-            SYSTEM.contains("when one is not a record the claim counts, set tally.scope to the records the task names")
-        );
+        assert!(SYSTEM.contains("each judged a record from its text, which does not prove it is one"));
+        assert!(SYSTEM.contains("When one is not, do not copy code's value: copy that record's text into excluded"));
+        assert!(SYSTEM.contains("or set tally.scope to the records the task names"));
+        assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
         assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));

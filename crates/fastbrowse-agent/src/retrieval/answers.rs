@@ -1,6 +1,6 @@
 //! Answers built from notes: Jev's facts, each with the quotes it rests on.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fastbrowse_core::citations::{page_text, text_fragment};
 use fastbrowse_core::decision::DecisionClient;
@@ -260,6 +260,9 @@ struct DraftClaim {
     tally: Option<Tally>,
     #[serde(default)]
     within: Option<Within>,
+    /// Only a claim the driver writes rules notes out, after a refusal quoted them to it; the composer is not asked to.
+    #[serde(skip)]
+    excluded: Vec<String>,
     #[serde(default)]
     cells: Option<Vec<Vec<DraftPart>>>,
     text: Vec<DraftPart>,
@@ -384,6 +387,8 @@ struct BoundClaim {
     claim: Claim,
     composition: Option<Composition>,
     within: Option<Within>,
+    /// The text of notes its writer says are not records it counts.
+    excluded: Vec<String>,
 }
 
 impl std::ops::Deref for BoundClaim {
@@ -396,7 +401,7 @@ impl std::ops::Deref for BoundClaim {
 
 impl From<Claim> for BoundClaim {
     fn from(claim: Claim) -> Self {
-        Self { claim, composition: None, within: None }
+        Self { claim, composition: None, within: None, excluded: Vec::new() }
     }
 }
 
@@ -640,7 +645,12 @@ impl DraftClaim {
             .iter()
             .chain(composition.cells.iter().flatten().flatten())
             .any(|part| !matches!(part, BoundPart::Prose(_)));
-        Ok(BoundClaim { claim: rendered, composition: bound.then_some(composition), within: self.within })
+        Ok(BoundClaim {
+            claim: rendered,
+            composition: bound.then_some(composition),
+            within: self.within,
+            excluded: self.excluded,
+        })
     }
 }
 
@@ -1122,6 +1132,7 @@ fn distinct_claims(claims: impl IntoIterator<Item = BoundClaim>) -> Vec<BoundCla
                 && tally_key(other) == tally_key(&claim)
                 && other.cells == claim.cells
                 && other.within == claim.within
+                && other.excluded == claim.excluded
                 && (claim.tally.is_none()
                     || other
                         .composition
@@ -1200,6 +1211,9 @@ pub(crate) struct WrittenClaim {
     tally: Option<Tally>,
     #[serde(default)]
     within: Option<Within>,
+    /// The notes a refusal quoted as records code counted that the claim does not count, by their text.
+    #[serde(default)]
+    excluded: Vec<String>,
 }
 
 impl Schema for WrittenClaim {
@@ -1213,6 +1227,7 @@ impl Schema for WrittenClaim {
                 Field::default("pages", Ty::list(Ty::Str), Value::Array(Vec::new())),
                 Field::default("tally", Ty::optional(Tally::ty()), Value::Null),
                 Field::default("within", Ty::optional(Within::ty()), Value::Null),
+                Field::default("excluded", Ty::list(Ty::Str), Value::Array(Vec::new())),
             ],
         )
         .ty()
@@ -1275,6 +1290,7 @@ impl WrittenClaim {
             across: self.across,
             tally: self.tally.clone(),
             within: self.within.clone(),
+            excluded: self.excluded.clone(),
             cells: None,
             text,
         };
@@ -1434,8 +1450,21 @@ async fn worked_claims(
         .enumerate()
         .filter_map(|(index, claim)| claim.within.clone().map(|within| (index, within)))
         .collect();
-    let mut worked =
-        tally::work_selected_with_slots(jev, llm, task, &tallied, &selections, &slots, notes, &tokens, ledger).await?;
+    let excluded: HashMap<usize, Vec<String>> =
+        claims.iter().enumerate().map(|(index, claim)| (index, claim.excluded.clone())).collect();
+    let mut worked = tally::work_selected_with_slots(
+        jev,
+        llm,
+        task,
+        &tallied,
+        &selections,
+        &slots,
+        &excluded,
+        notes,
+        &tokens,
+        ledger,
+    )
+    .await?;
     let mut projected = HashMap::new();
     for (index, claim) in claims.iter().enumerate() {
         let fields: Vec<String> = claim
@@ -1469,12 +1498,23 @@ async fn worked_claims(
     let mut untallied = Vec::new();
     let mut disagreed = Vec::new();
     let mut uncited = Vec::new();
+    let mut unshown = Vec::new();
     let (mut unjudged, mut oversized) = (false, false);
     // A reason about "this note" names no note the reader can find, so the notes it means are quoted beside it.
     let facts = notes.facts_by_id();
     let quoted = |ids: &[String]| -> String {
         ids.iter().filter_map(|id| facts.get(id)).map(|fact| text::repr(&fact.text)).collect::<Vec<_>>().join("; ")
     };
+    // A note a claim excludes is found by its text, so a disagreement quotes each record on one line to copy.
+    let texts = |ids: &[String]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| facts.get(id)?.evidence.as_ref())
+            .map(|evidence| text::squash(&evidence.quote))
+            .collect()
+    };
+    let read: HashSet<String> = texts(&facts.keys().cloned().collect::<Vec<_>>()).into_iter().collect();
+    let listed = |texts: Vec<String>| texts.iter().map(|text| text::repr(text)).collect::<Vec<_>>().join("; ");
+    let cites = |id: &String| facts.contains_key(id) || step_cited(id, steps).is_some();
     let claims: Vec<Claim> = claims
         .into_iter()
         .enumerate()
@@ -1486,23 +1526,36 @@ async fn worked_claims(
                 let from = done.winner_ids.as_deref().map_or_else(
                     || match done.evidence_ids.len() {
                         0 => "no record read".to_string(),
-                        n => format!("these {n} records read: {}", quoted(&done.evidence_ids)),
+                        1 => format!("this 1 record read: {}", listed(texts(&done.evidence_ids))),
+                        n => format!("these {n} records read: {}", listed(texts(&done.evidence_ids))),
                     },
-                    quoted,
+                    |winners| listed(texts(winners)),
                 );
+                let unread: Vec<String> =
+                    claim.excluded.iter().map(|text| text::squash(text)).filter(|text| !read.contains(text)).collect();
+                let unread = if unread.is_empty() {
+                    String::new()
+                } else {
+                    format!(", and no note read is, whole, the excluded {}", listed(unread))
+                };
                 disagreed.push(format!(
-                    "the claim {} writes {} where code worked out {} from {from}",
+                    "the claim {} writes {} where code worked out {} from {from}{unread}",
                     text::repr(&claim.text),
                     text::repr(&tally.written),
                     text::repr(&done.value)
                 ));
                 None
             }
-            (Some(Ok(done)), _) if done.draft.is_none() => Some(claim.worked_fields(
-                &done.value,
-                done.evidence_ids.clone(),
-                projected.get(&index).unwrap_or(&empty),
-            )),
+            (Some(Ok(done)), _) if done.draft.is_none() => {
+                // No record shows there are none, so a count of 0 cites what its writer quoted for it.
+                let evidence_ids =
+                    if done.evidence_ids.is_empty() { &claim.evidence_ids } else { &done.evidence_ids }.clone();
+                if !evidence_ids.iter().any(cites) {
+                    unshown.push(text::repr(&claim.text));
+                    return None;
+                }
+                Some(claim.worked_fields(&done.value, evidence_ids, projected.get(&index).unwrap_or(&empty)))
+            }
             (Some(Ok(done)), _) => {
                 untallied.extend(done.draft.clone());
                 None
@@ -1524,9 +1577,7 @@ async fn worked_claims(
                 None
             }
             // A claim whose ids name no note and no step rests on nothing the run read, so it is not published as found.
-            (None, _)
-                if !claim.evidence_ids.iter().any(|id| facts.contains_key(id) || step_cited(id, steps).is_some()) =>
-            {
+            (None, _) if !claim.evidence_ids.iter().any(cites) => {
                 uncited.push(text::repr(&claim.text));
                 None
             }
@@ -1549,11 +1600,19 @@ async fn worked_claims(
     }
     if !disagreed.is_empty() {
         problems.push(format!(
-            "A claim's count, total or extreme is not the one code works out from every note read: {}. Write each \
-             claim with the value code found and the record it belongs to, or, when a record quoted is not one the \
-             claim counts, set its tally.scope to the records the task names, such as where they are, and code asks \
-             about every note again.",
+            "A claim's count, total or extreme is not the one code works out from every note read: {}. Each record \
+             quoted was judged one from its text, which does not prove it is. When each is a record the claim counts, \
+             write the value code found and the record it belongs to. When one is not, do not copy code's value: copy \
+             that record's text into the claim's excluded, one entry for each such record, or set its tally.scope to \
+             the records the task names, such as where they are, and write the value of the records left.",
             disagreed.join("; ")
+        ));
+    }
+    if !unshown.is_empty() {
+        problems.push(format!(
+            "A count of 0 has no record to cite: for {}, quote the passage that shows there are none, such as the empty \
+             list's heading or its message.",
+            unshown.join("; ")
         ));
     }
     if !uncited.is_empty() {
@@ -1794,7 +1853,6 @@ fn fact_evidence<'a>(notes: &'a Notes, id: &String) -> Option<&'a Evidence> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::sync::Mutex;
 
     use serde_json::Value;
@@ -1842,6 +1900,7 @@ mod tests {
             pages: Vec::new(),
             tally: Some(tally),
             within: None,
+            excluded: Vec::new(),
         }
     }
 
@@ -1983,6 +2042,7 @@ mod tests {
             pages: vec!["https://flights.test/".into()],
             tally: Some(tally),
             within: None,
+            excluded: Vec::new(),
         };
         let written = WrittenAnswer::new(vec![(claim, Vec::new())], false).unwrap();
         let answer =

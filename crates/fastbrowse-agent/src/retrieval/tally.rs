@@ -192,6 +192,21 @@ fn whole(records: Vec<usize>, found: &[Candidate]) -> Vec<usize> {
     records.iter().copied().filter(|&note| !records.iter().any(|&other| found[note].within(&found[other]))).collect()
 }
 
+/// `records` less those whose text the claim's writer says is no record it counts, one for each passage in `excluded`.
+/// Jev's answer that a note is a record is a leaning from the note's text, so code cannot hold the writer to it: on an
+/// addon page with an empty gallery Jev took the header's thumbnail for a gallery image at 0.58 to 0.79 however the
+/// question was put, and the driver's right count of 0 was refused until it copied code's 1 (#1764). What code can hold
+/// the writer to is the arithmetic over the records it does not rule out.
+fn without(mut records: Vec<usize>, excluded: &[String], found: &[Candidate]) -> Vec<usize> {
+    for passage in excluded {
+        let passage = text::squash(passage);
+        if let Some(at) = records.iter().position(|&note| text::squash(&found[note].quote) == passage) {
+            records.remove(at);
+        }
+    }
+    records
+}
+
 /// For each record that is not page text, the questions asking which other record on its page it is. A record read
 /// from a screenshot or an element's markup is in the reader's words, so no text match finds it among the notes cut
 /// from its page's text: a book read off a listing's screenshot was counted beside its own text note, and a category of
@@ -1582,7 +1597,8 @@ pub(super) async fn work_selected(
     tokens: &TokenBudget,
     ledger: Option<&Ledger>,
 ) -> Result<IndexMap<usize, std::result::Result<Worked, Unworked>>> {
-    work_selected_with_slots(jev, llm, task, claims, selections, &HashMap::new(), notes, tokens, ledger).await
+    let (slots, excluded) = (HashMap::new(), HashMap::new());
+    work_selected_with_slots(jev, llm, task, claims, selections, &slots, &excluded, notes, tokens, ledger).await
 }
 
 /// The bound composition's output. Old plain claims have no typed slot.
@@ -1599,11 +1615,13 @@ pub(super) async fn work_selected_with_slots(
     claims: &[(usize, &Tally, &str, &[String])],
     selections: &HashMap<usize, Within>,
     slots: &HashMap<usize, OutputSlot>,
+    excluded: &HashMap<usize, Vec<String>>,
     notes: &Notes,
     tokens: &TokenBudget,
     ledger: Option<&Ledger>,
 ) -> Result<IndexMap<usize, std::result::Result<Worked, Unworked>>> {
     let mut worked = IndexMap::new();
+    let ruled_out = |index: &usize| excluded.get(index).map_or(&[][..], Vec::as_slice);
     let found = candidates_from(notes, selections.is_empty());
     let flat_ids: HashSet<String> = candidates(notes).into_iter().map(|candidate| candidate.id).collect();
     let state = json!({"task": task});
@@ -1613,8 +1631,8 @@ pub(super) async fn work_selected_with_slots(
         pages.into_iter().map(|page| (page.to_string(), membership_state(task, notes, page))).collect();
     let mut offered = HashMap::new();
     let mut fields = HashMap::new();
-    // Each count per group's first claim of its kind and grouping field, and the claims it leads.
-    let mut leaders: HashMap<(String, String), usize> = HashMap::new();
+    // Each count per group's first claim of its kind, grouping field and excluded notes, and the claims it leads.
+    let mut leaders: HashMap<(String, String, &[String]), usize> = HashMap::new();
     let mut led: HashMap<usize, usize> = HashMap::new();
     // The groups of each count per group, by the claim leading it, or None when a record's group was left unread.
     let mut grouping: IndexMap<usize, Option<Groups>> = IndexMap::new();
@@ -1693,13 +1711,15 @@ pub(super) async fn work_selected_with_slots(
         // The counts of one kind of record per group are worked out together: each record is judged and its group
         // read once.
         if let Some((by, _)) = tally.grouped() {
-            let leader = *leaders.entry((tally.records(), by.to_string())).or_insert(*index);
+            let leader = *leaders.entry((tally.records(), by.to_string(), ruled_out(index))).or_insert(*index);
             led.insert(*index, leader);
             if leader != *index {
                 continue;
             }
         }
-        let example = example(notes, cited);
+        // A count of none quotes what shows there are none, such as an empty list's heading, which is no such record.
+        let none = tally.op == Op::Count && amount(&tally.written).is_some_and(|amount| amount.value == 0.0);
+        let example = if none { None } else { example(notes, cited) };
         // A computed number is blanked at its own place: a claim can hold the same number earlier, and "Phase 2 contains
         // 2 records" blanked at its first 2 asked about Phase N and gave the count away. Without a place, `written` is
         // in `text` exactly once, checked above. A count per group asks one question per note for every
@@ -1785,7 +1805,7 @@ pub(super) async fn work_selected_with_slots(
         let records = (0..found.len())
             .map(|note| member(*index, note).map(|is| is.then_some(note)))
             .collect::<Option<Vec<_>>>()
-            .map(|notes| whole(notes.into_iter().flatten().collect(), &found));
+            .map(|notes| whole(without(notes.into_iter().flatten().collect(), ruled_out(index), &found), &found));
         if let Some(records) = &records {
             let asking = led.get(index).copied().unwrap_or(*index);
             let most = jev.profile().max_choice_options;
@@ -4540,6 +4560,51 @@ mod tests {
                 question.contains("Apply the task's scope and the claim's: one its page shows outside the 'image' they count is not one."),
                 "{question}"
             );
+        }
+    }
+
+    /// A note its claim rules out is left out of the arithmetic, one note for each passage, and nothing else is: code
+    /// still works the count out from the records left, in a count per group as in any other.
+    #[tokio::test]
+    async fn an_excluded_note_is_left_out_of_the_count_once_for_each_passage() {
+        let jev = Members::default();
+        let tokens = jev.profile().fit(None).tokens;
+        let grouped = Tally { by: Some("addon".into()), group: Some("the addon".into()), ..image_count("2", None) };
+        let rows = [("r0", Some("the addon")), ("r1", Some("the addon"))];
+        let one = "Gallery image 1  of the addon";
+        for (excluded, counted) in [
+            (vec![], 2),
+            (vec![one], 1),
+            (vec![one, one], 1),
+            (vec!["Gallery image 1"], 2),
+            (vec![one, "Gallery image 2 of the addon"], 0),
+        ] {
+            let excluded: Vec<String> = excluded.into_iter().map(str::to_string).collect();
+            let notes = gallery_notes(3);
+            let plain = image_count("2", None);
+            let claims = [(0, &plain, "It holds 2 images", &[][..]), (1, &grouped, "the addon has 2 images", &[][..])];
+            let excluded = HashMap::from([(0, excluded.clone()), (1, excluded)]);
+            let (selections, slots) = (HashMap::new(), HashMap::new());
+            let worked = work_selected_with_slots(
+                &jev,
+                &ReadsGroups(&rows[2 - counted..]),
+                "How many images?",
+                &claims,
+                &selections,
+                &slots,
+                &excluded,
+                &notes,
+                &tokens,
+                None,
+            )
+            .await
+            .unwrap();
+            let plain = worked[&0].as_ref().unwrap();
+            assert_eq!((plain.value.as_str(), plain.evidence_ids.len()), (counted.to_string().as_str(), counted));
+            match &worked[&1] {
+                Ok(grouped) => assert_eq!(grouped.value, counted.to_string()),
+                Err(reason) => assert_eq!(counted, 0, "{reason:?}"),
+            }
         }
     }
 

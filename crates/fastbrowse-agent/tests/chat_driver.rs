@@ -1706,6 +1706,68 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
 
+/// Jev's leaning that a note is a record is not proof of it: on an addon page with an empty gallery it took the header's
+/// thumbnail for a gallery image however the question was put, and the driver's right answer of 0 could not end the run
+/// (#1764). The driver rules the note out by its text, and code holds it to the arithmetic over the rest. A count of 0
+/// has no record to cite, so it quotes what shows there are none.
+#[tokio::test]
+async fn test_a_count_of_none_completes_once_the_driver_rules_out_the_notes_code_counted() {
+    let page = "https://quotes.test/page/1/";
+    let none = |quotes: &[&str], excluded: &[&str]| {
+        let mut done = count_as(&[page], "0");
+        done["actions"][0]["answer"][0]["quotes"] = json!(quotes);
+        done["actions"][0]["answer"][0]["excluded"] = json!(excluded);
+        done
+    };
+    let whole = "Quote 1a by Ann Quote 1b by Bob";
+    let driver = Driver::new([
+        count_as(&[page], "0"),
+        none(&[], &[whole]),
+        none(&["Quote 1b by Bob"], &[whole, "Quote 1b by Bob"]),
+        give_up(),
+    ]);
+    let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes by Zed are there?").await;
+    let first = driver.told(1);
+    assert!(
+        first.contains("writes '0' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"),
+        "{first}"
+    );
+    assert!(first.contains("into the claim's excluded"), "{first}");
+    let second = driver.told(2);
+    assert!(second.contains("quote the passage that shows there are none"), "{second}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 0 quotes"));
+    assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);
+}
+
+/// Ruling a note out changes which records code adds up, never whether the driver's number must match them, and a
+/// passage that is no whole note read rules out nothing.
+#[tokio::test]
+async fn test_a_count_that_excludes_a_note_is_still_held_to_the_records_left() {
+    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/"];
+    let excluding = |written: &str, excluded: &str| {
+        let mut done = count_as(&pages, written);
+        done["actions"][0]["answer"][0]["excluded"] = json!([excluded]);
+        done
+    };
+    let second = "Quote 2a by Ann Quote 2b by Bob";
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        excluding("1", "Quote 2a"),
+        excluding("3", second),
+        excluding("1", second),
+        give_up(),
+    ]);
+    let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes are there?").await;
+    let told = driver.told(2);
+    assert!(told.contains("where code worked out '2'"), "{told}");
+    assert!(told.contains("no note read is, whole, the excluded 'Quote 2a'"), "{told}");
+    let told = driver.told(3);
+    assert!(told.contains("writes '3' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 1 quotes"));
+}
+
 /// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
 /// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
 #[tokio::test]
