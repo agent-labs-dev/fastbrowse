@@ -885,6 +885,11 @@ pub struct ActResult {
     /// The run's own bookkeeping, held in process: never part of the protocol, so never written or read.
     #[serde(skip)]
     pub landed: Option<FillReceiver>,
+    /// A click whose press and release the page took, for which Chrome sent no click: the pressed element was replaced
+    /// while held down. The step is executed, since a control that acts on the press may have acted, but one that acts
+    /// on the click did not, so a commit counted for it may not have been sent. Held in process, as `landed` is.
+    #[serde(skip)]
+    pub no_click: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -931,9 +936,10 @@ pub trait Page: Send + Sync {
     }
 
     /// The address a browser opens to carry on from this page, when it is not the page's own. A page fetched over HTTP
-    /// was redirected by a server answering a client that is not a browser, so a browser asks for the address the
-    /// read asked for and meets the server's answer to a browser: Google Flights sends the reader's request to its
-    /// unsupported-browser page, and a browser opened there started past a warning it was never shown.
+    /// names the last address its read asked for, past the redirects it followed, even when that read failed: asking
+    /// for the first address again repeats a request the server already answered, and a single-use sign-in link
+    /// refuses the second one (#1599). The driver is told the start it was given and sees the page the browser opened,
+    /// so it can open the start again where a server sent a client that is not a browser somewhere else.
     fn browser_address(&self) -> Option<String> {
         None
     }

@@ -211,12 +211,14 @@ pub fn main(program: &str, args: &[String], build: Build) -> i32 {
             streams: Streams::stdio(),
             build,
             kept_at: crate::kept_trace::KeptAt::default(),
+            holds: crate::cli::Holds::default(),
         };
         runtime().block_on(async {
             // Installed before the run is polled: a signal that arrives once the run has started must not find the
             // default handler, which ends the process without the exit code or the stats record.
             let interrupt = interrupted();
-            until_interrupted(cli::main(args, &context), interrupt, INTERRUPT_SETTLE, &context.kept_at).await
+            until_interrupted(cli::main(args, &context), interrupt, INTERRUPT_SETTLE, &context.kept_at, &context.holds)
+                .await
         })
     }
 }
@@ -225,13 +227,15 @@ pub fn main(program: &str, args: &[String], build: Build) -> i32 {
 const INTERRUPT_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `run`'s exit code, or `interrupt`'s when that ends first. An interrupted run is dropped, which sets off the stops
-/// its resources' `Drop` spawns, and those get up to `settle` to finish before the process exits (#773). The trace a
-/// dropped run keeps is named here, since the run no longer can.
+/// its resources' `Drop` spawns, and those get up to `settle` to finish before the process exits (#773); work in
+/// `holds` is waited for until its own deadline. The trace a dropped run keeps is named here, since the run no longer
+/// can.
 async fn until_interrupted(
     run: impl std::future::Future<Output = i32>,
     interrupt: impl std::future::Future<Output = i32>,
     settle: std::time::Duration,
     kept_at: &crate::kept_trace::KeptAt,
+    holds: &crate::cli::Holds,
 ) -> i32 {
     let mut run = Box::pin(run);
     let code = tokio::select! {
@@ -241,12 +245,11 @@ async fn until_interrupted(
     drop(run);
     eprintln!("{}", interrupted_notice(kept_at));
     let metrics = tokio::runtime::Handle::current().metrics();
-    let _ = tokio::time::timeout(settle, async {
-        while metrics.num_alive_tasks() > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await;
+    let settled = tokio::time::Instant::now() + settle;
+    // Every task gets the settle, which an idle pooled connection's would otherwise outlast; held work gets its own.
+    while (metrics.num_alive_tasks() > 0 && tokio::time::Instant::now() < settled) || holds.held() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     code
 }
 
@@ -325,7 +328,14 @@ mod tests {
             let _guard = guard;
             std::future::pending::<i32>().await
         };
-        let code = until_interrupted(run, std::future::ready(130), Duration::from_secs(5), &Default::default()).await;
+        let code = until_interrupted(
+            run,
+            std::future::ready(130),
+            Duration::from_secs(5),
+            &Default::default(),
+            &Default::default(),
+        )
+        .await;
         assert_eq!(code, 130);
         assert!(stopped.load(Ordering::SeqCst), "the stop the run's drop spawned was cut off");
     }
@@ -341,7 +351,14 @@ mod tests {
     #[tokio::test]
     async fn a_run_that_ends_first_gives_its_own_code() {
         assert_eq!(
-            until_interrupted(async { 3 }, std::future::pending(), Duration::ZERO, &Default::default()).await,
+            until_interrupted(
+                async { 3 },
+                std::future::pending(),
+                Duration::ZERO,
+                &Default::default(),
+                &Default::default()
+            )
+            .await,
             3
         );
     }

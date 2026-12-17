@@ -5,7 +5,8 @@
 //! fastbrowse "Send the form" --start https://example.com/contact --authorize --json
 //! ```
 //!
-//! The user's browser through the extension by default; `--cloud` opts into Browser Use Cloud. The answer goes to
+//! The user's browser through the extension by default; `--cloud` opts into a Browser Use Cloud browser, and `--hosted`
+//! sends the whole run to the hosted fastbrowse API. The answer goes to
 //! stdout, progress and warnings to stderr, and the exit code says how the run ended: 0 only for `complete`.
 
 use std::collections::HashMap;
@@ -75,6 +76,35 @@ pub struct Context {
     pub build: Build,
     /// Where the running run keeps its trace, read by the interrupt handler, which drops the run before it can say.
     pub kept_at: crate::kept_trace::KeptAt,
+    /// Work the interrupt handler waits out past its usual settle, read after it drops the run.
+    pub holds: Holds,
+}
+
+/// Work an interrupted command sees through, each piece until its own deadline, beyond the usual settle the stops a
+/// dropped run spawns get. A hosted submission can wait a whole request deadline for the response that names its run,
+/// and the cancel of that run another: cut off at the settle, the run kept browsing and billing on the service.
+#[derive(Clone, Default)]
+pub struct Holds(Arc<Mutex<Vec<Held>>>);
+
+/// One piece of held work: alive while its token is, waited for until its deadline.
+type Held = (std::sync::Weak<()>, std::time::Instant);
+
+impl Holds {
+    /// Hold the command open until `deadline`, or until every clone of the returned token is dropped.
+    pub fn hold(&self, deadline: std::time::Instant) -> Arc<()> {
+        let token = Arc::new(());
+        let mut holds = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        holds.retain(|(held, _)| held.strong_count() > 0);
+        holds.push((Arc::downgrade(&token), deadline));
+        token
+    }
+
+    /// Whether held work is still going and its deadline not yet past.
+    pub fn held(&self) -> bool {
+        let now = std::time::Instant::now();
+        let holds = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        holds.iter().any(|(held, deadline)| held.strong_count() > 0 && *deadline > now)
+    }
 }
 
 /// Which commit is running, as `fastbrowse.build.identity()` works it out: the Python command passes it in, and the
@@ -102,7 +132,7 @@ impl Build {
         line
     }
 
-    fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub(crate) fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::from_iter([
             ("fastbrowse_version".into(), env!("CARGO_PKG_VERSION").into()),
             ("git_sha".into(), self.git_sha.clone().into()),
@@ -122,6 +152,7 @@ pub fn parser(build: &Build) -> Parser {
             Opt::value("--context"),
             Opt::flag("--cloud"),
             Opt::flag("--local"),
+            Opt::flag("--hosted"),
             Opt::flag("--headed"),
             Opt::value("--profile"),
             Opt::value("--cloud-profile"),
@@ -168,6 +199,8 @@ pub struct Args {
     pub context: Option<String>,
     pub cloud: bool,
     pub local: bool,
+    /// Run the whole task on the hosted fastbrowse API instead of this machine.
+    pub hosted: bool,
     pub headed: bool,
     pub profile: Option<PathBuf>,
     pub cloud_profile: Option<String>,
@@ -246,6 +279,7 @@ pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
         context: text("--context"),
         cloud: parsed.flag("--cloud"),
         local: parsed.flag("--local"),
+        hosted: parsed.flag("--hosted"),
         headed: parsed.flag("--headed"),
         profile: path("--profile"),
         cloud_profile: text("--cloud-profile"),
@@ -317,7 +351,9 @@ fn read_attachments(attachments: &mut [RunAttachment], paths: &[PathBuf]) -> Res
 }
 
 /// The JSON Schema object `--output-schema` names, read now so a bad file fails before a browser is opened.
-fn output_schema(path: &std::path::Path) -> Result<serde_json::Map<String, serde_json::Value>, ConfigurationError> {
+pub(crate) fn output_schema(
+    path: &std::path::Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, ConfigurationError> {
     let refuse = |why: String| ConfigurationError(format!("--output-schema {}: {why}", path.display()));
     let text = std::fs::read_to_string(path).map_err(|error| refuse(error.to_string()))?;
     match serde_json::from_str(&text).map_err(|error| refuse(error.to_string()))? {
@@ -497,6 +533,9 @@ fn progress(streams: Streams, steps: Arc<std::sync::atomic::AtomicUsize>) -> fas
 
 /// The exit code of a run that got as far as starting, or the configuration error that stopped it.
 pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationError> {
+    if args.hosted {
+        return crate::hosted::run(args, context).await;
+    }
     let explicit_extension = args.extension || args.extension_browser.is_some();
     let extension = explicit_extension || (!args.cloud && !args.fetch);
     if args.cloud {
@@ -704,7 +743,8 @@ pub struct Invocation(Arc<Mutex<fastbrowse_core::safety::Redactor>>);
 
 impl Invocation {
     pub fn learn(argv: &[String], environ: &HashMap<String, String>) -> Invocation {
-        let dotenv = std::fs::read_to_string(".env").map(|text| fastbrowse_clients::environment::parse_dotenv(&text));
+        let dotenv =
+            fastbrowse_clients::environment::dotenv().map(|text| fastbrowse_clients::environment::parse_dotenv(&text));
         let dotenv: Vec<String> = dotenv.unwrap_or_default().into_iter().map(|(_, value)| value).collect();
         let environment: Vec<&String> = environ.values().collect();
         let learnt =

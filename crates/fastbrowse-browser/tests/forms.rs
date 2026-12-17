@@ -1058,3 +1058,41 @@ async fn test_a_counter_in_a_layout_row_is_named_by_its_text_named_comment() {
     }
     h.close().await;
 }
+
+/// A rich editor rewrites its own nodes on every input, as ProseMirror and CodeMirror do: the text a fill types is the
+/// editor's value, so the observation the fill was made on still names the editor and the Save beside it (#1773).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_key_press_after_a_fill_into_a_rich_editor_acts_on_the_same_observation() {
+    for labelled in [true, false] {
+        let Some(h) = harness().await else { return };
+        h.goto("/dispatch.html").await;
+        let name = if labelled { "aria-label=Body" } else { "" };
+        let html = format!(
+            "<form><h3>Reply</h3><div id=ed contenteditable=true role=textbox {name}><p>start</p></div>\
+             <button type=button>Save</button></form>"
+        );
+        eval_active(
+            &h.page,
+            &format!(
+                "document.body.innerHTML = {}; window.keys = []; const ed = document.getElementById('ed'); \
+                 ed.addEventListener('keydown', event => keys.push(event.key)); \
+                 ed.addEventListener('input', () => {{ const text = ed.innerText; ed.replaceChildren(); \
+                 const p = document.createElement('p'); p.textContent = text; ed.append(p); }});",
+                serde_json::to_string(&html).unwrap()
+            ),
+        )
+        .await;
+        let observation = h.observe().await;
+        let editor = observation.controls.iter().find(|c| c.role == "textbox").expect("the editor").clone();
+        let filled = h.page.act(&fill(&editor, "Thanks, fixed in the next version."), &observation).await.unwrap();
+        assert_eq!(filled.outcome, StepOutcome::Executed, "{filled:?}");
+        let press = Action { text: Some("End".into()), ..action(Operation::Press, &editor) };
+        let pressed = h.page.act(&press, &observation).await.unwrap();
+        assert_eq!(pressed.outcome, StepOutcome::Executed, "labelled {labelled}: {pressed:?}");
+        assert_eq!(eval_active(&h.page, "keys.includes('End')").await, json!(true));
+        let save = find(&observation, "Save");
+        let clicked = h.page.act(&action(Operation::Click, save), &observation).await.unwrap();
+        assert_eq!(clicked.outcome, StepOutcome::Executed, "labelled {labelled}: {clicked:?}");
+        h.close().await;
+    }
+}
