@@ -1733,8 +1733,12 @@ async fn test_a_count_of_none_completes_once_the_driver_rules_out_the_notes_code
         "{first}"
     );
     assert!(first.contains("into the claim's excluded"), "{first}");
+    // Told only what to add, a driver added excluded and dropped its quote, then restored the quote and dropped
+    // excluded, and gave up: each refusal says what the rewritten claim keeps.
+    assert!(first.contains("keeps its quotes; one left with a count of 0 quotes"), "{first}");
     let second = driver.told(2);
     assert!(second.contains("quote the passage that shows there are none"), "{second}");
+    assert!(second.contains("keep the claim's excluded as it is"), "{second}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 0 quotes"));
     assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);

@@ -1604,14 +1604,15 @@ async fn worked_claims(
              quoted was judged one from its text, which does not prove it is. When each is a record the claim counts, \
              write the value code found and the record it belongs to. When one is not, do not copy code's value: copy \
              that record's text into the claim's excluded, one entry for each such record, or set its tally.scope to \
-             the records the task names, such as where they are, and write the value of the records left.",
+             the records the task names, such as where they are, and write the value of the records left. The \
+             rewritten claim keeps its quotes; one left with a count of 0 quotes the passage that shows there are none.",
             disagreed.join("; ")
         ));
     }
     if !unshown.is_empty() {
         problems.push(format!(
             "A count of 0 has no record to cite: for {}, quote the passage that shows there are none, such as the empty \
-             list's heading or its message.",
+             list's heading or its message, and keep the claim's excluded as it is.",
             unshown.join("; ")
         ));
     }
