@@ -53,7 +53,7 @@ sig = "87f74b539f962f84"
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
 target = "crates/fastbrowse-browser/src/session.rs"
-sig = "ccbe498521d7960d"
+sig = "0a51301bda8af7b6"
 
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
