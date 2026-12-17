@@ -617,11 +617,15 @@ fn begin(url: &str, frame: &str) -> Value {
     json!({"guid": "g", "url": url, "suggestedFilename": "blob.txt", "frameId": frame})
 }
 
-/// Answers a blob read as the page does: the object, its size and type, then its bytes in the order asked.
+/// Answers a blob read as the page does: the reply's completeness and blob, the blob's size and type, then its bytes in the order asked.
 fn blob_read(fake: &FakeChrome, size: u64, chunks: &[Value]) {
     fake.fail("Page.createIsolatedWorld", Reply::Result(json!({"executionContextId": 9})));
     fake.fail("Runtime.evaluate", Reply::Result(json!({"result": {"objectId": "blob"}})));
-    let mut replies = vec![json!({"result": {"value": {"size": size, "type": "text/plain"}}})];
+    let mut replies = vec![
+        json!({"result": {"value": true}}),
+        json!({"result": {"objectId": "blob"}}),
+        json!({"result": {"value": {"size": size, "type": "text/plain"}}}),
+    ];
     replies.extend(chunks.iter().map(|chunk| json!({"result": {"value": chunk}})));
     fake.queue("Runtime.callFunctionOn", replies);
 }
@@ -638,8 +642,6 @@ async fn test_a_blob_download_is_kept_as_an_artifact() {
     let session = fake.session(fake.connection()).await;
     let before = session.downloads_settled();
     blob_read(&fake, 8, &[json!("YmxvYmZpbGU=")]); // "blobfile"
-    // A network address is the response `Fetch` captured: reading it here too would keep the file twice.
-    testing::dispatch(&session, "Page.downloadWillBegin", begin("https://example.test/file", "main"), Some("session"));
     testing::dispatch(
         &session,
         "Page.downloadWillBegin",

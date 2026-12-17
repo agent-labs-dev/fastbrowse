@@ -593,8 +593,9 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 
 Network downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
 (512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it. A `blob:` or
-`data:` download is never paused by `Fetch`, so `Page.downloadWillBegin` triggers a read of it from the frame that made
-it, in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
+`data:` download is never paused by `Fetch`, and a `download` attribute saves a response whose headers mark no file,
+which `Fetch` lets through as a page; for either, `Page.downloadWillBegin` triggers a read of it from the frame that made
+it (a network address is requested again with the frame's cookies; Chrome follows the attribute only on the frame's own origin), in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
 the same ceiling; its name is the event's `suggestedFilename`, and a page that will not hand the blob over is a refusal.
 A repeated download is the same name or address and the same bytes; a blob's fresh address on every export does not make it new.
 A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run
