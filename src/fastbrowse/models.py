@@ -10,7 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, PlainSerializer
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, PlainSerializer, ValidationInfo
 
 if TYPE_CHECKING:
     from fastbrowse.protocol import CancellationReceipt
@@ -483,10 +483,29 @@ class CloudBrowser(Frozen):
     """The service's live view of the browser, when it gave one."""
 
 
+def _as_base64(image: bytes) -> str:
+    return base64.b64encode(image).decode("ascii")
+
+
+def _from_base64(content: object, info: ValidationInfo) -> object:
+    # JSON has no bytes, so a document read from JSON holds base64; Python callers hand over the bytes themselves.
+    if info.mode == "json" and isinstance(content, str):
+        return base64.b64decode(content)
+    return content
+
+
+FileContent = Annotated[
+    bytes,
+    BeforeValidator(_from_base64),
+    PlainSerializer(_as_base64, return_type=str, when_used="json"),
+]
+"""A file's bytes. In JSON they are base64: pydantic would write plain `bytes` as UTF-8, which a PNG is not."""
+
+
 class Attachment(Frozen):
     name: str
     mime_type: str
-    content: bytes
+    content: FileContent
 
 
 class Limits(Frozen):
@@ -522,10 +541,6 @@ class SecretResolver(Protocol):
 
 class ArtifactSink(Protocol):
     async def put(self, kind: ArtifactKind, name: str, mime_type: str, content: bytes) -> Artifact: ...
-
-
-def _as_base64(image: bytes) -> str:
-    return base64.b64encode(image).decode("ascii")
 
 
 # Pydantic writes bytes into JSON as UTF-8, which an image is not, so a model holding one could not be dumped

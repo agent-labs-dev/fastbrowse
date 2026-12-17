@@ -535,7 +535,7 @@ userinfo may hold (RFC 3986 sub-delims), so in free prose `https://a.test,b@c.te
 read as one address whose userinfo is `a.test,b` or `a.test)b`, which is masked and learnt; a literal escape in free prose
 (`\u0040`, `&#64;` typed as characters) is not decoded. A caller's JSON is decoded before the run reads it, and a page's
 character references are decoded by the browser or the HTTP reader before the run sees its text, so neither is a form
-to register. A password written bare inside an attachment's contents is not known to be one: an attachment's bytes go
+to register. An attachment's `content` is bytes in Python and the SDKs and base64 in a JSON document. A password written bare inside an attachment's contents is not known to be one: an attachment's bytes go
 only to the page's file input, and its name reaches Jev only through the masked boundary. Base64 wrapped across lines,
 a value percent-encoded twice, hex and a credential split across a page's text nodes are not forms the run registers
 or matches.
@@ -593,8 +593,9 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 
 Network downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
 (512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it. A `blob:` or
-`data:` download is never paused by `Fetch`, so `Page.downloadWillBegin` triggers a read of it from the frame that made
-it, in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
+`data:` download is never paused by `Fetch`, and a `download` attribute saves a response whose headers mark no file,
+which `Fetch` lets through as a page; for either, `Page.downloadWillBegin` triggers a read of it from the frame that made
+it (a network address is requested again with the frame's cookies; Chrome follows the attribute only on the frame's own origin), in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
 the same ceiling; its name is the event's `suggestedFilename`, and a page that will not hand the blob over is a refusal.
 A repeated download is the same name or address and the same bytes; a blob's fresh address on every export does not make it new.
 A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run

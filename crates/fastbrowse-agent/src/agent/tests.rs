@@ -1532,6 +1532,20 @@ async fn test_a_commit_after_the_runs_first_is_checked_against_the_steps_already
     }
 }
 
+/// A refused conditional commit says which way the page fell short, so a driver that read the condition off the page
+/// knows whether to read more of it or to do something else first (#1603).
+#[tokio::test]
+async fn test_a_refused_conditional_commit_says_whether_the_page_showed_another_state_or_too_little() {
+    for (met, said) in
+        [("not", "a state in which the task says not to do this"), ("unclear", "does not show it allows this")]
+    {
+        let chosen = [("values", "first"), ("met", met)];
+        let (gated, _, _) = gate_post_after_commits(1, &[("conditional", 0.1)], &chosen).await;
+        let Err(Flow::Unsure(unsure)) = gated else { panic!("{met}: not refused once") };
+        assert!(unsure.reason.contains(said), "{met}: {}", unsure.reason);
+    }
+}
+
 /// A step held for confirmation says which step waits and how to let the run take it, and is recorded as refused, not
 /// failed with no failure named: a caller told only that a Post "needs confirmation" asked a person to post (#1413).
 #[tokio::test]
@@ -2364,6 +2378,55 @@ async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
     // Told only to "give up", the driver that then met a sign-in while looking for the result gave up as needs_login
     // in 17 of 20 replays of that request (nightly mock-false-success, #1709); naming the status, as site_failed in 20 of 20.
     assert!(refused.contains("give_up as site_failed"), "{refused}");
+}
+
+/// An address the driver built stops being its own construction once a page links to it.
+#[test]
+fn test_a_page_linking_to_a_built_address_confirms_it() {
+    let link = |href: &str| Control { href: Some(href.into()), ..Control::new("l", "link", "l", [Operation::Click]) };
+    let mut state = run_state();
+    state.note_opened("https://example.test/b/comments");
+    assert!(state.built_address("https://example.test/b/comments"));
+    state.note_offered(&at("https://example.test/b", &[link("/b/comments")]));
+    assert!(!state.built_address("https://example.test/b/comments"));
+}
+
+/// A task wrote one comments address; a page showed another project's comments there, and the driver built a sibling
+/// address nobody gave it (#1663). It answered 404, and told the site failed the run reloaded the same address three
+/// times. The address is the driver's own construction, which the refusal says; an address the task or a page gave
+/// is the site's to answer for.
+#[tokio::test]
+async fn test_a_failure_at_an_address_the_driver_built_is_told_as_that() {
+    let link = |href: &str| Control { href: Some(href.into()), ..Control::new("l", "link", "l", [Operation::Click]) };
+    let mut state = run_state();
+    state.raw_task = "Reply in the thread at https://example.test/a/comments, then stop.".into();
+    state.output_intent = super::state::OutputIntent::Text;
+    state.note_offered(&at("https://example.test/a/comments", &[link("/a/files")]));
+    for address in
+        ["https://example.test/a/comments", "https://example.test/a/files#top", "https://example.test/b/comments"]
+    {
+        state.note_opened(address);
+    }
+    assert!(!state.built_address("https://example.test/a/comments"), "the task wrote it");
+    assert!(!state.built_address("https://example.test/a/files"), "a page linked to it");
+    assert!(state.built_address("https://example.test/b/comments"));
+
+    let agent = Agent::new(
+        Arc::new(FinishPage(observation(&[]))),
+        Arc::new(DoneCheckJev::new(Default::default(), 1.0, "site_failed")),
+        Arc::new(ScriptedLLM),
+    );
+    let page = |url: &str| Observation { url: url.into(), response_status: Some(404), ..observation(&[]) };
+    let built = page("https://example.test/b/comments");
+    state.site_failure = Some(SiteFailure::http(&built.url, 404, 0));
+    let refused = refused_done(&agent, &mut state, &built).await;
+    assert!(refused.contains("one the run built itself"), "{refused}");
+    assert!(!refused.contains("open the page again"), "{refused}");
+
+    let given = page("https://example.test/a/files");
+    state.site_failure = Some(SiteFailure::http(&given.url, 404, 0));
+    let refused = refused_done(&agent, &mut state, &given).await;
+    assert!(refused.contains("open the page again"), "{refused}");
 }
 
 /// A send met a 503, and the page holding its result asked for a sign-in: giving up there as needs_login told the
