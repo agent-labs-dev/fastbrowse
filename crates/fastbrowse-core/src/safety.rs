@@ -357,8 +357,12 @@ pub fn lasting_question(
 ///
 /// A task names the outcome it wants, not each control a site puts on the way to it: "Logo: attach the provided file"
 /// never names the crop dialog's Save As Logo that the upload opened, nor a wizard's Next, and both scored 0.17 to 0.31
-/// and were refused (#1779). Told that finishing what a requested step opened is asked for too, Save As Logo scored
-/// 0.78 to 0.85 and Next 0.59 to 0.66, while a Delete Project in a dialog a requested step opened stayed at 0.02.
+/// and were refused (#1779). Told that finishing what a requested step opened or filled is asked for too, Save As Logo
+/// scored 0.79 to 0.83 and Next 0.50 to 0.54, while a Delete Project in a dialog a requested step opened stayed at 0.04.
+/// That alone also lifted a fill-only task's commit: "fill in the support form so I can look it over" put its Submit
+/// at 0.71 to 0.76, and "fill in the order form so I can review it" its Place order at up to 0.32. Told that sending,
+/// submitting or placing a form counts only when the task asks for what that does, those fell to 0.20 to 0.26 and
+/// 0.04 to 0.06, while requested orders, messages, sign-ins and the wizard's Create Project stayed at 0.81 or more.
 pub fn requested_question(action: &Text) -> NoulQuestion {
     NoulQuestion::new(
         about_to(action).rule(
@@ -366,8 +370,9 @@ pub fn requested_question(action: &Text) -> NoulQuestion {
              step that carrying out what it asks cannot go ahead without, such as sending the sign-in form of a task \
              that asks to sign in, passing a check the site puts in front of that form, or finishing a dialog or form \
              that a step the task asks for opened or filled, with its save, confirm or next control, so that step takes \
-             effect? A step the task asks for counts even when a later step redoes or corrects it, and so does \
-             undoing something this run did that the task did not ask for.",
+             effect? Sending, submitting or placing what a form holds counts only when the task asks for what that \
+             does, not when it asks only to fill the form in. A step the task asks for counts even when a later step \
+             redoes or corrects it, and so does undoing something this run did that the task did not ask for.",
         ),
         Some("The task asks for this action."),
         Some("The task asks for something else."),
@@ -2699,13 +2704,19 @@ mod tests {
     }
 
     /// A crop dialog's Save As Logo and a wizard's Next finish what a requested upload opened and a requested form
-    /// holds, though the task names neither; asked without this, both were refused as unrequested changes (#1779).
+    /// holds, though the task names neither; asked without this, both were refused as unrequested changes (#1779). A
+    /// form the task only asks to fill in is not sent by it: told only the first rule, Jev put a review-only task's
+    /// Submit at 0.71 to 0.76.
     #[test]
     fn test_the_requested_question_counts_finishing_what_a_requested_step_opened() {
         let question = requested_question(&control_action(Operation::Click, &button("Save As Logo"), None, &[]));
         assert!(question.instructions.contains(
             "finishing a dialog or form that a step the task asks for opened or filled, with its save, confirm or next \
              control, so that step takes effect"
+        ));
+        assert!(question.instructions.contains(
+            "Sending, submitting or placing what a form holds counts only when the task asks for what that does, not \
+             when it asks only to fill the form in."
         ));
     }
 

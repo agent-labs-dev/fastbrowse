@@ -33,7 +33,7 @@ is recorded as a `refused` step with a reason, and `refused_by` says whether `co
 that every externally visible change is detected.
 
 These questions are asked with the task and the page's origin only, never the page's content, so a page
-cannot argue an action through. A step counts as asked for when the task names it or when what the task asks cannot take effect without it, such as the save or next control of a dialog or form a step the task asked for opened or filled; the steps the run took are listed with the dialog each one opened while it is still open. An authorized run also asks, in the same request, whether the task asks for
+cannot argue an action through. A step counts as asked for when the task names it or when what the task asks cannot take effect without it, such as the save or next control of a dialog or form a step the task asked for opened or filled. Sending, submitting or placing a form counts only when the task asks for what that does, so a task that asks only to fill a form in never sends it; the steps the run took are listed with the dialog each one opened while it is still open. An authorized run also asks, in the same request, whether the task asks for
 the action only in some state of the page or site ("reply if nobody has answered yet"). When it does, or the run
 has already carried out a commit, and the action commits or leaves something the site keeps, a second Jev request
 asks, as a choice, whether in the state the page shows the task says to do it with these values, says not to, has
