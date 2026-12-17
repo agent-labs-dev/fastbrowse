@@ -11,7 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
-- An unnamed control is no longer named by the value a select or combobox beside it shows ([#1717](https://github.com/agent-labs-dev/fastbrowse/issues/1717)). CurseForge's description editor heads its box with an unlabelled theme switch beside the mode combobox showing "WYSIWYG", so the switch was offered as `checkbox` under "WYSIWYG", the driver took it for the mode toggle, and the click was refused as unasked. A field's shown value is its state, so it now names only that field, and the switch takes the editor's title.
+- An unnamed control is no longer named by the value a combobox beside it shows ([#1717](https://github.com/agent-labs-dev/fastbrowse/issues/1717)). CurseForge's description editor heads its box with an unlabelled theme switch beside the mode combobox showing "WYSIWYG", so the switch was offered as `checkbox` under "WYSIWYG", the driver took it for the mode toggle, and the click was refused as unasked. A combobox's shown value is its state, so it now names only that combobox. The switch's next candidate was a zero-width spacer line, which draws nothing and no longer names anything either, so the switch takes the editor's title.
 
 ## [0.13.0] - 2026-12-16
 

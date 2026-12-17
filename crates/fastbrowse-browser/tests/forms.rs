@@ -580,7 +580,7 @@ async fn test_an_unnamed_switch_is_not_named_by_the_value_a_combobox_beside_it_s
     h.goto("/dispatch.html").await;
     // CurseForge's description editor heads its box with an unlabelled theme switch beside the mode combobox showing
     // "WYSIWYG". That value is the combobox's state; the switch was named by it and taken for the mode toggle (#1717).
-    let html = "<section><div><span>Description</span><div><input type=checkbox>\
+    let html = "<section><div><span>Description</span><div><span><input type=checkbox><span>&#8203;</span></span>\
         <button aria-label=Snippets></button><div role=combobox aria-haspopup=listbox tabindex=0>WYSIWYG</div></div></div>\
         <div contenteditable=true tabindex=0>Welcome text</div></section>";
     eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;

@@ -1786,14 +1786,12 @@
       previous.text = text;
       return previous.lines;
     }
-    const lines = text.split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    // A line of only zero-width characters (a MUI switch's \u200b spacer) draws nothing, so it names nothing.
+    const lines = text.split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(line => /[^\s\p{Cf}]/u.test(line));
     own.contextLines.set(e, { text, lines });
     return lines;
   });
   const firstRenderedLine = e => renderedLines(e)[0] || '';
-  // An unnamed select or combobox shows its value, and its chips name no section it sits in.
-  const fieldLines = element =>
-    element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
 
   const firstLine = text =>
     (text || '')
@@ -1887,11 +1885,11 @@
     // A table row's cells are one line of text, so a week row reads "26 27 28 29 30 1 2": a line made only of this
     // control's and its peers' labels names nothing but them.
     const onlyPeers = line => line.split(' ').every(word => word === label || peer(word));
-    // A select or combobox shows its chosen value, which is its state and names nothing beside it: an editor's unnamed
-    // theme switch sat in a header with the mode combobox showing "WYSIWYG", was named "WYSIWYG", and was taken for
-    // the mode toggle (#1717).
+    // A combobox shows its chosen value, which is its state and names nothing beside it: an editor's unnamed theme
+    // switch sat in a header with the mode combobox showing "WYSIWYG", was named "WYSIWYG", and was taken for the mode
+    // toggle (#1717). A control inside the combobox, a chip's remove button, is named by what the combobox shows.
     const shown = new Set();
-    for (const field of shownFields) if (field !== element && scope.contains(field)) for (const line of fieldLines(field)) shown.add(line);
+    for (const [field, value] of shownValues) if (scope.contains(field) && !field.contains(element)) shown.add(value);
     const lines = renderedLines(scope)
       .filter(line => !peer(line) && !onlyPeers(line) && !own?.has(line) && !shown.has(line));
     return lines.map(line => (label ? ` ${line} `.split(` ${label} `).join(' ') : line).trim()).filter(Boolean);
@@ -1970,8 +1968,10 @@
     return found;
   };
   const offered = new Set(controls.map(c => registry.nodes.get(c.id)));
-  // The offered selects and comboboxes, whose shown values linesOf keeps from naming other controls.
-  const shownFields = [...offered].filter(fieldLines);
+  // Each offered combobox with the value it shows, which linesOf keeps from naming other controls.
+  const shownValues = controls
+    .filter(c => c.role === 'combobox' && c.value)
+    .map(c => [registry.nodes.get(c.id), c.value.replace(/\s+/g, ' ').trim()]);
   // What carries page state in pixels: a chart, a picture, a drawing or a video.
   const VISUAL = 'img,canvas,video,svg,picture,figure,[role="img"]';
   // A page marks an icon beside a label aria-hidden: it decorates the words and carries no state of its own.
@@ -2178,6 +2178,9 @@
   // card shows the same icon: one left alone, or drawn by another icon set, would name no card and leave the choice
   // guessing which image it removes. It is named by the card that holds it, or failing one by the nearest ancestor
   // that says anything besides it.
+  // An unnamed select or combobox shows its value, and its chips name no section it sits in.
+  const fieldLines = element =>
+    element.tagName === 'SELECT' || FIELD_CONTAINERS.has(element.getAttribute('role')) ? new Set(renderedLines(element)) : null;
   // A label stands before its field as the page draws it. Around a text field, what is drawn after it in a wrapper is
   // its content or a rendering of it (a Markdown editor's live preview), which says nothing of which field this is, so
   // a wrapper names the field only once some text outside every control is drawn before it; otherwise the climb goes
