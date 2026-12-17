@@ -621,6 +621,26 @@ impl Notes {
         self.controls.get(&key).cloned().unwrap_or_default()
     }
 
+    /// Every way the controls were set when the text `evidence` quotes was read, its own reading's first. A filter can
+    /// change without a word of the page changing, and the one note the readings then share keeps only the latest.
+    pub(crate) fn every_controls(&self, evidence: &Evidence) -> Vec<Arc<[ControlState]>> {
+        let page = address(&evidence.url);
+        let mut earlier: Vec<_> = self
+            .controls
+            .iter()
+            .filter(|((sha256, url, _), _)| *sha256 == evidence.capture_sha256 && address(url) == page)
+            .collect();
+        // The map has no order, and the questions asked from this must be the same on every run.
+        earlier.sort_by_key(|((_, _, captured_at), _)| captured_at.to_string());
+        let mut every = vec![self.controls(evidence)];
+        for (_, controls) in earlier {
+            if !every.contains(controls) {
+                every.push(controls.clone());
+            }
+        }
+        every
+    }
+
     /// How many of the run's steps that could change the site had been taken when `evidence` was read; None for a
     /// capture never remembered, such as a screenshot reading.
     ///

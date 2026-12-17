@@ -487,7 +487,8 @@ fn distinct(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Repeats {
     Kept,
-    /// Only one read while the page's controls were set otherwise than at each reading before it.
+    /// One for each way the page's controls were set when the text was read, whether the readings left a note each or
+    /// share one.
     UnderOtherSettings,
     Dropped,
 }
@@ -516,30 +517,33 @@ fn candidates(notes: &Notes, repeats: Repeats) -> Vec<Candidate> {
     }
     let mut seen = HashSet::new();
     live.into_iter()
-        .filter_map(|(id, evidence)| {
+        .flat_map(|(id, evidence)| {
             let quote = text::squash(&evidence.quote);
             let typed = notes.typed_by_step(evidence).is_some();
             let occurrence =
                 starts[&(evidence.capture_sha256.as_str(), quote.clone(), typed)].range(..evidence.start).count();
-            let controls = notes.controls(evidence);
-            let settings = (repeats == Repeats::UnderOtherSettings).then(|| controls.clone());
-            if repeats != Repeats::Kept && !seen.insert((quote, occurrence, typed, settings)) {
-                return None;
-            }
-            let span = (evidence.capture_sha256.clone(), evidence.start, evidence.end);
-            let (literal, page) = (evidence.rendered_text, address(&evidence.url));
-            Some(Candidate {
-                id,
-                quote: evidence.quote.clone(),
-                note: shown(notes, evidence),
-                span,
-                literal,
-                page,
-                whole_record: notes.whole_record(evidence),
-                source_kind: notes.source_kind(evidence),
-                controls,
-                occurrence,
-            })
+            let by_settings = repeats == Repeats::UnderOtherSettings;
+            let mut readings =
+                if by_settings { notes.every_controls(evidence) } else { vec![notes.controls(evidence)] };
+            readings.retain(|controls| {
+                let settings = by_settings.then(|| controls.clone());
+                repeats == Repeats::Kept || seen.insert((quote.clone(), occurrence, typed, settings))
+            });
+            readings
+                .into_iter()
+                .map(|controls| Candidate {
+                    id: id.clone(),
+                    quote: evidence.quote.clone(),
+                    note: shown(notes, evidence),
+                    span: (evidence.capture_sha256.clone(), evidence.start, evidence.end),
+                    literal: evidence.rendered_text,
+                    page: address(&evidence.url),
+                    whole_record: notes.whole_record(evidence),
+                    source_kind: notes.source_kind(evidence),
+                    controls,
+                    occurrence,
+                })
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -1678,14 +1682,16 @@ pub(super) async fn work_selected_with_slots(
     ledger: Option<&Ledger>,
 ) -> Result<IndexMap<usize, std::result::Result<Worked, Unworked>>> {
     let mut worked = IndexMap::new();
-    let repeats = if selections.is_empty() { Repeats::UnderOtherSettings } else { Repeats::Kept };
-    let found = candidates(notes, repeats);
-    let ids = |repeats| candidates(notes, repeats).into_iter().map(|each| each.id).collect::<HashSet<String>>();
-    let flat_ids = ids(Repeats::Dropped);
+    let mut found = candidates(notes, if selections.is_empty() { Repeats::Dropped } else { Repeats::Kept });
+    let flat: HashMap<String, Arc<[ControlState]>> =
+        candidates(notes, Repeats::Dropped).into_iter().map(|each| (each.id, each.controls)).collect();
     // A record read again is counted once, but an extreme stated in the same words under other settings covers other
     // records: "Cheapest from $472" read before and after a nonstop filter was asked about only as first read, over
-    // every flight, so the filtered page's own minimum went unchecked.
-    let settings_ids = ids(Repeats::UnderOtherSettings);
+    // every flight, so the filtered page's own minimum went unchecked. Those readings follow the records, from
+    // `restated` on, and are asked only for the extreme they may state.
+    let restated = found.len();
+    let readings = candidates(notes, Repeats::UnderOtherSettings);
+    found.extend(readings.into_iter().filter(|each| flat.get(&each.id) != Some(&each.controls)));
     let state = json!({"task": task});
     let mut members = IndexMap::new();
     let pages: HashSet<&str> = found.iter().map(|candidate| candidate.page.as_str()).collect();
@@ -1792,8 +1798,13 @@ pub(super) async fn work_selected_with_slots(
                 _ => text.replacen(tally.written.as_str(), "N", 1),
             });
         for (note, candidate) in found.iter().enumerate() {
-            let restated = offers_stated(tally, false) && settings_ids.contains(&candidate.id);
-            if !selections.contains_key(index) && !flat_ids.contains(&candidate.id) && !restated {
+            let selected = selections.contains_key(index);
+            let asked = if note < restated {
+                selected || flat.contains_key(&candidate.id)
+            } else {
+                offers_stated(tally, selected)
+            };
+            if !asked {
                 continue;
             }
             if tally.op == Op::Count {
@@ -1842,8 +1853,8 @@ pub(super) async fn work_selected_with_slots(
         fields.insert((index, note), field_answer(answer, &numbers));
     }
     let member = |index: usize, note: usize| {
-        if !selections.contains_key(&index) && !flat_ids.contains(&found[note].id) {
-            // Asked only for the extreme it may state, and that answer is needed as any other's is.
+        if note >= restated || !selections.contains_key(&index) && !flat.contains_key(&found[note].id) {
+            // Asked at most for the extreme it may state, and that answer is needed as any other's is.
             return (!matches!(fields.get(&(index, note)), Some(FieldAnswer::Unjudged))).then_some(false);
         }
         let index = led.get(&index).copied().unwrap_or(index);
@@ -2073,6 +2084,7 @@ pub(super) async fn work_selected_with_slots(
                     .collect();
                 if !beyond.is_empty() {
                     beyond.sort();
+                    beyond.dedup();
                     let (extreme, beyond_word) =
                         if tally.op == Op::Min { ("lowest", "lower") } else { ("highest", "higher") };
                     let field = text::repr(tally.field.as_deref().unwrap_or("value"));
