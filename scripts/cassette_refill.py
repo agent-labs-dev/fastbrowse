@@ -72,6 +72,12 @@ _REFILL_SOURCE = re.compile(rf"^{TRAILER}: ([0-9a-f]{{40}})$", re.MULTILINE)
 # What the replay check found
 
 
+def shard_budgets(shards: Sequence[Sequence[str]], cap: float) -> list[float]:
+    """The cap is the whole refill's, shared out by task count."""
+    total = sum(len(shard) for shard in shards) or 1
+    return [cap * len(shard) / total for shard in shards]
+
+
 def split_shards(tasks: Sequence[str], size: int = SHARD_TASKS) -> list[list[str]]:
     """`tasks` in order, as the fewest shards of at most `size` whose lengths differ by at most one."""
     count = math.ceil(len(tasks) / size)
@@ -283,11 +289,10 @@ def fill_verdict(
         except ValueError as error:
             reasons.append(f"the spend is unknown: {error}")
     shards = shards or [tasks]
-    total = sum(len(shard) for shard in shards) or 1
-    for shard in shards:
-        share = budget * len(shard) / total
+    for shard, share in zip(shards, shard_budgets(shards, budget), strict=True):
         paid: list[float] = []
-        for entry in (entries[t] for t in shard if t in entries):
+        # In the report's order, which is the order the tasks ran in: `bench fill` runs a shard in the corpus's order.
+        for entry in (entry for task, entry in entries.items() if task in shard):
             with contextlib.suppress(ValueError):  # an unknown spend is already named above
                 paid.append(_spent(entry) or 0)
         before_last = sum(paid[:-1])
@@ -782,7 +787,7 @@ def plan() -> int:
     env, repo, token = os.environ, os.environ["REPO"], os.environ["GH_TOKEN"]
     number, sha = env["PR"], env["SHA"]
     if not number:
-        output(run="false", tasks="[]", shards="[]", shard_ids="[]")
+        output(run="false", tasks="[]", shards="[]", shard_ids="[]", budgets="[]")
         summary("No pull request is attached to this check run, so there is nothing to refill.")
         return 0
     tasks = missed_tasks(Path(env["MISSES_DIR"]))
@@ -799,11 +804,13 @@ def plan() -> int:
         decision = Decision(False, "the branch head is itself a published refill commit")
     summary(f"Refill {'runs' if decision.run else 'does not run'}: {decision.reason}.")
     shards = split_shards(tasks)
+    cap = positive(env["REFILL_BUDGET"])
     output(
         run=str(decision.run).lower(),
         tasks=json.dumps(tasks),
         shards=json.dumps(shards),
         shard_ids=json.dumps(list(range(len(shards)))),
+        budgets=json.dumps(shard_budgets(shards, cap)),
     )
     if decision.run:
         # The head commit is claimed before any spend, so a crash or a rerun cannot buy the same refill twice.
@@ -843,10 +850,8 @@ def fill() -> int:
     """Fill this job's shard of the missed tasks. `bench fill` saves a task's cassette before it adds the task to its
     report, and rewrites the report after every task, so each task in the report is copied out as it appears: a job
     that the timeout cancels keeps everything it finished (#1786)."""
-    shards: list[list[str]] = json.loads(os.environ["REFILL_SHARDS"])
-    tasks = shards[int(os.environ["SHARD"])]
-    # The cap is the whole refill's, shared out by task count; `publish` checks the total against it.
-    budget = positive(os.environ["REFILL_BUDGET"]) * len(tasks) / sum(len(shard) for shard in shards)
+    tasks: list[str] = json.loads(os.environ["REFILL_TASKS"])
+    budget = positive(os.environ["REFILL_BUDGET"])
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
     shutil.rmtree(WORK, ignore_errors=True)

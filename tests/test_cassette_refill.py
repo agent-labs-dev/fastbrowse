@@ -173,6 +173,14 @@ def test_each_shard_may_overshoot_its_share_by_its_last_task_and_still_commit() 
     assert result.spent > 1.0 and result.accepted and len(result.committable) == 4
 
 
+def test_the_last_task_of_a_shard_is_the_last_one_that_ran_not_the_last_one_planned() -> None:
+    # `bench fill` runs the corpus's order, so the planned last task can run first and the overshoot fall on another.
+    shard = ["mock-basket", "mock-swatch"]
+    ran = [entry("mock-swatch", recorded_cost_usd=0.4), entry("mock-basket", recorded_cost_usd=1.5)]
+    assert refill.fill_verdict({"tasks": ran}, shard, 1.0, 0, [shard]).accepted
+    assert "over budget" in refill.fill_verdict({"tasks": ran[::-1]}, shard, 1.0, 0, [shard]).reasons[0]
+
+
 def test_a_shard_over_its_share_before_its_last_task_is_over_budget() -> None:
     shards = [["mock-basket", "mock-swatch"], ["contact-form"]]
     entries = [entry("mock-basket", recorded_cost_usd=0.9), entry("mock-swatch"), entry("contact-form")]
@@ -397,15 +405,14 @@ class FakeBench:
 
 
 def run_fill(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shards: list[list[str]], shard: int, steps: list, code: int = 0
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tasks: list[str], steps: list, code: int = 0
 ) -> tuple[list[str], list[Any]]:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("REFILL_SHARDS", json.dumps(shards))
-    monkeypatch.setenv("SHARD", str(shard))
-    monkeypatch.setenv("REFILL_BUDGET", "1")
+    monkeypatch.setenv("REFILL_TASKS", json.dumps(tasks))
+    monkeypatch.setenv("REFILL_BUDGET", "0.25")
     cassettes = tmp_path / "bench/cassettes"
     cassettes.mkdir(parents=True)
-    for task in {task for group in shards for task in group}:
+    for task in tasks:
         write_cassette(cassettes, task, 200)  # as the checkout has them: stale until the fill rewrites them
     commands: list[list[str]] = []
     seen: list[Any] = []
@@ -422,26 +429,24 @@ def run_fill(
 def test_what_bench_writes_beside_its_report_is_not_in_the_artifact_that_is_committed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    command, _ = run_fill(tmp_path, monkeypatch, [["mock-basket"]], 0, [[entry()]])
+    command, _ = run_fill(tmp_path, monkeypatch, ["mock-basket"], [[entry()]])
     assert command[command.index("--only") + 1 :] == ["mock-basket"]
+    assert float(command[command.index("--budget") + 1]) == 0.25
     assert [path.name for path in refill.validate_cassettes(refill.OUT, ["mock-basket"])] == ["mock-basket.jsonl"]
     assert json.loads((refill.OUT / "result.json").read_text())["report"]["tasks"][0]["task"] == "mock-basket"
 
 
-def test_a_shard_runs_its_tasks_under_its_share_of_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    command, _ = run_fill(
-        tmp_path, monkeypatch, [["mock-basket", "mock-swatch", "mock-sign-in"], ["login-wall"]], 1, []
-    )
-    assert command[command.index("--only") + 1 :] == ["login-wall"]
-    assert float(command[command.index("--budget") + 1]) == pytest.approx(0.25)
+def test_the_cap_is_shared_between_the_shards_by_their_task_counts() -> None:
+    shards = [["mock-basket", "mock-swatch", "mock-sign-in"], ["login-wall"]]
+    assert refill.shard_budgets(shards, 1.0) == pytest.approx([0.75, 0.25])
+    assert refill.shard_budgets([], 1.0) == []
 
 
 def test_a_cassette_is_kept_as_its_task_finishes_and_one_never_reached_is_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The job a timeout cancels has already uploaded-able files: result.json is rewritten with the report so far."""
-    tasks = [["mock-basket", "mock-swatch"]]
-    _, seen = run_fill(tmp_path, monkeypatch, tasks, 0, [[entry()]], code=1)
+    _, seen = run_fill(tmp_path, monkeypatch, ["mock-basket", "mock-swatch"], [[entry()]], code=1)
     assert seen == [None]  # nothing is written before a task finishes
     result = json.loads((refill.OUT / "result.json").read_text())
     assert result["exit_code"] == 1 and [e["task"] for e in result["report"]["tasks"]] == ["mock-basket"]
@@ -450,7 +455,7 @@ def test_a_cassette_is_kept_as_its_task_finishes_and_one_never_reached_is_not(
 
 def test_the_result_of_a_job_still_running_has_no_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _, seen = run_fill(
-        tmp_path, monkeypatch, [["mock-basket", "mock-swatch"]], 0, [[entry()], [entry(), entry("mock-swatch")]]
+        tmp_path, monkeypatch, ["mock-basket", "mock-swatch"], [[entry()], [entry(), entry("mock-swatch")]]
     )
     assert seen[1]["exit_code"] is None and [e["task"] for e in seen[1]["report"]["tasks"]] == ["mock-basket"]
 
@@ -523,6 +528,7 @@ def test_plan_uses_the_exact_refill_commit_and_ci_head(
         "MISSES_DIR": str(tmp_path),
         "COVERED_TASKS": "[]",
         "RUN_URL": "test-run",
+        "REFILL_BUDGET": "0.5",
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -547,7 +553,7 @@ def test_plan_uses_the_exact_refill_commit_and_ci_head(
 
     monkeypatch.setattr(refill, "read_commit", read_commit)
     assert refill.plan() == 0
-    assert outputs["run"] == str(runs).lower()
+    assert outputs["run"] == str(runs).lower() and json.loads(outputs["budgets"]) == [0.5]
     assert bool(claims) == runs
     if runs:
         assert refill.attempted_shas(claims[0]) == [source, head]
@@ -1087,6 +1093,10 @@ def test_the_fill_job_is_a_matrix_over_the_plans_shards_that_keeps_the_others_wh
     jobs = workflow()["jobs"]
     strategy = jobs["fill"]["strategy"]
     assert strategy["fail-fast"] is False and "fromJSON(needs.plan.outputs.shard_ids)" in strategy["matrix"]["shard"]
+    # A head branched before the shards runs its own script, which reads its tasks and budget from these two alone.
+    run = next(step for step in jobs["fill"]["steps"] if "cassette_refill.py fill" in str(step.get("run", "")))
+    assert run["env"]["REFILL_TASKS"] == "${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard]) }}"
+    assert run["env"]["REFILL_BUDGET"] == "${{ fromJSON(needs.plan.outputs.budgets)[matrix.shard] }}"
     upload = next(step for step in jobs["fill"]["steps"] if str(step.get("uses", "")).startswith("actions/upload"))
     assert upload["with"]["name"] == "refill-result-${{ matrix.shard }}" and upload["if"] == "always()"
     download = next(

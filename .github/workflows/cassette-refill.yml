@@ -81,6 +81,7 @@ jobs:
       tasks: ${{ steps.plan.outputs.tasks }}
       shards: ${{ steps.plan.outputs.shards }}
       shard_ids: ${{ steps.plan.outputs.shard_ids }}
+      budgets: ${{ steps.plan.outputs.budgets }}
       pr: ${{ steps.resolve.outputs.pr }}
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
@@ -157,8 +158,10 @@ jobs:
           uv run --no-sync python scripts/cassette_refill.py fill
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          REFILL_SHARDS: ${{ needs.plan.outputs.shards }}
-          SHARD: ${{ matrix.shard }}
+          # The head's own script runs here, and one branched before the shards knows only its tasks and its budget, so
+          # the job is given this shard's and no shard number.
+          REFILL_TASKS: ${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard]) }}
+          REFILL_BUDGET: ${{ fromJSON(needs.plan.outputs.budgets)[matrix.shard] }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
