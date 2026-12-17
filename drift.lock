@@ -33,12 +33,12 @@ sig = "83c0e2474d16c3f0"
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
 target = "docs/skill.md"
-sig = "8f9daa004e65fdc0"
+sig = "15f6ae9aecc84288"
 
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
 target = "skills/fastbrowse/SKILL.md"
-sig = "a78e88ba8e5a1f00"
+sig = "c20624af6d84e703"
 
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"

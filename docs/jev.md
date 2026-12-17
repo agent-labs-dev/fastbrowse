@@ -1,5 +1,8 @@
 # Jev: what Typesafe documents, and what fastbrowse assumes
 
+Jev is fastbrowse's default decision model, not its only one: [other decision models](#other-decision-models) and
+[the run's own LLM](#the-runs-own-llm) can take its place.
+
 The Jev contract used by fastbrowse, checked against Typesafe's documentation for Jev 1.13. Every route asks Jev 1.14, which keeps 1.13's limits and price.
 Anything the documentation does not state is marked **ours**: a fastbrowse choice, tuned on the
 evals rather than taken from Typesafe.

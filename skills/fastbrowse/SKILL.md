@@ -40,7 +40,8 @@ for generated commands, use an argument array rather than interpolating user tex
 Allow time for the browser run and wait for the process to finish. Progress goes to stderr and the JSON result
 goes to stdout. Preserve stdout even on a nonzero exit, since it can contain an unfinished run's evidence.
 
-fastbrowse recommends one `OPENROUTER_API_KEY` for Jev and the LLM. `AI_GATEWAY_API_KEY` serves the LLM when
+fastbrowse recommends one `OPENROUTER_API_KEY` for its default LLM and its default decision model, Jev; the user can
+pick others with `FASTBROWSE_LLM_PROVIDER` and `FASTBROWSE_DECISION_SOURCE`. `AI_GATEWAY_API_KEY` serves the LLM when
 OpenRouter is absent, and Jev as a last resort; `TYPESAFE_API_KEY` is the direct Jev route. An OpenRouter pin in
 `FASTBROWSE_DECISION_MODEL` uses the model's catalog limits and image support. `--cloud` needs
 `BROWSER_USE_API_KEY`; the default needs Chrome with the extension.

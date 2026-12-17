@@ -74,7 +74,7 @@ returns a tool error.
 | | Decides | Never decides |
 |:--|:--|:--|
 | **The LLM driver** | which actions to take, when the task is done, which passages answer it; it writes an answer that needs composing | whether an action is allowed, secret values, arithmetic |
-| **Jev**, a classifier | closed questions code gates on: is this action irreversible, did the task ask for it or forbid it, which captured records a count or total takes in | the next action on a page, or whether the run is done |
+| **The decision model**, Jev by default | closed questions code gates on: is this action irreversible, did the task ask for it or forbid it, which captured records a count or total takes in | the next action on a page, or whether the run is done |
 | **Code** | freshness and hit tests, authorization, secrets, quote matching, counts and totals, budgets | which action a new page needs |
 
 ## Why you can trust the answer
@@ -82,7 +82,7 @@ returns a tool error.
 - **Quotes are checked, then copied.** The LLM writes each claim and names the passages behind it. Code finds each
   passage word for word in a page capture, and the citation carries the text cut from that capture, not the model's
   copy. Every claim links to the passage behind it.
-- **Numbers are computed.** For "how many", "the total" or "the cheapest", Jev says which records on the pages
+- **Numbers are computed.** For "how many", "the total" or "the cheapest", the decision model says which records on the pages
   qualify. Code then counts, adds or compares them, checks the currencies match, and cites every record used.
 - **Structured data cites its source.** With an output schema, data the schema refuses goes back to the driver to
   fix. Each top-level field cites the passages it came from. A required value the pages do not show is never
@@ -131,7 +131,7 @@ still blocks a page, fastbrowse stops cleanly with `blocked` or a retryable `err
 - **Your own browser.** Local runs work in a background tab without taking your window focus. A cursor drawn in the
   page shows where the agent acts; it never moves your mouse.
 - **Local and self-hosted models.** Both the LLM driver (Ollama, LM Studio, vLLM or any OpenAI-compatible endpoint)
-  and the decision model (self-hosted Jev or Ollama over System One) can run on your own machine or network with no
+  and the decision model (self-hosted Jev, Ollama over System One, or the driver LLM itself) can run on your own machine or network with no
   cloud API keys. See [Local and self-hosted models](cli.md#local-and-self-hosted-models).
 
 ## Limits
