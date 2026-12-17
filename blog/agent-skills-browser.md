@@ -37,6 +37,7 @@ The skill picks a browser in this order:
 1. The browser you name, if you name one.
 2. Otherwise your own Chrome through the [fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop), signed in as you are and able to reach your localhost.
 3. A Browser Use Cloud browser (`--cloud`), which passes most bot checks and needs `BROWSER_USE_API_KEY`, when the task needs a clean browser or no extension is connected.
+4. The hosted fastbrowse API (`--hosted`), which runs the whole task on the service and bills the account of `FASTBROWSE_API_KEY`, only when you ask for fastbrowse Cloud.
 
 The command line has no `--headed`, `--profile`, `--cdp-url` or `--cdp-port`, so a DevTools address, a kept profile or a headless Chrome goes through an SDK. Your own Chrome needs only the model key and the extension, and no browser credential.
 

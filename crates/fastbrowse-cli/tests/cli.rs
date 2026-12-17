@@ -82,6 +82,7 @@ async fn cli_run_by(
         streams: Streams { out: Arc::new(Mutex::new(out.clone())), err: Arc::new(Mutex::new(err.clone())) },
         build,
         kept_at: Default::default(),
+        holds: Default::default(),
     };
     let argv: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
     let code = cli::main(&argv, &context).await;

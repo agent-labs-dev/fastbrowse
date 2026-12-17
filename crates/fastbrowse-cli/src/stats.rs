@@ -337,6 +337,7 @@ mod tests {
             streams: Streams { out: Arc::new(Mutex::new(std::io::sink())), err: Arc::new(Mutex::new(std::io::sink())) },
             build: Default::default(),
             kept_at: Default::default(),
+            holds: Default::default(),
         };
         assert_eq!(cli::main(&["read".into(), "--fetch".into()], &context).await, 1);
         let text = std::fs::read_to_string(&file).unwrap();

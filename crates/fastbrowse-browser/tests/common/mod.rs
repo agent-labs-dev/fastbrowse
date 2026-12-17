@@ -201,6 +201,10 @@ fn serve_one(mut stream: TcpStream, directory: &Path, iframe_origin: Option<&str
         return;
     }
     if path.starts_with("/files/") {
+        // A file whose server is slow to answer, as a loaded machine or a far host is: `?after=` holds the headers.
+        if let Some((_, after)) = path.split_once("?after=") {
+            thread::sleep(std::time::Duration::from_millis(after.parse().unwrap_or(0)));
+        }
         let body = b"PK fixture release archive";
         let headers = [("Content-Type", "application/zip".to_owned()), ("Content-Length", body.len().to_string())];
         respond(&mut stream, 200, &headers, body);

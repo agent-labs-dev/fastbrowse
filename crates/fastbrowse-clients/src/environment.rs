@@ -363,6 +363,12 @@ pub const FIELDS: [(&str, &str); 23] = [
     ("profile", "fastbrowse_profile"),
 ];
 
+/// The `.env` file in the working directory, which the settings and the hosted API's key and address are read from
+/// beneath the process environment.
+pub fn dotenv() -> Option<String> {
+    std::fs::read_to_string(Path::new(".env")).ok()
+}
+
 /// `KEY=value` lines as python-dotenv reads them: `export` allowed, quotes stripped (escapes read inside double
 /// quotes), and an unquoted value cut at a ` #` comment.
 pub fn parse_dotenv(text: &str) -> Vec<(String, String)> {
@@ -410,9 +416,8 @@ const BASE_ADDRESSES: [&str; 2] = ["decision_base_url", "llm_base_url"];
 impl Settings {
     /// `load_settings()`: the process environment over `.env` in the working directory.
     pub fn load() -> Result<Settings, ConfigurationError> {
-        let dotenv = std::fs::read_to_string(Path::new(".env")).ok();
         let env: Vec<(String, String)> = std::env::vars().collect();
-        Settings::from_sources(&env, dotenv.as_deref())
+        Settings::from_sources(&env, dotenv().as_deref())
     }
 
     /// Settings from environment variables over the text of a `.env` file. A variable is matched to its setting

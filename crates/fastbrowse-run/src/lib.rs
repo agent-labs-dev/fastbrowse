@@ -863,6 +863,13 @@ fn refused(kind: &str, message: &str) -> Refused {
     Refused { message: message.into(), unavailable: false, kind: Some(kind.into()) }
 }
 
+/// Whether `owned` is a browser the run started, with no `profile` of the caller's, so nothing in it is the caller's to
+/// keep. A handed browser (`cdp_url`, `cdp_port`, a host's `open_browser`), the extension's, a local profile and a cloud
+/// profile all hold the caller's own sessions.
+fn started_fresh(owned: Option<&Owned>, profile: bool) -> bool {
+    matches!(owned, Some(Owned::Local(_) | Owned::Cloud(_))) && !profile
+}
+
 /// Whether a run reads over HTTP before any browser starts. A browser it was told to use, or anything that only has a
 /// meaning from the first step in a browser (a recording, an attached window, a signed-in profile, a window to watch),
 /// goes straight to it.
@@ -1339,6 +1346,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
     let mut limits = task.limits.clone();
     let mut resume = None;
+    let mut handed_cookies = Vec::new();
     let told: Told = Arc::default();
     // Held outside the fetched read so a cloud browser started beside it is stopped and metered however the read ends.
     // Shared with the start, which holds it while the browser starts, so dropping the start leaves it here to meter.
@@ -1418,6 +1426,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
         });
         fetch_spent = read.result.cost.lines;
         resume = read.resume;
+        handed_cookies = read.cookies;
         // Waited for inside the run, so cancellation and the limits it keeps apply to the rest of the start.
         ahead = match started {
             Some(Ok(ready)) => Ahead::Ready(ready),
@@ -1536,6 +1545,22 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             }
         }
         opened.open().await?;
+        // The browser carries on from the read with the session the read was given: opening the read's address again
+        // without it repeats a request a site may answer only once, as a single-use sign-in link does (#1599). Only a
+        // browser the run started takes them: one a caller handed over keeps its own sessions, which a cookie of the
+        // same name would overwrite.
+        if !handed_cookies.is_empty()
+            && started_fresh(owned.as_ref(), chrome.profile.is_some() || task.cloud_profile.is_some())
+        {
+            let cookies: Vec<Value> = handed_cookies.iter().map(fetch::cookies::Cookie::cdp).collect();
+            // A browser that refuses them opens the read's address without them, as a handed browser does. The trace
+            // names the refusal.
+            if let Err(error) = opened.send("Storage.setCookies", serde_json::json!({"cookies": cookies}), None).await {
+                http.trace.event("handoff_cookies_refused", || {
+                    Map::from_iter([("error".into(), Value::from(error.failure_kind()))])
+                });
+            }
+        }
         // The cursor is drawn wherever someone can see the page: the user's own Chrome, a headed or attached local
         // browser, a cloud browser's live view, the frames a host streams, or a recording. A headless run nobody
         // watches or films has no one to draw it for.
@@ -1729,6 +1754,8 @@ struct Read {
     spent: LedgerState,
     /// The attempt itself, for a browser to carry on from.
     resume: Option<Resume>,
+    /// The cookies the read was given, which that browser starts with.
+    cookies: Vec<fetch::cookies::Cookie>,
 }
 
 /// `task` read over HTTP, with no browser started at all.
@@ -1769,7 +1796,8 @@ async fn fetched(
             recordings: Vec::new(),
             wall: None,
         };
-        return Ok(Read { result, needs_browser: false, spent: LedgerState::default(), resume: None });
+        let spent = LedgerState::default();
+        return Ok(Read { result, needs_browser: false, spent, resume: None, cookies: Vec::new() });
     }
     let ledger = Arc::new(Ledger::new(task.limits.clone().unwrap_or_default()));
     let redactor = http.trace.redactor().unwrap_or_default();
@@ -1811,7 +1839,7 @@ async fn fetched(
     let frame = result.failure_kind.as_deref().is_some_and(|kind| kind.starts_with("FinalFrame/"));
     let needs_browser = (result.status == Status::Blocked || frame) && (fetched.needed_browser() || bot_check);
     let spent = ledger.state().clone();
-    Ok(Read { result, needs_browser, spent, resume: agent.resume() })
+    Ok(Read { result, needs_browser, spent, resume: agent.resume(), cookies: fetched.cookies() })
 }
 
 #[cfg(test)]

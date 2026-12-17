@@ -71,6 +71,7 @@ impl Page for TogglePage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
