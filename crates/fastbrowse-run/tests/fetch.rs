@@ -11,6 +11,7 @@ use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::Operation;
 use fastbrowse_core::page::{Action, BlockKind, BrowserError, Page, Unread};
 use fastbrowse_core::py::sha256_hex;
+use fastbrowse_run::fetch::cookies::Jar;
 use fastbrowse_run::fetch::html::{ELEMENT_HANDLERS, WINDOW_HANDLERS, blocks, scripts};
 use fastbrowse_run::fetch::{FetchedPage, NotFetched, eligible, fetch_document};
 use serde_json::Value;
@@ -54,7 +55,7 @@ fn html(body: &str) -> Http {
 }
 
 async fn fetched(http: &Http, url: &str) -> Result<fastbrowse_core::page::Capture, NotFetched> {
-    fetch_document(http, url, None, 15.0).await.map(|fetched| fetched.capture)
+    fetch_document(http, url, None, 15.0, &Jar::default(), &mut String::new()).await.map(|fetched| fetched.capture)
 }
 
 #[test]
@@ -287,8 +288,17 @@ async fn test_a_redirect_outside_the_grant_is_refused() {
         }
     });
     let shop = ["https://shop.example.com".to_string()];
-    let error =
-        fetch_document(&http, "https://shop.example.com/orders", Some(&shop), 15.0).await.err().expect("refused");
+    let error = fetch_document(
+        &http,
+        "https://shop.example.com/orders",
+        Some(&shop),
+        15.0,
+        &Jar::default(),
+        &mut String::new(),
+    )
+    .await
+    .err()
+    .expect("refused");
     assert!(error.0.contains("outside the origins"), "{error}");
 }
 
@@ -307,8 +317,9 @@ async fn test_a_redirect_inside_the_grant_is_followed() {
 }
 
 #[tokio::test]
-async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
-    // Google Flights redirects a client that is not a browser to its unsupported-browser page.
+async fn test_a_browser_carries_on_from_the_address_the_read_reached() {
+    // Asking for the first address again repeats a request the server answered, which a single-use sign-in link
+    // refuses (#1599). The driver sees the page and the start it was given, so it can open the start again.
     let http = serving(|request| {
         if request.url.ends_with("/travel/flights") {
             Response::new(302, "").with_header("location", "/travel/flights/unsupported")
@@ -320,7 +331,26 @@ async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
     assert_eq!(page.browser_address(), None);
     page.navigate("https://www.google.com/travel/flights", None).await.unwrap();
     assert_eq!(page.observe().await.unwrap().url, "https://www.google.com/travel/flights/unsupported");
-    assert_eq!(page.browser_address().as_deref(), Some("https://www.google.com/travel/flights"));
+    assert_eq!(page.browser_address().as_deref(), Some("https://www.google.com/travel/flights/unsupported"));
+}
+
+#[tokio::test]
+async fn test_a_browser_carries_on_from_where_a_failed_read_reached() {
+    // The token is spent on the redirect, and the page it leads to is built by scripts, so the read hands the run to a
+    // browser, which must not ask for the spent token again (#1599).
+    let http = serving(|request| {
+        if request.url.ends_with("?gate=once") {
+            Response::new(302, "").with_header("location", "/app").with_header("set-cookie", "session=granted")
+        } else {
+            Response::new(200, "<script>build()</script>").with_header("content-type", "text/html")
+        }
+    });
+    let page = FetchedPage::new(http, None, None);
+    let started = page.navigate("https://app.example.com/app?gate=once", None).await;
+    assert!(matches!(started, Err(BrowserError::NeedsBrowser(_))));
+    assert_eq!(page.browser_address().as_deref(), Some("https://app.example.com/app"));
+    let observation = page.observe().await.unwrap();
+    assert_eq!((observation.url.as_str(), observation.tabs.len()), ("about:blank", 0));
 }
 
 #[tokio::test]
@@ -690,7 +720,15 @@ async fn test_scripts_a_frame_or_handler_carries_are_unrun_scripts_of_the_page()
         Response::new(200, body.to_string()).with_header("content-type", "text/html")
     });
     for (path, scripts) in [("framed", true), ("inline", true), ("handler", true), ("plain", false)] {
-        let fetched = fetch_document(&http, &format!("https://docs.example.test/{path}"), None, 15.0).await;
+        let fetched = fetch_document(
+            &http,
+            &format!("https://docs.example.test/{path}"),
+            None,
+            15.0,
+            &Jar::default(),
+            &mut String::new(),
+        )
+        .await;
         assert_eq!(fetched.expect("read").scripts, scripts, "{path}");
     }
     let unread = |page: FetchedPage, path: &'static str| async move {
@@ -800,4 +838,64 @@ fn test_the_handler_lists_are_every_spec_and_chrome_handler() {
         assert_eq!(scripts(&format!("<body {handler}=go()><p>Text</p></body>")), 1, "{handler}");
         assert_eq!(scripts(&format!("<p {handler}=go()>Text</p><svg {handler}=go()></svg>")), 0, "{handler}");
     }
+}
+
+#[tokio::test]
+async fn test_a_read_keeps_the_cookie_a_redirect_grants() {
+    // A single-use sign-in link answers a cookie and a redirect once; the page it redirects to is shown only with the
+    // cookie, so a read that dropped it landed on the denial (#1599).
+    let used = Arc::new(AtomicBool::new(false));
+    let http = serving(move |request| {
+        if request.url.ends_with("?gate=once") && !used.swap(true, Ordering::SeqCst) {
+            Response::new(302, "")
+                .with_header("location", "/app")
+                .with_header("set-cookie", "session=granted; HttpOnly; Path=/; Secure; SameSite=None; Partitioned")
+        } else if request.header("cookie") == Some("session=granted") {
+            Response::new(200, "<p>Welcome back</p>").with_header("content-type", "text/html")
+        } else {
+            Response::new(200, "<p>Access denied</p>").with_header("content-type", "text/html")
+        }
+    });
+    let page = FetchedPage::new(http, None, None);
+    page.navigate("https://app.example.com/app?gate=once", None).await.unwrap();
+    assert_eq!(page.observe().await.unwrap().viewport_text, "Welcome back\n\n");
+    let cookies = page.cookies();
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(
+        cookies[0].cdp(),
+        serde_json::json!({
+            "name": "session", "value": "granted", "url": "https://app.example.com/", "path": "/", "secure": true,
+            "httpOnly": true, "sameSite": "None",
+            "partitionKey": {"topLevelSite": "https://example.com", "hasCrossSiteAncestor": false},
+        })
+    );
+}
+
+#[test]
+fn test_the_jar_keeps_cookies_as_a_browser_does() {
+    let jar = Jar::default();
+    jar.store(
+        "https://login.example.com/account/sign-in",
+        [
+            "site=1; Domain=.example.com; Path=/",
+            "here=2",
+            "everyone=3; Domain=com",
+            "other=4; Domain=elsewhere.org",
+            "insecure=5; Secure",
+            "__Host-bad=6; Secure; Domain=example.com; Path=/",
+            "__Host-good=7; Secure; Path=/",
+            "gone=8; Max-Age=0",
+        ],
+    );
+    jar.store("http://login.example.com/", ["plain=9; Secure"]);
+    // A host under the domain gets the domain cookie only; the setting host gets its own too, by path.
+    assert_eq!(jar.header("https://www.example.com/").as_deref(), Some("site=1"));
+    assert_eq!(
+        jar.header("https://login.example.com/account/x").as_deref(),
+        Some("here=2; insecure=5; site=1; __Host-good=7")
+    );
+    assert_eq!(jar.header("https://login.example.com/accounts").as_deref(), Some("site=1; __Host-good=7"));
+    assert_eq!(jar.header("http://login.example.com/").as_deref(), Some("site=1"));
+    jar.store("https://login.example.com/", ["site=; Domain=example.com; Max-Age=0"]);
+    assert_eq!(jar.header("https://www.example.com/"), None);
 }

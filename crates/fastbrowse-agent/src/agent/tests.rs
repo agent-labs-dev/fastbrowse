@@ -1332,6 +1332,15 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
         assert_eq!(keys.len(), 1 + 2 * per_gate, "{case}");
         if allowed.is_some() {
             assert_eq!(keys[2], ["allowed"], "{case}");
+            // Only the condition is asked about: Jev weighed the task's plain rules too and refused tab clicks on the
+            // page the condition allowed (#1776).
+            let question = &requests[2].1["allowed"];
+            assert!(question.contains("Leave aside what `task` says not to do whatever the page shows"), "{case}");
+            assert!(
+                question.contains("that page showing anything else, an error or another item included, fails it"),
+                "{case}"
+            );
+            assert!(question.contains("one the agent passes through to reach it, fails nothing"), "{case}");
             assert!(requests[2].0["page"].get("text").is_some(), "{case}: the page's content is asked about");
         }
         if let Some(question) = requests[1].1.get("forbidden") {
@@ -2218,6 +2227,7 @@ impl Page for FinishPage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -2938,6 +2948,7 @@ impl Page for Screenshots {
                     detail: None,
                     moved: false,
                     landed: None,
+                    no_click: false,
                 })
             });
         }
@@ -2952,6 +2963,7 @@ impl Page for Screenshots {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -4508,6 +4520,7 @@ impl Page for LeavingPage {
                 detail: None,
                 moved: false,
                 landed,
+                no_click: false,
             })
         })
     }
@@ -4638,7 +4651,15 @@ impl Page for Scripted {
         let page_changed = landed != *self.now.lock().unwrap();
         *self.now.lock().unwrap() = landed;
         Box::pin(async move {
-            Ok(ActResult { outcome, failure: None, page_changed, detail: None, moved: false, landed: None })
+            Ok(ActResult {
+                outcome,
+                failure: None,
+                page_changed,
+                detail: None,
+                moved: false,
+                landed: None,
+                no_click: false,
+            })
         })
     }
 
@@ -4848,6 +4869,7 @@ impl Page for Unmoved {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -5259,6 +5281,7 @@ impl Page for HungPage {
                     detail: None,
                     moved: false,
                     landed: None,
+                    no_click: false,
                 })
             }
         })
@@ -5857,6 +5880,7 @@ impl Page for Picker {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -6891,6 +6915,7 @@ impl Page for Redirecting {
                 detail: None,
                 moved: true,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -7784,6 +7809,7 @@ impl Page for OneButton {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -8405,3 +8431,6 @@ async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
     let ids: Vec<_> = state.steps.iter().map(|step| step.steer_ids.clone()).collect();
     assert_eq!(ids, [vec!["s-1".to_string(), "s-2".to_string()], Vec::<String>::new()]);
 }
+
+#[path = "tests/unclicked_retry.rs"]
+mod unclicked_retry;

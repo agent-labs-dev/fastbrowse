@@ -57,7 +57,10 @@ is also asked about in the same request, against the task and the action alone: 
 whatever the page shows, is refused once, and so is one the question goes unanswered for. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
+it does not. That request asks about the condition alone, since the question above already judges what the task
+rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
+not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
+fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
 its gates. Authorization does not lift any of these rules: it lets a run commit what
 the task asks for, never what the task forbids.
 
@@ -183,7 +186,11 @@ offered as what it has. A disabled control is kept offering nothing, as a browse
 that fieldset's first legend), or by `aria-disabled="true"` on it or around it, so a disabled next link is no next page
 and a click on one follows nothing. A step only a browser can
 take starts one on the same page, and the run carries on with
-what it knows. A served page is not the page a browser shows: it holds text a stylesheet hides and lacks what scripts
+what it knows. The read keeps the cookies each response sets, a redirect's included, as a browser keeps them. The
+browser starts with them at the last address the read asked for, past the redirects it followed, so a single-use sign-in
+link the read spent is not asked for again. Only a browser the run starts with no profile takes the cookies: a browser the caller handed over, the extension's
+and a profile keep their own sessions, which a cookie of the same name would overwrite. The driver is told the start it was given, and opens it again where a server
+sent a client that is not a browser somewhere else. A served page is not the page a browser shows: it holds text a stylesheet hides and lacks what scripts
 build. So a run over HTTP that took no step cannot finish a task that asks for one, whatever it asks to be told: a
 browser does it. A served page with no links or controls is stated to the driver as leading nowhere only when nothing a
 browser would add is missing from the read: no `<script>` the HTML standard runs (a classic script with a

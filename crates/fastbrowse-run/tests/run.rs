@@ -1887,3 +1887,98 @@ async fn test_a_declared_secret_in_the_start_query_reaches_no_model_or_exit() {
     }
     assert!(leaks.is_empty(), "the run leaked: {leaks:#?}");
 }
+
+/// A single-use sign-in link as the HTTP read meets it: the token answers a session cookie and a redirect to `/app`,
+/// whose shell only a browser renders, so the run goes to a browser.
+fn single_use_read() -> Http {
+    Http::new(Arc::new(|request: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
+        let response = if request.url.ends_with("?gate=once") {
+            Response::new(302, "").with_header("location", "/app").with_header("set-cookie", "session=granted; Path=/")
+        } else {
+            Response::new(200, "<body><script src='/app.js'></script>").with_header("content-type", "text/html")
+        };
+        Box::pin(async move { Ok(response) })
+    }))
+}
+
+/// A server for the browser that keeps each request's line and Cookie header, with the address of its gated link.
+async fn single_use_app() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let start = format!("http://127.0.0.1:{}/app?gate=once", listener.local_addr().unwrap().port());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = [0u8; 8192];
+            let read = socket.read(&mut buffer).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let line = head.lines().next().unwrap_or_default().to_string();
+            let cookie = head.lines().find(|line| line.to_ascii_lowercase().starts_with("cookie:")).unwrap_or("");
+            kept.lock().unwrap().push(format!("{line} | {cookie}"));
+            let page = "<body><script>document.body.textContent='Welcome back'</script>";
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply.as_bytes()).await;
+        }
+    });
+    (start, seen, server)
+}
+
+/// The browser a run starts carries on where the read reached, with the cookies the read was given, so a single-use
+/// link the read spent is never asked for again (#1599).
+#[tokio::test]
+async fn a_browser_the_run_starts_carries_on_with_the_read_s_cookies() {
+    if fastbrowse_browser::adapters::local_chrome::find_chrome(None).is_none() {
+        return;
+    }
+    let (start, seen, server) = single_use_app().await;
+    let (driver, _) = Shown::new("wait=2", 1);
+    let options = task(|o, h| {
+        o.start = Some(start.clone());
+        o.local = true;
+        o.launch = true;
+        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new())));
+        h.llm = Some(driver.clone());
+        h.http = Some(single_use_read());
+    });
+    let _ = run(options).await;
+    server.abort();
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|request| request.starts_with("GET /app ") && request.contains("session=granted")),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|request| request.contains("gate=once")), "{seen:?}");
+}
+
+/// A browser the caller hands over keeps its own sessions: the read's cookies would overwrite one of the same name.
+#[tokio::test]
+async fn a_browser_the_caller_hands_over_is_given_no_cookies() {
+    if fastbrowse_browser::adapters::local_chrome::find_chrome(None).is_none() {
+        return;
+    }
+    let (start, seen, server) = single_use_app().await;
+    let local = fastbrowse_core::models::LocalChrome::default();
+    let (mut chrome, connection) =
+        fastbrowse_browser::adapters::local_chrome::LocalChromeProcess::launch(&local).await.unwrap();
+    let address = connection.cdp_url.clone();
+    let (driver, _) = Shown::new("wait=2", 1);
+    let options = task(|o, h| {
+        o.start = Some(start.clone());
+        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new())));
+        h.llm = Some(driver.clone());
+        h.http = Some(single_use_read());
+        h.open_browser = Some(Arc::new(move || {
+            let address = address.clone();
+            Box::pin(async move { Ok(address) })
+        }));
+    });
+    let _ = run(options).await;
+    chrome.close().await;
+    server.abort();
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|request| request.starts_with("GET /app ")), "{seen:?}");
+    assert!(!seen.iter().any(|request| request.contains("session=granted")), "{seen:?}");
+}

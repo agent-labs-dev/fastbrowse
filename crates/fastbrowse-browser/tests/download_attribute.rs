@@ -1,5 +1,6 @@
 //! A `download` attribute makes Chrome save a response whose headers mark no file, which `Fetch` lets through as a
-//! page. The run keeps it in its downloads like any other, and keeps a file `Fetch` already read once.
+//! page. The run keeps it in its downloads like any other, and keeps a file `Fetch` already read once. The run waits
+//! for the download from the click, before its response arrives.
 
 mod common;
 mod dispatch_support;
@@ -37,4 +38,12 @@ async fn test_a_download_attribute_on_a_page_response_is_kept() {
 async fn test_a_download_attribute_on_a_file_response_is_kept_once() {
     let Some(kept) = kept_after_saving("/files/x.zip").await else { return };
     assert_eq!(kept, ["x.zip"]);
+}
+
+/// Chrome sends the request only after the click returns, so nothing is paused until the server answers: a session
+/// that waited only on a paused response reported no download, as a loaded CI runner showed.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_download_attribute_file_slow_to_answer_is_kept() {
+    let Some(kept) = kept_after_saving("/files/late.zip?after=2000").await else { return };
+    assert_eq!(kept, ["late.zip"]);
 }

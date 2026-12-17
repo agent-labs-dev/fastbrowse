@@ -88,6 +88,10 @@ pub struct HistoryEntry {
     /// posted." notice. Kept out of what models are shown: it states which text on a later page this step put there.
     #[serde(skip)]
     pub put: Option<(String, Vec<String>)>,
+    /// The click was pressed and released with no click sent: the pressed element was replaced while held down, so a
+    /// commit counted for it was made only if the control acted on the press. Stated to the authorization questions.
+    #[serde(skip)]
+    pub no_click: bool,
 }
 
 /// The scope of a form or field group. A local form id can be reused in other frames or documents.
@@ -250,6 +254,7 @@ impl HistoryEntry {
             opened_modal: None,
             place: None,
             put: None,
+            no_click: false,
         }
     }
 
