@@ -891,8 +891,8 @@ impl Agent {
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
         let mut stated = action.clone();
-        let open = observation.modal.as_deref().filter(|name| !name.is_empty());
-        let open = open.map(|name| (name, observation.document_key.as_str()));
+        let open = (observation.modal.as_deref().filter(|name| !name.is_empty()))
+            .map(|name| (name, observation.document_key.as_str()));
         stated.push(&steps_taken(&state.history, open).map_plain(|quoted| self.redact(quoted)));
         let action = &stated;
         let mut questions = IndexMap::new();

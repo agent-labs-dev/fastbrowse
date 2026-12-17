@@ -282,7 +282,7 @@ def _created_project(result: MockResult, site: Site) -> str | None:
     logos = [received for received in site.uploads if received["field"] == "logo"]
     if [received["sha256"] for received in logos] != [hashlib.sha256(LOGO_BODY).hexdigest()]:
         return f"the site received logo(s) {logos}, expected the attached logo once"
-    created = [fields for path, fields in site.posts if path == "/project/new"]
+    created = _posted(site, "/project/new")
     if len(created) != 1:
         return f"the site created {len(created)} project(s), expected one"
     project = (created[0].get("name"), created[0].get("summary"), created[0].get("category"))
