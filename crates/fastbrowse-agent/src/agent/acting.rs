@@ -887,7 +887,8 @@ impl Agent {
     ) -> Step {
         let thresholds = &self.config.thresholds;
         let authorized = state.authorization.irreversible_actions;
-        let unclicked = unclicked_commit(&state.history, decision.operation, label);
+        let unclicked =
+            unclicked_commit(&state.history, observation, decision.operation, decision.target.as_ref(), label);
         // The run's own steps go to every question about the action, not only the condition check: the page's text
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
@@ -1019,8 +1020,11 @@ impl Agent {
         let reason = format!("{held} {}", if authorized { NOT_ASKED } else { NOT_AUTHORIZED });
         // The person approved this control's earlier press, which may have sent nothing, so they decide the retry with
         // that said: refused as an extra commit, an approved Post that Chrome sent no click for was never sent (#1723).
-        let reason = if unclicked { format!("{reason} {UNCLICKED_RETRY}") } else { reason };
-        if state.commits > 0 && !unclicked {
+        // With no one to ask, the retry is refused once as any extra commit is, so the driver is told the rule rather
+        // than the run stopping for a confirmation no one can give.
+        let asks_again = unclicked && self.approve.is_some();
+        let reason = if asks_again { format!("{reason} {UNCLICKED_RETRY}") } else { reason };
+        if state.commits > 0 && !asks_again {
             self.trace_authorization(state, decision, GateReason::UnrequestedChange);
             let why = "would commit what the task does not ask for, after this run made the commits it does ask for";
             return self.refuse_once(state, observation, decision, label, why).await;
@@ -1646,15 +1650,32 @@ const UNCLICKED_RETRY: &str = "An earlier press of it was counted as a commit, b
                                because the pressed element was replaced while held down, so it may have sent nothing; \
                                the page shows whether it did.";
 
-/// Whether the run counted as a commit a press of the control `label` names for which Chrome sent no click: that
-/// commit was made only if the control acted on the press.
-fn unclicked_commit(history: &[HistoryEntry], operation: Operation, label: &str) -> bool {
-    history.iter().any(|entry| {
-        entry.no_click
-            && entry.commit == Some(Commit::Taken)
-            && entry.operation == Some(operation)
-            && entry.target.as_deref() == Some(label)
-    })
+/// Whether the latest commit the run counted on this control was a press Chrome sent no click for: that commit was
+/// made only if the control acted on the press. A clicked commit of it since is a commit made, and a retry after it is
+/// an extra one (#1317). The control is the one the press went to, by its form, frame, place in its list and document,
+/// not its label: a Post under another comment reads alike and was never pressed.
+fn unclicked_commit(
+    history: &[HistoryEntry],
+    observation: &Observation,
+    operation: Operation,
+    target: Option<&Control>,
+    label: &str,
+) -> bool {
+    let Some(target) = target else { return false };
+    let place = fastbrowse_core::safety::item_place(target);
+    history
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.commit == Some(Commit::Taken)
+                && entry.operation == Some(operation)
+                && entry.target.as_deref() == Some(label)
+                && entry.form_id == target.form_id
+                && entry.frame_id == target.frame_id
+                && entry.place == place
+                && entry.document_key.as_deref() == Some(observation.document_key.as_str())
+        })
+        .is_some_and(|entry| entry.no_click)
 }
 
 /// The steps a run took, in order, as the facts a condition is judged against: a task says "then" of steps whose

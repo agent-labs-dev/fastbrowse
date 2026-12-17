@@ -7,19 +7,39 @@ use crate::policy::Commit;
 use fastbrowse_core::models::{Approval, AuthorizeRequest};
 use fastbrowse_core::safety::{DONE, MET};
 
+/// A press of the Post in `form` counted as a commit, with or without a click sent for it, on the gated page.
+fn posted(no_click: bool, form: Option<&str>) -> HistoryEntry {
+    HistoryEntry {
+        no_click,
+        commit: Some(Commit::Taken),
+        form_id: form.map(Into::into),
+        document_key: Some(observation(&[]).document_key),
+        ..executed(Some(Operation::Click), Some("Post"), false)
+    }
+}
+
 /// The run's steps: the reply typed, then a Post counted as a commit, with or without a click sent for it.
 fn typed_then_posted(no_click: bool) -> Vec<HistoryEntry> {
     let typed =
         HistoryEntry { text: Some("Thanks".into()), ..executed(Some(Operation::Fill), Some("Reply text"), true) };
-    let posted =
-        HistoryEntry { no_click, commit: Some(Commit::Taken), ..executed(Some(Operation::Click), Some("Post"), false) };
-    vec![typed, posted]
+    vec![typed, posted(no_click, None)]
 }
 
 /// Gates a second Post after `history`, with Jev reading the task as not asking for it again and answering the page
 /// check `met`.
 async fn retry_post(
     history: Vec<HistoryEntry>,
+    authorized: bool,
+    approve: Option<fastbrowse_core::models::Approver>,
+    met: &'static str,
+) -> (Result<(), Flow>, Arc<Conditioned>, RunState) {
+    retry_post_in(history, None, authorized, approve, met).await
+}
+
+/// As [`retry_post`], for the Post in `form`.
+async fn retry_post_in(
+    history: Vec<HistoryEntry>,
+    form: Option<&str>,
     authorized: bool,
     approve: Option<fastbrowse_core::models::Approver>,
     met: &'static str,
@@ -35,7 +55,7 @@ async fn retry_post(
     state.authorization = Authorization { irreversible_actions: authorized };
     state.history = history;
     state.commits = 1;
-    let post = button("Post");
+    let post = Control { form_id: form.map(Into::into), ..button("Post") };
     let page = observation(std::slice::from_ref(&post));
     let decision = Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(post)) };
     let gated = agent.gate_irreversible(&mut state, &page, &decision).await;
@@ -101,6 +121,48 @@ async fn test_a_retry_of_a_clicked_commit_is_refused_without_asking() {
     assert!(!said.contains("no click"), "{said}");
     let (gated, _, _) = retry_post(typed_then_posted(false), true, Some(approve), MET).await;
     assert!(matches!(gated, Err(Flow::Unsure(_))), "{gated:?}");
+}
+
+/// A press Chrome sent no click for, then a retry Chrome clicked: the reply is posted, and a third Post is an extra
+/// commit refused without asking, though an earlier press of it sent no click.
+#[tokio::test]
+async fn test_a_press_after_a_clicked_retry_is_refused_without_asking() {
+    let mut history = typed_then_posted(true);
+    history.push(posted(false, None));
+    let (approve, asked) = approving();
+    for (authorized, approve) in [(true, None), (false, Some(approve))] {
+        let (gated, jev, _) = retry_post(history.clone(), authorized, approve, MET).await;
+        let Err(Flow::Unsure(unsure)) = gated else { panic!("an extra commit went ahead: {gated:?}") };
+        assert!(unsure.reason.contains("after this run made the commits it does ask for"), "{}", unsure.reason);
+        assert_eq!(jev.asked.lock().unwrap().len(), 1, "refused without the page check");
+    }
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// A Post under another comment reads alike but is another control: the press Chrome sent no click for was not its.
+#[tokio::test]
+async fn test_a_same_labelled_control_in_another_form_is_not_the_retry() {
+    let typed =
+        HistoryEntry { text: Some("Thanks".into()), ..executed(Some(Operation::Fill), Some("Reply text"), true) };
+    let history = vec![typed, posted(true, Some("reply-1"))];
+    let (approve, asked) = approving();
+    for (authorized, approve) in [(true, None), (false, Some(approve))] {
+        let (gated, _, _) = retry_post_in(history.clone(), Some("reply-2"), authorized, approve, MET).await;
+        let Err(Flow::Unsure(unsure)) = gated else { panic!("another form's Post went ahead: {gated:?}") };
+        assert!(unsure.reason.contains("after this run made the commits it does ask for"), "{}", unsure.reason);
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    let (gated, _, _) = retry_post_in(vec![posted(true, Some("reply-1"))], Some("reply-1"), true, None, MET).await;
+    gated.expect("the same form's Post is the retry");
+}
+
+/// With no authorization and no one to ask, the retry is refused once with the rule stated, as any extra commit is,
+/// not stopped for a confirmation no one can give.
+#[tokio::test]
+async fn test_an_unauthorized_retry_with_no_one_to_ask_is_refused_once() {
+    let (gated, _, _) = retry_post(typed_then_posted(true), false, None, MET).await;
+    let Err(Flow::Unsure(unsure)) = gated else { panic!("the retry did not refuse once: {gated:?}") };
+    assert!(unsure.reason.contains("after this run made the commits it does ask for"), "{}", unsure.reason);
 }
 
 /// A reply box whose Post took no click on its first press: Chrome sent none, as when a blur redraws the button.
