@@ -1083,25 +1083,16 @@ async fn release_start(
 
 /// What a cloud browser whose start never finished is known to have cost. A start that failed stopped its browser
 /// and read the final figure. A cancelled one leaves the browser to be stopped behind the run, so its reading is the
-/// service's figure so far, and with no reading at all a browser may still have been created and billed: unknown.
+/// service's figure so far, which the adapter labels unsettled, and with no reading at all a browser may still have been
+/// created and billed: unknown.
 fn unfinished_start(remote: BrowserUseCloudBrowser, cancelled: bool) -> Vec<CostLine> {
     let lines = remote.cost();
     // Dropped here, as the start's own future would have dropped it: that is what stops a browser left running.
     drop(remote);
-    if !cancelled {
-        return lines;
-    }
-    if lines.is_empty() {
+    if cancelled && lines.is_empty() {
         return vec![CostLine::new(CostComponent::Browser, CostBasis::Unknown, None)];
     }
-    lines.into_iter().map(read_too_early).collect()
-}
-
-/// `line` as a reading taken before the service finished metering: a priced line can only grow, and an unpriced
-/// one stays unknown.
-fn read_too_early(line: CostLine) -> CostLine {
-    let basis = if line.dollars.is_some() { CostBasis::Unsettled } else { CostBasis::Unknown };
-    CostLine { basis, ..line }
+    lines
 }
 
 /// The browser a run drove, for its result.
@@ -1126,8 +1117,13 @@ fn browser_used(owned: &Owned, task: &RunTask, chrome: &LocalChrome) -> BrowserU
 async fn metered<T>(run: impl Future<Output = T>, owned: Option<&Owned>, ledger: &Arc<Ledger>, trace: &Trace) -> T {
     let Some(Owned::Cloud(remote)) = owned.filter(|_| ledger.limits.max_dollars.is_some()) else { return run.await };
     let (held, trace) = (ledger.clone(), trace.clone());
-    let metering = remote.metering(move |dollars| {
-        held.state().browser_dollars = dollars;
+    // A throttled reading waits no longer than the run has left.
+    let remaining = ledger
+        .limits
+        .max_seconds
+        .map(|limit| limit - ledger.started().map_or(0.0, |started| started.elapsed().as_secs_f64()));
+    let metering = remote.metering(remaining, move |dollars| {
+        held.meter_browser(dollars);
         trace.event("browser_metered", || Map::from_iter([("dollars".into(), Value::from(dollars))]));
     });
     tokio::select! {
@@ -2291,16 +2287,9 @@ mod tests {
         let owned = Owned::Cloud(Box::new(remote));
         let trace = Trace::default();
         let ledger = Arc::new(Ledger::new(Limits { max_dollars: Some(0.05), ..Limits::default() }));
-        // Stands in for the agent's loop, which checks the ledger before each step.
-        let run = async {
-            loop {
-                if let Err(stop) = ledger.check(0.0) {
-                    return stop;
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        let running = metered(run, Some(&owned), &ledger, &trace);
+        // Stands in for an agent stuck in one long step, which never reaches a check between actions: the reading that
+        // reaches the limit is what ends it.
+        let running = metered(ledger.browser_reached(), Some(&owned), &ledger, &trace);
         let stop = tokio::time::timeout(Duration::from_secs(10), running).await.expect("the limit ends the run");
         assert_eq!(stop.budget, BudgetStop { resource: BudgetResource::Dollars, limit: 0.05 });
         // The bill the stop reports is the browser's only cost line.
@@ -2313,10 +2302,7 @@ mod tests {
     }
 
     #[test]
-    fn a_figure_read_too_early_can_only_grow_and_a_start_never_made_has_no_line() {
-        let metered = CostLine::new(CostComponent::Browser, CostBasis::Metered, Some(0.02));
-        assert_eq!(read_too_early(metered.clone()).basis, CostBasis::Unsettled);
-        assert_eq!(read_too_early(CostLine::new(CostComponent::Proxy, CostBasis::Unknown, None)).dollars, None);
+    fn a_start_never_made_has_no_line() {
         // A start that never reached the service billed nothing that can be known, and is not a line at all.
         let never_sent = cloud("http://127.0.0.1:9");
         assert!(unfinished_start(never_sent, false).is_empty());

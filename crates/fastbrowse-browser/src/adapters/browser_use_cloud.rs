@@ -273,34 +273,34 @@ impl BrowserUseCloudBrowser {
     /// `on_reading`, until dropped. The service meters traffic some seconds after it happens, so a reading is a floor.
     ///
     /// A reading that fails leaves the last one standing and is tried again: an outage of the billing endpoint is not a
-    /// reason to end a run. The first of a row of failures is logged, since nothing holds the cost until one passes.
+    /// reason to end a run. Each failure is logged, since nothing holds the cost while they go on. A throttle's own
+    /// delay is kept, but never past `remaining` seconds, the run's time left, as a stop's retries are not: a
+    /// `Retry-After` of an hour held a stale figure for the rest of the run.
     pub fn metering(
         &self,
+        remaining: Option<f64>,
         mut on_reading: impl FnMut(f64) + Send + 'static,
     ) -> impl Future<Output = Infallible> + Send + 'static {
         let (api, state) = (self.api.clone(), self.state.clone());
         async move {
-            let mut failing = false;
+            let give_up = remaining.map(|remaining| (api.clock)() + remaining);
             let mut wait = METERING_SECONDS;
             loop {
                 (api.sleep)(wait).await;
                 wait = METERING_SECONDS;
                 let Some(browser_id) = lock(&state).browser_id.clone() else { continue };
                 match read_cost(&api, &state, &browser_id).await {
-                    Ok(dollars) => {
-                        failing = false;
-                        on_reading(dollars);
-                    }
+                    Ok(dollars) => on_reading(dollars),
                     Err(error) => {
                         // A throttle names its own delay, and asking sooner is only throttled again.
                         wait = error.retry_after().unwrap_or(wait).max(wait);
-                        if !failing {
-                            crate::warn(&format!(
-                                "the cost of Browser Use Cloud browser {browser_id} could not be read ({error}); the \
-                                 spend limit holds its last reading until one succeeds"
-                            ));
+                        if let Some(give_up) = give_up {
+                            wait = wait.min((give_up - (api.clock)()).max(METERING_SECONDS));
                         }
-                        failing = true;
+                        crate::warn(&format!(
+                            "the cost of Browser Use Cloud browser {browser_id} could not be read ({error}); the \
+                             spend limit holds its last reading until one succeeds"
+                        ));
                     }
                 }
             }
@@ -426,7 +426,7 @@ async fn create(api: &Api, state: &Shared, body: &str) -> Result<View, BrowserUs
     let browser = view(&raw).ok_or_else(|| {
         BrowserUseCloudError::Error("Browser Use Cloud POST /browsers answered with an unreadable browser".into())
     })?;
-    record_cost(state, &browser);
+    record_cost(state, &browser, Reading::Running);
     Ok(browser)
 }
 
@@ -441,7 +441,7 @@ async fn read_cost(api: &Api, state: &Shared, browser_id: &str) -> Result<f64, B
     let Some((dollars, browser)) = read else {
         return Err(BrowserUseCloudError::Error(format!("Browser Use Cloud GET {path} answered without its costs")));
     };
-    record_cost(state, &browser);
+    record_cost(state, &browser, Reading::Running);
     Ok(dollars)
 }
 
@@ -475,7 +475,7 @@ async fn finish(
             "Browser Use Cloud PATCH /browsers/{browser_id} answered with an unreadable browser"
         ))
     })?;
-    record_cost(&state, &stopped);
+    record_cost(&state, &stopped, Reading::Stopped);
     Ok(())
 }
 
@@ -505,16 +505,26 @@ fn lock(state: &Shared) -> std::sync::MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn record_cost(state: &Shared, browser: &View) {
+/// When a figure was read: only the stop's answer is the browser's bill.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// While the browser runs (its create answer or a metering reading), so its time charge can only grow. A stop that
+    /// fails reports this reading, and labelled metered it passed a mid-run floor off as the bill.
+    Running,
+    Stopped,
+}
+
+fn record_cost(state: &Shared, browser: &View, reading: Reading) {
     // A cost the service left out is unknown, not a metered zero.
     let line = |component, basis, dollars: Option<f64>| {
         CostLine::new(component, if dollars.is_some() { basis } else { CostBasis::Unknown }, dollars)
     };
+    let browser_basis = match reading {
+        Reading::Running => CostBasis::Unsettled,
+        Reading::Stopped => CostBasis::Metered,
+    };
     lock(state).cost = vec![
-        CostLine {
-            seconds: browser.lifetime,
-            ..line(CostComponent::Browser, CostBasis::Metered, browser.browser_cost)
-        },
+        CostLine { seconds: browser.lifetime, ..line(CostComponent::Browser, browser_basis, browser.browser_cost) },
         // Proxy cost is charged on the data sent through it (`proxyUsedMb`), not on time, so it has no seconds.
         line(CostComponent::Proxy, CostBasis::Unsettled, browser.proxy_cost),
     ];
@@ -936,7 +946,8 @@ mod tests {
             };
             match *asked {
                 1 => costs(Some("0.01"), "0"),
-                2 => (429, vec![("Retry-After".into(), "30".into())], b"{}".to_vec()),
+                // An hour's throttle is kept only as far as the run's 60 seconds.
+                2 => (429, vec![("Retry-After".into(), "3600".into())], b"{}".to_vec()),
                 // A figure left out is not a cost of nothing.
                 3 => costs(None, "0.04"),
                 _ => costs(Some("0.01"), "0.05"),
@@ -949,13 +960,15 @@ mod tests {
         let (tx, mut readings) = tokio::sync::mpsc::unbounded_channel();
         let two = async { [readings.recv().await.unwrap(), readings.recv().await.unwrap()] };
         let read = tokio::select! {
-            never = cloud.metering(move |dollars| { let _ = tx.send(dollars); }) => match never {},
+            never = cloud.metering(Some(60.0), move |dollars| { let _ = tx.send(dollars); }) => match never {},
             read = two => read,
         };
         assert_eq!(read[0], 0.01);
         assert!((read[1] - 0.06).abs() < 1e-12, "{read:?}");
-        assert_eq!(waits.waits()[..4], [METERING_SECONDS, METERING_SECONDS, 30.0, METERING_SECONDS]);
+        assert_eq!(waits.waits()[..4], [METERING_SECONDS, METERING_SECONDS, 50.0, METERING_SECONDS]);
         assert_eq!(dollars(&cloud), [Some(0.01), Some(0.05)]);
+        // A reading while the browser runs is a floor, not the bill: a stop that fails reports it as such.
+        assert!(cloud.cost().iter().all(|line| line.basis == CostBasis::Unsettled));
         let reading = server.requests().into_iter().find(|r| r.path == "/api/v4/browsers/created").unwrap();
         assert!(reading.body.is_empty());
         assert!(reading.headers.iter().any(|(n, v)| n == "X-Browser-Use-API-Key" && v == "key"));

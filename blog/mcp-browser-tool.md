@@ -28,7 +28,7 @@ A calling model cannot override these:
 
 Choose the server browser with the selection flags listed by `fastbrowse-mcp --help` for the installed version. That choice is fixed for every call.
 
-With `--allow-authorize` off, every irreversible action stops for confirmation. The dollar ceiling covers model and optional web-search spend, and a cloud browser's charges as the service meters them. Metering trails the traffic, so a page that keeps loading video can pass the ceiling by about $0.05 before the run stops.
+With `--allow-authorize` off, every irreversible action stops for confirmation. The dollar ceiling covers model and optional web-search spend, and a cloud browser's charges as the service meters them. The reading that reaches the ceiling ends the run, but metering trails the traffic, so a page that keeps loading video can pass the ceiling by one metering step plus what was still unmetered when the run stopped.
 
 ## Stdio or HTTP
 

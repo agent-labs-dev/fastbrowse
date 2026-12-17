@@ -49,9 +49,10 @@ A cloud browser cannot reach the caller's localhost. Check for configured keys w
 missing, ask the user to configure them outside the conversation.
 
 `max_dollars` limits model spend and, on a cloud browser the run starts, the browser and proxy charges the service
-has metered so far. Metering trails the traffic, so a cloud run on a page heavy with video or animated images can pass
-the limit by about $0.05 before it stops, and the proxy figure settles after the run. For a strict total-spend
-ceiling, use the default browser when permitted; otherwise leave that margin under the user's budget. Count earlier run costs against the user's total budget across retries.
+has metered so far; the reading that reaches the limit ends the run. Metering trails the traffic, so a cloud run on a
+page heavy with video or animated images can pass the limit by one metering step plus what was still unmetered when it
+stopped, and the proxy figure settles after the run. For a strict total-spend ceiling, use the default browser when
+permitted; otherwise tell the user a cloud run can pass the limit by that much. Count earlier run costs against the user's total budget across retries.
 `--max-seconds` bounds elapsed time, which step and dollar limits do not; `--max-llm-calls` and `--max-jev-calls` bound
 model calls. `--output-schema FILE` returns `data` that fills a JSON Schema, and `--allowed-origin ORIGIN` (repeatable,
 with `--cloud` or `--fetch`) limits the origins a run may open.

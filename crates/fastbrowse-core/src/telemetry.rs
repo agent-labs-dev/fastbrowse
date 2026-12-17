@@ -89,6 +89,9 @@ pub struct Ledger {
     /// takes the ledger over.
     started: Arc<Mutex<Option<Instant>>>,
     state: Arc<Mutex<LedgerState>>,
+    /// Set by the browser reading that brings the spend to the dollar limit. The limit is otherwise checked only
+    /// between actions, so a long step or an approval held for a person let the browser bill on past it.
+    browser_reached: Arc<tokio::sync::watch::Sender<Option<BudgetExceeded>>>,
 }
 
 impl Ledger {
@@ -103,6 +106,7 @@ impl Ledger {
             stated,
             started: Arc::new(Mutex::new(Some(Instant::now()))),
             state: Arc::new(Mutex::new(LedgerState::default())),
+            browser_reached: Arc::new(tokio::sync::watch::Sender::new(None)),
         }
     }
 
@@ -113,6 +117,7 @@ impl Ledger {
             stated: self.stated.clone(),
             started: self.started.clone(),
             state: self.state.clone(),
+            browser_reached: self.browser_reached.clone(),
         }
     }
 
@@ -134,6 +139,30 @@ impl Ledger {
     pub fn state(&self) -> MutexGuard<'_, LedgerState> {
         // A panic while the lock was held leaves counters that are still the best record there is.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Hold the cloud browser's cost so far, by the service's latest `dollars`, against the dollar limit. A reading
+    /// that brings the spend to the limit ends the run at once, through [`Ledger::browser_reached`].
+    pub fn meter_browser(&self, dollars: f64) {
+        let mut state = self.state();
+        state.browser_dollars = dollars;
+        if let Some(max) = self.limits.max_dollars
+            && state.spent() >= max
+        {
+            self.browser_reached.send_replace(Some(spend_reached(self.stated.max_dollars.unwrap_or(max), &state)));
+        }
+    }
+
+    /// The stop for a browser reading that brought the spend to the dollar limit, once one has; pending until then.
+    pub async fn browser_reached(&self) -> BudgetExceeded {
+        let mut watching = self.browser_reached.subscribe();
+        // Cloned out at once: the guard `wait_for` returns cannot be held across an await.
+        let reached = watching.wait_for(Option::is_some).await.ok().and_then(|stop| stop.clone());
+        match reached {
+            Some(stop) => stop,
+            // The sender lives as long as this ledger, which the caller borrows, so this is never reached.
+            None => std::future::pending().await,
+        }
     }
 
     /// Refuse calls that would break a limit; `record` the actual lines afterwards.
@@ -540,17 +569,21 @@ mod tests {
     fn a_cloud_browsers_cost_so_far_counts_against_the_spend_limit_and_is_no_cost_line() {
         let ledger = Ledger::new(Limits { max_dollars: Some(0.10), ..Limits::default() });
         ledger.record([CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.02))]).unwrap();
-        ledger.state().browser_dollars = 0.05;
+        ledger.meter_browser(0.05);
         ledger.check(0.0).unwrap();
         // The next reading replaces the last: 0.02 + 0.07, not 0.02 + 0.05 + 0.07.
-        ledger.state().browser_dollars = 0.07;
+        ledger.meter_browser(0.07);
         ledger.check(0.0).unwrap();
+        assert!(ledger.browser_reached.borrow().is_none());
         assert!((ledger.spent().unwrap() - 0.09).abs() < 1e-12);
         assert_eq!(ledger.breakdown().known_dollars(), 0.02);
         // The calls that write the answer are held to it too.
         let reporting = ledger.for_answer();
-        ledger.state().browser_dollars = 0.09;
+        ledger.meter_browser(0.09);
+        // The reading that reaches the limit ends the run without waiting for the next step's check.
+        let reached = block_on(reporting.browser_reached());
         for error in [
+            reached,
             ledger.check(0.0).unwrap_err(),
             ledger.check_spend(0.0).unwrap_err(),
             reporting.reserve(CostComponent::Llm, 0.0, 1).unwrap_err(),
@@ -560,8 +593,9 @@ mod tests {
         }
         // With no dollar limit a reading stops nothing.
         let unlimited = Ledger::new(Limits::default());
-        unlimited.state().browser_dollars = 50.0;
+        unlimited.meter_browser(50.0);
         unlimited.check(0.0).unwrap();
+        assert!(unlimited.browser_reached.borrow().is_none());
         let _ = unlimited.record([CostLine::new(CostComponent::Llm, CostBasis::Unknown, None)]);
         assert_eq!(unlimited.spent(), None);
     }

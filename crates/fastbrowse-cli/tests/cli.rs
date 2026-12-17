@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use common::{Call, Recorder, isolated_binary, model_settings, result};
+use common::{Call, Recorder, browser_event, isolated_binary, model_settings, result};
 use fastbrowse_cli::cli::{self, Build, Context, Streams};
 use fastbrowse_cli::runner::{Host, RunError, RunTask, Runner};
 use fastbrowse_clients::environment::{Secret, Settings};
@@ -505,6 +505,28 @@ async fn test_the_json_result_gives_the_total_cost_beside_the_status() {
         let names: Vec<&String> = json.as_object().unwrap().keys().collect();
         let status = names.iter().position(|name| *name == "status").unwrap();
         assert_eq!(names[status + 1..status + 3], ["dollars", "cost_complete"]);
+    }
+}
+
+#[tokio::test]
+async fn test_the_json_result_carries_the_live_view_the_run_gave() {
+    // `--cloud --json` printed the live view only to stderr, so a caller reading stdout never had it.
+    for (live_url, expected) in [
+        (Some("https://live.example.com/session"), Value::from("https://live.example.com/session")),
+        // A run that withholds its view sends none, and the result has no field for it.
+        (None, Value::Null),
+    ] {
+        let recorder = Recorder {
+            result: Some(result(Status::Complete)),
+            events: vec![browser_event(live_url, None)],
+            ..Recorder::default()
+        };
+        let ran =
+            cli_run_by(&["task", "--local", "--json"], model_settings(), &[], recorder.runner(), Build::default())
+                .await;
+        let json = ran.json();
+        assert_eq!(json.get("live_url").cloned().unwrap_or(Value::Null), expected);
+        assert_eq!(ran.err.contains("watch live"), live_url.is_some(), "{}", ran.err);
     }
 }
 

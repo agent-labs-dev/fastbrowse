@@ -13,7 +13,8 @@ The flags fall into six groups: the task, the browser, safety and sign-in, limit
 
 Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
 prints the full result: every step, the quotes behind the answer, and cost by component, with the total in `dollars`
-beside `status` and `cost_complete` false when a line reported no cost or has not settled. The plain line names
+beside `status` and `cost_complete` false when a line reported no cost or has not settled, and on a cloud browser the
+`live_url` printed as `watch live` when the run gave one. The plain line names
 those lines after the total, such as `no reported cost for llm:action` or `not yet settled: proxy`.
 
 This example passes a secret and authorizes irreversible actions:
@@ -438,8 +439,11 @@ browser event reads the settled figure from `GET /browsers/{id}` once that time 
 With `--max-dollars`, a run on a cloud browser it starts reads the browser's cost so far from the service every five
 seconds while it runs and holds it, with the model calls, against the limit, so a page that keeps loading video or
 animated images ends the run `budget_exceeded` with what it found. The reading is the service's own figure, not a count
-of ours, and it trails the traffic: the service meters proxy data some seconds after it flows, in steps of about 10 MB on the media-heavy pages measured (about $0.05 at $5/GB), and the limit is checked between actions, so a run can pass it by about one such step plus what was still unmetered when it stopped. A reading that fails keeps the last one, logs a warning and is tried
-again. A browser handed to the run (`--cdp-url`, `--cdp-port`) is billed outside it and not read. Loading is not
+of ours, and the reading that reaches the limit ends the run at once, even during a long step. It trails the traffic:
+the service meters proxy data some seconds after it flows, in steps of about 10 MB on the media-heavy pages measured
+(about $0.05 at $5/GB), so a run can pass the limit by one such step plus what was still unmetered when it stopped. A
+reading that fails keeps the last one, logs a warning and is tried again, after the delay a throttled reply asks for
+but never past the run's `--max-seconds`. A browser handed to the run (`--cdp-url`, `--cdp-port`) is billed outside it and not read. Loading is not
 changed: a cloud run fetches every image and video a page asks for, as a person's browser would, so screenshots, the
 live view and recordings show the page as it is.
 
