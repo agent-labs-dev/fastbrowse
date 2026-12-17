@@ -67,7 +67,7 @@ fastbrowse is MIT-licensed open source software. Choose whether to run the agent
 
 | | Run it yourself (local / self-hosted) | fastbrowse Cloud (hosted API) |
 |:--|:--|:--|
-| **Where it runs** | Your machine via the CLI, MCP server or Python, JS or Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai` |
+| **Where it runs** | Your machine via the CLI, MCP server or Python, JS or Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai`, from its SDK or `fastbrowse --hosted` |
 | **Browser** | Your signed-in Chrome (via extension), local Chrome or a Browser Use Cloud browser (`--cloud`, which is not fastbrowse Cloud) | Operated by Agent Labs; sealed sessions persist logins across runs |
 | **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`), or point both models at local endpoints with no API key | One console account; pay per run (free tier includes $2.00/month in run credit) |
 | **Extra features** | Direct access to desktop sessions, local files and custom SDK callbacks | Schedules, webhooks, stored vaults, multi-user isolation and run history |

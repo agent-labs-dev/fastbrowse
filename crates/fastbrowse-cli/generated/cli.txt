@@ -1,5 +1,5 @@
 usage: fastbrowse [-h] [--version] [--start START] [--context CONTEXT]
-                  [--cloud | --local] [--headed]
+                  [--cloud | --local] [--hosted] [--headed]
                   [--profile PROFILE] [--cloud-profile ID] [--cdp-url URL]
                   [--cdp-port PORT] [--attach] [--target-match PATTERN]
                   [--foreground] [--proxy-country CC]
@@ -33,6 +33,8 @@ options:
                         extension (needs BROWSER_USE_API_KEY); this is not
                         the hosted fastbrowse Cloud API
   --local               use your own Chrome through the extension (the default)
+  --hosted              run the whole task on the hosted fastbrowse API, its
+                        agent, models and browser (needs FASTBROWSE_API_KEY)
   --headed              unsupported: local CLI browsing requires the extension
   --profile PROFILE     unsupported: use a profile with the extension installed
   --cloud-profile ID    a Browser Use Cloud profile to run signed in as
@@ -119,7 +121,9 @@ Refused together: --fetch starts no browser, so it refuses --browser, --cloud,
 --proxy-country, --viewport, --record, --downloads, --cursor, --open-chrome,
 --secret, --bitwarden, --input, --file and --authorize. --cloud refuses
 --headed, --profile, --cdp-url, --cdp-port, --extension, --extension-browser,
---attach, --target-match and --open-chrome.
+--attach, --target-match and --open-chrome. --hosted takes only the task,
+--start, --context, --authorize, --secret, --input, --max-steps,
+--max-seconds, --max-dollars, --output-schema, --allowed-origin and --json.
 
 Update: fastbrowse self-update names how this copy was installed and the
 command that upgrades it.
