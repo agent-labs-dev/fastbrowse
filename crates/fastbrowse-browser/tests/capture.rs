@@ -1244,8 +1244,8 @@ async fn test_two_item_styled_sections_keep_child_records_and_parent_headings() 
 }
 
 /// #1789: a results page split one set into two "Top flights" above a longer list of the same item. The pair was read
-/// line by line, so a minimum over the records never saw the fare in it. A short list's cards are records when a
-/// longer run of the same kind stands elsewhere on the page; two short lists with no such run stay layout.
+/// line by line, so a minimum over the records never saw the fare in it. A short list's cards are records when a list
+/// of the same kind holds a longer run of their kind; two short lists with no such run stay layout.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_short_list_of_a_kind_the_page_lists_at_length_is_read_as_records() {
     let card = |name: &str, price: u32| format!("<li class='result'><div>{name}</div><div>${price}</div></li>");
@@ -1264,6 +1264,69 @@ async fn test_a_short_list_of_a_kind_the_page_lists_at_length_is_read_as_records
     let Some(h) = icons_with(&format!("<div>{pair}</div><div>{pair}</div>")).await else { return };
     let capture = content_capture(&h.page).await;
     assert!(capture.blocks.iter().all(|b| !b.whole_record), "{:?}", capture.blocks);
+    h.close().await;
+}
+
+/// Classes alone do not make a lone card one of a list elsewhere, on the card or its container: utility classes repeat
+/// across unrelated parts. A lone section styled like three footer columns kept its heading and read block by block, not as a record.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_lone_card_sharing_classes_with_an_unrelated_run_is_not_a_record() {
+    let column = |name: &str| format!("<div class='flex flex-col'><div>{name}</div><div>Links</div></div>");
+    let markup = format!(
+        "<main class='grid'><div class='flex flex-col'><h2>Specifications</h2><div>Weight 2 kg</div><div>Width 30 cm</div></div></main>\
+         <main class='grid'>{}{}{}</main>",
+        column("Company"),
+        column("Support"),
+        column("Legal"),
+    );
+    let Some(h) = icons_with(&markup).await else { return };
+    let capture = content_capture(&h.page).await;
+    let heading = capture.blocks.iter().find(|b| text_of(&capture, b) == "Specifications").expect("heading");
+    assert_eq!(heading.kind, BlockKind::Heading);
+    let weight = capture.blocks.iter().find(|b| text_of(&capture, b) == "Weight 2 kg").expect("own block");
+    assert!(!weight.whole_record && path(weight) == ["Specifications"], "{weight:?}");
+    h.close().await;
+}
+
+/// A short list is part of a long one when it is the same list: a container of the long list's kind holding cards
+/// of its kind. A lone highlighted card carries a state class the long list's cards do not, and is still one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_lone_highlighted_card_in_a_list_like_a_long_one_is_a_record() {
+    let list = |cards: &[(&str, &str)]| {
+        let items: String = cards
+            .iter()
+            .map(|(class, name)| format!("<li class='{class}'><div>{name}</div><div>$100</div></li>"))
+            .collect();
+        format!("<ul class='results'>{items}</ul>")
+    };
+    let top = list(&[("result selected", "Alpha")]);
+    let other = list(&[("result", "Gamma"), ("result", "Delta"), ("result", "Epsilon")]);
+    let Some(h) = icons_with(&format!("<h2>Best</h2>{top}<h2>Other</h2>{other}")).await else { return };
+    let capture = content_capture(&h.page).await;
+    let records: Vec<_> = capture.blocks.iter().filter(|b| b.whole_record).map(|b| text_of(&capture, b)).collect();
+    assert_eq!(records, ["Alpha\n$100", "Gamma\n$100", "Delta\n$100", "Epsilon\n$100"]);
+    h.close().await;
+}
+
+/// A one-label control still keeps what is its own inside it: a fare option's perks are records of their own, and a
+/// button wrapping a link keeps the link's destination.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_one_label_control_keeps_records_and_links_inside_it() {
+    let perk = |name: &str| format!("<div class='perk'><div>{name}</div><div>Included</div></div>");
+    let markup = format!(
+        "<div role='radiogroup'><div role='radio' aria-checked='false'><div>Basic</div>{}{}{}</div></div>\
+         <div role='button'><a href='/next'>Next page</a></div>",
+        perk("Seat"),
+        perk("Bag"),
+        perk("Meal"),
+    );
+    let Some(h) = icons_with(&markup).await else { return };
+    let capture = content_capture(&h.page).await;
+    let records: Vec<_> = capture.blocks.iter().filter(|b| b.whole_record).map(|b| text_of(&capture, b)).collect();
+    assert_eq!(records, ["Seat\nIncluded", "Bag\nIncluded", "Meal\nIncluded"]);
+    let link = capture.blocks.iter().find(|b| text_of(&capture, b) == "Next page").expect("link block");
+    assert_eq!(link.kind, BlockKind::Link);
+    assert!(link.href.as_deref().is_some_and(|href| href.ends_with("/next")), "{link:?}");
     h.close().await;
 }
 
