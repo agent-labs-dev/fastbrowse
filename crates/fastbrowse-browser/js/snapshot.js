@@ -1518,6 +1518,11 @@
   const scopeDigest = memo(scope => {
     let text = innerTextOf(scope) || '';
     for (const e of registry.selfUpdating) if (scope.contains(e)) text = text.replace(innerTextOf(e) || '', '');
+    // An editor's text is its value, and a field's value is not in innerText either: kept, a fill into a rich editor
+    // turned the editor and every control beside it stale, so the key press sent right after it was refused (#1773).
+    for (const e of scope.querySelectorAll('[contenteditable],[role="textbox"],[role="searchbox"]'))
+      if (textIsValue(e) && !e.parentElement?.closest('[contenteditable]')?.isContentEditable)
+        text = text.replace(innerTextOf(e) || '', '');
     return digest(text.slice(0, GUARD_TEXT_CHARS));
   });
   // `stable` blanks the control's own current state, for `retargetKey` below.
