@@ -14,6 +14,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - The README and docs now present the LLM driver and the decision model as two choices you make: any LLM provider or
   OpenAI-compatible endpoint drives the run, and Jev is the default decision model, replaceable by another decision
   host or the driver LLM itself. Nothing about routing changed.
+- A run that gives up names what kept the task from finishing. After a send failed, a sign-in met while looking for
+  the message's record no longer ends the run as `needs_login`: it ends as `error`, the failed send.
 
 ## [0.13.0] - 2026-12-16
 
