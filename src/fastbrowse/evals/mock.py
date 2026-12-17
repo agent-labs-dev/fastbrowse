@@ -1379,7 +1379,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._html("T-shirt", body)
 
     def _visual_editor(self, _: dict[str, str]) -> None:
-        """A rich-text toolbar of icon buttons. Each icon is drawn with paths, so no text in the page names it."""
+        """A rich-text toolbar of icon buttons. Each icon is drawn with paths, so no text in the page names it.
+
+        The page opens on the document as last saved: a driver that reloaded to check its save saw the text unbolded
+        though bold was stored, bolded it again and saved it unbolded.
+        """
+        saved = {
+            tool: self._saved_value("/visual/editor", tool, "false") == "true"
+            for tool in ("bold", "italic", "underline")
+        }
+        text = self._saved_value("/visual/editor", "text", EDITOR_TEXT)
         icons = {
             "bold": "<path d='M7 4h6a4 4 0 0 1 0 8H7z M7 12h7a4 4 0 0 1 0 8H7z' stroke-width='3'/>",
             "italic": "<path d='M10 4h8 M6 20h8 M15 4 9 20' stroke-width='2.5'/>",
@@ -1389,7 +1398,7 @@ class _Handler(BaseHTTPRequestHandler):
         }
         buttons = "".join(
             f"<button type='button' onclick='act({index})' style='width:40px;height:40px;margin:2px'"
-            + (" aria-pressed='false'" if tool in ("bold", "italic", "underline") else "")
+            + (f" aria-pressed='{str(saved[tool]).lower()}'" if tool in saved else "")
             + "><svg width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='currentColor'>"
             + icons[tool]
             + "</svg></button>"
@@ -1397,13 +1406,14 @@ class _Handler(BaseHTTPRequestHandler):
         )
         body = (
             f"<div role='toolbar' id='toolbar'>{buttons}</div>"
-            "<div id='doc' contenteditable='true' style='border:1px solid #999;padding:12px;min-height:80px'>"
-            f"{EDITOR_TEXT}</div>"
+            "<div id='doc' contenteditable='true' style='border:1px solid #999;padding:12px;min-height:80px;"
+            f"font-weight:{700 if saved['bold'] else 400};font-style:{'italic' if saved['italic'] else 'normal'};"
+            f"text-decoration:{'underline' if saved['underline'] else 'none'}'>{html.escape(text)}</div>"
             "<p id='status' role='status'></p>"
             "<script>"
             f"const tools = {json.dumps(EDITOR_TOOLS)};"
             "const doc = document.getElementById('doc');"
-            "const state = {bold: false, italic: false, underline: false};"
+            f"const state = {json.dumps(saved)};"
             "function act(index){ const tool = tools[index];"
             " if (tool === 'save') { store(); return; }"
             " if (tool === 'clear') { doc.textContent = ''; return; }"
