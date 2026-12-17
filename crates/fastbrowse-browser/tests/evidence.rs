@@ -198,13 +198,60 @@ async fn test_map_shapes_and_markers_are_controls_not_drawn_surfaces() {
     )
     .await;
     let obs = h.observe().await;
-    let shapes: Vec<_> =
-        obs.controls.iter().filter(|c| c.context.as_deref().is_some_and(|c| c.ends_with("of 2"))).collect();
+    let shapes: Vec<_> = obs
+        .controls
+        .iter()
+        .filter(|c| ["square, filled #ff0000", "triangle, filled #0000ff"].contains(&c.label.as_str()))
+        .collect();
     assert_eq!(shapes.len(), 2, "{:?}", obs.controls);
     assert!(shapes.iter().all(|c| c.pictured == Some(true) && c.drawn.is_none()), "{:?}", obs.controls);
     let drawn = |label: &str| obs.controls.iter().find(|c| c.label == label).map(|c| c.drawn);
     assert_eq!(drawn("Marker"), Some(None), "{:?}", obs.controls);
     assert_eq!(drawn("Remote view"), Some(Some(true)), "{:?}", obs.controls);
+    h.close().await;
+}
+
+/// Unnamed vector shapes a page listens on are told apart by what they are: offered as two "button"s, Leaflet's
+/// triangle and circle left a run told to click the blue triangle dragging the map instead (#1765).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_unnamed_vector_shapes_are_named_by_their_kind_and_paint() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    eval_active(
+        &h.session,
+        r##"
+        document.body.innerHTML = '<svg width="600" height="200">' +
+          '<path d="M150 20 l40 60 h-80 z" fill="#3388ff" stroke="#3388ff" stroke-width="3"></path>' +
+          '<path d="M260 50 a30 30 0 1 0 60 0 a30 30 0 1 0 -60 0" fill="red" stroke="none"></path>' +
+          '<rect x="340" y="20" width="40" height="40" fill="none" stroke="green" stroke-width="2"></rect>' +
+          '<rect x="400" y="20" width="60" height="30" fill="rgb(0, 0, 0)"></rect>' +
+          '<polygon points="480,20 520,20 530,50 500,70 470,50" fill="orange"></polygon>' +
+          '<polyline points="10,150 50,120 90,150" fill="none" stroke="black" stroke-width="2"></polyline>' +
+          '<path d="M20 20 L60 20 L60 60 L20 60 Z M30 30 L50 30 L50 50 Z" fill="purple"></path>' +
+          '<path d="M20 100 h80 v30 h-80 z" fill="yellow"></path>' +
+          '<path d="M120 100 l30 10 l-10 30 l-30 -5 z" fill="teal"></path>' +
+          '<path d="M100 150 Q 150 100 200 150" fill="none" stroke="gray" stroke-width="2"></path>' +
+          '</svg>';
+        for (const e of document.querySelectorAll('svg > *')) e.addEventListener('click', () => {});
+        "##,
+    )
+    .await;
+    let obs = h.observe().await;
+    let labels: Vec<&str> = obs.controls.iter().map(|c| c.label.as_str()).collect();
+    for label in [
+        "triangle, filled #3388ff, outlined #3388ff",
+        "circle, filled #ff0000",
+        "square, outlined #008000",
+        "rectangle, filled #000000",
+        "pentagon, filled #ffa500",
+        "line through 3 points, outlined #000000",
+        "shape in 2 parts, filled #800080",
+        "rectangle, filled #ffff00",
+        "quadrilateral, filled #008080",
+        "curve, outlined #808080",
+    ] {
+        assert!(labels.contains(&label), "{label} missing from {labels:?}");
+    }
     h.close().await;
 }
 

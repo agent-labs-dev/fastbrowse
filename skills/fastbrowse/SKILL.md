@@ -16,7 +16,8 @@ passage the list states, such as its total, answers the task.
 Honor an explicit user browser choice first. Otherwise the CLI runs in the user's own Chrome through the fastbrowse
 extension, signed in as they are and able to reach their localhost. Pass `--cloud` for a Browser Use Cloud browser,
 which holds a residential proxy and passes bot checks, when the task needs a clean browser or the user has no
-extension connected, and explain why. The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`; those
+extension connected, and explain why. `--hosted` sends the whole run to the hosted fastbrowse API on the user's
+`FASTBROWSE_API_KEY` account instead; use it only when the user asks for fastbrowse Cloud. The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`; those
 workflows go through the SDKs. Read [references/browser-access.md](references/browser-access.md) first.
 
 Use a connected fastbrowse MCP `browse` tool when its browser configuration matches that choice. Inspect its

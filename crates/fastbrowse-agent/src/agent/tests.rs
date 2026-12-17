@@ -2246,6 +2246,7 @@ impl Page for FinishPage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -2861,8 +2862,12 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
         .with_trace(trace.clone());
     agent.redactor().register("password", "hunter2", None);
     let mut state = run_state();
-    let masked = agent.capture().await.expect("capture");
+    let mut filter = button("Remove hunter2");
+    filter.value = Some("hunter2".to_owned());
+    let masked = agent.capture(&observation(&[filter])).await.expect("capture");
     assert!(!masked.text.contains("hunter2"));
+    assert_eq!(masked.controls.len(), 1);
+    assert!(!serde_json::to_string(&masked.controls).unwrap().contains("hunter2"));
     quote_read(&agent, &mut state, masked.clone(), &observation(&[]), &[field]);
 
     let events = trace.events();
@@ -2966,6 +2971,7 @@ impl Page for Screenshots {
                     detail: None,
                     moved: false,
                     landed: None,
+                    no_click: false,
                 })
             });
         }
@@ -2980,6 +2986,7 @@ impl Page for Screenshots {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -4538,6 +4545,7 @@ impl Page for LeavingPage {
                 detail: None,
                 moved: false,
                 landed,
+                no_click: false,
             })
         })
     }
@@ -4668,7 +4676,15 @@ impl Page for Scripted {
         let page_changed = landed != *self.now.lock().unwrap();
         *self.now.lock().unwrap() = landed;
         Box::pin(async move {
-            Ok(ActResult { outcome, failure: None, page_changed, detail: None, moved: false, landed: None })
+            Ok(ActResult {
+                outcome,
+                failure: None,
+                page_changed,
+                detail: None,
+                moved: false,
+                landed: None,
+                no_click: false,
+            })
         })
     }
 
@@ -4878,6 +4894,7 @@ impl Page for Unmoved {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -5289,6 +5306,7 @@ impl Page for HungPage {
                     detail: None,
                     moved: false,
                     landed: None,
+                    no_click: false,
                 })
             }
         })
@@ -5887,6 +5905,7 @@ impl Page for Picker {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -6921,6 +6940,7 @@ impl Page for Redirecting {
                 detail: None,
                 moved: true,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -7753,7 +7773,7 @@ async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential
     let agent = sent.agent(Arc::new(Captured(page)));
     assert!(!agent.images_withheld());
     let frame = Some(png(10, 10));
-    agent.capture().await.unwrap();
+    agent.capture(&observation(&[])).await.unwrap();
     assert!(agent.images_withheld());
     let step = StepResult {
         index: 0,
@@ -7814,6 +7834,7 @@ impl Page for OneButton {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -7974,6 +7995,40 @@ async fn the_site_failure_check_is_told_the_task_and_the_steps_taken() {
     assert!(sent["recent_actions"].as_array().is_some_and(|steps| steps.len() == 1), "{sent}");
 }
 
+/// Records `capture` as the page the driver was last shown, as a turn does, for a check that reads what it saw.
+fn shown(state: &mut RunState, page: &Observation, capture: Capture) {
+    state.chat.planned_on = Some(super::driver::read_key(page));
+    state.chat.shown.push(Capture { url: page.url.clone(), ..capture });
+}
+
+#[tokio::test]
+async fn the_site_failure_check_reads_the_window_the_driver_was_shown() {
+    let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, "done"));
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    let lines: Vec<String> = (0..20).map(|n| format!("comment {n}")).collect();
+    let mut capture = crate::retrieval::testing::capture(
+        &lines.iter().map(|line| (BlockKind::Paragraph, line.as_str())).collect::<Vec<_>>(),
+    );
+    capture.blocks[8].in_viewport = true;
+    let far = Control { offscreen: true, screen: 2, ..button("Far") };
+    let page = observation(&[button("Near"), far]);
+    shown(&mut state, &page, capture);
+    agent.site_failed(&mut state, &page).await.unwrap();
+    let sent = jev.3.lock().unwrap();
+    let sent = sent.last().expect("one request");
+    let text = sent["page"]["text"].as_str().unwrap();
+    assert!(text.contains("comment 8") && !text.contains("comment 7") && !text.contains("comment 9"), "{text}");
+    assert!(
+        text.ends_with(
+            "(The first 15 lines and the last 21 are not shown, and 1 controls further than a screen from the viewport are not listed.)"
+        ),
+        "{text}"
+    );
+    let controls = sent["controls"].to_string();
+    assert!(controls.contains("Near") && !controls.contains("Far"), "{controls}");
+}
+
 /// The page of a run that reads over HTTP and then moves to a browser: the same document, which only the browser can
 /// act on.
 struct Switching {
@@ -8096,13 +8151,18 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
     let turns = llm.1.lock().unwrap().clone();
     let fetched = &turns[0];
     let resumed = &turns[1];
-    // The fetch run's turn and the reply it got are the start of the browser's first conversation, unchanged, so
-    // the provider's cached prefix holds.
+    // The fetch run's turn and the reply it got are the start of the browser's first conversation, so the provider's
+    // cached prefix holds up to the page it was shown, which is cut to its title and address once the run moves on.
     let kept = fetched.len() + 1;
     assert!(resumed.len() > kept, "the browser turn adds the switch and its page");
-    for (before, after) in fetched.iter().zip(resumed) {
+    let (page, before) = fetched.split_last().unwrap();
+    for (before, after) in before.iter().zip(resumed) {
         assert_eq!((&before.role, &before.content), (&after.role, &after.content));
     }
+    let cut = resumed[fetched.len() - 1].content.to_string();
+    let title = page.content.to_string();
+    let title = &title[..title.find("\nControls:").unwrap()];
+    assert!(cut.starts_with(title) && cut.contains("shown only in the turn it came in"), "{cut}");
     assert!(
         resumed[kept - 1].content.contains(r#""tool":"click""#),
         "the fetch run's own reply: {:?}",
@@ -8435,3 +8495,6 @@ async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
     let ids: Vec<_> = state.steps.iter().map(|step| step.steer_ids.clone()).collect();
     assert_eq!(ids, [vec!["s-1".to_string(), "s-2".to_string()], Vec::<String>::new()]);
 }
+
+#[path = "tests/unclicked_retry.rs"]
+mod unclicked_retry;

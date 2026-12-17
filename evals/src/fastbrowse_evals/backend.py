@@ -140,6 +140,8 @@ class FastbrowseHarness(BrowserHarness):
         async with httpx.AsyncClient() as http, self.browser(http) as browser:
             self._browser = browser
             self._details["browser"] = "cloud" if browser.browser_id else "pool"
+            # Browser Use clears the live link once the browser stops, so it is kept now or never (#1790).
+            self._browser_opened(browser.browser_id, browser.live_url)
             self._agent_started(browser.open_seconds)
             began = time.perf_counter()
             # The caller opens the browser through this callback, so a run that drove it reports no owned browser on
@@ -277,6 +279,16 @@ def read_pages(events: Iterable[object]) -> tuple[list[dict[str, object]], dict[
     return pages, seen_at
 
 
+def trace_final_page(pages: list[dict[str, object]], seen_at: Mapping[int, int]) -> dict[str, object] | None:
+    """The last page the trace shows, as the final page of a run that drove no browser to observe."""
+    if not seen_at:
+        return None
+    last = pages[seen_at[max(seen_at)]]
+    return {key: last[key] for key in ("url", "title", "text", "controls") if last.get(key) is not None} | {
+        "title": last.get("title") or ""
+    }
+
+
 def cancelled_evidence(events: Iterable[object]) -> dict[str, object]:
     """`pages` and `step_log`, as `_run_result` reports them, rebuilt from the trace of a run that never returned."""
     events = list(events)
@@ -334,6 +346,9 @@ def _run_result(
     # The models that served the run, once each in the order they first appeared.
     actual_models = list(dict.fromkeys(entry["model"] for entry in usage if entry["model"]))
     pages, seen_at = read_pages(events)
+    if page is None:
+        # A run that read over HTTP drove no browser to observe: the last page its trace shows is where it ended.
+        page = trace_final_page(pages, seen_at)
     steps = []
     for step in output.steps:
         item: dict[str, object] = {

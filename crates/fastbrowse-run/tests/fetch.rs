@@ -9,8 +9,9 @@ use fastbrowse_browser::session::CheckAccess;
 use fastbrowse_clients::http::{Http, Request, Response, TransportError};
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::Operation;
-use fastbrowse_core::page::{Action, BlockKind, BrowserError, Page, Unread};
+use fastbrowse_core::page::{Action, BlockKind, BrowserError, Observation, Page, Unread};
 use fastbrowse_core::py::sha256_hex;
+use fastbrowse_run::fetch::cookies::Jar;
 use fastbrowse_run::fetch::html::{ELEMENT_HANDLERS, WINDOW_HANDLERS, blocks, scripts};
 use fastbrowse_run::fetch::{FetchedPage, NotFetched, eligible, fetch_document};
 use serde_json::Value;
@@ -54,7 +55,7 @@ fn html(body: &str) -> Http {
 }
 
 async fn fetched(http: &Http, url: &str) -> Result<fastbrowse_core::page::Capture, NotFetched> {
-    fetch_document(http, url, None, 15.0).await.map(|fetched| fetched.capture)
+    fetch_document(http, url, None, 15.0, &Jar::default(), &mut String::new()).await.map(|fetched| fetched.capture)
 }
 
 #[test]
@@ -287,8 +288,17 @@ async fn test_a_redirect_outside_the_grant_is_refused() {
         }
     });
     let shop = ["https://shop.example.com".to_string()];
-    let error =
-        fetch_document(&http, "https://shop.example.com/orders", Some(&shop), 15.0).await.err().expect("refused");
+    let error = fetch_document(
+        &http,
+        "https://shop.example.com/orders",
+        Some(&shop),
+        15.0,
+        &Jar::default(),
+        &mut String::new(),
+    )
+    .await
+    .err()
+    .expect("refused");
     assert!(error.0.contains("outside the origins"), "{error}");
 }
 
@@ -307,8 +317,9 @@ async fn test_a_redirect_inside_the_grant_is_followed() {
 }
 
 #[tokio::test]
-async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
-    // Google Flights redirects a client that is not a browser to its unsupported-browser page.
+async fn test_a_browser_carries_on_from_the_address_the_read_reached() {
+    // Asking for the first address again repeats a request the server answered, which a single-use sign-in link
+    // refuses (#1599). The driver sees the page and the start it was given, so it can open the start again.
     let http = serving(|request| {
         if request.url.ends_with("/travel/flights") {
             Response::new(302, "").with_header("location", "/travel/flights/unsupported")
@@ -320,7 +331,26 @@ async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
     assert_eq!(page.browser_address(), None);
     page.navigate("https://www.google.com/travel/flights", None).await.unwrap();
     assert_eq!(page.observe().await.unwrap().url, "https://www.google.com/travel/flights/unsupported");
-    assert_eq!(page.browser_address().as_deref(), Some("https://www.google.com/travel/flights"));
+    assert_eq!(page.browser_address().as_deref(), Some("https://www.google.com/travel/flights/unsupported"));
+}
+
+#[tokio::test]
+async fn test_a_browser_carries_on_from_where_a_failed_read_reached() {
+    // The token is spent on the redirect, and the page it leads to is built by scripts, so the read hands the run to a
+    // browser, which must not ask for the spent token again (#1599).
+    let http = serving(|request| {
+        if request.url.ends_with("?gate=once") {
+            Response::new(302, "").with_header("location", "/app").with_header("set-cookie", "session=granted")
+        } else {
+            Response::new(200, "<script>build()</script>").with_header("content-type", "text/html")
+        }
+    });
+    let page = FetchedPage::new(http, None, None);
+    let started = page.navigate("https://app.example.com/app?gate=once", None).await;
+    assert!(matches!(started, Err(BrowserError::NeedsBrowser(_))));
+    assert_eq!(page.browser_address().as_deref(), Some("https://app.example.com/app"));
+    let observation = page.observe().await.unwrap();
+    assert_eq!((observation.url.as_str(), observation.tabs.len()), ("about:blank", 0));
 }
 
 #[tokio::test]
@@ -690,7 +720,15 @@ async fn test_scripts_a_frame_or_handler_carries_are_unrun_scripts_of_the_page()
         Response::new(200, body.to_string()).with_header("content-type", "text/html")
     });
     for (path, scripts) in [("framed", true), ("inline", true), ("handler", true), ("plain", false)] {
-        let fetched = fetch_document(&http, &format!("https://docs.example.test/{path}"), None, 15.0).await;
+        let fetched = fetch_document(
+            &http,
+            &format!("https://docs.example.test/{path}"),
+            None,
+            15.0,
+            &Jar::default(),
+            &mut String::new(),
+        )
+        .await;
         assert_eq!(fetched.expect("read").scripts, scripts, "{path}");
     }
     let unread = |page: FetchedPage, path: &'static str| async move {
@@ -800,4 +838,144 @@ fn test_the_handler_lists_are_every_spec_and_chrome_handler() {
         assert_eq!(scripts(&format!("<body {handler}=go()><p>Text</p></body>")), 1, "{handler}");
         assert_eq!(scripts(&format!("<p {handler}=go()>Text</p><svg {handler}=go()></svg>")), 0, "{handler}");
     }
+}
+
+#[tokio::test]
+async fn test_a_read_keeps_the_cookie_a_redirect_grants() {
+    // A single-use sign-in link answers a cookie and a redirect once; the page it redirects to is shown only with the
+    // cookie, so a read that dropped it landed on the denial (#1599).
+    let used = Arc::new(AtomicBool::new(false));
+    let http = serving(move |request| {
+        if request.url.ends_with("?gate=once") && !used.swap(true, Ordering::SeqCst) {
+            Response::new(302, "")
+                .with_header("location", "/app")
+                .with_header("set-cookie", "session=granted; HttpOnly; Path=/; Secure; SameSite=None; Partitioned")
+        } else if request.header("cookie") == Some("session=granted") {
+            Response::new(200, "<p>Welcome back</p>").with_header("content-type", "text/html")
+        } else {
+            Response::new(200, "<p>Access denied</p>").with_header("content-type", "text/html")
+        }
+    });
+    let page = FetchedPage::new(http, None, None);
+    page.navigate("https://app.example.com/app?gate=once", None).await.unwrap();
+    assert_eq!(page.observe().await.unwrap().viewport_text, "Welcome back\n\n");
+    let cookies = page.cookies();
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(
+        cookies[0].cdp(),
+        serde_json::json!({
+            "name": "session", "value": "granted", "url": "https://app.example.com/", "path": "/", "secure": true,
+            "httpOnly": true, "sameSite": "None",
+            "partitionKey": {"topLevelSite": "https://example.com", "hasCrossSiteAncestor": false},
+        })
+    );
+}
+
+#[test]
+fn test_the_jar_keeps_cookies_as_a_browser_does() {
+    let jar = Jar::default();
+    jar.store(
+        "https://login.example.com/account/sign-in",
+        [
+            "site=1; Domain=.example.com; Path=/",
+            "here=2",
+            "everyone=3; Domain=com",
+            "other=4; Domain=elsewhere.org",
+            "insecure=5; Secure",
+            "__Host-bad=6; Secure; Domain=example.com; Path=/",
+            "__Host-good=7; Secure; Path=/",
+            "gone=8; Max-Age=0",
+        ],
+    );
+    jar.store("http://login.example.com/", ["plain=9; Secure"]);
+    // A host under the domain gets the domain cookie only; the setting host gets its own too, by path.
+    assert_eq!(jar.header("https://www.example.com/").as_deref(), Some("site=1"));
+    assert_eq!(
+        jar.header("https://login.example.com/account/x").as_deref(),
+        Some("here=2; insecure=5; site=1; __Host-good=7")
+    );
+    assert_eq!(jar.header("https://login.example.com/accounts").as_deref(), Some("site=1; __Host-good=7"));
+    assert_eq!(jar.header("http://login.example.com/").as_deref(), Some("site=1"));
+    jar.store("https://login.example.com/", ["site=; Domain=example.com; Max-Age=0"]);
+    assert_eq!(jar.header("https://www.example.com/"), None);
+}
+
+/// Strict secure cookies (RFC 6265bis section 5.7): a plain HTTP response within a Secure cookie's scope neither
+/// replaces nor deletes it, so a network attacker cannot swap the HTTPS session a read and its browser carry.
+#[test]
+fn test_an_http_response_cannot_replace_or_delete_a_secure_cookie() {
+    let jar = Jar::default();
+    jar.store("https://account.example.com/", ["session=authenticated; Secure; Path=/"]);
+    jar.store("http://account.example.com/", ["session=attacker; Path=/"]);
+    jar.store("http://www.account.example.com/app", ["session=attacker; Domain=account.example.com; Path=/app"]);
+    jar.store("http://account.example.com/", ["session=; Max-Age=0"]);
+    assert_eq!(jar.header("https://account.example.com/").as_deref(), Some("session=authenticated"));
+    // A name no Secure cookie holds, or a scope none overlaps, is still the insecure response's to set.
+    jar.store("http://account.example.com/", ["theme=dark"]);
+    jar.store("http://other.example.com/", ["session=elsewhere"]);
+    assert_eq!(jar.header("http://account.example.com/").as_deref(), Some("theme=dark"));
+    assert_eq!(jar.header("http://other.example.com/").as_deref(), Some("session=elsewhere"));
+}
+
+/// A fetched page had no viewport, so the driver was sent all of a Hacker News thread every turn, 222k tokens (#1768):
+/// its blocks and controls are placed on screens of its reading order, as a browser places them where it draws them,
+/// and its first screen is its viewport.
+#[tokio::test]
+async fn test_a_fetched_page_is_placed_on_screens_with_its_first_as_the_viewport() {
+    let paragraphs =
+        |word: &str| (0..40).map(|n| format!("<p>{word} {n} {}</p>", "text ".repeat(35))).collect::<String>();
+    let body = format!(
+        "<a href=/top>Top</a>{}<iframe srcdoc='<a href=/framed>Framed</a>'></iframe>{}<a href=/bottom>Bottom</a>",
+        paragraphs("Early"),
+        paragraphs("Late")
+    );
+    let page = FetchedPage::new(html(&body), None, None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let observation = page.observe().await.expect("observe");
+    let placed: Vec<(&str, i32, bool)> = observation
+        .controls
+        .iter()
+        .map(|control| (control.label.as_str(), control.screen, control.offscreen))
+        .collect();
+    // A frame's controls follow the page's own in the list, each placed where its frame stands in the text.
+    assert_eq!(placed, [("Top", 0, false), ("Bottom", 4, true), ("Framed", 2, true)]);
+    let capture = page.capture().await.expect("capture");
+    let text = |block: &fastbrowse_core::page::Block| &capture.text[block.start as usize..block.end as usize];
+    let shown: Vec<&str> = capture.blocks.iter().filter(|block| block.in_viewport).map(text).collect();
+    assert!(shown.first().is_some_and(|first| first.starts_with("Top")), "{shown:?}");
+    assert!(shown.iter().all(|block| !block.starts_with("Late")), "{shown:?}");
+    assert!(capture.blocks.iter().any(|block| !block.in_viewport));
+}
+
+/// The driver of a windowed fetched page is told that scroll moves the viewport, so a scroll moves it a screen of the
+/// reading order: refused, it sent the run to a browser it did not need (#1768).
+#[tokio::test]
+async fn test_a_scroll_on_a_fetched_page_moves_its_viewport_without_a_browser() {
+    let paragraphs =
+        |word: &str| (0..40).map(|n| format!("<p>{word} {n} {}</p>", "text ".repeat(35))).collect::<String>();
+    let body = format!("<a href=/top>Top</a>{}<a href=/bottom>Bottom</a>", paragraphs("Early"));
+    let page = FetchedPage::new(html(&body), None, None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let screens = |observation: &Observation| -> Vec<(i32, bool)> {
+        observation.controls.iter().map(|control| (control.screen, control.offscreen)).collect()
+    };
+    let first = page.observe().await.expect("observe");
+    assert_eq!(screens(&first), [(0, false), (2, true)]);
+    let down = page.act(&Action::new(Operation::Scroll), &first).await.expect("scrolled");
+    assert!(down.page_changed && !down.moved);
+    let second = page.observe().await.expect("observe");
+    assert_eq!(screens(&second), [(-1, true), (1, true)]);
+    assert_ne!(second.viewport_key, first.viewport_key);
+    let capture = page.capture().await.expect("capture");
+    let shown = capture.blocks.iter().filter(|block| block.in_viewport).collect::<Vec<_>>();
+    assert!(shown.iter().all(|block| block.start < 7200 && block.end > 3600), "{shown:?}");
+    page.act(&Action::new(Operation::Scroll), &second).await.expect("scrolled");
+    // At the end of the page a scroll moves nothing, as a wheel at a browser page's bottom does.
+    let last = page.observe().await.expect("observe");
+    assert_eq!(screens(&last), [(-2, true), (0, false)]);
+    assert!(!page.act(&Action::new(Operation::Scroll), &last).await.expect("scrolled").page_changed);
+    let up = page.act(&Action::new(Operation::ScrollUp), &last).await.expect("scrolled up");
+    assert!(up.page_changed);
+    assert_eq!(screens(&page.observe().await.expect("observe")), [(-1, true), (1, true)]);
+    assert!(!page.needed_browser());
 }

@@ -80,6 +80,7 @@ impl Page for FormPage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }

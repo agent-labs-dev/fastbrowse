@@ -41,7 +41,8 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--local` | an alias for `--extension` |
 | `--extension-browser LABEL` | with the extension connected in more than one browser, use the one its popup labels `LABEL` |
 | `--open-chrome` | with the extension, start Chrome (or the browser `FASTBROWSE_CHROME` names) when no browser has it connected, and wait up to a minute for it to connect; a shell with no display still ends `error` |
-| `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY` |
+| `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY`. The run, its models and its billing stay on this machine; it does not call the hosted fastbrowse Cloud API |
+| `--hosted` | send the whole run to the hosted fastbrowse API, which runs the agent, its models and the browser and bills the account of the key in `FASTBROWSE_API_KEY` (`FASTBROWSE_BASE_URL` points it at another deployment); both are read from the process environment, then from `.env` in the working directory. The task, `--start`, `--context`, `--authorize`, `--secret`, `--input`, `--max-steps`, `--max-seconds`, `--max-dollars`, `--output-schema`, `--allowed-origin` and `--json` go with it, and a secret's value is sent for the run, typed only on its origin. Ctrl-C cancels the run on the service, waiting up to a minute for a submission still in flight to name its run and up to a minute for the cancel to be answered. `--json` prints the run as the API returns it |
 | `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
 | `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
 | `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
@@ -84,12 +85,17 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 Some flags are refused together, with exit status 1 before the run starts. `fastbrowse --help` ends with the same list.
 
-- `--fetch` starts no browser and its pages can only follow links, so it refuses every browser flag: `--browser`,
+- `--fetch` starts no browser and its pages can only follow links and scroll, so it refuses every browser flag: `--browser`,
   `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`,
   `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`,
   `--downloads`, `--cursor` and `--open-chrome`.
 - `--fetch` also refuses every flag that types, attaches or submits: `--secret`, `--bitwarden`, `--input`, `--file`
   and `--authorize`.
+- `--hosted` refuses every flag that picks or shapes a browser on this machine or writes a file here, and the flags
+  the API has no field for: `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`,
+  `--cloud-profile`, `--cdp-url`, `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`,
+  `--viewport`, `--fetch`, `--browser`, `--open-chrome`, `--record`, `--downloads`, `--trace`, `--cursor`,
+  `--no-cursor`, `--bitwarden`, `--file`, `--max-llm-calls` and `--max-jev-calls`.
 - `--cloud` refuses `--headed`, `--profile`, `--cdp-url`, `--cdp-port`, `--extension`, `--extension-browser`,
   `--attach`, `--target-match` and `--open-chrome`.
 

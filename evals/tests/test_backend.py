@@ -379,6 +379,33 @@ async def test_the_local_arms_latency_stops_when_the_run_returns_not_after_retai
     assert result["latency_ms"] < 300  # ty: ignore[unsupported-operator]
 
 
+async def test_a_cloud_trial_records_its_browser_and_live_view_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cloud trial kept only `browser: cloud`, and Browser Use clears the live link once the browser stops, so no
+    trial could be watched or reviewed from its row (#1790)."""
+    live_url = "https://live.browser-use.com/?wss=browser-1"
+
+    @asynccontextmanager
+    async def cloud_browser(http: object, *, screen: tuple[int, int], minutes: int):
+        yield Browser(cdp_url="ws://browser", browser_id="browser-1", live_url=live_url)
+
+    async def run_task(*args: object, **kwargs: object) -> RunResult:
+        return RunResult(
+            status=Status.COMPLETE, answer="a", data=None, evidence=(), steps=(), cost=CostBreakdown(), artifacts=()
+        )
+
+    monkeypatch.setattr(backend, "cloud_browser", cloud_browser)
+    monkeypatch.setattr(backend, "run_task", run_task)
+    monkeypatch.setattr(backend, "start_url", lambda task: "https://example.com/")
+    monkeypatch.setattr(backend, "answer_model", lambda task_id: None)
+    monkeypatch.setattr(backend, "secrets_origin", lambda task: "https://example.com")
+    harness = backend.FastbrowseHarness(observer="plain-cdp")
+    harness._trial = SimpleNamespace(assets=None)  # ty: ignore[invalid-assignment]
+    harness._task = SimpleNamespace(id="t", secrets={}, meta=SimpleNamespace(authorizes=False))  # ty: ignore[invalid-assignment]
+    harness._turn_ends_at = time.monotonic() + 600
+    await harness.execute(SimpleNamespace(text="t"))  # ty: ignore[invalid-argument-type]
+    assert harness.trial_details()["browsers"] == [{"browser_id": "browser-1", "live_url": live_url}]
+
+
 async def test_a_run_that_opens_the_callers_browser_keeps_its_final_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,3 +530,42 @@ def test_a_result_from_a_build_before_retryable_is_measured() -> None:
     del output.__dict__["retryable"]
     result = backend._run_result(output, None, Browser(cdp_url="ws://browser"), [], latency_ms=0)
     assert result["status"] == "done"
+
+
+def test_a_navigation_over_http_reaches_the_page_the_judge_is_shown() -> None:
+    """Paper campaign 50015108785, arxiv-open r1: both pages were read over HTTP, so the browser never left its blank
+    tab, and no final page was recorded, so the judge graded the homepage the navigate step left (#1772). The trace
+    of that run: the judge is shown the abstract it reached, and the step keeps the page it saw."""
+    events = json.loads((Path(__file__).parent / "fixtures" / "arxiv_http_navigation_events.json").read_text())
+    abstract = "https://arxiv.org/abs/1706.03762"
+    step = StepResult(
+        index=0,
+        operation=Operation.NAVIGATE,
+        decided_by=Decider.LLM,
+        outcome=StepOutcome.EXECUTED,
+        url="https://arxiv.org/",
+        target=abstract,
+        duration_ms=0,
+    )
+    output = RunResult(
+        status=Status.COMPLETE,
+        answer="Attention Is All You Need",
+        data=None,
+        evidence=(),
+        steps=(step,),
+        cost=CostBreakdown(),
+        artifacts=(),
+        final_url=abstract,
+    )
+    result = backend._run_result(output, None, Browser(cdp_url="ws://browser"), events, latency_ms=0)
+    evidence = BrowserEvidence.model_validate(
+        {
+            "final_page": result["final_page"],
+            "answer": result["answer"],
+            "steps": result["step_log"],
+            "pages": result["pages"],
+            "citations": [],
+        }
+    )
+    assert evidence.final_page is not None and evidence.final_page.url == abstract
+    assert evidence.steps[0].page is not None and evidence.pages[evidence.steps[0].page].url == "https://arxiv.org/"

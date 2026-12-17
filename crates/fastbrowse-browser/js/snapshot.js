@@ -34,17 +34,38 @@
   // A parent document's look asks this one, a frame inside it, about this document's elements (`readerOf` below). It
   // returns before anything else here runs, and hands out only that answer, never the function.
   if (mode === 'reader') return 'listeners' in own ? (own.reader ||= (e, types) => hears(own.listeners, e, types)) : null;
-  // Reading a cross-origin frame's document can throw.
+  // The frame element each document was reached through. A page can hide a frame from its own window: Salesforce's
+  // sandbox frame reports a null `frameElement` from a document the parent reads, and following that null ended every
+  // read of such a page (#1780). The frame the walk came through is the owner, whatever the window says.
+  const frameOwners = new WeakMap();
+  const frameOf = doc => frameOwners.get(doc) ?? doc.defaultView.frameElement;
+  // Reading a cross-origin frame's document can throw, and so can a document the page hands out behind a proxy it has
+  // revoked, as Salesforce's sandbox frame does; reading on ended every read of such a page (#1780). Either way the
+  // frame is one the read cannot see into, so a document is taken only once its body has been read.
   const childDocument = frame => {
     try {
-      return frame.contentDocument;
+      const doc = frame.contentDocument;
+      if (!doc) return null;
+      void doc.body;
+      frameOwners.set(doc, frame);
+      return doc;
     } catch {
       return null;
     }
   };
+  // Salesforce's LWC synthetic shadow replaces `Node.prototype.getRootNode`, and its replacement returns null for a node
+  // whose owning component it lost track of; reading on from that null ended every read of such a page (#1780). The
+  // native method answers with the node's topmost ancestor, which climbing `parentNode` reaches the same way.
+  const rootOf = node => {
+    const root = node.getRootNode();
+    if (root) return root;
+    let top = node;
+    while (top.parentNode) top = top.parentNode;
+    return top;
+  };
   const granted = doc => {
     if (allowedOrigins === null) return true;
-    const frame = doc.defaultView.frameElement;
+    const frame = frameOf(doc);
     if (frame) {
       if (frame.hasAttribute('srcdoc') || !frame.getAttribute('src')) return false;
       const source = new URL(frame.src);
@@ -60,7 +81,7 @@
   // generates no box yet hides nothing.
   const nativeChoice = e => e.tagName === 'INPUT' && ['checkbox', 'radio'].includes(nativeProperty(e, 'type'));
   const shownThrough = e => {
-    for (let a = e.parentElement ?? e.getRootNode().host; a; a = a.parentElement ?? a.getRootNode().host)
+    for (let a = e.parentElement ?? rootOf(e).host; a; a = a.parentElement ?? rootOf(a).host)
       if (styleProperty(a, 'opacity') === '0') return false;
     return true;
   };
@@ -848,7 +869,7 @@
     }
   };
   const flushTree = scope => {
-    const root = scope.getRootNode();
+    const root = rootOf(scope);
     let tree = own.queryTrees.get(root);
     if (!tree) {
       const observer = new MutationObserver(records => invalidateQueries(records, root));
@@ -914,7 +935,7 @@
     return elements;
   };
   const listedControl = e => {
-    const root = e.getRootNode();
+    const root = rootOf(e);
     const version = own.domVersions.get(e) || 0;
     let entry = own.controlMatches.get(e);
     if (entry?.root !== root || entry.version !== version) {
@@ -980,7 +1001,7 @@
       : NaN;
   // Whether `e` or an ancestor, across shadow roots, passes `test`.
   const onChain = (e, test) => {
-    for (let a = e; a; a = a.parentElement ?? a.getRootNode().host) if (test(a)) return true;
+    for (let a = e; a; a = a.parentElement ?? rootOf(a).host) if (test(a)) return true;
     return false;
   };
   // Asked only of an element whose opacity check failed. One that ignores the pointer while it fades is not offered,
@@ -1076,7 +1097,7 @@
   };
   // An accessible description is what an unnamed control has left that says what it does.
   const describedBy = e => {
-    const root = typeof e.getRootNode === 'function' ? e.getRootNode() : document;
+    const root = typeof e.getRootNode === 'function' ? rootOf(e) : document;
     return (e.getAttribute('aria-describedby') || '')
       .split(/\s+/)
       .map(id => (id && (root.getElementById ? root.getElementById(id) : document.getElementById(id))?.textContent) || '')
@@ -1117,9 +1138,115 @@
     }
     return names.size === 1 ? [...names][0] : '';
   };
+  // A vector shape a page draws in an SVG and listens on has no name, text or class to go by: Leaflet's blue triangle
+  // and red circle were two controls called "button", and a run told to click the triangle dragged the map or clicked
+  // the marker instead (#1765). What the shape is and how it is painted is what tells one from another, so that is its
+  // label: its kind, read from its geometry, and its fill and outline colours as the browser computes them.
+  const POLYGON_NAMES = { 3: 'triangle', 4: 'quadrilateral', 5: 'pentagon', 6: 'hexagon' };
+  const polygonName = corners => POLYGON_NAMES[corners] || `${corners}-sided polygon`;
+  // Where a path's straight edges meet, and whether any edge curves, read from its `d` as SVG defines the commands.
+  const pathShape = d => {
+    const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) || [];
+    const ARGS = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+    const parts = [];
+    let part = null;
+    let x = 0, y = 0, command = '', at = 0;
+    while (at < tokens.length) {
+      if (/[a-z]/i.test(tokens[at])) command = tokens[at++];
+      else if (!command) return null;
+      const upper = command.toUpperCase();
+      const relative = command !== upper;
+      const args = tokens.slice(at, at + ARGS[upper]).map(Number);
+      if (args.length < ARGS[upper] || args.some(Number.isNaN)) return null;
+      at += ARGS[upper];
+      if (upper === 'Z') {
+        if (part) {
+          part.closed = true;
+          [x, y] = part.points[0];
+        }
+        command = '';
+        continue;
+      }
+      const end = { H: [args[0], relative ? 0 : y], V: [relative ? 0 : x, args[0]] }[upper] ?? args.slice(-2);
+      x = relative ? x + end[0] : end[0];
+      y = relative ? y + end[1] : end[1];
+      if (upper === 'M') {
+        parts.push((part = { points: [[x, y]], curved: false, arcs: [], closed: false }));
+        // Pairs after a moveto are linetos.
+        command = relative ? 'l' : 'L';
+        continue;
+      }
+      if (!part) return null;
+      if ('CSQTA'.includes(upper)) part.curved = true;
+      part.arcs.push(upper === 'A' ? [args[0], args[1]] : null);
+      part.points.push([x, y]);
+    }
+    return parts;
+  };
+  const shapeKind = e => {
+    const length = name => e[name]?.baseVal?.value;
+    switch (e.localName) {
+      case 'circle': return 'circle';
+      case 'ellipse': return length('rx') === length('ry') ? 'circle' : 'ellipse';
+      case 'rect': return length('width') === length('height') ? 'square' : 'rectangle';
+      case 'line': return 'line';
+      case 'polyline': return e.points.length > 2 ? `line through ${e.points.length} points` : 'line';
+      case 'polygon': return polygonName(e.points.length);
+      case 'path': break;
+      default: return 'shape';
+    }
+    const parts = pathShape(e.getAttribute('d') || '');
+    if (!parts?.length) return 'shape';
+    if (parts.length > 1) return `shape in ${parts.length} parts`;
+    const [{ points, curved, arcs, closed }] = parts;
+    // Relative commands add up in floating point, so a path that returns to its start can miss it by a rounding error.
+    const returns = points.length > 2 && points[0].every((value, i) => Math.abs(value - points.at(-1)[i]) < 1e-6);
+    const shut = closed || returns;
+    if (!curved) {
+      const corners = points.length - (returns ? 1 : 0);
+      if (!shut) return corners > 2 ? `line through ${corners} points` : 'line';
+      if (corners === 4) {
+        // A map draws a rectangle as a four-cornered path, so its kind is read from its corners' angles and sides.
+        const sides = points.slice(0, 4).map((p, i) => {
+          const q = points[(i + 1) % 4];
+          return [q[0] - p[0], q[1] - p[1]];
+        });
+        // Within float rounding of zero, against the size of what is compared.
+        const nearZero = (a, b) => Math.abs(a) <= 1e-6 * Math.max(1, Math.abs(b));
+        const length = ([x, y]) => Math.hypot(x, y);
+        const right = sides.every((v, i) => {
+          const w = sides[(i + 1) % 4];
+          return nearZero(v[0] * w[0] + v[1] * w[1], length(v) * length(w));
+        });
+        if (right) return nearZero(length(sides[0]) - length(sides[1]), length(sides[0])) ? 'square' : 'rectangle';
+      }
+      return corners > 2 ? polygonName(corners) : 'line';
+    }
+    // Arcs of one radius that close on themselves and span twice that radius each way trace one circle, as Leaflet
+    // draws its circles: two half-circle arcs. The box is compared within a pixel, the precision it is drawn to.
+    const radius = arcs[0]?.[0];
+    if (shut && radius > 0 && arcs.every(arc => arc && arc[0] === radius && arc[1] === radius)) {
+      const box = e.getBBox();
+      if (Math.abs(box.width - 2 * radius) < 1 && Math.abs(box.height - 2 * radius) < 1) return 'circle';
+    }
+    return shut ? 'closed curved shape' : 'curve';
+  };
+  // A computed paint as the browser serializes it: `rgb()` or `rgba()`, `none`, or a `url()` to a gradient or pattern.
+  const paintOf = value => {
+    const rgb = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(value || '');
+    if (!rgb) return value && value !== 'none' ? 'a pattern' : '';
+    if (rgb[4] !== undefined && Number(rgb[4]) === 0) return '';
+    return `#${rgb.slice(1, 4).map(n => Number(n).toString(16).padStart(2, '0')).join('')}`;
+  };
+  const shapeLabel = e => {
+    if (!(e instanceof e.ownerDocument.defaultView.SVGGeometryElement)) return '';
+    const fill = paintOf(styleProperty(e, 'fill'));
+    const stroke = parseFloat(styleProperty(e, 'strokeWidth')) > 0 ? paintOf(styleProperty(e, 'stroke')) : '';
+    return [shapeKind(e), fill && `filled ${fill}`, stroke && `outlined ${stroke}`].filter(Boolean).join(', ');
+  };
   // The label a control is offered under when it has no name, short of its bare role. The guard reads it too, so a
   // `.delete-button` turned into an `.edit-button` between observing and acting is stale.
-  const fallbackLabel = e => iconLabel(e) || describedBy(e) || classLabel(e);
+  const fallbackLabel = e => iconLabel(e) || describedBy(e) || classLabel(e) || shapeLabel(e);
   // A name taken from content reads only what is shown: a card's hidden "Report fraud item" button named the card.
   // A hidden element named through aria-labelledby is read whole, since it is hidden only to serve as the label.
   // An svg's <title> never renders, yet it is the graphic's name.
@@ -1154,7 +1281,7 @@
     if (label.control) return label.control;
     const id = label.htmlFor;
     if (!id) return null;
-    const root = label.getRootNode();
+    const root = rootOf(label);
     const target = root.getElementById ? root.getElementById(id) : document.getElementById(id);
     return target ? soleField(target) : null;
   });
@@ -1177,7 +1304,7 @@
     return borrowedIndex.get(root);
   };
   const wrapperLabels = e =>
-    e.labels?.length || !e.matches('input,select,textarea') ? [] : borrowedLabels(e.getRootNode()).get(e) || [];
+    e.labels?.length || !e.matches('input,select,textarea') ? [] : borrowedLabels(rootOf(e)).get(e) || [];
   const labelsFor = e => {
     const labels = [...(e.labels || []), ...wrapperLabels(e)];
     nameReads?.labels.set(e, labels);
@@ -1263,7 +1390,7 @@
     if (!e || seen.has(e)) return '';
     seen.add(e);
     nameReads?.nodes.add(e);
-    const root = typeof e.getRootNode === 'function' ? e.getRootNode() : document;
+    const root = typeof e.getRootNode === 'function' ? rootOf(e) : document;
     const byId = id => {
       if (!id) return null;
       const node = referencedNode(root, id);
@@ -1447,7 +1574,7 @@
       'number',
     ];
     if (!form || (!explicit && (e.tagName !== 'INPUT' || !implicit.includes(nativeProperty(e, 'type'))))) return null;
-    const submit = explicit ? e : [...form.getRootNode().querySelectorAll('button,input')].find(
+    const submit = explicit ? e : [...rootOf(form).querySelectorAll('button,input')].find(
       c => c.form === form && (nativeProperty(c, 'type') === 'submit' || nativeProperty(c, 'type') === 'image'),
     );
     const disabled = !!submit?.matches(':disabled');
@@ -1472,7 +1599,7 @@
 
   const framePath = doc => {
     if (doc === document) return null;
-    const owner = doc.defaultView.frameElement;
+    const owner = frameOf(doc);
     return `${framePath(owner.ownerDocument) || 'root'}/${identity(owner)}`;
   };
 
@@ -1518,6 +1645,12 @@
   const scopeDigest = memo(scope => {
     let text = innerTextOf(scope) || '';
     for (const e of registry.selfUpdating) if (scope.contains(e)) text = text.replace(innerTextOf(e) || '', '');
+    // An editor's text is its value, and a field's value is not in innerText either: kept, a fill into a rich editor
+    // turned the editor and every control beside it stale, so the key press sent right after it was refused (#1773).
+    // The editors come from the kept query, so an unchanged card is not searched again when only its neighbour changed.
+    for (const e of descendants(scope, '[contenteditable],[role="textbox"],[role="searchbox"]'))
+      if (textIsValue(e) && !e.parentElement?.closest('[contenteditable]')?.isContentEditable)
+        text = text.replace(innerTextOf(e) || '', '');
     return digest(text.slice(0, GUARD_TEXT_CHARS));
   });
   // `stable` blanks the control's own current state, for `retargetKey` below.
@@ -1621,7 +1754,7 @@
     if (mode !== 'glance') registry.controls.add(e);
     const named = labelOf(e);
     if (!named) unnamed.add(id);
-    const root = e.getRootNode();
+    const root = rootOf(e);
     const active = renderFact('active', root);
     const activeDescendant = active?.getAttribute('aria-activedescendant');
     // A composite widget can keep DOM focus on its container while its active descendant moves between items.
@@ -2543,7 +2676,7 @@
       if ((!against || against === e.ownerDocument.body || against === e.ownerDocument.documentElement) && drawnOver(e))
         return e;
     }
-    return layerOf(e.parentElement ?? e.getRootNode().host);
+    return layerOf(e.parentElement ?? rootOf(e).host);
   });
   const layers = [];
   for (const c of controls) {
@@ -2690,7 +2823,7 @@
         ? labelOf(element) : element.getAttribute('title') || '';
       const frameNames = [];
       for (let doc = e.ownerDocument; doc !== document;) {
-        const frame = doc.defaultView.frameElement;
+        const frame = frameOf(doc);
         frameNames.unshift(named(frame) || doc.location.href);
         doc = frame.ownerDocument;
       }
@@ -3045,7 +3178,7 @@
     [e, ...e.querySelectorAll(SELECTOR)].some(c => c.matches(SELECTOR) && visibilityOf(c, { checkOpacity: true, checkVisibilityCSS: true }));
   // Element.contains stops at a shadow root, but the capture walks open ones, so containment climbs through each host.
   const containsAcrossShadow = (root, e) => {
-    for (let n = e; n; n = n.getRootNode().host) if (root.contains(n)) return true;
+    for (let n = e; n; n = rootOf(n).host) if (root.contains(n)) return true;
     return false;
   };
   const dialogSelector = '[role="dialog"],[role="alertdialog"]';

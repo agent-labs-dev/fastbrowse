@@ -13,6 +13,7 @@ pub mod doctor;
 pub mod embed;
 pub mod entry;
 pub mod extension;
+pub mod hosted;
 pub mod kept_trace;
 pub mod mcp;
 pub mod open_chrome;

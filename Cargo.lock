@@ -416,6 +416,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "unicode-segmentation",
  "url",
 ]
 
@@ -558,8 +559,10 @@ dependencies = [
  "fastbrowse-core",
  "flate2",
  "html5ever",
+ "httpdate",
  "indexmap",
  "percent-encoding",
+ "psl",
  "serde",
  "serde_json",
  "tokio",

@@ -28,9 +28,10 @@
     return source;
   };
   const registry = (window.__fastbrowse ||= { ids: new WeakMap(), nodes: new Map(), next: 1 });
-  const granted = doc => {
+  // `frame` is the frame the walk came through, not `frameElement`: Salesforce's sandbox frame answers that with null,
+  // and a frame with no `src` whose document was written from a granted page was read as the page itself (#1780).
+  const granted = (doc, frame) => {
     if (allowedOrigins === null) return true;
-    const frame = doc.defaultView.frameElement;
     if (frame) {
       if (frame.hasAttribute('srcdoc') || !frame.getAttribute('src')) return false;
       const source = new URL(frame.src);
@@ -438,7 +439,7 @@
     text = shown;
     blocks.push({
       kind, text, heading_path: [...path], frame_path: framePath, source_path: sourcePath,
-      control_context: controlOf(nodes), ...itemPlace(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
+      control_context: controlOf(nodes), ...itemPlace(at), ...itemPath(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
       ...(inherited ? { href: hrefOf(link), links: [{ text, href: link.href }, ...(extra.links ?? [])] } : {}),
       ...(advice.length ? { advice } : {}),
     });
@@ -479,6 +480,8 @@
   // chosen was refused as unanswered because "the dates chosen" had nothing to quote. A filled control reads as
   // "Label: value" after the text around it. Password and agent-typed secret values never leave the page.
   const CONTROLS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
+  // WAI-ARIA 1.2 marks these roles' children presentational, and HTML lets a button hold phrasing content only.
+  const ONE_LABEL = `button,${roleSelector(['button', 'tab', 'option', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'])}`;
   const UNFILLED = new Set(['hidden', 'password', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file']);
   const nameOf = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
@@ -663,12 +666,39 @@
     return runs;
   }
 
+  // Whether an item is of a kind (its tag and run's classes) that a list like its own holds three or more of. A page can
+  // split one result set into lists: a flight search listed two "Top flights" above 33 "Other flights", the pair was
+  // read line by line, a minimum over the records never saw the $489 fare in it, and the run answered $743. The
+  // evidence is the page's own markup: it declares both containers lists and the card an item, and builds both lists
+  // alike. Classes alone are no evidence, on the card or on its container too: utility classes repeat across unrelated
+  // parts, and a lone section styled like three footer columns lost its heading inside one record. An item can add
+  // state classes to its run's, as in `runsOf`: the one highlighted result is still a result. A classless run is left
+  // out, since every plain list item is of its kind. Kept per root and kind of list, so each is searched for once.
+  const kindOf = e => `${e.tagName} ${e.getAttribute('role') ?? ''} ${[...e.classList].sort().join(' ')}`;
+  const longRuns = new WeakMap();
+  function listedElsewhere(el) {
+    const list = el.parentElement;
+    if (!el.matches(ITEM) || !list?.matches(LIST)) return false;
+    const root = el.getRootNode();
+    if (!longRuns.has(root)) longRuns.set(root, new Map());
+    const known = longRuns.get(root);
+    const kind = kindOf(list);
+    if (!known.has(kind)) {
+      const alike = [...root.querySelectorAll(LIST)].filter(other => kindOf(other) === kind);
+      known.set(kind, alike.flatMap(other => [...runsOf(other).cardsOf])
+        .filter(([, cards]) => cards.length >= 3)
+        .map(([key]) => key.split(' ').filter(Boolean))
+        .filter(([, ...classes]) => classes.length));
+    }
+    return known.get(kind).some(([tag, ...classes]) => tag === el.tagName && classes.every(c => el.classList.contains(c)));
+  }
+
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
   function repeated(el) {
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
     const runs = el.parentNode ? runsOf(el.parentNode) : null;
     const siblings = runs?.cardsOf.get(runs.keyOf.get(el)) ?? [];
-    if (siblings.length >= 3) return true;
+    if (siblings.length >= 3 || listedElsewhere(el)) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {
       return new Set(siblings.map(sibling => sibling.href)).size === siblings.length;
@@ -811,17 +841,19 @@
   const flatAll = (root, selector) =>
     flatChildren(root).flatMap(n => (n.nodeType === 1 ? [...(n.matches(selector) ? [n] : []), ...flatAll(n, selector)] : []));
   const holdsPlaced = e => flatAll(e, PLACED).length > 0;
-  function itemPlace(node) {
-    const el = node && flatClosest(node, PLACED);
-    if (!el) return {};
+  const OWN_BLOCK = `${PLACED},h1,h2,h3,h4,h5,h6,table,iframe,frame,a[href]`;
+  // An item's place, or null where it has none: a size of 0 is one the page says it does not know. Read once per item,
+  // since every block inside an item, and inside the items nested in it, asks for it.
+  const places = new Map();
+  function placeOf(el) {
+    if (places.has(el)) return places.get(el);
     const declared = Number.parseInt(el.getAttribute('aria-posinset'), 10);
-    // The page says it does not know its list's size, so no count is stated for the item.
-    if (el.getAttribute('aria-setsize')?.trim() === '-1') return {};
+    const unsized = el.getAttribute('aria-setsize')?.trim() === '-1';
     let position;
     let count;
     if (declared > 0) {
       position = declared;
-      count = Number.parseInt(el.getAttribute('aria-setsize'), 10);
+      count = unsized ? 0 : Number.parseInt(el.getAttribute('aria-setsize'), 10) || 0;
     } else {
       // The items its nearest list owns, through any layout wrappers between them, but not those of a list nested in it.
       const list = flatClosest(flatParent(el), LIST);
@@ -836,9 +868,37 @@
         return true;
       }) : [];
       position = siblings.indexOf(el) + 1;
-      count = siblings.length;
+      count = unsized ? 0 : siblings.length;
     }
-    return position > 0 && count > 1 && position <= count ? { item_place: { position, count } } : {};
+    const place = position > 0 && (count === 0 || position <= count) ? { position, count } : null;
+    places.set(el, place);
+    return place;
+  }
+  // A quote's place is stated only where it tells the item apart: a list of one has no place to state, and a list of
+  // unknown size no count.
+  function itemPlace(node) {
+    const el = node && flatClosest(node, PLACED);
+    const place = el && placeOf(el);
+    return place?.count > 1 ? { item_place: place } : {};
+  }
+  // Which item an element is, within this capture: places alone do not tell items apart, since the only items of two
+  // one-item lists are both the first of one, and a page that puts each comment in a list of its own read as one
+  // comment running on.
+  const itemIds = new Map();
+  const itemId = el => {
+    if (!itemIds.has(el)) itemIds.set(el, String(itemIds.size));
+    return itemIds.get(el);
+  };
+  // Every item a block sits inside, outermost first, lists of one included. Without them the page text ran a reply
+  // into the comments around it: CurseForge's "Hide 1 Reply" was followed by the next top-level comment with nothing
+  // to say the reply had ended, and a run counting the five newest comments skipped that one as the reply (#1763).
+  function itemPath(node) {
+    const path = [];
+    for (let at = node && flatClosest(node, PLACED); at; at = flatClosest(flatParent(at), PLACED)) {
+      const place = placeOf(at);
+      if (place) path.unshift({ item: itemId(at), ...place });
+    }
+    return path.length ? { item_path: path } : {};
   }
 
   function block(el) {
@@ -897,6 +957,17 @@
       pushFields(el);
       return;
     }
+    // A button and the ARIA roles whose children are presentational have one label, however its parts are laid out.
+    // A sort tab's "Cheapest" and "from $476" read as two blocks: the value lost what it was the lowest of, Jev judged
+    // it no stated minimum, and an answer over a list ranked otherwise went unchecked against it (#1789).
+    // Pages nest more than a label in one all the same, and what has a block or a place of its own keeps it: a fare
+    // option's repeated perks are records, a link has a destination, and a shadow tree of blocks is read as those.
+    const apart = c => c.matches(OWN_BLOCK) || shadowBlocks(c) || recordText(c) !== null;
+    if (el.matches(ONE_LABEL) && !shadowBlocks(el) && !flatAll(el, '*').some(apart)) {
+      push('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, [el]);
+      pushFields(el);
+      return;
+    }
     walk(el);
   }
 
@@ -908,18 +979,20 @@
   const enteredShadows = new WeakSet();
   function enter(e, headings) {
     entered.add(e);
+    // Reading a cross-origin frame's document throws, and so does any read of a document the page hands out as a
+    // proxy it has revoked, as Salesforce's sandbox frame does (#1780): either is a frame the read cannot see into.
     let inner = null;
+    let body = null;
     try {
       inner = e.contentDocument;
-    } catch {
-      inner = null;
-    }
-    if (!inner?.body || !granted(inner)) {
+      body = inner?.body;
+    } catch {}
+    if (!body || !granted(inner, e)) {
       inaccessible++;
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;
-    scope(inner.body, child, child, headings);
+    scope(body, child, child, headings);
   }
 
   // `text` false reads only what the root's elements observe: its text was read in a run around its host.

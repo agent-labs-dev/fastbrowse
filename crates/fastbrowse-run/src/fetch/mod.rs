@@ -11,6 +11,7 @@
 //! Anything a page builds with scripts is likewise invisible here, and a document with no readable text is read as
 //! exactly that: [`NotFetched`], with the browser left as the only reader.
 
+pub mod cookies;
 pub mod html;
 
 use std::borrow::Cow;
@@ -28,12 +29,14 @@ use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{Artifact, Link, Operation, StepOutcome};
 use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::{
-    ActResult, Action, Block, BlockKind, BrowserError, Capture, Control, Observation, Page, PageResult, Tab, Unread,
+    ActResult, Action, Block, BlockKind, BrowserError, Capture, Control, Observation, Page, PageResult, PathItem, Tab,
+    Unread,
 };
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::{sha256_hex, text};
 
-use html::{Found, Frame, FrameDocument, clean, join, read};
+use cookies::{Cookie, Jar};
+use html::{Found, Frame, FrameDocument, Markup, clean, join, read};
 
 /// A page that never finishes arriving would hold a run for its whole deadline, so the read is bounded.
 const TIMEOUT_SECONDS: f64 = 15.0;
@@ -64,7 +67,42 @@ fn refused(message: impl Into<String>) -> NotFetched {
     NotFetched(message.into())
 }
 
-/// The fetched blocks as a `Capture`, with the spans and hash a quote is validated against.
+/// How much of a page's reading order a fetched page counts as one screen, in characters. A fetched page has no layout,
+/// yet sent whole a Hacker News thread was 222k tokens in every turn of the driver (#1768), so it is cut into screens as
+/// a browser lays a page out, and the driver is shown its first screen and the next, the rest named and read on request.
+/// This is what the run's 1280x900 browser window shows of running text: about 36 lines of 100 characters.
+const SCREEN_CHARS: i64 = 36 * 100;
+
+/// The screen of the reading order a block starting at `start` is on.
+fn screen_of(start: i64) -> i32 {
+    i32::try_from(start / SCREEN_CHARS).unwrap_or(i32::MAX)
+}
+
+/// The code points of the reading order `screen` holds. The last screen can end past the text.
+fn viewport_at(screen: i32) -> (i64, i64) {
+    let start = i64::from(screen) * SCREEN_CHARS;
+    (start, start + SCREEN_CHARS)
+}
+
+/// The screens some of `block` is on: placed on its first alone, a paragraph of several screens was no part of the
+/// later ones, and as the page's last block it kept the page from scrolling past its start.
+fn screens_of(block: &Block) -> std::ops::RangeInclusive<i32> {
+    screen_of(block.start)..=screen_of(block.start.max(block.end - 1))
+}
+
+/// Each control placed on the screen of the block it was read before (`places`), as a browser capture places a control
+/// by where it is drawn: placed nowhere, every control of a fetched page was listed in every turn.
+fn place_controls(capture: &Capture, controls: &mut [Control], places: &[usize]) {
+    let blocks: Vec<&Block> = capture.blocks.iter().filter(|block| block.kind != BlockKind::DocumentTitle).collect();
+    for (control, place) in controls.iter_mut().zip(places) {
+        let start = blocks.get(*place).map_or(text::len(&capture.text) as i64, |block| block.start);
+        control.screen = screen_of(start);
+        control.offscreen = control.screen != 0;
+    }
+}
+
+/// The fetched blocks as a `Capture`, with the spans and hash a quote is validated against. The blocks on its first
+/// screen are the ones in its viewport.
 fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) -> Capture {
     let mut text_out = String::new();
     let mut captured = Vec::with_capacity(found.len());
@@ -90,7 +128,8 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
             links: Link::locate(&block.text, start as i64, &block.links),
             whole_record: block.whole_record,
             item_place: block.item_place,
-            in_viewport: false,
+            item_path: block.item_path,
+            in_viewport: screen_of(start as i64) == 0,
             fields: block.fields.into_iter().map(|field| field.shifted(start as i64)).collect(),
         });
         offset += 2;
@@ -107,6 +146,8 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
         inaccessible_frames: unread_frames as i64,
         masked: Vec::new(),
         advice,
+        controls: Vec::new(),
+        viewport: Some(viewport_at(0)),
     }
     .with_document_title()
 }
@@ -181,14 +222,12 @@ pub struct Fetched {
 /// One fetched document before its frames are read into it.
 struct Served {
     url: String,
-    title: String,
-    found: Vec<Found>,
-    controls: Vec<Control>,
-    frames: Vec<Frame>,
+    markup: Markup,
     scripts: bool,
 }
 
-/// `url` read over HTTP, or [`NotFetched`] with the reason a browser is needed.
+/// `url` read over HTTP, or [`NotFetched`] with the reason a browser is needed. `reached` is left at the last address
+/// the read asked for, past every redirect it followed, whether or not that address was read.
 ///
 /// A frame of the page's own origin is read into it where it stands, as a browser capture reads a same-origin frame:
 /// the email form a page embeds is the page's text to the reader. A frame from another origin, or one that cannot be
@@ -198,12 +237,16 @@ pub async fn fetch_document(
     url: &str,
     allowed_origins: Option<&[String]>,
     seconds: f64,
+    jar: &Jar,
+    reached: &mut String,
 ) -> Result<Fetched, NotFetched> {
-    let Served { url, title, mut found, mut controls, frames, mut scripts } =
-        serve(http, url, allowed_origins, seconds).await?;
+    let Served { url, markup, mut scripts } = serve(http, url, allowed_origins, seconds, jar, reached).await?;
+    let Markup { title, mut found, mut controls, places, frames } = markup;
     let origin = origin_of(&url);
     let mut unread = 0;
-    let mut framed = Vec::new();
+    let mut framed: Vec<(usize, Vec<Found>)> = Vec::new();
+    // Each frame control's place within its frame's blocks, and the frame it is in, placed once the frames are in.
+    let mut frame_places: Vec<(usize, usize)> = Vec::new();
     for (index, Frame { at, document, headings }) in frames.into_iter().enumerate() {
         let read_in = match document {
             _ if index >= MAX_FRAMES => None,
@@ -211,15 +254,14 @@ pub async fn fetch_document(
             // known to lead nowhere than a script of its own would (#1380 review).
             FrameDocument::Markup(markup) => {
                 scripts |= html::scripts(&markup) > 0;
-                let (_, found, controls, _) = read(&markup, &url);
-                Some((found, controls))
+                Some(read(&markup, &url))
             }
             FrameDocument::Address(address) if origin.is_some() && origin_of(&address) == origin => {
-                match serve(http, &address, allowed_origins, seconds).await {
+                match serve(http, &address, allowed_origins, seconds, jar, &mut String::new()).await {
                     Ok(inner) => {
-                        unread += inner.frames.len();
+                        unread += inner.markup.frames.len();
                         scripts |= inner.scripts;
-                        Some((inner.found, inner.controls))
+                        Some(inner.markup)
                     }
                     Err(_) => None,
                 }
@@ -227,13 +269,16 @@ pub async fn fetch_document(
             FrameDocument::Address(_) => None,
         };
         match read_in {
-            Some((blocks, frame_controls)) if blocks.iter().any(|block| !block.text.is_empty()) => {
+            Some(Markup { found: blocks, controls: frame_controls, places: inner, .. })
+                if blocks.iter().any(|block| !block.text.is_empty()) =>
+            {
                 // A frame read into the page brings its controls too, as a browser capture lists a same-origin frame's:
                 // a list of families read in from a frame showed each "Learn more" link with no control to follow it,
                 // and the run answered from another site's page instead.
-                for mut control in frame_controls {
+                for (mut control, place) in frame_controls.into_iter().zip(inner) {
                     control.id = format!("fetched-{}", controls.len());
                     controls.push(control);
+                    frame_places.push((framed.len(), place));
                 }
                 // A frame's text stands under the page's headings above the frame, as a browser capture reads it:
                 // the heading an embedded form shows is that form's, which its own document alone does not say.
@@ -241,6 +286,12 @@ pub async fn fetch_document(
                 let blocks = blocks.into_iter().map(|block| Found {
                     heading_path: headings.iter().chain(&block.heading_path).cloned().collect(),
                     frame_id: Some(frame_id.clone()),
+                    // A frame's document numbers its own items, so the frame names them within the page's.
+                    item_path: block
+                        .item_path
+                        .iter()
+                        .map(|step| PathItem { item: format!("{frame_id}/{}", step.item), ..step.clone() })
+                        .collect(),
                     ..block
                 });
                 framed.push((at, blocks.collect::<Vec<_>>()));
@@ -248,6 +299,18 @@ pub async fn fetch_document(
             _ => unread += 1,
         }
     }
+    // Where each frame's blocks land once spliced in: after the page's blocks before it and every earlier frame's.
+    let mut starts = Vec::with_capacity(framed.len());
+    let mut before = 0;
+    for (at, blocks) in &framed {
+        starts.push(at + before);
+        before += blocks.len();
+    }
+    let mut placed: Vec<usize> = places
+        .iter()
+        .map(|place| place + framed.iter().filter(|(at, _)| at <= place).map(|(_, blocks)| blocks.len()).sum::<usize>())
+        .collect();
+    placed.extend(frame_places.iter().map(|(frame, place)| starts[*frame] + place));
     for (at, blocks) in framed.into_iter().rev() {
         found.splice(at..at, blocks);
     }
@@ -256,11 +319,20 @@ pub async fn fetch_document(
         // build, and reading the shell as the page would answer from nothing.
         return Err(refused("the page renders its content with scripts, so the markup holds no readable text"));
     }
-    Ok(Fetched { capture: capture(&url, title, found, unread), controls, scripts })
+    let capture = capture(&url, title, found, unread);
+    place_controls(&capture, &mut controls, &placed);
+    Ok(Fetched { capture, controls, scripts })
 }
 
-/// `url`'s own document over HTTP, its frames unread.
-async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, seconds: f64) -> Result<Served, NotFetched> {
+/// `url`'s own document over HTTP, its frames unread, with `reached` left at the last address asked for.
+async fn serve(
+    http: &Http,
+    url: &str,
+    allowed_origins: Option<&[String]>,
+    seconds: f64,
+    jar: &Jar,
+    reached: &mut String,
+) -> Result<Served, NotFetched> {
     eligible(url, allowed_origins)?;
     // The codings this decodes. A server may compress whatever it is asked, as python.org's CDN gzips a
     // request for identity, so asking for these costs nothing a refusal would have saved.
@@ -285,10 +357,22 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
             return Err(refused("the page redirects further than this follows"));
         }
         hops += 1;
+        reached.clone_from(&target);
+        let mut sent = headers.to_vec();
+        sent.extend(jar.header(&target).map(|cookie| ("cookie".to_string(), cookie)));
         let response = http
-            .get_bounded(&target, &headers, seconds, Some(MAX_BYTES))
+            .get_bounded(&target, &sent, seconds, Some(MAX_BYTES))
             .await
             .map_err(|error| refused(format!("the fetch failed: {}", error.name())))?;
+        // Kept from every hop, a redirect's included: a grant often arrives as a cookie on the redirect itself.
+        jar.store(
+            &target,
+            response
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, value)| value.as_str()),
+        );
         let location = response.header("location").map(str::to_string);
         match location {
             Some(location) if REDIRECTS.contains(&response.status) => {
@@ -335,16 +419,20 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
                     frame_id: None,
                     whole_record: false,
                     item_place: None,
+                    item_path: Vec::new(),
                     fields: Vec::new(),
                     advice: Vec::new(),
                 }]
             });
         return Ok(Served {
             url: final_url,
-            title: String::new(),
-            found,
-            controls: Vec::new(),
-            frames: Vec::new(),
+            markup: Markup {
+                title: String::new(),
+                found,
+                controls: Vec::new(),
+                places: Vec::new(),
+                frames: Vec::new(),
+            },
             scripts: false,
         });
     }
@@ -352,17 +440,43 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
         let named = if mime.is_empty() { "the response" } else { &mime };
         return Err(refused(format!("{named} is not a document read as text")));
     }
-    let (title, found, controls, frames) = read(&body, &final_url);
-    Ok(Served { url: final_url, title, found, controls, frames, scripts: html::scripts(&body) > 0 })
+    let markup = read(&body, &final_url);
+    Ok(Served { url: final_url, markup, scripts: html::scripts(&body) > 0 })
 }
 
 struct Loaded {
     capture: Capture,
-    /// The address to open on browser handoff, before any HTTP redirects.
+    /// The address a browser carries on from: the last one the read asked for, past the redirects it followed. Asking
+    /// for the first one again would repeat a request the server has answered, and a single-use sign-in link refuses
+    /// a second request whatever session comes with it (#1599).
     requested: Option<String>,
     controls: Vec<Control>,
     scripts: bool,
     generation: u64,
+    /// The screen of the reading order the viewport shows, counted from the top of the document.
+    screen: i32,
+}
+
+impl Loaded {
+    /// Move the viewport to `screen`, clamped to the document's screens, placing each block and control from it as a
+    /// browser does after a scroll: told that scroll moves the viewport, a fetched page that could not scroll sent the
+    /// run to a browser it did not need (#1768). Whether the viewport moved.
+    fn show(&mut self, screen: i32) -> bool {
+        let read = |block: &Block| block.kind != BlockKind::DocumentTitle;
+        let last = self.capture.blocks.iter().filter(|block| read(block)).map(|block| *screens_of(block).end()).max();
+        let screen = screen.clamp(0, last.unwrap_or(0));
+        let moved = screen - self.screen;
+        for block in self.capture.blocks.iter_mut().filter(|block| read(block)) {
+            block.in_viewport = screens_of(block).contains(&screen);
+        }
+        self.capture.viewport = Some(viewport_at(screen));
+        for control in &mut self.controls {
+            control.screen -= moved;
+            control.offscreen = control.screen != 0;
+        }
+        self.screen = screen;
+        moved != 0
+    }
 }
 
 impl Default for Loaded {
@@ -374,6 +488,7 @@ impl Default for Loaded {
             controls: Vec::new(),
             scripts: false,
             generation: 0,
+            screen: 0,
         }
     }
 }
@@ -389,6 +504,7 @@ pub struct FetchedPage {
     origins: Option<Vec<String>>,
     check_access: Option<CheckAccess>,
     loaded: Mutex<Loaded>,
+    jar: Jar,
     needed_browser: AtomicBool,
     /// Whether a step this page refuses opens a browser on it, which a run limited to fetching never does.
     browser: bool,
@@ -401,6 +517,7 @@ impl FetchedPage {
             origins: allowed_origins,
             check_access,
             loaded: Mutex::new(Loaded::default()),
+            jar: Jar::default(),
             needed_browser: AtomicBool::new(false),
             browser: true,
         }
@@ -422,6 +539,11 @@ impl FetchedPage {
         self.needed_browser.load(Ordering::Relaxed)
     }
 
+    /// The cookies the read was given, which a browser carrying on from it starts with.
+    pub fn cookies(&self) -> Vec<Cookie> {
+        self.jar.cookies()
+    }
+
     /// The address a click on `id` opens: a link to another document. A link to a place in this one, or one a script
     /// answers, is the browser's to follow.
     fn link_target(&self, id: &str) -> Option<String> {
@@ -438,14 +560,28 @@ impl FetchedPage {
             .then(|| target.to_string())
     }
 
-    async fn open(&self, url: &str) -> Result<(), NotFetched> {
-        let fetched = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS).await?;
+    /// The run goes to a browser after a read of `message` failed at `reached`, which the browser opens when the grant
+    /// allows it: the browser should attempt the chosen navigation even when the HTTP read failed.
+    fn hand_over(&self, message: String, reached: String) -> BrowserError {
+        if eligible(&reached, self.origins.as_deref()).is_ok() {
+            self.loaded.lock().unwrap().requested = Some(reached);
+        }
+        self.needs_browser(message)
+    }
+
+    /// Reads `url` in place of the loaded page. A read that fails leaves the page as it was and names the last address
+    /// it asked for, past the redirects it followed.
+    async fn open(&self, url: &str) -> Result<(), (NotFetched, String)> {
+        let mut reached = url.to_string();
+        let read = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS, &self.jar, &mut reached);
+        let fetched = read.await.map_err(|error| (error, reached))?;
         let mut loaded = self.loaded.lock().unwrap();
+        loaded.requested = Some(fetched.capture.url.clone());
         loaded.capture = fetched.capture;
-        loaded.requested = Some(url.to_string());
         loaded.controls = fetched.controls;
         loaded.scripts = fetched.scripts;
         loaded.generation += 1;
+        loaded.screen = 0;
         Ok(())
     }
 }
@@ -480,6 +616,8 @@ impl Page for FetchedPage {
             self.gate().await?;
             let loaded = self.loaded.lock().unwrap();
             let capture = &loaded.capture;
+            // A read that failed leaves no document behind, whatever address a browser would carry on from.
+            let read = loaded.generation > 0;
             Ok(Observation {
                 selection: None,
                 selection_place: None,
@@ -491,27 +629,26 @@ impl Page for FetchedPage {
                 document_key: capture.sha256.clone(),
                 controls: loaded.controls.clone(),
                 viewport_text: capture.text.clone(),
-                viewport_key: capture.sha256.clone(),
+                // The viewport's place is the screen it shows, so a scroll reads as a new place, as on a browser.
+                viewport_key: format!("{}#{}", capture.sha256, loaded.screen),
                 offscreen_text: String::new(),
                 visual_content: false,
                 media: Vec::new(),
-                // Nothing here can be scrolled, clicked or looked at, so no step may be chosen to do it.
-                tabs: loaded
-                    .requested
-                    .iter()
-                    .map(|_| Tab {
+                tabs: read
+                    .then(|| Tab {
                         id: "fetched".into(),
                         url: capture.url.clone(),
                         title: capture.title.clone(),
                         active: true,
                         opener_id: None,
                     })
+                    .into_iter()
                     .collect(),
                 dialog: None,
                 inaccessible_frames: capture.inaccessible_frames,
                 can_go_back: false,
                 modal: None,
-                history_entry: loaded.requested.as_ref().map(|_| capture.url.clone()),
+                history_entry: read.then(|| capture.url.clone()),
             })
         })
     }
@@ -530,10 +667,10 @@ impl Page for FetchedPage {
                 Ok(()) => Ok(()),
                 // A guessed address, not the caller's page: the loop falls back to `start` on a browser failure, and
                 // concluding that the task needs a browser here would end the run.
-                Err(NotFetched(message)) if back_to.is_some() => {
+                Err((NotFetched(message), _)) if back_to.is_some() => {
                     Err(BrowserError::failed("fetch/not-fetched", message))
                 }
-                Err(NotFetched(message)) => Err(self.needs_browser(message)),
+                Err((NotFetched(message), reached)) => Err(self.hand_over(message, reached)),
             }
         })
     }
@@ -548,6 +685,23 @@ impl Page for FetchedPage {
     fn act<'a>(&'a self, action: &'a Action, _observation: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
         Box::pin(async move {
             self.gate().await?;
+            // The page scrolls by a screen of its reading order, as a browser's page scrolls by its window. A scroll
+            // area is drawn by a browser, so a fetched page has none to scroll.
+            if matches!(action.operation, Operation::Scroll | Operation::ScrollUp) && action.target_id.is_none() {
+                let step = if action.operation == Operation::ScrollUp { -1 } else { 1 };
+                let mut loaded = self.loaded.lock().unwrap();
+                let screen = loaded.screen + step;
+                let moved = loaded.show(screen);
+                return Ok(ActResult {
+                    outcome: StepOutcome::Executed,
+                    failure: None,
+                    page_changed: moved,
+                    detail: None,
+                    moved: false,
+                    landed: None,
+                    no_click: false,
+                });
+            }
             // An address the run chose opens as a link does: a whole-list task's next page is read from an earlier
             // page, so it is no link on this one.
             let link = match action.operation {
@@ -560,17 +714,13 @@ impl Page for FetchedPage {
             };
             let Some(url) = link else {
                 return Err(self.needs_browser(
-                    "this run reads pages over HTTP and can only follow links; run it again without fetch mode to \
+                    "this run reads pages over HTTP and can only follow links and scroll; run it again without fetch mode to \
                      use a browser"
                         .into(),
                 ));
             };
-            if let Err(NotFetched(message)) = self.open(&url).await {
-                // The browser should attempt the chosen navigation even when the HTTP read failed.
-                if eligible(&url, self.origins.as_deref()).is_ok() {
-                    self.loaded.lock().unwrap().requested = Some(url);
-                }
-                return Err(self.needs_browser(message));
+            if let Err((NotFetched(message), reached)) = self.open(&url).await {
+                return Err(self.hand_over(message, reached));
             }
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
@@ -579,6 +729,7 @@ impl Page for FetchedPage {
                 detail: None,
                 moved: true,
                 landed: None,
+                no_click: false,
             })
         })
     }

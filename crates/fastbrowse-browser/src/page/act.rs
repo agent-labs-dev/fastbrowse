@@ -434,6 +434,7 @@ impl CdpPage {
             detail: Some(detail.to_owned()),
             moved: false,
             landed: None,
+            no_click: false,
         };
         let Some(last) = self.last().filter(|last| last.page_key == observation.page_key) else {
             return Ok(result(StepOutcome::Stale, false, "observation is out of date", None));
@@ -589,6 +590,7 @@ impl CdpPage {
             None => None,
         };
         let (outcome, mut detail, failure) = dispatched?;
+        let no_click = std::mem::take(&mut self.state.lock().unwrap().no_click);
         let landed = match action.operation {
             Operation::Fill => {
                 self.state.lock().unwrap().fill_receiver.take().filter(|_| outcome == StepOutcome::Executed)
@@ -614,6 +616,7 @@ impl CdpPage {
                         detail: Some(format!("opened a new tab, now active, whose page failed to load: {error}")),
                         moved: true,
                         landed: None,
+                        no_click: false,
                     });
                 }
                 Ok(()) => {}
@@ -625,6 +628,7 @@ impl CdpPage {
                 detail: Some("opened a new tab, now active".into()),
                 moved: true,
                 landed: None,
+                no_click: false,
             });
         }
         if outcome != StepOutcome::Executed {
@@ -635,6 +639,7 @@ impl CdpPage {
                 detail,
                 moved: false,
                 landed: None,
+                no_click: false,
             });
         }
         if action.operation == Operation::Click
@@ -657,6 +662,7 @@ impl CdpPage {
                 detail: Some("opened a new tab, now active".into()),
                 moved: true,
                 landed: None,
+                no_click: false,
             });
         }
         let moved = self.moved_by_input(document);
@@ -677,7 +683,15 @@ impl CdpPage {
                 })
             });
         }
-        Ok(ActResult { outcome: StepOutcome::Executed, failure: None, page_changed: changed, detail, moved, landed })
+        Ok(ActResult {
+            outcome: StepOutcome::Executed,
+            failure: None,
+            page_changed: changed,
+            detail,
+            moved,
+            landed,
+            no_click,
+        })
     }
 
     /// Whether a download landed since `since`, waiting the capture's own task out briefly.
@@ -1855,6 +1869,7 @@ impl CdpPage {
         // accepted the event, not once the page ran it, and a tab in the background has dropped presses that were
         // answered all the same.
         let mut presses = self.session.watch_presses();
+        let clicks = self.session.watch_clicks();
         let mouse = |kind| {
             let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
             self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&target.0)))
@@ -1869,17 +1884,18 @@ impl CdpPage {
             // one whose listeners a document.open removed) a missing report proves nothing, so there is nothing to
             // wait for: one read that follows the press says whether it was reported, and the step is unconfirmed
             // when it was not. A page that answers neither is hung.
-            let silent = if watched {
+            let mut released = false;
+            let silent = !watched || {
                 let arrival = timeout(secs(INPUT_REPLY_SECONDS), presses.changed());
-                matches!(self.until_dialog(arrival).await, Some(Err(_)))
-            } else {
-                true
+                let arrived = self.until_dialog(arrival).await;
+                released = matches!(arrived, Some(Ok(Ok(()))));
+                matches!(arrived, Some(Err(_)))
             };
             if silent {
                 let live = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
                 match self.until_dialog(live).await {
                     None | Some(Ok(Err(_))) => {}
-                    Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => {}
+                    Some(Ok(Ok(_))) if presses.has_changed().unwrap_or(true) => released = true,
                     Some(Ok(Ok(_))) if watched => {
                         return Ok((
                             StepOutcome::Failed,
@@ -1905,6 +1921,28 @@ impl CdpPage {
                             "a click was sent and the page answered neither a press report nor a read",
                         )));
                     }
+                }
+            }
+            // Chrome sends the click, when it sends one, in the release's own task, so a read the page answers after
+            // the release has seen its report. A release with no click means the pressed element was replaced while
+            // held down, and code cannot tell which way: a text box's blur redrew the Post beside it and the press did
+            // nothing (#1723), or a menu item acted on mousedown and then removed itself. The step stays executed, so a
+            // commit it may have made counts and a second press is checked against the page, and the driver is told
+            // to read the page first; reported as failed, a Post that posted on mousedown was sent again.
+            if released && self.session.pending_dialog().is_none() && !clicks.has_changed().unwrap_or(true) {
+                let read = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
+                if matches!(self.until_dialog(read).await, Some(Ok(Ok(_)))) && !clicks.has_changed().unwrap_or(true) {
+                    self.state.lock().unwrap().no_click = true;
+                    return Ok((
+                        StepOutcome::Executed,
+                        Some(
+                            "the page took the press and the release but Chrome sent no click: the pressed element \
+                             was replaced while held down. A control that acts on the press may have acted, one that \
+                             acts on the click did not; read the page for what it did before pressing again"
+                                .into(),
+                        ),
+                        None,
+                    ));
                 }
             }
         }

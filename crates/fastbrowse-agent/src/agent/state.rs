@@ -301,6 +301,9 @@ pub(crate) struct RunState {
     pub fetched: HashSet<String>,
     /// The action being taken commits, by Jev's judgement, so a failure it lands on must not be retried.
     pub committing: bool,
+    /// The commit being taken goes ahead on the person's word, not the task's. Set with `committing`, for its history
+    /// entry.
+    pub approved: bool,
     /// The steps the person declined, by what they act on: a repeat is refused without asking again.
     pub declined: HashSet<Held>,
     /// A dialog has no target control, so its acceptance needs the form of the action that opened it.
@@ -507,6 +510,7 @@ impl RunState {
             followed: None,
             changed_page: None,
             committing: false,
+            approved: false,
             declined: HashSet::new(),
             dialog_form: None,
             commits: 0,
@@ -557,6 +561,7 @@ impl RunState {
             appearance: false,
             fetched: HashSet::new(),
             committing: false,
+            approved: false,
             declined: HashSet::new(),
             dialog_form: None,
             commits: 0,
