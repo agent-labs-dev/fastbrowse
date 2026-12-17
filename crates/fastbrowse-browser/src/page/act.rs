@@ -101,6 +101,30 @@ const PRESS_LIVE_JS: &str = "typeof window.__fastbrowse";
 const DOWNLOAD_SETTLE_SECONDS: f64 = 1.5;
 const CHANGED: &str = "control changed before keyboard use";
 const UNCHANGED: &str = "the page did not change";
+const REPLACED: &str = "control changed since observation";
+const OUT_OF_DATE: &str = "observation is out of date";
+
+/// How far an action had got when a navigation took the document it was working in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Sent {
+    /// Only measurements: the page is as the action found it.
+    #[default]
+    Nothing,
+    /// The press that focuses a field, and none of its text.
+    Pressed,
+    /// The action itself, whose effect only the document that is gone could tell.
+    Acted,
+}
+
+/// What is known of an action its document did not outlive. It counts as executed, so an irreversible one is not taken
+/// for undone and sent again.
+fn cut_off(operation: Operation) -> String {
+    format!(
+        "the {} was sent, but the document it was sent to went away before it could be checked, so whether it took \
+         effect is not known; read the page before repeating it",
+        operation.as_str()
+    )
+}
 /// How long one evaluation holds a WAIT's watch before arming it again: well inside `CDP_COMMAND_SECONDS`, past which
 /// a command the page has not answered counts against it as a hung page. The watch's lease is twice this.
 const WAIT_ARM_SECONDS: f64 = CDP_REPLY_SECONDS;
@@ -421,7 +445,51 @@ impl CdpPage {
         self.act_within(action, observation, seconds).await
     }
 
+    /// [`Self::act_guarded`], with an action a navigation cut off told as a step that happened to the page, by how far
+    /// it had got: a page moving under a run is ordinary, and as an error it ended the run.
     async fn act_within(
+        &self,
+        action: &Action,
+        observation: &Observation,
+        wait_seconds: f64,
+    ) -> Result<ActResult, BrowserError> {
+        self.state.lock().unwrap().sent = Sent::Nothing;
+        let lost = match self.act_guarded(action, observation, wait_seconds).await {
+            Err(BrowserError::ContextLost(_)) => self.state.lock().unwrap().sent,
+            other => return other,
+        };
+        let (outcome, failure, detail) = match lost {
+            Sent::Nothing if action.target_id.is_some() => {
+                (StepOutcome::Stale, Some(StepFailure::TargetGone), REPLACED.to_owned())
+            }
+            Sent::Nothing => (StepOutcome::Stale, None, OUT_OF_DATE.to_owned()),
+            Sent::Pressed => (
+                StepOutcome::Failed,
+                Some(StepFailure::TargetGone),
+                "the field was pressed, but its document went away before the text was typed, so nothing was typed"
+                    .to_owned(),
+            ),
+            Sent::Acted => (StepOutcome::Executed, None, cut_off(action.operation)),
+        };
+        let begun = self.state.lock().unwrap().marked.as_ref().map(|marked| marked.0);
+        Ok(ActResult {
+            outcome,
+            failure,
+            page_changed: lost != Sent::Nothing,
+            detail: Some(detail),
+            moved: lost != Sent::Nothing && self.moved_by_input(begun),
+            landed: None,
+            no_click: false,
+        })
+    }
+
+    /// Record what the action is about to send, before it is sent: a reply that never comes proves nothing.
+    fn sends(&self, sent: Sent) {
+        let mut state = self.state.lock().unwrap();
+        state.sent = state.sent.max(sent);
+    }
+
+    async fn act_guarded(
         &self,
         action: &Action,
         observation: &Observation,
@@ -438,7 +506,7 @@ impl CdpPage {
             no_click: false,
         };
         let Some(last) = self.last().filter(|last| last.page_key == observation.page_key) else {
-            return Ok(result(StepOutcome::Stale, false, "observation is out of date", None));
+            return Ok(result(StepOutcome::Stale, false, OUT_OF_DATE, None));
         };
         let mut target: Option<Target> = None;
         if let Some(target_id) = &action.target_id {
@@ -515,7 +583,7 @@ impl CdpPage {
                 return Ok(result(
                     StepOutcome::Stale,
                     false,
-                    "control changed since observation",
+                    REPLACED,
                     (!connected).then_some(StepFailure::TargetGone),
                 ));
             }
@@ -535,7 +603,7 @@ impl CdpPage {
                     false,
                     // Every check that finds the control changed says the same: which check caught it depends on how long
                     // the page took, and a request that carried that timing would differ between identical runs.
-                    "control changed since observation",
+                    REPLACED,
                     (!fresh.6).then_some(StepFailure::TargetGone),
                 ));
             }
@@ -590,7 +658,13 @@ impl CdpPage {
             }
             None => None,
         };
-        let (outcome, mut detail, failure) = dispatched?;
+        let (outcome, mut detail, failure) = match dispatched {
+            // The navigation that cut it off can be the action's own, so it is settled and followed as any other is.
+            Err(BrowserError::ContextLost(_)) if self.state.lock().unwrap().sent == Sent::Acted => {
+                (StepOutcome::Executed, Some(cut_off(action.operation)), None)
+            }
+            other => other?,
+        };
         let no_click = std::mem::take(&mut self.state.lock().unwrap().no_click);
         let landed = match action.operation {
             Operation::Fill => {
@@ -786,6 +860,7 @@ impl CdpPage {
                         Some(StepFailure::BrowserError),
                     ));
                 };
+                self.sends(Sent::Acted);
                 self.session.switch_tab(tab_id).await?;
                 // A tab a click opened can still be loading, and read now it showed a blank page with nothing to use.
                 self.await_document().await?;
@@ -800,6 +875,7 @@ impl CdpPage {
                         Some(StepFailure::BrowserError),
                     ));
                 };
+                self.sends(Sent::Acted);
                 let answered = self.session.handle_dialog(accept, action.text.as_deref()).await?;
                 Ok((StepOutcome::Executed, Some(answered.answered(accept)), None))
             }
@@ -1038,6 +1114,7 @@ impl CdpPage {
             Point::Gone | Point::Unsettled => Ok((StepOutcome::Stale, Some("target disconnected".into()), None)),
             Point::Covered => Ok((StepOutcome::Covered, Some(self.covered_detail(target).await), None)),
             Point::At(x, y) => {
+                self.sends(Sent::Acted);
                 // The pointer stays where it lands, so what the hover reveals is still shown when the page is next read.
                 self.move_to(&target.0, (x, y), drawn).await?;
                 Ok((StepOutcome::Executed, None, None))
@@ -1053,6 +1130,7 @@ impl CdpPage {
         };
         let script = format!("({BLUR_JS})({}, {})", target.2, py_json(&json!(target.3)));
         // A change handler can move the page, and that move is the run's doing though no input event was sent.
+        self.sends(Sent::Acted);
         let result = self.session.input_window(&target.0, self.evaluate(&target.0, &script)).await?;
         Ok(match result {
             Value::Bool(true) => (StepOutcome::Executed, None, None),
@@ -1225,6 +1303,7 @@ impl CdpPage {
                     py_json(&json!(secret_origin)),
                     watch = *WATCH_INSERT_JS,
                 );
+                self.sends(Sent::Acted);
                 let inserted = self.evaluate(session_id, &script).await?;
                 let failure = match inserted.as_str() {
                     Some("target_gone") => Some(StepFailure::TargetGone),
@@ -1241,19 +1320,28 @@ impl CdpPage {
                     ));
                 }
             } else {
-                self.evaluate(session_id, &watch_insert_js(local_id, text)).await?;
+                // A document that replaced the field's own has no such field, and its focus is not the run's to type in.
+                if self.evaluate(session_id, &watch_insert_js(local_id, text)).await? != Value::Bool(true) {
+                    return Err(BrowserError::ContextLost("the field's document is gone".into()));
+                }
+                self.sends(Sent::Acted);
                 self.session.send("Input.insertText", json!({"text": text}), Some(session_id)).await?;
             }
             // Whether the field asks for suggestions comes back with the check, so an ordinary field's fill does not
             // pay a round trip to learn it has none to wait for.
             let check = format!(
-                "((ok, e) => [!!ok, !!ok && !!e && {}(e)])({}, window.__fastbrowse?.nodes.get({local_id}))",
+                "'insertWatch' in (window.__fastbrowse ?? {{}}) ? \
+                 ((ok, e) => [!!ok, !!ok && !!e && {}(e)])({}, window.__fastbrowse?.nodes.get({local_id})) : null",
                 *SUGGESTS_JS,
                 landed_js(local_id, text)
             );
             let landed = self.evaluate(session_id, &check).await?;
             let (landed, wants) = match landed.as_array().map(Vec::as_slice) {
                 Some([Value::Bool(landed), Value::Bool(wants)]) => (*landed, *wants),
+                // Typing can submit the field, and a document that came after the insert says nothing about it.
+                None if landed.is_null() => {
+                    return Err(BrowserError::ContextLost("the field's document is gone".into()));
+                }
                 _ => return Err(bad("tuple[bool, bool]")),
             };
             suggests = wants;
@@ -1323,6 +1411,7 @@ impl CdpPage {
              return e.value === value ? String(performance.timeOrigin) : false; }})({local_id}, {})",
             py_json(&json!(value))
         );
+        self.sends(Sent::Acted);
         let result = self.session.input_window(session_id, self.evaluate(session_id, &script)).await?;
         Ok(match result {
             Value::Null => (StepOutcome::Stale, Some("target disconnected".into()), Some(StepFailure::TargetGone)),
@@ -1406,6 +1495,7 @@ impl CdpPage {
             py_json(&json!(option))
         );
         // The events are code's own, not trusted, so the window that counts a move as the run's is opened for them.
+        self.sends(Sent::Acted);
         let result = self.session.input_window(session_id, self.evaluate(session_id, &script)).await?;
         Ok(match result {
             Value::Null => (StepOutcome::Stale, Some("select target disconnected".into()), None),
@@ -1469,6 +1559,7 @@ impl CdpPage {
     }
 
     async fn press_key(&self, session_id: &str, key: Key) -> Result<(), BrowserError> {
+        self.sends(Sent::Acted);
         let (key, code, text, virtual_key, modifiers) = key.cdp();
         let mut down = json!({"type": "keyDown", "key": key, "code": code, "text": text, "modifiers": modifiers});
         if let Some(virtual_key) = virtual_key {
@@ -1497,6 +1588,7 @@ impl CdpPage {
             );
             // A scroll area the page redrew away is a stale target, as a disconnected click target is: raised as an
             // error, it ended the run where a click on the same page was told back and tried again.
+            self.sends(Sent::Acted);
             if !truthy(&self.evaluate(session_id, &script).await?) {
                 return Ok((
                     StepOutcome::Stale,
@@ -1512,6 +1604,7 @@ impl CdpPage {
         // pre-action measurement this action already made returned the viewport, so the centre costs no command.
         let (width, height) = self.viewport(&session_id).await?;
         let params = json!({"type": "mouseWheel", "x": width / 2.0, "y": height / 2.0, "deltaX": 0, "deltaY": delta});
+        self.sends(Sent::Acted);
         self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&session_id))).await?;
         Ok((StepOutcome::Executed, None, None))
     }
@@ -1755,10 +1848,12 @@ impl CdpPage {
             Some(BackTarget::Skipped(url)) => {
                 // Loaded once, it is an ordinary entry, and BACK from it returns to the page the run began on.
                 self.state.lock().unwrap().back_to.remove(&session_id);
+                self.sends(Sent::Acted);
                 self.navigate(&url, None).await?;
                 Ok((StepOutcome::Executed, None, None))
             }
             Some(BackTarget::Entry(entry)) => {
+                self.sends(Sent::Acted);
                 self.session.send("Page.navigateToHistoryEntry", json!({"entryId": entry}), Some(&session_id)).await?;
                 Ok((StepOutcome::Executed, None, None))
             }
@@ -1823,6 +1918,7 @@ impl CdpPage {
             py_json(&Value::Array(payload)),
             py_json(&json!(allowed))
         );
+        self.sends(Sent::Acted);
         let uploaded = self.evaluate(&target.0, &script).await?;
         if uploaded != Value::Bool(true) {
             let failure: StepFailure = serde_json::from_value(uploaded).map_err(|_| bad("upload result"))?;
@@ -1874,6 +1970,7 @@ impl CdpPage {
             let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
             self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&target.0)))
         };
+        self.sends(if prepare_fill { Sent::Pressed } else { Sent::Acted });
         tokio::try_join!(mouse("mousePressed"), mouse("mouseReleased"))?;
         self.session.choosers_pinned().await;
         // A dialog the press opened was opened by a page that received it, and holds the renderer a read would wait on.
@@ -2108,6 +2205,7 @@ impl CdpPage {
             .ok()
             .is_some_and(|value| value == Value::Bool(true));
         let press = json!({"type": "mousePressed", "x": start_x, "y": start_y, "button": "left", "clickCount": 1, "buttons": 1});
+        self.sends(Sent::Acted);
         self.input(self.session.send("Input.dispatchMouseEvent", press, Some(session_id))).await?;
         let mut held = self.held(session_id, (start_x, start_y), 0);
         // A press with no travel is a click; the drag starts on the first move that clears Chrome's threshold.
@@ -2299,6 +2397,7 @@ impl CdpPage {
         // A drop guard cannot check where the page moved its controls, so release outside the viewport.
         let outside = (-1.0, -1.0);
         let mut held = self.held(session_id, outside, modifiers);
+        self.sends(Sent::Acted);
         self.input(self.session.send("Input.dispatchMouseEvent", press_event, Some(session_id))).await?;
         // A surface that strokes on pointer moves needs a move at the release point too. Its handler can move or
         // cover the surface, so check again before sending the release.
@@ -2651,10 +2750,11 @@ static WATCH_INSERT_JS: LazyLock<String> = LazyLock::new(|| {
 const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const watch = reg?.insertWatch; \
      if (reg) reg.insertWatch = null; watch?.off(); return watch?.seen; }";
 
-/// The script that starts watching for the insert of `text` into the field `local_id`.
+/// The script that starts watching for the insert of `text` into the field `local_id`, and says whether the document
+/// has that field.
 fn watch_insert_js(local_id: i64, text: &str) -> String {
     format!(
-        "({watch})(window.__fastbrowse?.nodes.get({local_id}), {})",
+        "(e => {{ ({watch})(e, {}); return !!e; }})(window.__fastbrowse?.nodes.get({local_id}))",
         py_json(&json!(text)),
         watch = *WATCH_INSERT_JS,
     )

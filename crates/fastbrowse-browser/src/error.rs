@@ -15,7 +15,8 @@ pub use fastbrowse_core::page::Failure;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserError {
     Failed(Failure),
-    /// CDP's -32000: the document a command addressed was replaced while it ran.
+    /// The document a command addressed was gone before the command ran, or was replaced while it ran. Chrome answers
+    /// -32000 to both, so this alone never says whether a script ran.
     ContextLost(String),
     /// `BrowserUnavailable`: the session has no page left for this run.
     Unavailable(String),

@@ -6,7 +6,7 @@ mod common;
 // `send_raw`, `_before_action`), these put a websocket proxy between the session and Chrome that holds back,
 // rewrites, drops or records the CDP messages that code would have seen, so the library runs unchanged.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -3677,10 +3677,152 @@ async fn test_a_select_whose_reply_is_lost_chooses_once() {
     let target = find(&observation, "Categories");
     let action =
         Action { target_id: Some(target.id.clone()), text: Some("Quests".into()), ..Action::new(Operation::Select) };
-    let result = h.page.act(&action, &observation).await;
+    let result = act(&h.page, action, &observation).await;
     let state = eval_active(&h, "`${window.changes} ${document.querySelector('select').value}`").await;
     assert_eq!(state, "1 Quests", "{result:?}");
     assert_eq!(chosen.lock().unwrap().len(), 1);
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert!(result.detail.as_deref().is_some_and(|detail| detail.contains("not known")), "{result:?}");
+    h.close().await;
+}
+
+/// A navigation can take the document at any script an action runs, and as an error any of them ended the whole run.
+/// Each script of a click, a fill, a scroll and a key press is refused in turn here, and each time the step says what
+/// is known: nothing was sent, the field was pressed and nothing typed, or the action was sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_navigation_at_any_script_of_an_action_is_a_step_result() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    // Which script to refuse, counting down to 0, and the presses and the other inputs Chrome was sent meanwhile.
+    let refuse = Arc::new(AtomicUsize::new(0));
+    let (pressed, sent) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (countdown, presses, inputs) = (refuse.clone(), pressed.clone(), sent.clone());
+    let hook: Hook = Arc::new(move |toward, value| {
+        if toward == Toward::Browser {
+            match method(&value) {
+                "Runtime.evaluate" => {
+                    let left = countdown.load(Ordering::SeqCst);
+                    countdown.store(left.saturating_sub(1), Ordering::SeqCst);
+                    if left == 1 {
+                        return Some((refused(&value, -32000, "Inspected target navigated or closed"), Duration::ZERO));
+                    }
+                }
+                "Input.dispatchMouseEvent" if value["params"]["type"] == "mousePressed" => {
+                    presses.fetch_add(1, Ordering::SeqCst);
+                }
+                "Input.dispatchMouseEvent" if value["params"]["type"] != "mouseWheel" => {}
+                name if name.starts_with("Input.") => {
+                    inputs.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    let mut seen = BTreeSet::new();
+    for operation in [Operation::Click, Operation::Fill, Operation::Scroll, Operation::Press] {
+        for nth in 1.. {
+            assert!(nth < 60, "{operation:?} never ran out of scripts to refuse");
+            h.goto("/icons.html").await;
+            eval_active(
+                &h,
+                "document.body.innerHTML = '<button>Go</button><input aria-label=Name><div style=\"height:3000px\">'; 0",
+            )
+            .await;
+            let observation = h.observe().await;
+            let action = match operation {
+                Operation::Click => click(find(&observation, "Go")),
+                Operation::Fill => fill(find(&observation, "Name"), "Ada"),
+                Operation::Scroll => Action::new(operation),
+                _ => Action { text: Some("Tab".into()), ..Action::new(operation) },
+            };
+            pressed.store(0, Ordering::SeqCst);
+            sent.store(0, Ordering::SeqCst);
+            refuse.store(nth, Ordering::SeqCst);
+            let result = h.page.act(&action, &observation).await;
+            let unreached = refuse.swap(0, Ordering::SeqCst) > 0;
+            let result = result.unwrap_or_else(|error| panic!("{operation:?}, script {nth}: {error:?}"));
+            let told = format!("{operation:?}, script {nth}: {result:?}");
+            let (pressed, sent) = (pressed.load(Ordering::SeqCst), sent.load(Ordering::SeqCst));
+            let unknown = result.detail.as_deref().is_some_and(|detail| detail.contains("not known"));
+            match result.outcome {
+                StepOutcome::Stale => {
+                    assert_eq!((pressed, sent, result.page_changed), (0, 0, false), "{told}");
+                    seen.insert(format!("{operation:?} stale"));
+                }
+                StepOutcome::Failed => {
+                    assert_eq!((operation, pressed, sent), (Operation::Fill, 1, 0), "{told}");
+                    seen.insert("fill pressed".into());
+                }
+                StepOutcome::Executed => {
+                    if operation == Operation::Fill {
+                        assert_eq!(sent, 1, "{told}");
+                    }
+                    assert!(!unknown || result.landed.is_none(), "{told}");
+                    if unknown {
+                        seen.insert(format!("{operation:?} unknown"));
+                    }
+                }
+                _ => panic!("{told}"),
+            }
+            if unreached {
+                assert!(result.outcome == StepOutcome::Executed && !unknown, "{told}");
+                break;
+            }
+        }
+    }
+    for kind in ["Click stale", "Fill stale", "Scroll stale", "Press stale", "fill pressed", "Fill unknown"] {
+        assert!(seen.contains(kind), "{kind} was never reached: {seen:?}");
+    }
+    h.close().await;
+}
+
+/// A navigation that commits just before or just after a fill's typing: the next script runs in the next document, which
+/// has its own field focused. Text meant for the first field was typed there, and the check after a fill took the next
+/// document's silence for a field that did not keep its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_whose_document_is_replaced_types_nowhere_else_and_claims_nothing() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    // The script that starts the watch for the typing, or the one that reads what it saw, reaches Chrome late, as on a
+    // slow connection, and the navigation is made meanwhile.
+    let hold = Arc::new(Mutex::new(""));
+    let (held, reached) = (hold.clone(), Arc::new(AtomicBool::new(false)));
+    let late = reached.clone();
+    let hook: Hook = Arc::new(move |toward, value| {
+        let script = *held.lock().unwrap();
+        if toward == Toward::Browser && !script.is_empty() && expression(&value).contains(script) {
+            late.store(true, Ordering::SeqCst);
+            return Some((value, Duration::from_secs(2)));
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    for (script, outcome, detail) in [
+        ("reg.insertWatch = {seen", StepOutcome::Failed, "nothing was typed"),
+        ("'insertWatch' in", StepOutcome::Executed, "not known"),
+    ] {
+        *hold.lock().unwrap() = "";
+        h.goto("/icons.html").await;
+        eval_active(&h, "document.body.innerHTML = '<input aria-label=Name>'; 0").await;
+        let observation = h.observe().await;
+        let action = fill(find(&observation, "Name"), "Ada");
+        reached.store(false, Ordering::SeqCst);
+        *hold.lock().unwrap() = script;
+        let (result, ()) = tokio::join!(act(&h.page, action, &observation), async {
+            wait_until(|| async { reached.load(Ordering::SeqCst) }).await;
+            let next = "location.href = URL.createObjectURL(new Blob(['<input autofocus aria-label=Next>'], \
+                        {type: 'text/html'})); 0";
+            eval_active(&h, next).await;
+        });
+        assert_eq!(result.outcome, outcome, "{script}: {result:?}");
+        assert!(result.detail.as_deref().is_some_and(|told| told.contains(detail)), "{script}: {result:?}");
+        assert_eq!(result.landed, None, "{script}: {result:?}");
+        assert!(result.page_changed, "{script}: {result:?}");
+        let next = eval_active(&h, "document.querySelector('[aria-label=Next]')?.value").await;
+        assert_eq!(next, "", "{script}: the next document's field was typed in");
+    }
     h.close().await;
 }
 

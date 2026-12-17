@@ -527,6 +527,8 @@ pub(crate) struct PageState {
     pub(crate) fill_receiver: Option<FillReceiver>,
     /// The click just made was pressed and released with no click sent. Taken by `act` once the click is done.
     pub(crate) no_click: bool,
+    /// What the action under way has sent, which decides what can be said of it when its document goes away.
+    pub(crate) sent: act::Sent,
 }
 
 pub struct CdpPage {
