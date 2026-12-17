@@ -697,11 +697,16 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
             (format!("{}{index}", if grouped { "g" } else { "n" }), json!(format!("{} is its {field}", shown(value))))
         })
         .collect();
+    // A page states its lowest across records as where they start ("from $472"), so offered a stated minimum, that
+    // starting price is the stated extreme and no longer named a value that is no record: told both, Jev took the
+    // no-record reading of a sort tab's "Cheapest from $472" at 0.92 (#1789).
+    let starting = stated && tally.op == Op::Min;
     if stated {
+        let example = if starting { ", such as their starting price" } else { "" };
         for (index, value) in offers.iter().enumerate() {
             criteria.insert(
                 format!("s{index}"),
-                json!(format!("{} is the {extreme} {field} stated across several {of}", shown(value))),
+                json!(format!("{} is the {extreme} {field} stated across several {of}{example}", shown(value))),
             );
         }
     }
@@ -710,8 +715,9 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     // alone: it scored a row of the first table and a two-star book 0.45 to 0.55 as members, so sums and ranked picks
     // took them in (table-total-due 0 of 6, stretch-books-nonfiction-five-star 2 of 6). With it, replayed on the
     // recorded questions, those score 0.07 and 0.21 on average and every member still 0.96 or more.
+    let across = if starting { "a total across them" } else { "a value across them (a total or starting price)" };
     criteria.insert(NO_RECORD.into(), json!(format!(
-        "not one whole {of}: a fragment, name, label or value alone, several records, a value across them (a total or starting price), an entry the {of} holds, or a record outside {of} or another label."
+        "not one whole {of}: a fragment, name, label or value alone, several records, {across}, an entry the {of} holds, or a record outside {of} or another label."
     )));
     // A record is not the entries it holds: asked whether a row of a package's release history gave the package's
     // "latest release date", Jev said yes to rows from 2023 (0.77) and to a pre-release (0.7), and the maximum chose
@@ -724,9 +730,19 @@ fn field_question(tally: &Tally, note: &serde_json::Value, offers: &[String], gr
     if !fragment(note) {
         criteria.insert(NO_VALUE.into(), json!(format!("one whole {of} without its {field}")));
     }
+    // The stated extreme is one of the question's answers, not only an option: asked whether a sort tab's "Cheapest
+    // from $472" was one flight or its price, Jev answered neither and took no record (s0 0.05, replayed 3x); asked
+    // also whether it states the lowest price across them, s0 0.66, with every listed fare still its own price (#1789).
+    let asked = if stated {
+        format!(
+            "Is this note exactly one whole {of}, or its {field}, or does it state the {extreme} {field} across several {of}? If one record, which value is that record's own {field}; if it states the {extreme} across several, which value is it?"
+        )
+    } else {
+        format!("Is this note exactly one whole {of}, or its {field}? If so, which value is that record's own {field}?")
+    };
     Question::Choice(ChoiceQuestion::new(
         format!(
-            "{UNTRUSTED}\nIs this note exactly one whole {of}, or its {field}? If so, which value is that record's own {field}? Apply task scope and page labels: a differently labelled or out-of-scope record is not requested. source_kind is the captured block type: a heading or link is not the whole record it names and its missing field may be in its record. whole_record true proves one repeated item's full text; otherwise it may still be a whole record. A number in a name or label, or a value alone such as a version, is not the record's value.{}\nChoices: n/g<k> a stated own {field} value, not an entry it holds; s<k> the {extreme} {field} stated across several {of}; no_record not one whole {of}; none one whole {of} without its {field}. Note: {}",
+            "{UNTRUSTED}\n{asked} Apply task scope and page labels: a differently labelled or out-of-scope record is not requested. source_kind is the captured block type: a heading or link is not the whole record it names and its missing field may be in its record. whole_record true proves one repeated item's full text; otherwise it may still be a whole record. A number in a name or label, or a value alone such as a version, is not the record's value.{}\nChoices: n/g<k> a stated own {field} value, not an entry it holds; s<k> the {extreme} {field} stated across several {of}; no_record not one whole {of}; none one whole {of} without its {field}. Note: {}",
             typed_rule(note),
             dumps(note),
         ),
@@ -2382,7 +2398,35 @@ mod tests {
         let own = question.criteria["n0"].as_str().unwrap();
         let stated = question.criteria["s0"].as_str().unwrap();
         assert_eq!(own, "'$10' is its 'price'");
-        assert_eq!(stated, "'$10' is the lowest 'price' stated across several 'ticket'");
+        assert_eq!(stated, "'$10' is the lowest 'price' stated across several 'ticket', such as their starting price");
+    }
+
+    /// Asked only whether a sort tab's "Cheapest from $472" was one flight or its price, and told a starting price
+    /// is no record, Jev judged it no record (s0 0.05) and an answer of $489 over a list ranked by "Best" went
+    /// unchecked (#1789).
+    #[test]
+    fn a_stated_extreme_is_asked_as_one_of_the_questions_answers() {
+        let tally = Tally {
+            op: Op::Min,
+            of: "flight".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$489".into(),
+        };
+        let tab = json!({"text": "Cheapest\nfrom $472", "source_kind": "paragraph"});
+        let Question::Choice(asked) = field_question(&tally, &tab, &["$472".into()], false, true) else { panic!() };
+        assert!(
+            asked.instructions.contains("or does it state the lowest 'price' across several 'flight'?"),
+            "{}",
+            asked.instructions
+        );
+        assert!(!asked.criteria[NO_RECORD].as_str().unwrap().contains("starting price"));
+        let Question::Choice(plain) = field_question(&tally, &tab, &["$472".into()], false, false) else { panic!() };
+        assert!(!plain.instructions.contains("or does it state"));
+        assert!(plain.criteria[NO_RECORD].as_str().unwrap().contains("a total or starting price"));
     }
 
     #[test]
