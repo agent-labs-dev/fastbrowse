@@ -60,10 +60,10 @@ async fn a_frame_whose_window_hides_its_frame_element_is_still_read() {
 }
 
 /// Salesforce's sandbox hands out a frame's `contentDocument` as a proxy it has revoked, so any read of it throws; the
-/// read and its fingerprint threw with it and ended every read of mytravel.state.gov (#1780). Such a frame is one the
-/// read cannot see into, as a cross-origin frame is.
+/// read and its fingerprint threw with it and ended every read of mytravel.state.gov (#1780). Only the page's world has
+/// that proxy, so the frame is read as any other.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_frame_whose_document_is_a_revoked_proxy_is_left_out() {
+async fn a_frame_whose_document_is_a_revoked_proxy_is_still_read() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
     h.goto("/icons.html").await;
@@ -71,6 +71,7 @@ async fn a_frame_whose_document_is_a_revoked_proxy_is_left_out() {
         &h.session,
         r##"(() => {
           document.body.innerHTML = '<button>Outside</button><iframe class="sandbox"></iframe>';
+          document.querySelector('iframe').contentDocument.body.innerHTML = '<button>Inside the sandbox</button>';
           const { proxy, revoke } = Proxy.revocable({}, {});
           revoke();
           const native = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument');
@@ -84,6 +85,7 @@ async fn a_frame_whose_document_is_a_revoked_proxy_is_left_out() {
     let observation = h.page.observe().await.expect("observe a frame whose document is a revoked proxy");
     let labels: Vec<_> = observation.controls.iter().map(|c| c.label.as_str()).collect();
     assert!(labels.contains(&"Outside"), "{labels:?}");
+    assert!(labels.contains(&"Inside the sandbox"), "{labels:?}");
     assert!(h.page.fingerprint().await.is_ok(), "the fingerprint read the revoked document");
     let capture = h.page.capture().await.expect("capture a frame whose document is a revoked proxy");
     assert!(capture.text.contains("Outside"), "{}", capture.text);

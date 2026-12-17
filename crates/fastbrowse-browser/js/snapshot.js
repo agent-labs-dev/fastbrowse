@@ -40,38 +40,17 @@
     }
     return answer;
   };
-  // The frame element each document was reached through. A page can hide a frame from its own window: Salesforce's
-  // sandbox frame reports a null `frameElement` from a document the parent reads, and following that null ended every
-  // read of such a page (#1780). The frame the walk came through is the owner, whatever the window says.
-  const frameOwners = new WeakMap();
-  const frameOf = doc => frameOwners.get(doc) ?? doc.defaultView.frameElement;
-  // Reading a cross-origin frame's document can throw, and so can a document the page hands out behind a proxy it has
-  // revoked, as Salesforce's sandbox frame does; reading on ended every read of such a page (#1780). Either way the
-  // frame is one the read cannot see into, so a document is taken only once its body has been read.
+  // Reading a cross-origin frame's document can throw.
   const childDocument = frame => {
     try {
-      const doc = frame.contentDocument;
-      if (!doc) return null;
-      void doc.body;
-      frameOwners.set(doc, frame);
-      return doc;
+      return frame.contentDocument;
     } catch {
       return null;
     }
   };
-  // Salesforce's LWC synthetic shadow replaces `Node.prototype.getRootNode`, and its replacement returns null for a node
-  // whose owning component it lost track of; reading on from that null ended every read of such a page (#1780). The
-  // native method answers with the node's topmost ancestor, which climbing `parentNode` reaches the same way.
-  const rootOf = node => {
-    const root = node.getRootNode();
-    if (root) return root;
-    let top = node;
-    while (top.parentNode) top = top.parentNode;
-    return top;
-  };
   const granted = doc => {
     if (allowedOrigins === null) return true;
-    const frame = frameOf(doc);
+    const frame = doc.defaultView.frameElement;
     if (frame) {
       if (frame.hasAttribute('srcdoc') || !frame.getAttribute('src')) return false;
       const source = new URL(frame.src);
@@ -87,7 +66,7 @@
   // generates no box yet hides nothing.
   const nativeChoice = e => e.tagName === 'INPUT' && ['checkbox', 'radio'].includes(nativeProperty(e, 'type'));
   const shownThrough = e => {
-    for (let a = e.parentElement ?? rootOf(e).host; a; a = a.parentElement ?? rootOf(a).host)
+    for (let a = e.parentElement ?? e.getRootNode().host; a; a = a.parentElement ?? a.getRootNode().host)
       if (styleProperty(a, 'opacity') === '0') return false;
     return true;
   };
@@ -459,7 +438,7 @@
         // Chrome makes a frame document's page world only when something in a page world reaches it, and a frame
         // whose scripts are disabled has nothing of its own to: unmade, it was never marked, and the look waited out
         // its deadline on every read. Its parent's page world reaching it through the frame makes it, for the mark.
-        const owner = frameOf(doc);
+        const owner = doc.defaultView.frameElement;
         if (owner) ask(owner, ['reach']);
         throw new Error(own.unread);
       }
@@ -749,7 +728,7 @@
     }
   };
   const flushTree = scope => {
-    const root = rootOf(scope);
+    const root = scope.getRootNode();
     let tree = own.queryTrees.get(root);
     if (!tree) {
       const observer = new MutationObserver(records => invalidateQueries(records, root));
@@ -815,7 +794,7 @@
     return elements;
   };
   const listedControl = e => {
-    const root = rootOf(e);
+    const root = e.getRootNode();
     const version = own.domVersions.get(e) || 0;
     let entry = own.controlMatches.get(e);
     if (entry?.root !== root || entry.version !== version) {
@@ -881,7 +860,7 @@
       : NaN;
   // Whether `e` or an ancestor, across shadow roots, passes `test`.
   const onChain = (e, test) => {
-    for (let a = e; a; a = a.parentElement ?? rootOf(a).host) if (test(a)) return true;
+    for (let a = e; a; a = a.parentElement ?? a.getRootNode().host) if (test(a)) return true;
     return false;
   };
   // Asked only of an element whose opacity check failed. One that ignores the pointer while it fades is not offered,
@@ -977,7 +956,7 @@
   };
   // An accessible description is what an unnamed control has left that says what it does.
   const describedBy = e => {
-    const root = typeof e.getRootNode === 'function' ? rootOf(e) : document;
+    const root = typeof e.getRootNode === 'function' ? e.getRootNode() : document;
     return (e.getAttribute('aria-describedby') || '')
       .split(/\s+/)
       .map(id => (id && (root.getElementById ? root.getElementById(id) : document.getElementById(id))?.textContent) || '')
@@ -1055,7 +1034,7 @@
     if (label.control) return label.control;
     const id = label.htmlFor;
     if (!id) return null;
-    const root = rootOf(label);
+    const root = label.getRootNode();
     const target = root.getElementById ? root.getElementById(id) : document.getElementById(id);
     return target ? soleField(target) : null;
   });
@@ -1078,7 +1057,7 @@
     return borrowedIndex.get(root);
   };
   const wrapperLabels = e =>
-    e.labels?.length || !e.matches('input,select,textarea') ? [] : borrowedLabels(rootOf(e)).get(e) || [];
+    e.labels?.length || !e.matches('input,select,textarea') ? [] : borrowedLabels(e.getRootNode()).get(e) || [];
   const labelsFor = e => {
     const labels = [...(e.labels || []), ...wrapperLabels(e)];
     nameReads?.labels.set(e, labels);
@@ -1164,7 +1143,7 @@
     if (!e || seen.has(e)) return '';
     seen.add(e);
     nameReads?.nodes.add(e);
-    const root = typeof e.getRootNode === 'function' ? rootOf(e) : document;
+    const root = typeof e.getRootNode === 'function' ? e.getRootNode() : document;
     const byId = id => {
       if (!id) return null;
       const node = referencedNode(root, id);
@@ -1348,7 +1327,7 @@
       'number',
     ];
     if (!form || (!explicit && (e.tagName !== 'INPUT' || !implicit.includes(nativeProperty(e, 'type'))))) return null;
-    const submit = explicit ? e : [...rootOf(form).querySelectorAll('button,input')].find(
+    const submit = explicit ? e : [...form.getRootNode().querySelectorAll('button,input')].find(
       c => c.form === form && (nativeProperty(c, 'type') === 'submit' || nativeProperty(c, 'type') === 'image'),
     );
     const disabled = !!submit?.matches(':disabled');
@@ -1373,7 +1352,7 @@
 
   const framePath = doc => {
     if (doc === document) return null;
-    const owner = frameOf(doc);
+    const owner = doc.defaultView.frameElement;
     return `${framePath(owner.ownerDocument) || 'root'}/${identity(owner)}`;
   };
 
@@ -1528,7 +1507,7 @@
     if (mode !== 'glance') registry.controls.add(e);
     const named = labelOf(e);
     if (!named) unnamed.add(id);
-    const root = rootOf(e);
+    const root = e.getRootNode();
     const active = renderFact('active', root);
     const activeDescendant = active?.getAttribute('aria-activedescendant');
     // A composite widget can keep DOM focus on its container while its active descendant moves between items.
@@ -2450,7 +2429,7 @@
       if ((!against || against === e.ownerDocument.body || against === e.ownerDocument.documentElement) && drawnOver(e))
         return e;
     }
-    return layerOf(e.parentElement ?? rootOf(e).host);
+    return layerOf(e.parentElement ?? e.getRootNode().host);
   });
   const layers = [];
   for (const c of controls) {
@@ -2597,7 +2576,7 @@
         ? labelOf(element) : element.getAttribute('title') || '';
       const frameNames = [];
       for (let doc = e.ownerDocument; doc !== document;) {
-        const frame = frameOf(doc);
+        const frame = doc.defaultView.frameElement;
         frameNames.unshift(named(frame) || doc.location.href);
         doc = frame.ownerDocument;
       }
@@ -2952,7 +2931,7 @@
     [e, ...e.querySelectorAll(SELECTOR)].some(c => c.matches(SELECTOR) && visibilityOf(c, { checkOpacity: true, checkVisibilityCSS: true }));
   // Element.contains stops at a shadow root, but the capture walks open ones, so containment climbs through each host.
   const containsAcrossShadow = (root, e) => {
-    for (let n = e; n; n = rootOf(n).host) if (root.contains(n)) return true;
+    for (let n = e; n; n = n.getRootNode().host) if (root.contains(n)) return true;
     return false;
   };
   const dialogSelector = '[role="dialog"],[role="alertdialog"]';
