@@ -13,9 +13,9 @@
 // ran. Its answers are page data, as the page's own DOM is: nothing that gates authorization or a secret reads them.
 // biome-ignore format: session.rs appends arguments to this parenthesized expression.
 ((mode, ask, reply, own) => {
-  const registry = (window.__fastbrowse ||= {});
   if (!own.installed) {
     own.installed = true;
+    const registry = (window.__fastbrowse ||= {});
     const apply = Reflect.apply;
     const { stopImmediatePropagation, composedPath } = Event.prototype;
     const eventType = Object.getOwnPropertyDescriptor(Event.prototype, 'type').get;
@@ -283,9 +283,8 @@
     };
     const facts = (e, names) => ({ listens: listens(e), react: reactProps(e, names), onclick: property(e, 'onclick') });
     // The elements the read world has asked about, by the number each was answered with, so a later look asks about all
-    // of them in one crossing: a crossing each was a third of an unchanged calendar's read. `witnessId` tells this
-    // witness's numbers from those of one it replaced. Held weakly, as an element the page dropped is never asked again.
-    const witnessId = Math.random();
+    // of them in one crossing: a crossing each was a third of an unchanged calendar's read. Held weakly, as an element
+    // the page dropped is never asked again.
     const asked = new Map();
     const forgotten = new FinalizationRegistry(number => apply(mapDelete, asked, [number]));
     const remember = FinalizationRegistry.prototype.register;
@@ -299,15 +298,15 @@
           const number = ++numbered;
           apply(mapSet, asked, [number, new NativeWeakRef(target)]);
           apply(remember, forgotten, [target, number]);
-          return { facts: facts(target, question[1]), witness: witnessId, number };
+          return { facts: facts(target, question[1]), number };
         }
         // The same of every element numbered, null for one this world no longer holds or that left the document, whose
         // own question would not reach here either.
         case 'elements': {
           const found = [];
-          const numbers = question[3];
+          const numbers = question[2];
           for (let i = 0; i < numbers.length; i++) {
-            const ref = question[2] === witnessId ? apply(mapGet, asked, [numbers[i]]) : undefined;
+            const ref = apply(mapGet, asked, [numbers[i]]);
             const e = ref && apply(deref, ref, []);
             found[i] = e && apply(connected, e, []) ? facts(e, question[1]) : null;
           }
@@ -322,9 +321,8 @@
         case 'input': return input(question[1], question[2]), true;
         case 'lastInput': return registry.lastInput;
         case 'pending': return registry.pendingBefore(question[1], question[2]);
-        case 'retire': return own.retire(), true;
         // Reaching a frame's document from this world is what makes Chrome create the frame's own page world.
-        case 'reach': return target instanceof HTMLIFrameElement && apply(frameDocument, target, []) !== null;
+        case 'reach': return apply(frameDocument, target, []) !== null;
       }
       return null;
     };
@@ -337,8 +335,8 @@
       } catch {}
       apply(dispatch, target, [new NativeCustomEvent(reply, { detail: stringify({ answer: out }) })]);
     };
-    // `document.open()` removes every listener on the document and its window but keeps the window's globals, this
-    // function among them, so each call registers them again. A listener already there is not added twice.
+    // `document.open()` removes every listener on the document and its window but keeps the window's scripts, this one
+    // among them, so each call registers them again. A listener already there is not added twice.
     own.listen = () => {
       for (let i = 0; i < INPUT.length; i++) apply(listen, window, [INPUT[i], heard, true]);
       apply(listen, window, [ask, witness, true]);
@@ -360,22 +358,14 @@
       }
       if (!runs) apply(dispatch, document, [new NativeCustomEvent(`${reply}:silent`)]);
     };
-    // A page can delete the global that keeps this script, and the next mark then installs it again beside the old
-    // witness, which, registered first, answered every question without the listeners only the new one was handed.
-    // The new one retires any witness already listening before it starts.
-    apply(dispatch, window, [new NativeCustomEvent(ask, { detail: stringify(['retire']) })]);
-    own.retire = () => {
-      for (let i = 0; i < INPUT.length; i++) apply(unlisten, window, [INPUT[i], heard, true]);
-      apply(unlisten, window, [ask, witness, true]);
-      own.listen = () => {};
-    };
   }
   own.listen();
   // Chrome's `getEventListeners` exists only in an evaluate with the command line API, so that evaluate (this mode,
   // once per document) hands it over, where the page cannot reach it. A page that defines a global of that name
-  // answers for its own elements, as its cursor and `onclick` do.
+  // answers for its own elements, as its cursor and `onclick` do. Read from `window`, which a page cannot redefine:
+  // Salesforce's sandbox points its frame's `globalThis` at the page's window, where the API is not lent.
   if (mode === 'listeners') {
-    const read = globalThis.getEventListeners;
+    const read = window.getEventListeners;
     own.listeners = typeof read === 'function' ? read : null;
     own.reportSilence();
   }

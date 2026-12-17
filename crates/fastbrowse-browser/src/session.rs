@@ -64,8 +64,10 @@ pub struct SnapshotScript {
     pub install: String,
     /// An expression for the installed function, which throws `SNAPSHOT_UNINSTALLED` where there is none.
     pub function: String,
-    /// An expression that installs page_world.js in the page's world, if this document has none, and evaluates to it.
-    pub page_install: String,
+    /// A statement that declares page_world.js in the page's world as `page_function`, which a document declares once.
+    pub page_declare: String,
+    /// The name page_world.js is declared by.
+    pub page_function: String,
 }
 
 impl SnapshotScript {
@@ -73,7 +75,7 @@ impl SnapshotScript {
     pub fn new(origins: &str) -> Self {
         // The event names the read world asks the page's by. Drawn for each run, so a page cannot listen for a question
         // or forge an answer by name; its answers are hints about page data either way, never a gate's input.
-        let [ask, reply] = [(); 2].map(|()| {
+        let [ask, reply, page_function] = [(); 3].map(|()| {
             let mut bytes = [0u8; 16];
             ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
                 .expect("the system random source is available");
@@ -83,6 +85,7 @@ impl SnapshotScript {
         let key = py_json(&json!(&digest[..16]));
         let unread = py_json(&json!(LISTENERS_UNREAD));
         let (ask, reply) = (py_json(&json!(ask)), py_json(&json!(reply)));
+        let page_function = format!("fastbrowse_{page_function}");
         Self {
             install: format!(
                 "((globalThis.__fastbrowseScripts ||= {{}})[{key}] ||= \
@@ -92,12 +95,16 @@ impl SnapshotScript {
                 "(globalThis.__fastbrowseScripts?.[{key}] ?? (() => {{ throw new Error({}); }})())",
                 py_json(&json!(SNAPSHOT_UNINSTALLED))
             ),
-            // The page can read this world's globals and a function's source, so the names are held in a closure,
-            // never written into the source of what the page can reach.
-            page_install: format!(
-                "((globalThis.__fastbrowseScripts ||= {{}})[{key}] ||= \
-                 ((page, ask, reply) => {{ const own = {{}}; return mode => page(mode, ask, reply, own); }})({PAGE_WORLD_JS}, {ask}, {reply}))"
+            // A `const` of the document's own scripts, by a name drawn for the run: no property of the window, so a page
+            // can neither list it nor replace it. Kept on the window, it was one of the globals Salesforce's sandbox
+            // points at the page's own in the frame it makes: marking that frame called the page's script, which left the
+            // frame unread and the page without its listener reader (#1780). The event names are held in a closure, as a
+            // page can read a function's source.
+            page_declare: format!(
+                "const {page_function} = ((page, ask, reply) => {{ const own = {{}}; \
+                 return mode => page(mode, ask, reply, own); }})({PAGE_WORLD_JS}, {ask}, {reply});"
             ),
+            page_function,
         }
     }
 }
@@ -547,7 +554,7 @@ impl BrowserSession {
             None => "null".to_owned(),
             Some(_) => py_json(&json!(origins)),
         });
-        let mut new_document_scripts = vec![format!("{}('install')", snapshot.page_install)];
+        let mut new_document_scripts = vec![format!("{} {}('install')", snapshot.page_declare, snapshot.page_function)];
         if options.refuse_cookie_banners {
             new_document_scripts.push(REFUSE_COOKIES_JS.clone());
         }

@@ -1481,12 +1481,12 @@ async fn test_an_unchanged_page_asks_its_own_world_once_for_all_its_controls() {
 async fn test_a_saved_read_checks_the_callers_native_listener_capability() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
-    let page_install = h.session.snapshot().page_install.clone();
+    let page_function = h.session.snapshot().page_function.clone();
     // Marked without the command line API, the page world has no `getEventListeners` to read listeners with.
     eval_active(
         &h.session,
         &format!(
-            "document.body.innerHTML = '<div id=target>New target</div><button>Open</button>'; {page_install}('listeners')"
+            "document.body.innerHTML = '<div id=target>New target</div><button>Open</button>'; {page_function}('listeners')"
         ),
     )
     .await;
@@ -1495,7 +1495,7 @@ async fn test_a_saved_read_checks_the_callers_native_listener_capability() {
     count_reads(&h).await;
     eval_active(&h.session, "document.querySelector('#target').addEventListener('click', () => {})").await;
     let active = h.session.active_session_id().expect("active session");
-    let mark = json!({"expression": format!("{page_install}('listeners')"), "includeCommandLineAPI": true});
+    let mark = json!({"expression": format!("{page_function}('listeners')"), "includeCommandLineAPI": true});
     h.session.send("Runtime.evaluate", mark, Some(&active)).await.expect("mark");
     let after = h.observe().await;
     assert_eq!(reads(&h).await, (1, 0), "a read kept without the listener API served one with it");

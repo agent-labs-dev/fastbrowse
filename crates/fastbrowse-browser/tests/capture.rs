@@ -3,7 +3,7 @@ mod misc_support;
 
 use std::collections::HashSet;
 
-use common::{Harness, eval_active, harness, sites, wait_until};
+use common::{Harness, eval_active, eval_read, harness, sites, wait_until};
 use fastbrowse_core::page::BlockKind;
 use misc_support::{content_capture, path, set_body, text_of, texts};
 
@@ -1743,7 +1743,7 @@ async fn test_a_guard_after_the_snapshot_reads_the_changed_page() {
 async fn test_a_new_document_installs_snapshot_as_it_starts() {
     let Some(h) = harness().await else { return };
     h.page.navigate(&sites().main, None).await.expect("navigate");
-    let installed = eval_active(&h.session, "Object.keys(globalThis.__fastbrowseScripts || {}).length").await;
+    let installed = eval_read(&h.session, "Object.keys(globalThis.__fastbrowseScripts || {}).length").await;
     assert_eq!(installed, serde_json::json!(1));
     h.close().await;
 }
@@ -1752,11 +1752,11 @@ async fn test_a_new_document_installs_snapshot_as_it_starts() {
 async fn test_a_document_without_snapshot_installs_it_on_the_first_call() {
     let Some(h) = harness().await else { return };
     h.page.navigate(&sites().main, None).await.expect("navigate");
-    // As a document older than the session would be, or one whose script removed the global.
-    eval_active(&h.session, "delete globalThis.__fastbrowseScripts").await;
+    // As a document older than the session would be.
+    eval_read(&h.session, "delete globalThis.__fastbrowseScripts").await;
     let observation = h.observe().await;
     assert!(!observation.controls.is_empty());
-    assert_eq!(eval_active(&h.session, "!!globalThis.__fastbrowseScripts").await, serde_json::json!(true));
+    assert_eq!(eval_read(&h.session, "!!globalThis.__fastbrowseScripts").await, serde_json::json!(true));
     h.close().await;
 }
 

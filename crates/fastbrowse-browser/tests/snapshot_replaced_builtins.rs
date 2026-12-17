@@ -118,3 +118,36 @@ async fn a_page_whose_contains_throws_is_still_read_and_clicked() {
     assert!(h.page.observe().await.expect("observe").controls.iter().any(|c| c.label == "Scheduled"));
     h.close().await;
 }
+
+/// Salesforce's sandbox makes a hidden same-origin frame, points every global of its window at the page's own, and
+/// reopens its document, which drops the window's listeners. The run's script for the page's world was found by a global,
+/// so marking the frame reached the page's script instead: the frame was never read, and the page lost its listener
+/// reader (#1780).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_whose_globals_are_the_pages_is_still_read() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h.session,
+        r##"(() => {
+          document.body.innerHTML = '<div id="outside">Outside</div><iframe sandbox="allow-same-origin allow-scripts"></iframe>';
+          document.querySelector('#outside').addEventListener('click', () => {});
+          const frame = document.querySelector('iframe').contentWindow;
+          for (const key of Reflect.ownKeys(frame)) {
+            if (Object.getOwnPropertyDescriptor(frame, key).configurable && key in window)
+              Object.defineProperty(frame, key, { configurable: true, get: () => window[key], set: value => { window[key] = value; } });
+          }
+          frame.document.open();
+          frame.document.write('<div id="inside">Inside the sandbox</div>');
+          frame.document.close();
+          frame.document.querySelector('#inside').addEventListener('click', () => {});
+        })()"##,
+    )
+    .await;
+    let observation = h.page.observe().await.expect("observe a frame whose globals are the page's");
+    let labels: Vec<_> = observation.controls.iter().map(|c| c.label.as_str()).collect();
+    assert!(labels.contains(&"Outside"), "{labels:?}");
+    assert!(labels.contains(&"Inside the sandbox"), "{labels:?}");
+    h.close().await;
+}

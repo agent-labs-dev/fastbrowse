@@ -207,14 +207,13 @@
   const askAgain = elements => {
     const groups = new Map();
     for (const e of elements) {
-      const numbered = elementNumbers.get(e);
-      if (!numbered || numbered.doc !== e.ownerDocument) continue;
-      if (!groups.has(numbered.witness)) groups.set(numbered.witness, []);
-      groups.get(numbered.witness).push(e);
+      const doc = e.ownerDocument;
+      if (elementNumbers.get(e)?.doc !== doc) continue;
+      if (!groups.has(doc)) groups.set(doc, []);
+      groups.get(doc).push(e);
     }
-    for (const [witness, group] of groups) {
-      const numbers = group.map(e => elementNumbers.get(e).number);
-      const answers = ask(group[0].ownerDocument, ['elements', REACT_HOVER, witness, numbers]);
+    for (const [doc, group] of groups) {
+      const answers = ask(doc, ['elements', REACT_HOVER, group.map(e => elementNumbers.get(e).number)]);
       group.forEach((e, i) => answers?.[i] && elementFacts.set(e, answers[i]));
     }
   };
@@ -227,7 +226,7 @@
     let facts = elementFacts?.get(e);
     if (!facts) {
       const answer = ask(e, ['element', REACT_HOVER]);
-      if (answer) elementNumbers.set(e, { doc: e.ownerDocument, witness: answer.witness, number: answer.number });
+      if (answer) elementNumbers.set(e, { doc: e.ownerDocument, number: answer.number });
       facts = answer?.facts ?? {};
       elementFacts?.set(e, facts);
     }

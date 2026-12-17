@@ -2120,16 +2120,24 @@ impl CdpPage {
             // (page_world.js `listeners`) and installs that script in a document that started before the run. The
             // function answers only for its own realm, so each same-process frame's page world reads its own too:
             // read from the parent alone, a frame's listened span was no control (#1312).
-            let mark = |unique: Option<String>| {
+            let mark = |unique: Option<String>| async move {
+                let script = self.session.snapshot();
+                let function = &script.page_function;
                 let mut mark = json!({
-                    "expression": format!("({})('listeners')", self.session.snapshot().page_install),
+                    "expression": format!("typeof {function} === 'function' ? {function}('listeners') : null"),
                     "includeCommandLineAPI": true,
                     "returnByValue": true,
                 });
                 if let Some(unique) = unique {
                     mark["uniqueContextId"] = unique.into();
                 }
-                mark
+                let marked = self.session.send("Runtime.evaluate", mark.clone(), Some(session_id)).await?;
+                if marked["result"]["value"].is_null() && marked.get("exceptionDetails").is_none() {
+                    // No expression can declare the script only where it is missing, so that takes a second evaluate.
+                    mark["expression"] = format!("{} {function}('listeners')", script.page_declare).into();
+                    self.session.send("Runtime.evaluate", mark, Some(session_id)).await?;
+                }
+                Ok::<_, BrowserError>(())
             };
             // A look that first touches a frame's document makes Chrome create that frame's page world, and reports it
             // before the look's own answer, so a look still unread after its marks has met a world it can mark now.
@@ -2145,17 +2153,12 @@ impl CdpPage {
                 let worlds: Vec<String> =
                     self.session.main_worlds(session_id).into_iter().filter(|world| !marked.contains(world)).collect();
                 if worlds.is_empty() && marked.is_empty() {
-                    self.session.send("Runtime.evaluate", mark(None), Some(session_id)).await?;
+                    mark(None).await?;
                     marked.insert(String::new());
                 }
                 // Sent together, so a page of many frames waits one round trip, not one per frame. A frame can go away
                 // between the event and its call, which leaves it nothing to read.
-                futures_util::future::join_all(
-                    worlds.iter().map(|world| {
-                        self.session.send("Runtime.evaluate", mark(Some(world.clone())), Some(session_id))
-                    }),
-                )
-                .await;
+                futures_util::future::join_all(worlds.iter().map(|world| mark(Some(world.clone())))).await;
                 marked.extend(worlds);
                 out = run(params.clone()).await?;
                 if !out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(LISTENERS_UNREAD))
