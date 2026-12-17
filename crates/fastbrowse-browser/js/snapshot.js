@@ -188,6 +188,8 @@
     typeof target?.nodeType === 'number' &&
     (property === 'onclick' || (target.localName?.includes('-') === true && !(property in target)));
   const PAGE_FUNCTION = () => {};
+  // False once this script's own run ends: what it keeps for the rest of itself is not kept for a later script.
+  let reading = true;
   // React 17+ attaches no listener to an element: its root hears every hover and calls the handler the element's
   // current props name, which it keeps on an expando (page_world.js `reactProps`). Chrome's reader sees only the root,
   // so the props are the one place the page says which element reveals something on hover.
@@ -196,12 +198,37 @@
     'onMouseEnterCapture', 'onMouseOverCapture', 'onPointerEnterCapture', 'onPointerOverCapture',
   ];
   // What the page's world knows of an element (the event types it listens for, whether its React props name a hover
-  // handler, its `onclick`), asked once a look: one crossing per element rather than one per question.
-  let elementFacts = new Map();
+  // handler, its `onclick`), asked once a look. The first look to need an element asks about it alone; a later look
+  // asks about every element the last one needed together, one crossing a document, so an unchanged page is not charged
+  // a crossing for each of its controls. What the page's world cannot answer together is asked alone.
+  const elementNumbers = (own.elementNumbers ||= new WeakMap());
+  let elementFacts = null;
+  let neededFacts = new Set();
+  const askAgain = elements => {
+    const groups = new Map();
+    for (const e of elements) {
+      const numbered = elementNumbers.get(e);
+      if (!numbered || numbered.doc !== e.ownerDocument) continue;
+      if (!groups.has(numbered.witness)) groups.set(numbered.witness, []);
+      groups.get(numbered.witness).push(e);
+    }
+    for (const [witness, group] of groups) {
+      const numbers = group.map(e => elementNumbers.get(e).number);
+      const answers = ask(group[0].ownerDocument, ['elements', REACT_HOVER, witness, numbers]);
+      group.forEach((e, i) => answers?.[i] && elementFacts.set(e, answers[i]));
+    }
+  };
   const factsOf = e => {
+    if (reading && !elementFacts) {
+      elementFacts = new Map();
+      askAgain(registry.kept?.[mode]?.neededFacts ?? []);
+    }
+    neededFacts?.add(e);
     let facts = elementFacts?.get(e);
     if (!facts) {
-      facts = ask(e, ['element', REACT_HOVER]) ?? {};
+      const answer = ask(e, ['element', REACT_HOVER]);
+      if (answer) elementNumbers.set(e, { doc: e.ownerDocument, witness: answer.witness, number: answer.number });
+      facts = answer?.facts ?? {};
       elementFacts?.set(e, facts);
     }
     return facts;
@@ -662,13 +689,13 @@
   // the rest of it. `registry.guard` reads them again in a later script, against a page that may have changed
   // since, so the reuse ends as soon as this one does, whether it returns or throws.
   const caches = [];
-  let reading = true;
   registry.nativeQueueMicrotask ||= window.queueMicrotask.bind(window);
   registry.nativeQueueMicrotask(() => {
     reading = false;
     listenerStates = null;
     hoverStates = null;
     elementFacts = null;
+    neededFacts = null;
     for (const cache of caches) cache.clear();
     caches.length = 0;
   });
@@ -2982,6 +3009,7 @@
     undefinedElements: walkedRoots.flatMap(([root]) => own.queryTrees.get(root).undefinedElements),
     listenerStates: [...listenerStates],
     hoverStates: [...hoverStates],
+    neededFacts: [...neededFacts],
     listenerAPI: listenerAPI(document),
     inputs: renderInputs,
     url: location.href,

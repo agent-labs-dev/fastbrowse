@@ -30,6 +30,10 @@
     const keys = Object.keys;
     const startsWith = String.prototype.startsWith;
     const now = performance.now.bind(performance);
+    const connected = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get;
+    const NativeWeakRef = WeakRef;
+    const { deref } = WeakRef.prototype;
+    const { get: mapGet, set: mapSet, delete: mapDelete } = Map.prototype;
     // Kept for the autoconsent bundle, which runs in this world and must not hold a settle with its own waits.
     registry.nativeSetTimeout ||= window.setTimeout.bind(window);
     registry.nativeClearTimeout ||= window.clearTimeout.bind(window);
@@ -277,13 +281,38 @@
       if (typeof value === 'function') return { function: true };
       return value === null || typeof value !== 'object' ? { value } : {};
     };
+    const facts = (e, names) => ({ listens: listens(e), react: reactProps(e, names), onclick: property(e, 'onclick') });
+    // The elements the read world has asked about, by the number each was answered with, so a later look asks about all
+    // of them in one crossing: a crossing each was a third of an unchanged calendar's read. `witnessId` tells this
+    // witness's numbers from those of one it replaced. Held weakly, as an element the page dropped is never asked again.
+    const witnessId = Math.random();
+    const asked = new Map();
+    const forgotten = new FinalizationRegistry(number => apply(mapDelete, asked, [number]));
+    const remember = FinalizationRegistry.prototype.register;
+    let numbered = 0;
     const answer = (question, target) => {
       switch (question[0]) {
         // null until the evaluate with the command line API has handed over `getEventListeners`.
         case 'ready': return 'listeners' in own ? Boolean(own.listeners) : null;
-        // All a look asks of one element, in one crossing: each was an event of its own, and a look made hundreds.
-        case 'element':
-          return { listens: listens(target), react: reactProps(target, question[1]), onclick: property(target, 'onclick') };
+        // All a look asks of one element, and the number that asks it again.
+        case 'element': {
+          const number = ++numbered;
+          apply(mapSet, asked, [number, new NativeWeakRef(target)]);
+          apply(remember, forgotten, [target, number]);
+          return { facts: facts(target, question[1]), witness: witnessId, number };
+        }
+        // The same of every element numbered, null for one this world no longer holds or that left the document, whose
+        // own question would not reach here either.
+        case 'elements': {
+          const found = [];
+          const numbers = question[3];
+          for (let i = 0; i < numbers.length; i++) {
+            const ref = question[2] === witnessId ? apply(mapGet, asked, [numbers[i]]) : undefined;
+            const e = ref && apply(deref, ref, []);
+            found[i] = e && apply(connected, e, []) ? facts(e, question[1]) : null;
+          }
+          return found;
+        }
         case 'property': return property(target, question[1]);
         case 'read': {
           const quiet = registry.quiet;

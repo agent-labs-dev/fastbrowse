@@ -164,10 +164,11 @@ each document, on the browser's own built-ins: a page that replaces `contains`, 
 frame's `contentDocument` in its own world, as Salesforce's Lightning pages do, changes nothing the read calls. What
 only the page's world holds (the listeners Chrome reports, React's props, a handler a script set, a custom element's
 own properties, the timers an action started) is asked of a small script there over an event pair whose names each run
-draws at random, once per element a read looks at. Its answers are
-page data, as the page's DOM is, and no authorization or secret check reads them. A document whose page script was not
-installed at its start says so, and the read installs it before reading; a document that runs no listeners, as a CSP
-sandbox without `allow-scripts` serves, reads as having no page listeners.
+draws at random. A read asks once about each element it first meets, and the next read asks about all of those
+together, so checking that a page has not changed does not cost a question per control. The answers are page data, as
+the page's DOM is, and no authorization or secret check reads them. A document whose page script was not installed at
+its start says so, and the read installs it before reading; a document that runs no listeners, as a CSP sandbox without
+`allow-scripts` serves, reads as having no page listeners.
 
 Browser and HTTP captures keep the document title as a citable `document_title` block. It has its own source span
 and participates in the capture hash and secret masking. Read candidates name their source kind, so the browser

@@ -1442,6 +1442,41 @@ async fn test_pointer_listener_changes_renew_a_saved_observation() {
     h.close().await;
 }
 
+/// What only the page's world knows of an element is asked across worlds. An event each made an unchanged calendar cost
+/// the renderer twice what it did before the read had a world of its own, so a look asks about every element the last
+/// one needed at once: the questions a kept page costs do not grow with its controls.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_unchanged_page_asks_its_own_world_once_for_all_its_controls() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let mut asked = vec![];
+    for count in [5, 60] {
+        h.goto("/icons.html").await;
+        eval_active(
+            &h.session,
+            &format!(
+                "document.body.innerHTML = Array.from({{length: {count}}}, (_, i) => \
+                 `<div class=card>Card ${{i}}</div>`).join(''); \
+                 for (const e of document.querySelectorAll('.card')) e.addEventListener('click', () => {{}}); true"
+            ),
+        )
+        .await;
+        let first = h.page.observe().await.unwrap();
+        let cards = first.controls.iter().filter(|c| c.label.starts_with("Card ")).count();
+        assert_eq!(cards, count, "each listening card is a control");
+        common::eval_read(
+            &h.session,
+            "(() => { const native = EventTarget.prototype.dispatchEvent; globalThis.asks = 0; \
+             EventTarget.prototype.dispatchEvent = function (event) { globalThis.asks++; return native.call(this, event); }; })()",
+        )
+        .await;
+        h.page.observe().await.unwrap();
+        asked.push(common::eval_read(&h.session, "globalThis.asks").await.as_i64().unwrap());
+    }
+    assert!(asked[0] > 0, "the look asks the page's world");
+    assert_eq!(asked[0], asked[1], "questions asked of 5 and of 60 controls");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_saved_read_checks_the_callers_native_listener_capability() {
     let _turn = turn().await;
