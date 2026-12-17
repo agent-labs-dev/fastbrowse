@@ -1532,6 +1532,20 @@ async fn test_a_commit_after_the_runs_first_is_checked_against_the_steps_already
     }
 }
 
+/// A refused conditional commit says which way the page fell short, so a driver that read the condition off the page
+/// knows whether to read more of it or to do something else first (#1603).
+#[tokio::test]
+async fn test_a_refused_conditional_commit_says_whether_the_page_showed_another_state_or_too_little() {
+    for (met, said) in
+        [("not", "a state in which the task says not to do this"), ("unclear", "does not show it allows this")]
+    {
+        let chosen = [("values", "first"), ("met", met)];
+        let (gated, _, _) = gate_post_after_commits(1, &[("conditional", 0.1)], &chosen).await;
+        let Err(Flow::Unsure(unsure)) = gated else { panic!("{met}: not refused once") };
+        assert!(unsure.reason.contains(said), "{met}: {}", unsure.reason);
+    }
+}
+
 /// A step held for confirmation says which step waits and how to let the run take it, and is recorded as refused, not
 /// failed with no failure named: a caller told only that a Post "needs confirmation" asked a person to post (#1413).
 #[tokio::test]

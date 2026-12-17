@@ -39,11 +39,13 @@ from fastbrowse.models import (
     Limits,
     LLMPurpose,
     LocalChrome,
+    Operation,
     RunCancelled,
     SecretRef,
     Status,
     StepEvent,
 )
+from fastbrowse.page import Action
 from fastbrowse.telemetry import BudgetExceeded, Ledger, traced
 from tests.scripted import ScriptedJev, ScriptedLLM, quoting, steps
 
@@ -86,6 +88,16 @@ def _ends_mid_json(error: ValidationError) -> bool:
         detail["type"] == "json_invalid" and str(detail.get("ctx", {}).get("error", "")).startswith("EOF")
         for detail in error.errors(include_url=False)
     )
+
+
+def test_an_upload_action_carries_a_file_that_is_not_text_across_the_core_boundary() -> None:
+    png = b"\x89PNG\r\n\x1a\n\xff\x00"
+    file = Attachment(name="a.png", mime_type="image/png", content=png)
+    action = Action(operation=Operation.UPLOAD, target_id="1", files=(file,))
+    written = json.loads(action.model_dump_json())
+    assert base64.b64decode(written["files"][0]["content"]) == png
+    assert Action.model_validate_json(action.model_dump_json()).files[0].content == png
+    assert Attachment(name="a.txt", mime_type="text/plain", content=b"hello").content == b"hello"
 
 
 def test_arguments_become_the_run_task_the_core_reads() -> None:
