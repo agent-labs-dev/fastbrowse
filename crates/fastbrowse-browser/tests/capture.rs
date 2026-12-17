@@ -1308,6 +1308,28 @@ async fn test_a_lone_highlighted_card_in_a_list_like_a_long_one_is_a_record() {
     h.close().await;
 }
 
+/// A one-label control still keeps what is its own inside it: a fare option's perks are records of their own, and a
+/// button wrapping a link keeps the link's destination.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_one_label_control_keeps_records_and_links_inside_it() {
+    let perk = |name: &str| format!("<div class='perk'><div>{name}</div><div>Included</div></div>");
+    let markup = format!(
+        "<div role='radiogroup'><div role='radio' aria-checked='false'><div>Basic</div>{}{}{}</div></div>\
+         <div role='button'><a href='/next'>Next page</a></div>",
+        perk("Seat"),
+        perk("Bag"),
+        perk("Meal"),
+    );
+    let Some(h) = icons_with(&markup).await else { return };
+    let capture = content_capture(&h.page).await;
+    let records: Vec<_> = capture.blocks.iter().filter(|b| b.whole_record).map(|b| text_of(&capture, b)).collect();
+    assert_eq!(records, ["Seat\nIncluded", "Bag\nIncluded", "Meal\nIncluded"]);
+    let link = capture.blocks.iter().find(|b| text_of(&capture, b) == "Next page").expect("link block");
+    assert_eq!(link.kind, BlockKind::Link);
+    assert!(link.href.as_deref().is_some_and(|href| href.ends_with("/next")), "{link:?}");
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_two_linked_cards_inside_unlabelled_wrappers_remain_separate_records() {
     let markup = concat!(

@@ -840,6 +840,7 @@
   const flatAll = (root, selector) =>
     flatChildren(root).flatMap(n => (n.nodeType === 1 ? [...(n.matches(selector) ? [n] : []), ...flatAll(n, selector)] : []));
   const holdsPlaced = e => flatAll(e, PLACED).length > 0;
+  const OWN_BLOCK = `${PLACED},h1,h2,h3,h4,h5,h6,table,iframe,frame,a[href]`;
   function itemPlace(node) {
     const el = node && flatClosest(node, PLACED);
     if (!el) return {};
@@ -929,7 +930,9 @@
     // A button and the ARIA roles whose children are presentational have one label, however its parts are laid out.
     // A sort tab's "Cheapest" and "from $476" read as two blocks: the value lost what it was the lowest of, Jev judged
     // it no stated minimum, and an answer over a list ranked otherwise went unchecked against it (#1789).
-    if (el.matches(ONE_LABEL) && !holdsPlaced(el) && !el.querySelector('h1,h2,h3,h4,h5,h6,table,iframe,frame')) {
+    // Pages nest more than a label in one all the same, and what has a block or a place of its own keeps it: a fare
+    // option's repeated perks are records, and a link has a destination.
+    if (el.matches(ONE_LABEL) && !flatAll(el, '*').some(c => c.matches(OWN_BLOCK) || recordText(c) !== null)) {
       push('paragraph', textOf(el), { links: linksIn([el]) }, [el]);
       pushFields(el);
       return;
