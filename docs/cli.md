@@ -41,7 +41,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--local` | an alias for `--extension` |
 | `--extension-browser LABEL` | with the extension connected in more than one browser, use the one its popup labels `LABEL` |
 | `--open-chrome` | with the extension, start Chrome (or the browser `FASTBROWSE_CHROME` names) when no browser has it connected, and wait up to a minute for it to connect; a shell with no display still ends `error` |
-| `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY` |
+| `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY`. The run, its models and its billing stay on this machine; it does not call the hosted fastbrowse Cloud API |
 | `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
 | `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
 | `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |

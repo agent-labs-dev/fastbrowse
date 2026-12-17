@@ -29,7 +29,9 @@ options:
                         an address the task writes, or the LLM opens a page
   --context CONTEXT     background the run may use but never treats as part of
                         the task, such as where the request came from
-  --cloud               use Browser Use Cloud instead of the extension
+  --cloud               run in a Browser Use Cloud browser instead of the
+                        extension (needs BROWSER_USE_API_KEY); this is not
+                        the hosted fastbrowse Cloud API
   --local               use your own Chrome through the extension (the default)
   --headed              unsupported: local CLI browsing requires the extension
   --profile PROFILE     unsupported: use a profile with the extension installed
