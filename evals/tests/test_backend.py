@@ -379,6 +379,33 @@ async def test_the_local_arms_latency_stops_when_the_run_returns_not_after_retai
     assert result["latency_ms"] < 300  # ty: ignore[unsupported-operator]
 
 
+async def test_a_cloud_trial_records_its_browser_and_live_view_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cloud trial kept only `browser: cloud`, and Browser Use clears the live link once the browser stops, so no
+    trial could be watched or reviewed from its row (#1790)."""
+    live_url = "https://live.browser-use.com/?wss=browser-1"
+
+    @asynccontextmanager
+    async def cloud_browser(http: object, *, screen: tuple[int, int], minutes: int):
+        yield Browser(cdp_url="ws://browser", browser_id="browser-1", live_url=live_url)
+
+    async def run_task(*args: object, **kwargs: object) -> RunResult:
+        return RunResult(
+            status=Status.COMPLETE, answer="a", data=None, evidence=(), steps=(), cost=CostBreakdown(), artifacts=()
+        )
+
+    monkeypatch.setattr(backend, "cloud_browser", cloud_browser)
+    monkeypatch.setattr(backend, "run_task", run_task)
+    monkeypatch.setattr(backend, "start_url", lambda task: "https://example.com/")
+    monkeypatch.setattr(backend, "answer_model", lambda task_id: None)
+    monkeypatch.setattr(backend, "secrets_origin", lambda task: "https://example.com")
+    harness = backend.FastbrowseHarness(observer="plain-cdp")
+    harness._trial = SimpleNamespace(assets=None)  # ty: ignore[invalid-assignment]
+    harness._task = SimpleNamespace(id="t", secrets={}, meta=SimpleNamespace(authorizes=False))  # ty: ignore[invalid-assignment]
+    harness._turn_ends_at = time.monotonic() + 600
+    await harness.execute(SimpleNamespace(text="t"))  # ty: ignore[invalid-argument-type]
+    assert harness.trial_details()["browsers"] == [{"browser_id": "browser-1", "live_url": live_url}]
+
+
 async def test_a_run_that_opens_the_callers_browser_keeps_its_final_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
