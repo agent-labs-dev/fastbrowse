@@ -57,7 +57,10 @@ is also asked about in the same request, against the task and the action alone: 
 whatever the page shows, is refused once, and so is one the question goes unanswered for. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
+it does not. That request asks about the condition alone, since the question above already judges what the task
+rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
+not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
+fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
 its gates. Authorization does not lift any of these rules: it lets a run commit what
 the task asks for, never what the task forbids.
 
