@@ -5,7 +5,8 @@
 //! fastbrowse "Send the form" --start https://example.com/contact --authorize --json
 //! ```
 //!
-//! The user's browser through the extension by default; `--cloud` opts into Browser Use Cloud. The answer goes to
+//! The user's browser through the extension by default; `--cloud` opts into a Browser Use Cloud browser, and `--hosted`
+//! sends the whole run to the hosted fastbrowse API. The answer goes to
 //! stdout, progress and warnings to stderr, and the exit code says how the run ended: 0 only for `complete`.
 
 use std::collections::HashMap;
@@ -102,7 +103,7 @@ impl Build {
         line
     }
 
-    fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub(crate) fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::from_iter([
             ("fastbrowse_version".into(), env!("CARGO_PKG_VERSION").into()),
             ("git_sha".into(), self.git_sha.clone().into()),
@@ -122,6 +123,7 @@ pub fn parser(build: &Build) -> Parser {
             Opt::value("--context"),
             Opt::flag("--cloud"),
             Opt::flag("--local"),
+            Opt::flag("--hosted"),
             Opt::flag("--headed"),
             Opt::value("--profile"),
             Opt::value("--cloud-profile"),
@@ -168,6 +170,8 @@ pub struct Args {
     pub context: Option<String>,
     pub cloud: bool,
     pub local: bool,
+    /// Run the whole task on the hosted fastbrowse API instead of this machine.
+    pub hosted: bool,
     pub headed: bool,
     pub profile: Option<PathBuf>,
     pub cloud_profile: Option<String>,
@@ -246,6 +250,7 @@ pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
         context: text("--context"),
         cloud: parsed.flag("--cloud"),
         local: parsed.flag("--local"),
+        hosted: parsed.flag("--hosted"),
         headed: parsed.flag("--headed"),
         profile: path("--profile"),
         cloud_profile: text("--cloud-profile"),
@@ -317,7 +322,9 @@ fn read_attachments(attachments: &mut [RunAttachment], paths: &[PathBuf]) -> Res
 }
 
 /// The JSON Schema object `--output-schema` names, read now so a bad file fails before a browser is opened.
-fn output_schema(path: &std::path::Path) -> Result<serde_json::Map<String, serde_json::Value>, ConfigurationError> {
+pub(crate) fn output_schema(
+    path: &std::path::Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, ConfigurationError> {
     let refuse = |why: String| ConfigurationError(format!("--output-schema {}: {why}", path.display()));
     let text = std::fs::read_to_string(path).map_err(|error| refuse(error.to_string()))?;
     match serde_json::from_str(&text).map_err(|error| refuse(error.to_string()))? {
@@ -497,6 +504,9 @@ fn progress(streams: Streams, steps: Arc<std::sync::atomic::AtomicUsize>) -> fas
 
 /// The exit code of a run that got as far as starting, or the configuration error that stopped it.
 pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationError> {
+    if args.hosted {
+        return crate::hosted::run(args, context).await;
+    }
     let explicit_extension = args.extension || args.extension_browser.is_some();
     let extension = explicit_extension || (!args.cloud && !args.fetch);
     if args.cloud {
