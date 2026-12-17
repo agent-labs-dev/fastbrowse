@@ -46,6 +46,11 @@ struct Seen {
 /// The hosted API: `POST /v1/runs` accepts a run that is running with one step, and each read after that shows it
 /// finished as `finish` says, or still running when `finish` is None.
 async fn api(finish: Option<Value>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    api_accepting_after(Duration::ZERO, finish).await
+}
+
+/// As [`api`], answering `POST /v1/runs` only `accepts` after it arrived.
+async fn api_accepting_after(accepts: Duration, finish: Option<Value>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
@@ -103,6 +108,9 @@ async fn api(finish: Option<Value>) -> (String, Arc<Mutex<Vec<Seen>>>) {
                     done["steps"] = json!([step(1), step(2)]);
                     done
                 };
+                if line.starts_with("POST /v1/runs HTTP") {
+                    tokio::time::sleep(accepts).await;
+                }
                 let text = reply.to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
@@ -215,13 +223,25 @@ async fn a_hosted_run_refuses_what_the_api_cannot_take() {
 /// browsing and billing with no one waiting for its answer.
 #[tokio::test]
 async fn an_interrupted_hosted_run_is_cancelled_on_the_service() {
-    let (base, seen) = api(None).await;
+    interrupted_run_is_cancelled(Duration::ZERO, Duration::from_secs(3)).await;
+}
+
+/// Interrupted after the service took the run and before its answer arrived, the command has no id to cancel yet: the
+/// submission is seen through and the run it names cancelled.
+#[tokio::test]
+async fn a_hosted_run_interrupted_while_it_is_submitted_is_cancelled_on_the_service() {
+    interrupted_run_is_cancelled(Duration::from_secs(2), Duration::from_millis(500)).await;
+}
+
+async fn interrupted_run_is_cancelled(accepts: Duration, interrupted_after: Duration) {
+    let (base, seen) = api_accepting_after(accepts, None).await;
     let environ = [("FASTBROWSE_API_KEY", "fbh_test_1"), ("FASTBROWSE_BASE_URL", base.as_str())];
     let recorder = Recorder::default();
     let (context, _, _) = context(&environ, &recorder);
     let argv = vec!["t".to_owned(), "--hosted".to_owned()];
-    let interrupted = tokio::time::timeout(Duration::from_secs(3), cli::main(&argv, &context)).await;
+    let interrupted = tokio::time::timeout(interrupted_after, cli::main(&argv, &context)).await;
     assert!(interrupted.is_err(), "the run was still going when it was interrupted");
+    assert_eq!(seen.lock().unwrap()[0].line, "POST /v1/runs HTTP/1.1");
     let cancelled = tokio::time::timeout(Duration::from_secs(10), async {
         while !seen.lock().unwrap().iter().any(|seen| seen.line == "POST /v1/runs/run_1/cancel HTTP/1.1") {
             tokio::time::sleep(Duration::from_millis(50)).await;

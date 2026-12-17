@@ -887,8 +887,10 @@ impl Agent {
     ) -> Step {
         let thresholds = &self.config.thresholds;
         let authorized = state.authorization.irreversible_actions;
-        let unclicked =
+        let earlier =
             unclicked_commit(&state.history, observation, decision.operation, decision.target.as_ref(), label);
+        let unclicked = earlier.is_some();
+        let unclicked_request = earlier.is_some_and(|entry| !entry.approved);
         // The run's own steps go to every question about the action, not only the condition check: the page's text
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
@@ -969,8 +971,9 @@ impl Agent {
             // informs the person. A press of this control the run counted as a commit, but for which Chrome sent no
             // click, was the task's request carried out only if the control acted on the press: the retry goes to the
             // page check below, which refuses it once the page shows it done. Refused as an extra commit, a Post whose
-            // first press did nothing was never sent (#1723).
-            let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked);
+            // first press did nothing was never sent (#1723). A press the person approved was never read as the task's
+            // request, so it carries none to its retry, which goes back to them.
+            let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked_request);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
             if reversible && keeps && !wanted {
@@ -1004,6 +1007,7 @@ impl Agent {
             }
             if reversible || wanted {
                 state.committing = !reversible;
+                state.approved = false;
                 state.keeping = keeps;
                 self.trace_authorization(
                     state,
@@ -1078,6 +1082,7 @@ impl Agent {
         match approve(request).await {
             Approval::Approved => {
                 state.committing = true;
+                state.approved = true;
                 self.trace_authorization(state, decision, GateReason::PersonApproved);
                 Some(Ok(()))
             }
@@ -1650,18 +1655,18 @@ const UNCLICKED_RETRY: &str = "An earlier press of it was counted as a commit, b
                                because the pressed element was replaced while held down, so it may have sent nothing; \
                                the page shows whether it did.";
 
-/// Whether the latest commit the run counted on this control was a press Chrome sent no click for: that commit was
+/// The latest commit the run counted on this control, when it was a press Chrome sent no click for: that commit was
 /// made only if the control acted on the press. A clicked commit of it since is a commit made, and a retry after it is
 /// an extra one (#1317). The control is the one the press went to, by its form, frame, place in its list and document,
 /// not its label: a Post under another comment reads alike and was never pressed.
-fn unclicked_commit(
-    history: &[HistoryEntry],
+fn unclicked_commit<'a>(
+    history: &'a [HistoryEntry],
     observation: &Observation,
     operation: Operation,
     target: Option<&Control>,
     label: &str,
-) -> bool {
-    let Some(target) = target else { return false };
+) -> Option<&'a HistoryEntry> {
+    let target = target?;
     let place = fastbrowse_core::safety::item_place(target);
     history
         .iter()
@@ -1675,7 +1680,7 @@ fn unclicked_commit(
                 && entry.place == place
                 && entry.document_key.as_deref() == Some(observation.document_key.as_str())
         })
-        .is_some_and(|entry| entry.no_click)
+        .filter(|entry| entry.no_click)
 }
 
 /// The steps a run took, in order, as the facts a condition is judged against: a task says "then" of steps whose

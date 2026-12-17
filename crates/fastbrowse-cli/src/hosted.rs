@@ -166,6 +166,27 @@ impl Drop for Submitted {
     }
 }
 
+/// Submit the run. Spawned as a task of its own, because the service can accept a run whose response has not arrived:
+/// interrupted then, the command would not know the run to cancel. The task outlives the interrupt, and with no one left
+/// to take its output, the accepted run is dropped and so cancelled.
+async fn submit(
+    http: Http,
+    base: String,
+    headers: Vec<(String, String)>,
+    body: Value,
+) -> Result<(Submitted, Value), ConfigurationError> {
+    let response = http
+        .post_json(&format!("{base}/v1/runs"), &body, &headers, REQUEST_SECONDS)
+        .await
+        .map_err(|error| ConfigurationError(format!("the hosted API could not be reached ({})", error.name())))?;
+    if !response.is_success() {
+        return Err(ConfigurationError(refused("run", &response)));
+    }
+    let run = response.json_value().unwrap_or_default();
+    let id = run.get("id").and_then(Value::as_str).unwrap_or_default();
+    Ok((Submitted { http, url: format!("{base}/v1/runs/{id}"), headers, ended: false }, run))
+}
+
 /// The status a finished run reports, or the one its state implies when the service stopped it before the agent
 /// reported one: an expired or failed run is an error, a canceled one is cancelled.
 fn status_of(run: &Value) -> Status {
@@ -189,18 +210,13 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     let body = request(args, &context.environ)?;
     let http = Http::hyper();
     let headers = vec![("authorization".to_owned(), format!("Bearer {key}"))];
-    let response = http
-        .post_json(&format!("{base}/v1/runs"), &body, &headers, REQUEST_SECONDS)
-        .await
-        .map_err(|error| ConfigurationError(format!("the hosted API could not be reached ({})", error.name())))?;
-    if !response.is_success() {
-        return Err(ConfigurationError(refused("run", &response)));
-    }
-    let mut run = response.json_value().unwrap_or_default();
+    let (mut submitted, mut run) = match tokio::spawn(submit(http, base, headers, body)).await {
+        Ok(accepted) => accepted?,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    };
     let id = run.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
     let streams = &context.streams;
     streams.eprint(&format!("  hosted run: {id}"));
-    let mut submitted = Submitted { http, url: format!("{base}/v1/runs/{id}"), headers, ended: false };
     let mut shown_live = false;
     let mut shown_steps = 0;
     let mut unreachable_since: Option<Instant> = None;

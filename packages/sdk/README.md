@@ -26,6 +26,10 @@ Chrome instead. A process inside a sandbox reaches the extension only when the s
 directory and connect to its sockets; otherwise the run ends `error` and
 [names the refusal](../../docs/troubleshooting.md#the-extension-is-not-connected). Without either a run starts a Browser Use Cloud browser, which needs `BROWSER_USE_API_KEY`.
 
+This SDK always runs the agent on your machine, with your model keys, whichever browser it drives. To send the whole
+run to the hosted fastbrowse API instead, with its models and browser billed to your `FASTBROWSE_API_KEY` account, use
+the command line's [`--hosted`](../../docs/cli.md).
+
 `await fastbrowse.extensionStatus()` reads the extension's state without starting a run: whether this fastbrowse is registered as its host, which browsers are connected (by the label `extensionBrowser` takes) and which hosts this process could not reach. When the registry cannot be read, `registrationError` says why and `registered` is false. It spends nothing.
 
 ## First run
