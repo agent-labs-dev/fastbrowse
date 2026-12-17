@@ -575,6 +575,40 @@ async fn test_an_unnamed_editor_is_named_by_what_precedes_it_not_its_live_previe
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_an_unnamed_switch_is_not_named_by_the_value_a_combobox_beside_it_shows() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    // CurseForge's description editor heads its box with an unlabelled theme switch beside the mode combobox showing
+    // "WYSIWYG". That value is the combobox's state; the switch was named by it and taken for the mode toggle (#1717).
+    let html = "<section><div><span>Description</span><div><span><input type=checkbox><span>&#8203;</span></span>\
+        <button aria-label=Snippets></button><div role=combobox aria-haspopup=listbox tabindex=0>WYSIWYG</div></div></div>\
+        <div contenteditable=true tabindex=0>Welcome text</div></section>";
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    let observation = h.observe().await;
+    h.close().await;
+    let switch = observation.controls.iter().find(|c| c.role == "checkbox").expect("the switch");
+    assert_eq!(switch.context.as_deref(), Some("Description"), "{switch:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_caption_that_reads_as_a_combobox_value_still_names_the_control_beside_it() {
+    let Some(h) = harness().await else { return };
+    for field in [
+        "<select aria-label=Color><option>Blue</option><option>Red</option></select>",
+        "<div role=combobox aria-label=Color aria-haspopup=listbox tabindex=0>Blue</div>",
+    ] {
+        h.goto("/dispatch.html").await;
+        // Only the copy of "Blue" the combobox draws is its state; the caption beside it is text of its own.
+        let html = format!("<section><div>Blue</div><button></button>{field}</section>");
+        eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(&html).unwrap())).await;
+        let observation = h.observe().await;
+        let button = observation.controls.iter().find(|c| c.role == "button").expect("the button");
+        assert_eq!(button.context.as_deref(), Some("Blue"), "{field}: {button:?}");
+    }
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_an_unnamed_field_is_named_by_the_heading_drawn_above_it_though_it_follows_in_the_dom() {
     let Some(h) = harness().await else { return };
     for editor in ["<input>", "<textarea></textarea>", "<div contenteditable=true tabindex=0>Draft</div>"] {

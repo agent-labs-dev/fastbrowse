@@ -1786,7 +1786,8 @@
       previous.text = text;
       return previous.lines;
     }
-    const lines = text.split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    // A line of only zero-width characters (a MUI switch's \u200b spacer) draws nothing, so it names nothing.
+    const lines = text.split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(line => /[^\s\p{Cf}]/u.test(line));
     own.contextLines.set(e, { text, lines });
     return lines;
   });
@@ -1884,8 +1885,20 @@
     // A table row's cells are one line of text, so a week row reads "26 27 28 29 30 1 2": a line made only of this
     // control's and its peers' labels names nothing but them.
     const onlyPeers = line => line.split(' ').every(word => word === label || peer(word));
-    const lines = renderedLines(scope)
-      .filter(line => !peer(line) && !onlyPeers(line) && !own?.has(line));
+    // A combobox shows its chosen value, which is its state and names nothing beside it: an editor's unnamed theme
+    // switch sat in a header with the mode combobox showing "WYSIWYG", was named "WYSIWYG", and was taken for the mode
+    // toggle (#1717). Only the copies the combobox draws are dropped, so a caption that reads the same still names. A
+    // control inside the combobox, a chip's remove button, is named by what the combobox shows.
+    const shown = new Map();
+    for (const [field, value] of shownValues) {
+      if (!scope.contains(field) || field.contains(element)) continue;
+      const drawn = renderedLines(field).filter(line => line === value).length;
+      shown.set(value, (shown.get(value) || 0) + drawn);
+    }
+    const lines = renderedLines(scope).filter(line => {
+      if (shown.get(line) > 0) return !shown.set(line, shown.get(line) - 1);
+      return !peer(line) && !onlyPeers(line) && !own?.has(line);
+    });
     return lines.map(line => (label ? ` ${line} `.split(` ${label} `).join(' ') : line).trim()).filter(Boolean);
   };
   const scopeOf = (element, holding) => {
@@ -1962,6 +1975,10 @@
     return found;
   };
   const offered = new Set(controls.map(c => registry.nodes.get(c.id)));
+  // Each offered combobox with the value it shows, which linesOf keeps from naming other controls.
+  const shownValues = controls
+    .filter(c => c.role === 'combobox' && c.value)
+    .map(c => [registry.nodes.get(c.id), c.value.replace(/\s+/g, ' ').trim()]);
   // What carries page state in pixels: a chart, a picture, a drawing or a video.
   const VISUAL = 'img,canvas,video,svg,picture,figure,[role="img"]';
   // A page marks an icon beside a label aria-hidden: it decorates the words and carries no state of its own.
