@@ -225,8 +225,19 @@ fn dialog(redactor: &Redactor, dialog: &Dialog) -> Dialog {
 
 /// The capture's text masked, with its masked spans counted in the raw text and its digest taken over what is shown.
 pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
-    let Capture { url, title, captured_at, sha256: _, text, blocks, inaccessible_frames, masked: _, advice, controls } =
-        capture;
+    let Capture {
+        url,
+        title,
+        captured_at,
+        sha256: _,
+        text,
+        blocks,
+        inaccessible_frames,
+        masked: _,
+        advice,
+        viewport,
+        controls,
+    } = capture;
     let shown = redactor.mask(text);
     Capture {
         url: redactor.mask(url),
@@ -237,8 +248,9 @@ pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
         blocks: blocks.iter().map(|item| block(redactor, item)).collect(),
         inaccessible_frames: *inaccessible_frames,
         masked: redactor.masked_spans(text),
-        // A mask keeps every code point in place, so the advice stays where it was.
+        // A mask keeps every code point in place, so the advice and the viewport stay where they were.
         advice: advice.clone(),
+        viewport: *viewport,
         controls: controls
             .iter()
             .map(|ControlState { role, label, context, value, checked, selected }| ControlState {
@@ -269,6 +281,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
         links,
         whole_record,
         item_place,
+        item_path,
         in_viewport,
         fields,
     } = block;
@@ -305,6 +318,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
             .collect(),
         whole_record: *whole_record,
         item_place: *item_place,
+        item_path: item_path.clone(),
         in_viewport: *in_viewport,
         fields: fields
             .iter()

@@ -47,6 +47,7 @@ pub(crate) mod testing {
                 links: Vec::new(),
                 whole_record: false,
                 item_place: None,
+                item_path: Vec::new(),
                 in_viewport: false,
                 fields: Vec::new(),
             });
@@ -63,6 +64,7 @@ pub(crate) mod testing {
             masked: Vec::new(),
             advice: Vec::new(),
             controls: Vec::new(),
+            viewport: None,
         }
     }
 }

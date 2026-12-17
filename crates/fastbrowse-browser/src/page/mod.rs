@@ -25,7 +25,7 @@ use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::json as json_document;
 use fastbrowse_core::page::{
     ActResult, Action, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog, FillReceiver,
-    ItemPlace, Media, Observation, Page, PageResult,
+    ItemPlace, Media, Observation, Page, PageResult, PathItem,
 };
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
@@ -382,6 +382,9 @@ struct SnapshotBlock {
     /// The place of the list item the block is or sits inside.
     #[serde(default)]
     item_place: Option<ItemPlace>,
+    /// Every list item the block sits inside, outermost first, each named within its frame's capture.
+    #[serde(default)]
+    item_path: Vec<PathItem>,
     /// Some of the block is drawn inside the viewport.
     #[serde(default)]
     in_viewport: bool,
@@ -1302,6 +1305,7 @@ impl CdpPage {
                 masked: Vec::new(),
                 advice: Vec::new(),
                 controls: Vec::new(),
+                viewport: None,
             });
         };
         let frames = frames?;
@@ -1344,6 +1348,7 @@ impl CdpPage {
                         links: Vec::new(),
                         whole_record: block.whole_record,
                         item_place: None,
+                        item_path: Vec::new(),
                         in_viewport: false,
                         fields: block.fields.into_iter().map(|field| field.shifted(int(start))).collect(),
                     });
@@ -1402,6 +1407,12 @@ impl CdpPage {
                     links,
                     whole_record: block.whole_record,
                     item_place: block.item_place,
+                    // A frame's capture numbers its own items, so the frame names them within the page's.
+                    item_path: block
+                        .item_path
+                        .iter()
+                        .map(|step| PathItem { item: format!("{frame_key}/{}", step.item), ..step.clone() })
+                        .collect(),
                     in_viewport: block.in_viewport,
                     fields: Vec::new(),
                 });
@@ -1445,6 +1456,7 @@ impl CdpPage {
                     links: Vec::new(),
                     whole_record: false,
                     item_place: None,
+                    item_path: Vec::new(),
                     in_viewport: false,
                     fields: Vec::new(),
                 });
@@ -1463,6 +1475,7 @@ impl CdpPage {
             masked: Vec::new(),
             advice,
             controls: Vec::new(),
+            viewport: None,
         }
         .with_document_title())
     }

@@ -1168,4 +1168,9 @@ impl fastbrowse_core::llm::LLMClient for OpenAICompatibleLLM {
             self.listed_ceiling(model).await.map(|ceiling| ceiling.prompt)
         })
     }
+
+    fn image_tokens(&self, purpose: LLMPurpose, width: u64, height: u64) -> u64 {
+        let model = self.models.get(&purpose).map_or("", |model| model.as_str());
+        fastbrowse_core::llm::image_tokens_of(model, width, height)
+    }
 }

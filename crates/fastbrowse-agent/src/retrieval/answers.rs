@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use fastbrowse_core::citations::{page_text, text_fragment};
 use fastbrowse_core::decision::DecisionClient;
-use fastbrowse_core::llm::{LLMClient, LLMError, Message, ResponseSchema, Typed};
+use fastbrowse_core::llm::{LLMClient, LLMError, Message, ResponseSchema, Typed, image_tokens};
 use fastbrowse_core::models::{Citation, Evidence, LLMPurpose, Link, UNTRUSTED};
 use fastbrowse_core::page::{BlockKind, ItemPlace};
 use fastbrowse_core::py::json::dumps;
@@ -823,19 +823,28 @@ fn compose_messages(task: &str, written: &[String]) -> [Message; 2] {
 /// tokens than bytes. The schema and envelope are counted too, so a prompt that fits this bound leaves the provider's
 /// context window enough room for the request framing that is outside `Message`.
 fn estimated_context_bytes(messages: &[Message]) -> usize {
-    request_bytes(messages, &Typed::<AnswerDraft>::default())
+    request_bytes(messages, &Typed::<AnswerDraft>::default(), &image_tokens)
 }
 
-/// The bytes of a request for `schema`, envelope included, as `estimated_context_bytes` counts them. An image counts as
-/// the base64 data URL a client sends it in, apart from the rest: serialized as it is held, PNG bytes are not UTF-8,
-/// and the driver's context check panicked on the turn after a screenshot.
-pub(crate) fn request_bytes(messages: &[Message], schema: &dyn ResponseSchema) -> usize {
+/// The bytes of a request for `schema`, envelope included, as `estimated_context_bytes` counts them, with each image
+/// counted apart from the rest at the tokens `image_tokens` gives its width and height: serialized as it is held, PNG
+/// bytes are not UTF-8, and the driver's context check panicked on the turn after a screenshot.
+pub(crate) fn request_bytes(
+    messages: &[Message],
+    schema: &dyn ResponseSchema,
+    image_tokens: &dyn Fn(u64, u64) -> u64,
+) -> usize {
     // `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"}},` around each image's payload.
     const IMAGE_PART: usize = 67;
     let images: usize = messages
         .iter()
         .flat_map(|message| &message.images)
-        .map(|image| IMAGE_PART + image.0.len().div_ceil(3) * 4)
+        .map(|image| {
+            // A JPEG's header is not read here for its size, so one counts as the base64 text it is sent in.
+            IMAGE_PART
+                + fastbrowse_core::decision::png_size(&image.0)
+                    .map_or(image.0.len().div_ceil(3) * 4, |(width, height)| image_tokens(width, height) as usize)
+        })
         .sum();
     let messages: Vec<Message> =
         messages.iter().map(|message| Message { images: Vec::new(), ..message.clone() }).collect();
@@ -1471,10 +1480,16 @@ async fn worked_claims(
         .enumerate()
         .filter_map(|(index, claim)| match (worked.get(&index), claim.tally.as_ref()) {
             (Some(Ok(done)), Some(tally)) if done.draft.is_none() && driver_wrote && done.value != tally.written => {
-                let from = done
-                    .winner_ids
-                    .as_deref()
-                    .map_or_else(|| format!("the {} records read", done.evidence_ids.len()), quoted);
+                // The records are quoted so the driver can see what code counted: told only "from the 2 records
+                // read", it copied 2, then 1, then 6 as notes were read, though each was an advert or a logo and its
+                // own answer of 0 was right (#1764).
+                let from = done.winner_ids.as_deref().map_or_else(
+                    || match done.evidence_ids.len() {
+                        0 => "no record read".to_string(),
+                        n => format!("these {n} records read: {}", quoted(&done.evidence_ids)),
+                    },
+                    quoted,
+                );
                 disagreed.push(format!(
                     "the claim {} writes {} where code worked out {} from {from}",
                     text::repr(&claim.text),
@@ -1535,7 +1550,9 @@ async fn worked_claims(
     if !disagreed.is_empty() {
         problems.push(format!(
             "A claim's count, total or extreme is not the one code works out from every note read: {}. Write each \
-             claim with the value code found and the record it belongs to.",
+             claim with the value code found and the record it belongs to, or, when a record quoted is not one the \
+             claim counts, set its tally.scope to the records the task names, such as where they are, and code asks \
+             about every note again.",
             disagreed.join("; ")
         ));
     }

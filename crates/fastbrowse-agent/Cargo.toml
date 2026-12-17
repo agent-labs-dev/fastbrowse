@@ -22,6 +22,8 @@ fastbrowse-clients = { workspace = true }
 # read leaves its worker to the runtime's other tasks, which needs the multi-threaded runtime's `block_in_place`.
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "macros", "sync"] }
 url = "2.5.9"
+# A line longer than a screen is cut at a word's bound, so a number is never shown without its first digits.
+unicode-segmentation = "1.13.3"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "test-util"] }
