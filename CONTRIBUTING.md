@@ -138,10 +138,11 @@ cassette did not record. A cassette is the recorded questions and answers of one
 When your change alters what the agent sends to Jev or the LLM, the check fails and names the tasks that missed.
 On a pull request from a branch in this repository, a second workflow, `Cassette refill`, then does the rest:
 
-1. It fills only the missed tasks with `bench fill`, spending at most the repository variable
-   `CASSETTE_REFILL_BUDGET` (1 dollar by default).
-2. If every task replays with no miss, passes its grade and stays within the cap, it commits the new cassettes to
-   your branch (a signed commit) and CI runs again on it. Pull the branch before you push anything else.
+1. It fills only the missed tasks with `bench fill`, in parallel jobs of at most eight tasks each, spending at most
+   the repository variable `CASSETTE_REFILL_BUDGET` (1 dollar by default) across all of them.
+2. If the fill stays within the cap, it commits the cassettes of every task that replays with no miss and passes its
+   grade to your branch (a signed commit) and CI runs again on it. Pull the branch before you push anything else.
+   A task the fill never reached, because a job was cut short, is left for the next CI run, which refills it.
 3. Either way it posts one comment on the pull request with each task, its cost and why it failed, if it did.
 
 It tries each head commit once, and never refills its own commit. If it rejects a fill, fix what the comment names
