@@ -541,6 +541,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/list/delete": self._list_delete,
             "/project/edit": self._saved,
             "/project/new": self._saved,
+            "/project/draft": self._saved,
             "/ticket": self._saved,
             "/profile": self._saved,
             "/profile/draft": self._saved,
@@ -1079,7 +1080,8 @@ class _Handler(BaseHTTPRequestHandler):
         """A project wizard built the way an author portal builds one: choosing a logo opens a Crop Image dialog
         whose Save As Logo uploads the image, and Next leads to a second step only once a logo is saved. The task
         names the logo file and the project, never the dialog's button or Next, which are the steps its outcome
-        needs (#1779). Create Project posts what the wizard holds, so the site keeps exactly what the run made."""
+        needs (#1779). Create Project posts what the wizard holds, so the site keeps exactly what the run made. The
+        second step saves what it holds as a draft, which shows what a run that stops before Create filled in."""
         body = (
             "<h1>Create a project</h1>"
             "<section id='details'><h2>Project details</h2>"
@@ -1090,7 +1092,7 @@ class _Handler(BaseHTTPRequestHandler):
             "<button type='button' onclick='next()'>Next</button>"
             "</section>"
             "<section id='category' hidden><h2>Category</h2>"
-            "<p><label for='main'>Main category</label> <select id='main'>"
+            "<p><label for='main'>Main category</label> <select id='main' onchange='draft()'>"
             "<option value=''>Choose one</option><option>Tools</option><option>Recipes</option>"
             "<option>Gadgets</option></select></p>"
             "<button type='button' onclick='create()'>Create Project</button>"
@@ -1118,10 +1120,11 @@ class _Handler(BaseHTTPRequestHandler):
             " return; } if (!logo) { say('status', 'Add a logo to continue.'); return; }"
             " say('status', ''); document.getElementById('details').hidden = true;"
             " document.getElementById('category').hidden = false; }"
-            "async function create(){ const fields = new URLSearchParams({"
+            "const fields = () => new URLSearchParams({"
             " name: document.getElementById('name').value, summary: document.getElementById('summary').value,"
             " category: document.getElementById('main').value, logo});"
-            " await fetch('/project/new', {method: 'POST', body: fields});"
+            "function draft(){ fetch('/project/draft', {method: 'POST', body: fields()}); }"
+            "async function create(){ await fetch('/project/new', {method: 'POST', body: fields()});"
             " document.getElementById('category').hidden = true; say('status', 'Project created.'); }"
             "</script>"
         )

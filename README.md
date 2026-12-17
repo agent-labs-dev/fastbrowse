@@ -190,7 +190,7 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting, sending or signing out; without it the
+`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting, sending or signing out, when the task asks for them; without it the
 run stops at `needs_input` before one.
 
 The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins,
@@ -683,6 +683,9 @@ Three rules keep a run from doing harm or leaking a credential.
 - **Irreversible actions.** Jev judges each click, key chord, file attached to an input and dialog acceptance,
   including Enter presses.
   - Without authorization, an irreversible action stops at `needs_input`.
+  - Authorization covers what the task asks for: a step it names, or one its outcome cannot take effect without, such
+    as a crop dialog's save or a wizard's next. A task that asks only to fill a form in does not ask to send it, and a
+    step the task leaves for you is not taken.
   - An action the task says not to take ("do not click Upload") is refused, authorized or not.
   - This is a classifier, not a guarantee: a page can word a harmful control to look harmless.
   - Each question about a save names the fields the run replaced, with their values before and after, so an edit of
