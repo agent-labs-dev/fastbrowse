@@ -665,32 +665,31 @@
     return runs;
   }
 
-  // Whether a card of this kind (its tag and run's classes) is one of a run of three or more under another parent: a page
-  // can split one result set into lists, and a short list's cards are the same records as the long one's. A flight
-  // search listed two "Top flights" above 33 "Other flights" of the same item; the pair was read line by line, a
-  // minimum over the records never saw the $489 fare in it, and the run answered $743. A classless kind is left out:
-  // every plain list item on a page shares it. Kept per root and kind, so a long list asks the document once.
-  const elsewhere = new WeakMap();
-  function listedElsewhere(el, key) {
-    if (!key || !el.classList.length) return false;
+  // Whether an item is of a kind (its tag and run's classes) that a list like its own holds three or more of. A page can
+  // split one result set into lists: a flight search listed two "Top flights" above 33 "Other flights", the pair was
+  // read line by line, a minimum over the records never saw the $489 fare in it, and the run answered $743. The
+  // evidence is the page's own markup: it declares both containers lists and the card an item, and builds both lists
+  // alike. Classes alone are no evidence, on the card or on its container too: utility classes repeat across unrelated
+  // parts, and a lone section styled like three footer columns lost its heading inside one record. An item can add
+  // state classes to its run's, as in `runsOf`: the one highlighted result is still a result. A classless run is left
+  // out, since every plain list item is of its kind. Kept per root and kind of list, so each is searched for once.
+  const kindOf = e => `${e.tagName} ${e.getAttribute('role') ?? ''} ${[...e.classList].sort().join(' ')}`;
+  const longRuns = new WeakMap();
+  function listedElsewhere(el) {
+    const list = el.parentElement;
+    if (!el.matches(ITEM) || !list?.matches(LIST)) return false;
     const root = el.getRootNode();
-    if (!elsewhere.has(root)) elsewhere.set(root, new Map());
-    const known = elsewhere.get(root);
-    if (known.has(key)) return known.get(key);
-    const [tag, ...classes] = key.split(' ').filter(Boolean);
-    let found = false;
-    if (classes.length) {
-      const selector = `${tag.toLowerCase()}${classes.map(c => `.${CSS.escape(c)}`).join('')}`;
-      for (const other of root.querySelectorAll(selector)) {
-        const runs = other.parentNode ? runsOf(other.parentNode) : null;
-        if (runs?.keyOf.get(other) === key && runs.cardsOf.get(key).length >= 3) {
-          found = true;
-          break;
-        }
-      }
+    if (!longRuns.has(root)) longRuns.set(root, new Map());
+    const known = longRuns.get(root);
+    const kind = kindOf(list);
+    if (!known.has(kind)) {
+      const alike = [...root.querySelectorAll(LIST)].filter(other => kindOf(other) === kind);
+      known.set(kind, alike.flatMap(other => [...runsOf(other).cardsOf])
+        .filter(([, cards]) => cards.length >= 3)
+        .map(([key]) => key.split(' ').filter(Boolean))
+        .filter(([, ...classes]) => classes.length));
     }
-    known.set(key, found);
-    return found;
+    return known.get(kind).some(([tag, ...classes]) => tag === el.tagName && classes.every(c => el.classList.contains(c)));
   }
 
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
@@ -698,7 +697,7 @@
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
     const runs = el.parentNode ? runsOf(el.parentNode) : null;
     const siblings = runs?.cardsOf.get(runs.keyOf.get(el)) ?? [];
-    if (siblings.length >= 3 || listedElsewhere(el, runs?.keyOf.get(el))) return true;
+    if (siblings.length >= 3 || listedElsewhere(el)) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {
       return new Set(siblings.map(sibling => sibling.href)).size === siblings.length;
