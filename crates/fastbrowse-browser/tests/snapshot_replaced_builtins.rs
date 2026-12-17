@@ -191,6 +191,54 @@ async fn a_custom_elements_field_takes_a_fill_and_a_refill() {
     h.close().await;
 }
 
+/// An editing host is judged by the text it shows, and its class may call anything `value`: the HTML it holds, what it
+/// held when last left, a number, a method. A fill that went in was reported as one the field did not keep, or threw.
+/// The same hosts refusing the text are still told as not having kept it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_editing_hosts_fill_is_checked_against_its_text_whatever_its_class_calls_value() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let mut wrong = Vec::new();
+    for value in [
+        "get value() { return this.innerHTML; }",
+        "get value() { return this.left ?? ''; }",
+        "get value() { return 7; }",
+        "value() { return this.innerText; }",
+        "get value() { return this.innerText; }",
+    ] {
+        for refuses in [false, true] {
+            h.goto("/icons.html").await;
+            let script = r##"(() => {
+              customElements.define('x-editor', class extends HTMLElement {
+                connectedCallback() {
+                  this.addEventListener('blur', () => { this.left = this.innerText; });
+                  if (REFUSES) this.addEventListener('beforeinput', event => event.preventDefault());
+                }
+                VALUE
+              });
+              document.body.innerHTML = '<x-editor contenteditable role="textbox" aria-label="Note" style="display:block;width:200px;height:30px"></x-editor>';
+            })()"##;
+            eval_active(&h.session, &script.replace("VALUE", value).replace("REFUSES", &refuses.to_string())).await;
+            let observation = h.observe().await;
+            let target = control(&observation, "Note");
+            let action = Action {
+                target_id: Some(target.id.clone()),
+                text: Some("Ada & Co".into()),
+                ..Action::new(Operation::Fill)
+            };
+            let result = h.page.act(&action, &observation).await;
+            let told = format!("{value}, refuses {refuses}: {result:?}");
+            let text = eval_active(&h.session, "document.querySelector('x-editor').innerText.trim()").await;
+            assert_eq!(text, if refuses { "" } else { "Ada & Co" }, "{told}");
+            if result.is_err() || result.is_ok_and(|result| (result.outcome == StepOutcome::Executed) == refuses) {
+                wrong.push(told);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    h.close().await;
+}
+
 /// A custom element's class can be the one place its checked state shows. Read from the run's world it was always
 /// undefined, so switching it left the page's fingerprint as it was and the click read as having changed nothing.
 #[tokio::test(flavor = "multi_thread")]

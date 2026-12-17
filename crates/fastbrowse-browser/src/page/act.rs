@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -1214,14 +1215,15 @@ impl CdpPage {
                 // navigation/focus race between checking the origin and dispatching the secret to the page.
                 let script = format!(
                     "((id, text, origin) => {{ const e = window.__fastbrowse?.nodes.get(id); \
-                     ({WATCH_INSERT_JS})(e, text); \
+                     ({watch})(e, text); \
                      const insert = () => {{ if (!e?.isConnected) return 'target_gone'; \
                      if (origin !== null && e.ownerDocument.location.origin !== origin) return 'unauthorized_origin'; \
                      const doc = e.ownerDocument; if (e.getRootNode().activeElement !== e) return 'browser_error'; \
                      {SELECT_TEXT_JS}return doc.execCommand('insertText', false, text) ? null : 'browser_error'; }}; \
                      const refused = insert(); if (refused !== null) ({UNWATCH_INSERT_JS})(); return refused; }})({local_id}, {}, {})",
                     py_json(&json!(text)),
-                    py_json(&json!(secret_origin))
+                    py_json(&json!(secret_origin)),
+                    watch = *WATCH_INSERT_JS,
                 );
                 let inserted = self.evaluate(session_id, &script).await?;
                 let failure = match inserted.as_str() {
@@ -2618,6 +2620,13 @@ impl CdpPage {
     }
 }
 
+/// What a field holds, as strings, with what it shows last: an input's value, and for an editing host its text. A custom
+/// element's class can define `value` as HTML, as what it held when it was last left, as a number or as a method, so
+/// beside an editing host's text a `value` is only a second way of matching, and one that is no string is none.
+const FIELD_TEXTS_JS: &str = "n => { const texts = [window.__fastbrowse.property(n, 'value')]; \
+     if (n.isContentEditable || typeof texts[0] !== 'string') texts.push(n.innerText); \
+     return texts.filter(t => typeof t === 'string'); }";
+
 /// Records, before the field's own handlers run, which field the insert reached as the browser made it: the target of
 /// the first trusted `input` event that holds exactly the typed text, before any handler of the page can format, cut or
 /// replace it, with the field's value at arm time to tell a page that kept the edit from one that reverted it. A
@@ -2625,15 +2634,17 @@ impl CdpPage {
 /// fill's receipt never counts for the next. The listener
 /// holds the text, so it is dropped (see [`UNWATCH_INSERT_JS`]) on every exit of a fill and the page keeps neither the
 /// text nor the receipt once the fill is judged.
-const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; if (!reg) return; \
+static WATCH_INSERT_JS: LazyLock<String> = LazyLock::new(|| {
+    "(e, text) => { const reg = window.__fastbrowse; if (!reg) return; \
      reg.insertWatch?.off(); reg.insertWatch = null; if (!e) return; \
      const view = e.ownerDocument.defaultView; if (!view) return; \
-     const held = n => reg.property(n, 'value') ?? n.innerText; \
-     const seen = {target: null, before: held(e)}; \
+     const seen = {target: null, before: (FIELD_TEXTS_JS)(e).pop()}; \
      const on = ev => { if (!ev.isTrusted || seen.target) return; const n = ev.composedPath()[0]; \
-     if (n && held(n) === text) seen.target = n; }; \
+     if (n && (FIELD_TEXTS_JS)(n).includes(text)) seen.target = n; }; \
      view.addEventListener('input', on, true); \
-     reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }";
+     reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }"
+        .replace("FIELD_TEXTS_JS", FIELD_TEXTS_JS)
+});
 
 /// Stops watching for the insert and forgets what it saw, returning the receipt it held (or `undefined`): the field
 /// the insert reached and the value the armed field held before it.
@@ -2642,7 +2653,11 @@ const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const 
 
 /// The script that starts watching for the insert of `text` into the field `local_id`.
 fn watch_insert_js(local_id: i64, text: &str) -> String {
-    format!("({WATCH_INSERT_JS})(window.__fastbrowse?.nodes.get({local_id}), {})", py_json(&json!(text)))
+    format!(
+        "({watch})(window.__fastbrowse?.nodes.get({local_id}), {})",
+        py_json(&json!(text)),
+        watch = *WATCH_INSERT_JS,
+    )
 }
 
 /// `_landed_js`. The text can land in another field than ours: a framework may swap ours for a hydrated copy while the
@@ -2668,10 +2683,10 @@ fn landed_js(local_id: i64, text: &str) -> String {
     format!(
         "((e, text) => {{ const reached = ({UNWATCH_INSERT_JS})(); \
          const holds = n => {{ if (!n) return false; \
-         const v = window.__fastbrowse.property(n, 'value') ?? n.innerText; \
+         const held = ({FIELD_TEXTS_JS})(n), shown = held.at(-1) ?? ''; \
          const lines = t => t.split(/\\r?\\n/).filter(l => l.trim()).join('\\n'); \
-         return v === text || (n.isContentEditable && lines(text) !== '' && lines(v) === lines(text)) || \
-         (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && v !== reached.before); }}; \
+         return held.includes(text) || (n.isContentEditable && lines(text) !== '' && lines(shown) === lines(text)) || \
+         (text !== '' && reached?.target === n && shown !== '' && shown !== reached.before); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \
