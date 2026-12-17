@@ -25,9 +25,11 @@
     const frameDocument = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentDocument').get;
     const unlisten = EventTarget.prototype.removeEventListener;
     const NativeCustomEvent = CustomEvent;
+    const NativeEvent = Event;
+    const NativeEventTarget = EventTarget;
     const { parse, stringify } = JSON;
     const isArray = Array.isArray;
-    const keys = Object.keys;
+    const { keys, setPrototypeOf } = Object;
     const startsWith = String.prototype.startsWith;
     const now = performance.now.bind(performance);
     const connected = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get;
@@ -244,6 +246,9 @@
       'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick',
       'keydown', 'keyup', 'keypress', 'submit', 'beforeinput', 'input', 'change', 'wheel', 'scroll',
     ];
+    // What an answer is built of has no prototype: `JSON.stringify` calls a `toJSON` it inherits, and one the page
+    // defined for arrays sent the event types as one string, where a search for `click` found `dblclick`.
+    const list = () => setPrototypeOf([], null);
     // The event types Chrome's `getEventListeners` finds a listener for on `e`. React 17+ attaches no listener to an
     // element: its root hears every event and calls the handler the element's current props name, which it keeps on a
     // `__reactProps$<id>` expando (`__reactEventHandlers$<id>` before 17), React's own record of the handlers it will
@@ -253,12 +258,12 @@
       try {
         listeners = own.listeners?.(e);
       } catch {}
-      const types = [];
+      const types = list();
       if (!listeners) return types;
       const found = keys(listeners);
       for (let i = 0; i < found.length; i++) {
-        const list = listeners[found[i]];
-        if (isArray(list) && list.length) types[types.length] = found[i];
+        const handlers = listeners[found[i]];
+        if (isArray(handlers) && handlers.length) types[types.length] = found[i];
       }
       return types;
     };
@@ -274,14 +279,19 @@
       }
       return false;
     };
-    // A property as JSON carries it: a function as a mark that one is there, and any other object as nothing, as no
-    // read takes one from here.
+    // A property as JSON carries it: a function as a mark that one is there, and any other object, or a bigint or symbol,
+    // as nothing, as no read takes one from here.
     const property = (e, name) => {
       const value = e?.[name];
-      if (typeof value === 'function') return { function: true };
-      return value === null || typeof value !== 'object' ? { value } : {};
+      switch (typeof value) {
+        case 'function': return { __proto__: null, function: true };
+        case 'string': case 'number': case 'boolean': return { __proto__: null, value };
+      }
+      return value === null ? { __proto__: null, value } : { __proto__: null };
     };
-    const facts = (e, names) => ({ listens: listens(e), react: reactProps(e, names), onclick: property(e, 'onclick') });
+    const facts = (e, names) => ({
+      __proto__: null, listens: listens(e), react: reactProps(e, names), onclick: property(e, 'onclick'),
+    });
     // The elements the read world has asked about, by the number each was answered with, so a later look asks about all
     // of them in one crossing: a crossing each was a third of an unchanged calendar's read. Held weakly, as an element
     // the page dropped is never asked again.
@@ -298,12 +308,12 @@
           const number = ++numbered;
           apply(mapSet, asked, [number, new NativeWeakRef(target)]);
           apply(remember, forgotten, [target, number]);
-          return { facts: facts(target, question[1]), number };
+          return { __proto__: null, facts: facts(target, question[1]), number };
         }
         // The same of every element numbered, null for one this world no longer holds or that left the document, whose
         // own question would not reach here either.
         case 'elements': {
-          const found = [];
+          const found = list();
           const numbers = question[2];
           for (let i = 0; i < numbers.length; i++) {
             const ref = apply(mapGet, asked, [numbers[i]]);
@@ -338,11 +348,19 @@
     const witness = event => {
       apply(stopImmediatePropagation, event, []);
       const target = apply(composedPath, event, [])[0];
-      let out = null;
-      try {
-        out = answer(parse(apply(detailOf, event, [])), target);
-      } catch {}
-      apply(dispatch, target, [new NativeCustomEvent(reply, { detail: stringify({ answer: out }) })]);
+      const question = apply(detailOf, event, []);
+      let detail = '{"answer":null}';
+      // Reading an element runs the page's getters, and `window.event` names the event being handled to them: the
+      // question's, whose secret name is all it takes to ask one. So it is answered inside an event of no name on a
+      // target of its own, which is the one they see.
+      const booth = new NativeEventTarget();
+      apply(listen, booth, ['', () => {
+        try {
+          detail = stringify({ __proto__: null, answer: answer(parse(question), target) });
+        } catch {}
+      }]);
+      apply(dispatch, booth, [new NativeEvent('')]);
+      apply(dispatch, target, [new NativeCustomEvent(reply, { __proto__: null, detail })]);
     };
     // `document.open()` removes every listener on the document and its window but keeps the window's scripts, this one
     // among them, so each call registers them again. A listener already there is not added twice.

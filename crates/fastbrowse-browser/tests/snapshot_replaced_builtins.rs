@@ -216,3 +216,66 @@ async fn a_custom_elements_checked_state_is_part_of_the_fingerprint() {
     assert_ne!(h.page.fingerprint().await.expect("fingerprint"), before);
     h.close().await;
 }
+
+/// The page's world answers in JSON, and `JSON.stringify` calls any `toJSON` the page defines. One on arrays turned the
+/// list of event types into a string, where a search for `click` finds `dblclick`, so text that listens only for a
+/// double click was offered as a button.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_defines_to_json_does_not_change_what_an_element_listens_for() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h.session,
+        r##"(() => {
+          document.body.innerHTML = '<span id="cart">Open cart</span><hr><span id="words">Plain words</span>';
+          document.querySelector('#cart').addEventListener('click', () => {});
+          document.querySelector('#words').addEventListener('dblclick', () => {});
+          Array.prototype.toJSON = function () { return `[${[].map.call(this, x => JSON.stringify(x)).join()}]`; };
+        })()"##,
+    )
+    .await;
+    for _ in 0..2 {
+        let observation = h.observe().await;
+        let labels: Vec<_> = observation.controls.iter().map(|c| c.label.as_str()).collect();
+        assert!(labels.contains(&"Open cart"), "{labels:?}");
+        assert!(!labels.contains(&"Plain words"), "{labels:?}");
+        // A changed page is read afresh, the second time through the question that asks about every element together.
+        eval_active(&h.session, "document.body.append('more')").await;
+    }
+    h.close().await;
+}
+
+/// The run's question is an event with a secret name, and the page's own getters run while it is answered, where
+/// `window.event` is the event being handled: a page could read the name there and ask questions of its own. A value
+/// JSON cannot carry threw out of the answer as an error of the page's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_getter_learns_nothing_of_the_question_that_reads_it() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h.session,
+        r##"(() => {
+          window.seen = [];
+          window.errors = [];
+          window.addEventListener('error', event => window.errors.push(event.message));
+          const look = () => window.seen.push(window.event?.type ?? '');
+          customElements.define('x-count', class extends HTMLElement {
+            get value() { look(); return 1n; }
+          });
+          Object.prototype.toJSON = function () { look(); return this; };
+          document.body.innerHTML = '<x-count role="textbox" tabindex="0" aria-label="Count" style="display:block;width:90px;height:30px"></x-count>';
+        })()"##,
+    )
+    .await;
+    let observation = h.observe().await;
+    assert_eq!(control(&observation, "Count").value, None);
+    let seen = eval_active(&h.session, "window.seen.join('|') + '#' + window.seen.length").await;
+    let seen = seen.as_str().expect("what the getters saw");
+    let (names, count) = seen.rsplit_once('#').expect("count");
+    assert_ne!(count, "0", "the page's getter never ran");
+    assert!(names.chars().all(|c| c == '|'), "{names}");
+    assert_eq!(eval_active(&h.session, "window.errors.join()").await, "");
+    h.close().await;
+}

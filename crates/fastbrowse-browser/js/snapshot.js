@@ -183,6 +183,9 @@
   const elementNumbers = (own.elementNumbers ||= new WeakMap());
   let elementFacts = null;
   let neededFacts = new Set();
+  // An answer is the page's data, so one that is not of the shape asked for counts as no answer.
+  const isFacts = facts =>
+    Array.isArray(facts?.listens) && facts.listens.every(type => typeof type === 'string') && typeof facts.react === 'boolean';
   const askAgain = elements => {
     const groups = new Map();
     for (const e of elements) {
@@ -193,7 +196,7 @@
     }
     for (const [doc, group] of groups) {
       const answers = ask(doc, ['elements', REACT_HOVER, group.map(e => elementNumbers.get(e).number)]);
-      group.forEach((e, i) => answers?.[i] && elementFacts.set(e, answers[i]));
+      if (Array.isArray(answers)) group.forEach((e, i) => isFacts(answers[i]) && elementFacts.set(e, answers[i]));
     }
   };
   const factsOf = e => {
@@ -205,15 +208,17 @@
     let facts = elementFacts?.get(e);
     if (!facts) {
       const answer = ask(e, ['element', REACT_HOVER]);
-      if (answer) elementNumbers.set(e, { doc: e.ownerDocument, number: answer.number });
-      facts = answer?.facts ?? {};
+      if (typeof answer?.number === 'number') elementNumbers.set(e, { doc: e.ownerDocument, number: answer.number });
+      facts = isFacts(answer?.facts) ? answer.facts : {};
       elementFacts?.set(e, facts);
     }
     return facts;
   };
   const pageProperty = (target, ...path) => {
     const answer = path[0] === 'onclick' ? factsOf(target).onclick : ask(target, ['property', ...path]);
-    return answer?.function ? PAGE_FUNCTION : answer?.value;
+    if (answer?.function === true) return PAGE_FUNCTION;
+    const value = answer?.value;
+    return value !== null && typeof value === 'object' ? undefined : value;
   };
   // The same reader for the scripts that act (act.rs, scripts.rs), which run in this world too: read by themselves, a
   // custom element's value was undefined, and a fill that had gone in was reported as one the field did not keep. The
@@ -499,7 +504,10 @@
     // evaluation waits on it instead of being sent again until two reads agree. The action's own input is stamped apart
     // from its mutations, so an action that changes nothing is not charged a quiet window it has no reason to wait out.
     registry.lastMutation = performance.now();
-    registry.inputAt = () => ask(document, ['lastInput']) ?? 0;
+    registry.inputAt = () => {
+      const at = ask(document, ['lastInput']);
+      return typeof at === 'number' ? at : 0;
+    };
     registry.pendingBefore = (deadline, drawing) => ask(document, ['pending', deadline, drawing]) === true;
     // A same-origin frame's window hears its own input, which is the page's as much, so it is passed to the top
     // document's page world. That world hears the top window's itself.
