@@ -1910,19 +1910,23 @@ impl CdpPage {
                 }
             }
             // Chrome sends the click, when it sends one, in the release's own task, so a read the page answers after
-            // the release has seen its report. A release with no click is a press the page took and a control it
-            // never ran: a text box's blur redrew the Post it sat beside, and the first click on Post did nothing.
+            // the release has seen its report. A release with no click means the pressed element was replaced while
+            // held down, and code cannot tell which way: a text box's blur redrew the Post beside it and the press did
+            // nothing (#1723), or a menu item acted on mousedown and then removed itself. The step stays executed, so a
+            // commit it may have made counts and a second press is checked against the page, and the driver is told
+            // to read the page first; reported as failed, a Post that posted on mousedown was sent again.
             if released && self.session.pending_dialog().is_none() && !clicks.has_changed().unwrap_or(true) {
                 let read = timeout(secs(INPUT_REPLY_SECONDS), self.evaluate(&target.0, PRESS_LIVE_JS));
                 if matches!(self.until_dialog(read).await, Some(Ok(Ok(_)))) && !clicks.has_changed().unwrap_or(true) {
                     return Ok((
-                        StepOutcome::Failed,
+                        StepOutcome::Executed,
                         Some(
-                            "the page took the press and the release but Chrome sent no click, as it does when the \
-                             pressed element is replaced while held down, so the control was not pressed"
+                            "the page took the press and the release but Chrome sent no click: the pressed element \
+                             was replaced while held down. A control that acts on the press may have acted, one that \
+                             acts on the click did not; read the page for what it did before pressing again"
                                 .into(),
                         ),
-                        Some(StepFailure::BrowserError),
+                        None,
                     ));
                 }
             }
