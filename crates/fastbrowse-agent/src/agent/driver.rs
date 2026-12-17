@@ -156,10 +156,13 @@ impl Chat {
     fn redact_messages(&mut self, redactor: &Redactor) {
         // A turn's page render and reads start at byte offsets, which a name replacing a value moves.
         let mut marks: HashMap<usize, Vec<&mut usize>> = HashMap::new();
+        // The line that stands for a read once it no longer fits quotes its address, which the secret may be.
         if let Some(shown) = &mut self.page {
+            shown.named = shown.named.map_plain(|plain| redactor.redact(plain));
             marks.entry(shown.at).or_default().extend([&mut shown.page, &mut shown.reads, &mut shown.end]);
         }
         for kept in &mut self.kept_reads {
+            kept.named = kept.named.map_plain(|plain| redactor.redact(plain));
             marks.entry(kept.at).or_default().extend([&mut kept.start, &mut kept.end]);
         }
         for (at, message) in self.messages.iter_mut().enumerate() {
@@ -427,17 +430,32 @@ impl Read {
     }
 
     /// The line that stands for the read's first `count` lines in an earlier turn once they no longer fit the model's
-    /// context, naming them so it can read them again.
-    fn named(&self, count: usize) -> String {
+    /// context, naming them and how to read them again. Its words are code's, so a one-character secret blanks none
+    /// of them (#1631); only the place, which can quote the page, is `redact`ed. `read_controls` lists only the page in
+    /// view, so controls an earlier page listed are named as that page's, whose text `read_text` reads again.
+    fn named(&self, count: usize, redact: impl Fn(&str) -> String) -> Text {
         if count == 0 {
-            return String::new();
+            return Text::default();
         }
-        let (tool, noun, first, total, place) = (self.tool, self.noun, self.first, self.total, &self.place);
-        let last = first + count - 1;
-        format!(
-            "\n({tool} showed {noun} {first} to {last} of {total}{place} here; they are left out to fit your context: \
-             {tool} reads them again)\n"
-        )
+        let mut text = Text::default()
+            .rule("\n(")
+            .rule(self.tool)
+            .rule(" showed ")
+            .rule(self.noun)
+            .rule(" ")
+            .number(self.first)
+            .rule(" to ")
+            .number(self.first + count - 1)
+            .rule(" of ")
+            .number(self.total);
+        text.push_plain(&redact(&self.place));
+        text.push_rule(if self.tool == "read_controls" {
+            " here; they are left out to fit your context: they were controls of the page this turn showed, whose \
+             text read_text with its address reads again)\n"
+        } else {
+            " here; they are left out to fit your context: read_text reads them again)\n"
+        });
+        text
     }
 }
 
@@ -835,7 +853,7 @@ struct Shown {
     page: usize,
     reads: usize,
     end: usize,
-    named: String,
+    named: Text,
 }
 
 /// The reads an earlier turn keeps, from byte `start` to `end` of message `at`, and the lines naming them.
@@ -844,7 +862,7 @@ struct KeptReads {
     at: usize,
     start: usize,
     end: usize,
-    named: String,
+    named: Text,
 }
 
 /// The message `shown` names with its page cut to its title and address line, so what was said before it, a notice
@@ -867,7 +885,7 @@ fn without_page(message: &Text, shown: &Shown) -> (Text, Option<KeptReads>) {
 fn without_reads(message: &Text, kept: &KeptReads) -> Text {
     let (mut head, rest) = message.split_at(kept.start);
     let (_, rest) = rest.split_at(kept.end - kept.start);
-    head.push_plain(&kept.named);
+    head.push(&kept.named);
     head.push(&rest);
     head
 }
@@ -1440,7 +1458,10 @@ impl Agent {
                 return Err(AgentError::Budget(BudgetExceeded { reason, budget }).into());
             }
         }
-        let named = self.redact(&held.iter().zip(&kept).map(|(read, count)| read.named(*count)).collect::<String>());
+        let mut named = Text::default();
+        for (read, count) in held.iter().zip(&kept) {
+            named.push(&read.named(*count, |place| self.redact(place)));
+        }
         let (start, end) = (content.len() + page.len(), content.len() + page.len() + reads.len());
         chat.page = Some(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named });
         chat.messages.push(Message::user(turn_text(content, &page, &reads)));
@@ -2073,7 +2094,7 @@ mod tests {
         chat.messages.push(Message::system(Text::default().rule("rules here")));
         chat.messages.push(Message::user(content));
         let end = chat.messages[1].content.len();
-        chat.page = Some(Shown { at: 1, page: start, reads: end, end, named: String::new() });
+        chat.page = Some(Shown { at: 1, page: start, reads: end, end, named: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "rules here");
         let rewritten = &chat.messages[1].content;
@@ -2094,7 +2115,7 @@ mod tests {
         let mut chat = Chat::default();
         chat.messages.push(Message::user("é hello"));
         // Byte 1 is inside the 'é'.
-        chat.page = Some(Shown { at: 0, page: 1, reads: 8, end: 8, named: String::new() });
+        chat.page = Some(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "é h[secret:pin]llo");
         assert_eq!(chat.page.unwrap().page, 1);
@@ -2111,7 +2132,8 @@ mod tests {
         let start = content.len();
         content.push_plain("Page: Café https://example.test/\nfirst line\nsecond line");
         let end = content.len();
-        let (cut, kept) = without_page(&content, &Shown { at: 0, page: start, reads: end, end, named: String::new() });
+        let (cut, kept) =
+            without_page(&content, &Shown { at: 0, page: start, reads: end, end, named: Text::default() });
         assert!(kept.is_none());
         assert_eq!(
             cut.as_str(),
@@ -2135,7 +2157,15 @@ mod tests {
         content.push_plain("\nread_text shows lines 1 to 1 of 1 of https://b.test/:\nAbout here\n");
         let end = content.len();
         content.push_rule(SCREENSHOT_REMOVED);
-        let named = "\n(read_text showed lines 1 to 1 of 1 of https://b.test/ here; ...)\n".to_string();
+        let read = Read {
+            tool: "read_text",
+            noun: "lines",
+            first: 1,
+            total: 1,
+            place: " of https://b.test/".into(),
+            lines: vec!["About here".into()],
+        };
+        let named = read.named(1, str::to_string);
         let (cut, kept) = without_page(&content, &Shown { at: 0, page, reads, end, named });
         assert_eq!(
             cut.as_str(),
@@ -2155,7 +2185,8 @@ mod tests {
             "\nr[secret:pin]ad_t[secret:pin]xt shows lin[secret:pin]s 1 to 1 of 1 of https://b.t[secret:pin]st/:\nAbout h[secret:pin]r[secret:pin]\n"
         );
         let named = without_reads(message, kept);
-        assert!(named.ends_with("\n(read_text showed lines 1 to 1 of 1 of https://b.test/ here; ...)\n\n(the screenshot sent with this turn was removed)"));
+        // The secret blanks the address the line quotes, and none of code's words.
+        assert!(named.ends_with("\n(read_text showed lines 1 to 1 of 1 of https://b.t[secret:pin]st/ here; they are left out to fit your context: read_text reads them again)\n\n(the screenshot sent with this turn was removed)"), "{}", named.as_str());
         assert!(!named.contains("About"));
         assert!(named.contains("(the screenshot sent with this turn was removed)"));
     }
@@ -2172,10 +2203,24 @@ mod tests {
             lines: vec!["a".into(), "b".into()],
         };
         assert_eq!(
-            read.named(2),
+            read.named(2, str::to_string).as_str(),
             "\n(read_text showed lines 3 to 4 of 9 of https://b.test/ here; they are left out to fit your context: read_text reads them again)\n"
         );
-        assert_eq!(read.named(0), "");
+        assert_eq!(read.named(0, str::to_string).as_str(), "");
+        // read_controls lists only the page in view, so the controls are named as the earlier page's.
+        let controls = Read { tool: "read_controls", noun: "controls", place: String::new(), ..read.clone() };
+        assert_eq!(
+            controls.named(2, str::to_string).as_str(),
+            "\n(read_controls showed controls 3 to 4 of 9 here; they are left out to fit your context: they were controls of the page this turn showed, whose text read_text with its address reads again)\n"
+        );
+        // A secret in the place is blanked there alone.
+        let mut redactor = Redactor::new();
+        redactor.register("pin", "e", None);
+        assert!(
+            redactor
+                .mask_text(&read.named(1, str::to_string))
+                .contains("read_text showed lines 3 to 3 of 9 of https://b.t")
+        );
     }
 
     /// The driver clicked `*` for a Save the list left out, and was told its plan was dropped because the page changed,

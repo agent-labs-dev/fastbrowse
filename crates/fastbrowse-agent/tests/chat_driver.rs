@@ -1831,6 +1831,44 @@ async fn test_what_the_driver_read_stays_in_later_turns() {
     assert!(!earlier.contains("Page text, lines 1 to 6 of 203"), "the page beside it is cut: {earlier}");
 }
 
+/// Kept reads leave the request, oldest first, when the next turn would not fit: each is named so it can be read again,
+/// a newer read stays whole, and the page in front of the model keeps its window.
+#[tokio::test]
+async fn test_an_earlier_read_that_no_longer_fits_is_named_and_a_newer_one_stays() {
+    let turns = || {
+        [
+            json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 1, "lines": 2000}]}),
+            json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 2001, "lines": 2000}]}),
+            json!({"next": "", "actions": [{"tool": "scroll", "id": null, "down": true}]}),
+            give_up(),
+        ]
+    };
+    // The first read fits its own turn; with the second beside it, the next turn would not.
+    let first = {
+        let driver = Driver::new(turns());
+        run_quotes(QuotesPage::new(4500), driver.clone(), "Read the quotes.").await;
+        serde_json::to_vec(&driver.sent.lock().unwrap()[1]).unwrap().len() as i64
+    };
+    let driver = Arc::new(Driver { context: Some(first + 25_000), ..Arc::into_inner(Driver::new(turns())).unwrap() });
+    run_quotes(QuotesPage::new(4500), driver.clone(), "Read the quotes.").await;
+    let sent = driver.sent.lock().unwrap();
+    let named = "(read_text showed lines 1 to 2000 of 4503 of https://quotes.test/page/1/ here; they are left out to \
+                 fit your context: read_text reads them again)";
+    let second = sent[2].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(second.contains(named) && !second.contains("Filler line 100 of page 1"), "{second}");
+    let current = sent[2].last().unwrap().content.as_str();
+    assert!(
+        current.contains("read_text shows lines 2001 to 4000 of 4503") && !current.contains("does not fit"),
+        "{current}"
+    );
+    assert!(current.contains("Page text, lines 1 to 6 of 4503"), "the page keeps its window: {current}");
+    let third = sent[3].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(
+        third.contains("read_text shows lines 2001 to 4000 of 4503") && third.contains("Filler line 3000 of page 1"),
+        "{third}"
+    );
+}
+
 #[tokio::test]
 async fn test_read_text_with_find_lists_the_lines_holding_it_under_their_numbers() {
     let driver = Driver::new([
