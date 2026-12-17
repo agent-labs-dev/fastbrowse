@@ -181,6 +181,7 @@ impl Page for DatePage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -1541,6 +1542,7 @@ impl Page for QuotesPage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }

@@ -2227,6 +2227,7 @@ impl Page for FinishPage {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -2947,6 +2948,7 @@ impl Page for Screenshots {
                     detail: None,
                     moved: false,
                     landed: None,
+                    no_click: false,
                 })
             });
         }
@@ -2961,6 +2963,7 @@ impl Page for Screenshots {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -4517,6 +4520,7 @@ impl Page for LeavingPage {
                 detail: None,
                 moved: false,
                 landed,
+                no_click: false,
             })
         })
     }
@@ -4647,7 +4651,15 @@ impl Page for Scripted {
         let page_changed = landed != *self.now.lock().unwrap();
         *self.now.lock().unwrap() = landed;
         Box::pin(async move {
-            Ok(ActResult { outcome, failure: None, page_changed, detail: None, moved: false, landed: None })
+            Ok(ActResult {
+                outcome,
+                failure: None,
+                page_changed,
+                detail: None,
+                moved: false,
+                landed: None,
+                no_click: false,
+            })
         })
     }
 
@@ -4857,6 +4869,7 @@ impl Page for Unmoved {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -5268,6 +5281,7 @@ impl Page for HungPage {
                     detail: None,
                     moved: false,
                     landed: None,
+                    no_click: false,
                 })
             }
         })
@@ -5866,6 +5880,7 @@ impl Page for Picker {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -6900,6 +6915,7 @@ impl Page for Redirecting {
                 detail: None,
                 moved: true,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -7793,6 +7809,7 @@ impl Page for OneButton {
                 detail: None,
                 moved: false,
                 landed: None,
+                no_click: false,
             })
         })
     }
@@ -8414,3 +8431,6 @@ async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
     let ids: Vec<_> = state.steps.iter().map(|step| step.steer_ids.clone()).collect();
     assert_eq!(ids, [vec!["s-1".to_string(), "s-2".to_string()], Vec::<String>::new()]);
 }
+
+#[path = "tests/unclicked_retry.rs"]
+mod unclicked_retry;

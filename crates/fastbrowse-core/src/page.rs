@@ -808,6 +808,11 @@ pub struct ActResult {
     /// The run's own bookkeeping, held in process: never part of the protocol, so never written or read.
     #[serde(skip)]
     pub landed: Option<FillReceiver>,
+    /// A click whose press and release the page took, for which Chrome sent no click: the pressed element was replaced
+    /// while held down. The step is executed, since a control that acts on the press may have acted, but one that acts
+    /// on the click did not, so a commit counted for it may not have been sent. Held in process, as `landed` is.
+    #[serde(skip)]
+    pub no_click: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
