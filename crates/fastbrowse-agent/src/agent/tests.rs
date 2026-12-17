@@ -1332,6 +1332,11 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
         assert_eq!(keys.len(), 1 + 2 * per_gate, "{case}");
         if allowed.is_some() {
             assert_eq!(keys[2], ["allowed"], "{case}");
+            // Only the condition is asked about: Jev weighed the task's plain rules too and refused tab clicks on the
+            // page the condition allowed (#1776).
+            let question = &requests[2].1["allowed"];
+            assert!(question.contains("Leave aside what `task` says not to do whatever the page shows"), "{case}");
+            assert!(question.contains("on the way to the one it is, fails nothing"), "{case}");
             assert!(requests[2].0["page"].get("text").is_some(), "{case}: the page's content is asked about");
         }
         if let Some(question) = requests[1].1.get("forbidden") {
