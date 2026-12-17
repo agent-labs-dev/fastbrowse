@@ -211,9 +211,31 @@
     }
     return facts;
   };
-  const pageProperty = (target, property) => {
-    const answer = property === 'onclick' ? factsOf(target).onclick : ask(target, ['property', property]);
+  const pageProperty = (target, ...path) => {
+    const answer = path[0] === 'onclick' ? factsOf(target).onclick : ask(target, ['property', ...path]);
     return answer?.function ? PAGE_FUNCTION : answer?.value;
+  };
+  // The same reader for the scripts that act (act.rs, scripts.rs), which run in this world too: read by themselves, a
+  // custom element's value was undefined, and a fill that had gone in was reported as one the field did not keep. The
+  // names after the first are read off the object before them.
+  registry.property = (target, ...path) =>
+    pageOwns(target, path[0]) ? pageProperty(target, ...path) : path.reduce((value, name) => value?.[name], target);
+  // Whether a custom element's class keeps a checked or selected state. The class answers for every element of its
+  // name, so a page's world is asked once for each name rather than once for each of thousands of elements.
+  const choiceNames = (own.choiceNames ||= new WeakMap());
+  const pageChoice = e => {
+    const name = e.localName;
+    if (!name.includes('-')) return false;
+    const doc = e.ownerDocument;
+    if (!choiceNames.has(doc)) choiceNames.set(doc, new Map());
+    const known = choiceNames.get(doc);
+    if (!known.has(name)) {
+      // An element whose class the page has not defined yet says nothing about it.
+      const answer = e.matches(':defined') ? ask(e, ['has', 'checked', 'selected']) : null;
+      if (typeof answer !== 'boolean') return false;
+      known.set(name, answer);
+    }
+    return known.get(name);
   };
   const nativeProperty = (target, property) => renderFact('prop', target, property);
   // Password and agent-typed secret values never leave the page: only their length is observed.
@@ -547,6 +569,7 @@
         if (
           ('checked' in e ||
             'selected' in e ||
+            pageChoice(e) ||
             e.hasAttribute('aria-checked') ||
             e.hasAttribute('aria-pressed') ||
             e.hasAttribute('aria-selected')) &&
@@ -556,7 +579,7 @@
           hashText(
             JSON.stringify([
               nativeProperty(e, 'checked') ?? null,
-              e.selected ?? null,
+              nativeProperty(e, 'selected') ?? null,
               e.getAttribute('aria-checked'),
               e.getAttribute('aria-pressed'),
               e.getAttribute('aria-selected'),

@@ -277,7 +277,7 @@
     // A property as JSON carries it: a function as a mark that one is there, and any other object as nothing, as no
     // read takes one from here.
     const property = (e, name) => {
-      const value = e[name];
+      const value = e?.[name];
       if (typeof value === 'function') return { function: true };
       return value === null || typeof value !== 'object' ? { value } : {};
     };
@@ -312,7 +312,16 @@
           }
           return found;
         }
-        case 'property': return property(target, question[1]);
+        // Names after the first are read off the object before them, as `target` is off `form`.
+        case 'property': {
+          let owner = target;
+          for (let i = 1; i < question.length - 1; i++) owner = owner?.[question[i]];
+          return property(owner, question[question.length - 1]);
+        }
+        case 'has': {
+          for (let i = 1; i < question.length; i++) if (question[i] in target) return true;
+          return false;
+        }
         case 'read': {
           const quiet = registry.quiet;
           registry.quiet = true;

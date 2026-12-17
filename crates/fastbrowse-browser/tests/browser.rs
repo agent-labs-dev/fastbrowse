@@ -3683,3 +3683,68 @@ async fn test_a_select_whose_reply_is_lost_chooses_once() {
     assert_eq!(chosen.lock().unwrap().len(), 1);
     h.close().await;
 }
+
+/// A design system's submit button tells its type and its form only through its class, so a form it sends to a new tab
+/// was not known to open one, and the step ended before the tab was announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_custom_elements_submit_to_a_new_tab_is_followed() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let (late, quiet) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (announce, held) = (announce_late(late.clone(), quiet.clone(), 2.5), late.clone());
+    // Chrome attaches to a form's tab on its own, which tells of it as soon as the announcement would.
+    let hook: Hook = Arc::new(move |toward, value| {
+        if toward == Toward::Client && held.load(Ordering::SeqCst) && method(&value) == "Target.attachedToTarget" {
+            return Some((value, Duration::from_secs_f64(2.5)));
+        }
+        announce(toward, value)
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/").await;
+    eval_active(
+        &h,
+        "customElements.define('x-submit', class extends HTMLElement { \
+           static formAssociated = true; \
+           constructor() { super(); this.internals = this.attachInternals(); \
+             this.addEventListener('click', () => this.form.requestSubmit()); } \
+           get type() { return 'submit'; } \
+           get form() { return this.internals.form; } }); \
+         document.body.innerHTML = '<form action=\"/popup.html\" target=\"_blank\">\
+           <x-submit role=button tabindex=0>Print ticket</x-submit></form>'; 0",
+    )
+    .await;
+    let obs = h.observe().await;
+    late.store(true, Ordering::SeqCst);
+    quiet.store(true, Ordering::SeqCst);
+    let result = act(&h.page, click(find(&obs, "Print ticket")), &obs).await;
+    assert_eq!(result.detail.as_deref(), Some("opened a new tab, now active"), "{result:?}");
+    h.close().await;
+}
+
+/// A custom search field is one by its class's type, so the list it opened over the next control was not known for
+/// suggestions to leave behind, and the click on that control was refused as covered.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_custom_search_fields_suggestions_are_left_behind() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/").await;
+    eval_active(
+        &h,
+        "customElements.define('x-search', class extends HTMLElement { \
+           constructor() { super(); this.attachShadow({mode: 'closed', delegatesFocus: true}).innerHTML = '<input>'; } \
+           get type() { return 'search'; } }); \
+         document.body.innerHTML = '<x-search role=textbox aria-label=Find style=\"position:absolute;left:0;top:0\">\
+           </x-search><button style=\"position:absolute;left:0;top:80px\">Next</button>\
+           <div id=list style=\"display:none;position:absolute;left:0;top:40px;width:400px;height:200px;background:#eee\">\
+           Suggestions</div>'; \
+         const field = document.querySelector('x-search'), list = document.querySelector('#list'); \
+         field.addEventListener('blur', () => list.style.display = 'none'); \
+         field.focus(); 0",
+    )
+    .await;
+    let obs = h.observe().await;
+    eval_active(&h, "document.querySelector('#list').style.display = 'block'").await;
+    let result = act(&h.page, click(find(&obs, "Next")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    h.close().await;
+}

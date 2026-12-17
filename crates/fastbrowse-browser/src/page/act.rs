@@ -2545,12 +2545,13 @@ impl CdpPage {
              const announced = !!e && e.getAttribute('aria-expanded') !== 'true' && \
              (!!e.getAttribute('aria-haspopup') || e.getAttribute('aria-expanded') === 'false' || \
              !!e.getAttribute('aria-controls') || !!e.getAttribute('aria-owns')); \
-             const fresh = name => (name ?? '').trim().toLowerCase() === '_blank'; \
+             const fresh = name => typeof name === 'string' && name.trim().toLowerCase() === '_blank'; \
              const link = e?.closest('a[href],area[href]'); \
+             const formTarget = e?.form ? e.form.getAttribute('target') : e && r.property(e, 'form', 'target'); \
              const opens = !!e && ((!!link && fresh(link.hasAttribute('target') ? link.getAttribute('target') \
              : e.ownerDocument.querySelector('base[target]')?.getAttribute('target'))) || \
-             (!!e.form && ['submit', 'image'].includes(e.type) && \
-             fresh(e.getAttribute('formtarget') ?? e.form.getAttribute('target')))); \
+             (formTarget !== undefined && ['submit', 'image'].includes(r.property(e, 'type')) && \
+             fresh(e.getAttribute('formtarget') ?? formTarget))); \
              const viewport = [innerWidth, innerHeight]; \
              const watched = !!e?.isConnected && \
              !e.ownerDocument.defaultView.dispatchEvent(new Event('fastbrowse-input-ping', {{cancelable: true}})); \
@@ -2627,9 +2628,10 @@ impl CdpPage {
 const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; if (!reg) return; \
      reg.insertWatch?.off(); reg.insertWatch = null; if (!e) return; \
      const view = e.ownerDocument.defaultView; if (!view) return; \
-     const seen = {target: null, before: e.value ?? e.innerText}; \
+     const held = n => reg.property(n, 'value') ?? n.innerText; \
+     const seen = {target: null, before: held(e)}; \
      const on = ev => { if (!ev.isTrusted || seen.target) return; const n = ev.composedPath()[0]; \
-     if ((n?.value ?? n?.innerText) === text) seen.target = n; }; \
+     if (n && held(n) === text) seen.target = n; }; \
      view.addEventListener('input', on, true); \
      reg.insertWatch = {seen, off: () => view.removeEventListener('input', on, true)}; }";
 
@@ -2665,7 +2667,8 @@ fn watch_insert_js(local_id: i64, text: &str) -> String {
 fn landed_js(local_id: i64, text: &str) -> String {
     format!(
         "((e, text) => {{ const reached = ({UNWATCH_INSERT_JS})(); \
-         const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
+         const holds = n => {{ if (!n) return false; \
+         const v = window.__fastbrowse.property(n, 'value') ?? n.innerText; \
          const lines = t => t.split(/\\r?\\n/).filter(l => l.trim()).join('\\n'); \
          return v === text || (n.isContentEditable && lines(text) !== '' && lines(v) === lines(text)) || \
          (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && v !== reached.before); }}; \

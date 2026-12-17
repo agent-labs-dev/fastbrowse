@@ -153,3 +153,66 @@ async fn a_frame_whose_globals_are_the_pages_is_still_read() {
     assert!(labels.contains(&"Inside the sandbox"), "{labels:?}");
     h.close().await;
 }
+
+/// A custom element whose field sits in its own shadow root and whose class answers for the field's value, as a design
+/// system's text field does. Only the page's world has that class, so the check after a fill read no value from the
+/// element and reported a fill that went in as one the field did not keep; and a refill, finding no `select` either,
+/// selected nothing in the field and added to its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_elements_field_takes_a_fill_and_a_refill() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    for mode in ["open", "closed"] {
+        h.goto("/icons.html").await;
+        let script = r##"(() => {
+          customElements.define('x-field', class extends HTMLElement {
+            constructor() {
+              super();
+              this.root = this.attachShadow({ mode: 'MODE', delegatesFocus: true });
+              this.root.innerHTML = '<input style="width:190px">';
+            }
+            get value() { return this.root.querySelector('input').value; }
+            set value(value) { this.root.querySelector('input').value = value; }
+          });
+          document.body.innerHTML = '<x-field role="textbox" tabindex="0" aria-label="Name" style="display:block;width:200px;height:30px"></x-field>';
+        })()"##;
+        eval_active(&h.session, &script.replace("MODE", mode)).await;
+        for text in ["Ada", "Grace"] {
+            let observation = h.observe().await;
+            let target = observation.controls.iter().find(|c| c.label == "Name" && c.role == "textbox").expect("field");
+            let action =
+                Action { target_id: Some(target.id.clone()), text: Some(text.into()), ..Action::new(Operation::Fill) };
+            let result = h.page.act(&action, &observation).await.expect("fill a custom element");
+            let value = eval_active(&h.session, "document.querySelector('x-field').value").await;
+            assert_eq!(value, text, "{mode}: {result:?}");
+            assert_eq!(result.outcome, StepOutcome::Executed, "{mode}: {result:?}");
+        }
+    }
+    h.close().await;
+}
+
+/// A custom element's class can be the one place its checked state shows. Read from the run's world it was always
+/// undefined, so switching it left the page's fingerprint as it was and the click read as having changed nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_elements_checked_state_is_part_of_the_fingerprint() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h.session,
+        r##"(() => {
+          customElements.define('x-switch', class extends HTMLElement {
+            #on = false;
+            get checked() { return this.#on; }
+            set checked(on) { this.#on = on; }
+          });
+          document.body.innerHTML = '<x-switch role="switch" tabindex="0" style="display:block;width:40px;height:20px"></x-switch>';
+        })()"##,
+    )
+    .await;
+    let before = h.page.fingerprint().await.expect("fingerprint");
+    assert_eq!(h.page.fingerprint().await.expect("fingerprint"), before);
+    eval_active(&h.session, "document.querySelector('x-switch').checked = true").await;
+    assert_ne!(h.page.fingerprint().await.expect("fingerprint"), before);
+    h.close().await;
+}
