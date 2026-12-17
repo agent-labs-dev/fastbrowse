@@ -18,7 +18,7 @@ sig = "8218627c00e02c8c"
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-core/src/safety.rs"
-sig = "c801f479d4cf16b3"
+sig = "4101b0ad4419ce24"
 
 [[bindings]]
 doc = "blog/agent-credentials-scoped.md"
