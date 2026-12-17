@@ -105,7 +105,7 @@ pub enum ProtocolFailure {
 
 impl ProtocolFailure {
     /// Chrome's own fixed wording, matched whole: a message that merely contains it can be quoting page text.
-    fn of_chrome_message(message: &str) -> Option<Self> {
+    pub(crate) fn of_chrome_message(message: &str) -> Option<Self> {
         match message {
             "Not attached to an active page" => Some(Self::NotAttached),
             "uniqueContextId not found" | "Cannot find context with specified id" => Some(Self::ContextNotFound),
