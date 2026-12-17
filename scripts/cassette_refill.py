@@ -11,11 +11,14 @@ become code.
 
     resolve   which pull request, head commit and CI run the refill is about
     plan      the missed tasks, and whether to spend on them; claims the head commit before any spend
-    fill      `bench fill --only` those tasks under the cap; runs the pull request's code and holds no write token
-    publish   judge the fill, commit the cassettes to the branch if accepted, and tell the pull request either way
+    fill      one matrix job per shard of the missed tasks: `bench fill --only` them under their share of the cap,
+              keeping each finished cassette as it completes; runs the pull request's code and holds no write token
+    publish   judge the shards together, commit the cassettes of every task that passed, and tell the pull request
+              either way and what is left
 """
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -49,6 +52,11 @@ EXCHANGE_FIELDS: Mapping[str, type | tuple[type, ...]] = {
 }
 """The typed fields `Exchange.from_json` requires of a cassette line, besides `request`, which may be any JSON."""
 
+SHARD_TASKS = 8
+"""The most tasks one fill job takes. `bench fill` runs a task for up to six passes, about 40 to 70 seconds on a
+runner (#1786), so eight tasks take about ten minutes: three times that still fits the job's timeout, however large the
+suite grows, because the miss list is split into more jobs and not into a longer one."""
+
 REFILL_SUBJECT = "chore(bench): refill cassettes for "
 
 TRAILER = "Cassette-Refill"
@@ -62,6 +70,18 @@ _REFILL_SOURCE = re.compile(rf"^{TRAILER}: ([0-9a-f]{{40}})$", re.MULTILINE)
 
 
 # What the replay check found
+
+
+def shard_budgets(shards: Sequence[Sequence[str]], cap: float) -> list[float]:
+    """The cap is the whole refill's, shared out by task count."""
+    total = sum(len(shard) for shard in shards) or 1
+    return [cap * len(shard) / total for shard in shards]
+
+
+def split_shards(tasks: Sequence[str], size: int = SHARD_TASKS) -> list[list[str]]:
+    """`tasks` in order, as the fewest shards of at most `size` whose lengths differ by at most one."""
+    count = math.ceil(len(tasks) / size)
+    return [list(tasks[index * len(tasks) // count : (index + 1) * len(tasks) // count]) for index in range(count)]
 
 
 def record_misses(directory: Path, task: str, misses: Sequence[Mapping[str, Any]]) -> None:
@@ -154,6 +174,8 @@ class TaskResult:
     task: str
     cost: float | None
     reasons: tuple[str, ...]
+    reached: bool = True
+    """False when the fill never got to the task (a job cut short), as against one it ran and rejected."""
 
     @property
     def passed(self) -> bool:
@@ -176,6 +198,16 @@ class FillVerdict:
     @property
     def accepted(self) -> bool:
         return not self.reasons and all(task.passed for task in self.tasks)
+
+    @property
+    def committable(self) -> tuple[str, ...]:
+        """The tasks to commit: each one that passed, when nothing is wrong with the fill as a whole. A fill cut
+        short or holding a rejected task still keeps the rest."""
+        return () if self.reasons else tuple(result.task for result in self.tasks if result.passed)
+
+    @property
+    def unreached(self) -> tuple[str, ...]:
+        return tuple(result.task for result in self.tasks if not result.reached)
 
 
 def positive(value: str) -> float:
@@ -200,15 +232,30 @@ def _spent(entry: Mapping[str, Any]) -> float | None:
     return float(spent)
 
 
-def fill_verdict(report: Mapping[str, Any] | None, tasks: Sequence[str], budget: float, exit_code: int) -> FillVerdict:
-    """Judge a `bench fill` run of `tasks`. It is accepted only when every task is complete, converged and graded
-    passed, no exchange is unpriced, and the spend is within the budget."""
+def fill_verdict(
+    report: Mapping[str, Any] | None,
+    tasks: Sequence[str],
+    budget: float,
+    exit_code: int,
+    shards: Sequence[Sequence[str]] | None = None,
+) -> FillVerdict:
+    """Judge a `bench fill` run of `tasks`, given to its jobs as `shards` (one job when absent). It is accepted only
+    when every task is complete, converged and graded passed, no exchange is unpriced, and each shard stayed within
+    its share of the budget. A task that passed is committable even when others did not, unless the fill is wrong as
+    a whole (over budget, an unknown spend, an unrequested task).
+
+    Each shard's `bench fill` stops spending once it has reached its share, but the last request it sent can carry
+    it past by that one request's price (`Spend`). So a shard is over budget only when what it spent before its last
+    reported task is itself over its share: that task holds the overshoot. Judging the sum against the whole budget
+    would void every shard whenever each overshot a little, since the overshoots add up."""
     entries = {entry["task"]: entry for entry in (report or {}).get("tasks", [])}
     results: list[TaskResult] = []
     for task in tasks:
         entry = entries.get(task)
         if entry is None:
-            results.append(TaskResult(task, None, ("the fill never reached it (budget reached or an earlier error)",)))
+            results.append(
+                TaskResult(task, None, ("the fill never reached it (budget reached or an earlier error)",), False)
+            )
             continue
         reasons: list[str] = []
         grade = entry["result"]["grade"]
@@ -241,15 +288,26 @@ def fill_verdict(report: Mapping[str, Any] | None, tasks: Sequence[str], budget:
             spent += _spent(entry) or 0
         except ValueError as error:
             reasons.append(f"the spend is unknown: {error}")
+    shards = shards or [tasks]
+    for shard, share in zip(shards, shard_budgets(shards, budget), strict=True):
+        paid: list[float] = []
+        # In the report's order, which is the order the tasks ran in: `bench fill` runs a shard in the corpus's order.
+        for entry in (entry for task, entry in entries.items() if task in shard):
+            with contextlib.suppress(ValueError):  # an unknown spend is already named above
+                paid.append(_spent(entry) or 0)
+        before_last = sum(paid[:-1])
+        if before_last > share * (1 + 1e-9):
+            reasons.append(
+                f"over budget: ${before_last:.4f} spent before a shard's last task, of its ${share:.2f} share"
+            )
     complete = set(entries) == set(tasks)
     if report is None:
         reasons.append("the fill wrote no report")
-    elif exit_code != 0:
+    elif exit_code != 0 and complete:
+        # A fill cut short exits nonzero by its nature; its unreached tasks are named, and the ones it finished stand.
         reasons.append(f"the fill exited {exit_code}")
     if report is not None and not complete and set(entries) - set(tasks):
         reasons.append(f"the fill ran tasks nobody asked for: {', '.join(sorted(set(entries) - set(tasks)))}")
-    if spent > budget:
-        reasons.append(f"over budget: ${spent:.4f} spent of ${budget:.2f}")
     return FillVerdict(
         tasks=tuple(results),
         spent=spent,
@@ -729,7 +787,7 @@ def plan() -> int:
     env, repo, token = os.environ, os.environ["REPO"], os.environ["GH_TOKEN"]
     number, sha = env["PR"], env["SHA"]
     if not number:
-        output(run="false", tasks="[]")
+        output(run="false", tasks="[]", shards="[]", shard_ids="[]", budgets="[]")
         summary("No pull request is attached to this check run, so there is nothing to refill.")
         return 0
     tasks = missed_tasks(Path(env["MISSES_DIR"]))
@@ -745,7 +803,15 @@ def plan() -> int:
     if decision.run and published_refill(repo, facts, comment, token):
         decision = Decision(False, "the branch head is itself a published refill commit")
     summary(f"Refill {'runs' if decision.run else 'does not run'}: {decision.reason}.")
-    output(run=str(decision.run).lower(), tasks=json.dumps(tasks))
+    shards = split_shards(tasks)
+    cap = positive(env["REFILL_BUDGET"])
+    output(
+        run=str(decision.run).lower(),
+        tasks=json.dumps(tasks),
+        shards=json.dumps(shards),
+        shard_ids=json.dumps(list(range(len(shards)))),
+        budgets=json.dumps(shard_budgets(shards, cap)),
+    )
     if decision.run:
         # The head commit is claimed before any spend, so a crash or a rerun cannot buy the same refill twice.
         upsert_comment(
@@ -764,7 +830,26 @@ def plan() -> int:
     return 0
 
 
+FILL_POLL_SECONDS = 5.0
+
+
+def save_result(exit_code: int | None, report: Mapping[str, Any] | None) -> None:
+    """The shard's result, `exit_code` null while `bench fill` still runs, so a job cancelled mid-way still uploads
+    the report of the tasks it finished."""
+    # Replaced whole, so a job cancelled mid-write uploads the last complete result, never half a JSON.
+    partial = WORK / "result.json.tmp"
+    partial.write_text(json.dumps({"exit_code": exit_code, "report": report}, indent=1) + "\n", "utf-8")
+    partial.replace(OUT / "result.json")
+
+
+def read_report(path: Path) -> dict[str, Any] | None:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
 def fill() -> int:
+    """Fill this job's shard of the missed tasks. `bench fill` saves a task's cassette before it adds the task to its
+    report, and rewrites the report after every task, so each task in the report is copied out as it appears: a job
+    that the timeout cancels keeps everything it finished (#1786)."""
     tasks: list[str] = json.loads(os.environ["REFILL_TASKS"])
     budget = positive(os.environ["REFILL_BUDGET"])
     shutil.rmtree(OUT, ignore_errors=True)
@@ -789,13 +874,26 @@ def fill() -> int:
         "--only",
         *tasks,
     ]
-    code = subprocess.run(command, check=False).returncode
-    report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else None
-    (OUT / "result.json").write_text(json.dumps({"exit_code": code, "report": report}, indent=1) + "\n", "utf-8")
-    for task in tasks:
-        cassette = Path("bench/cassettes") / f"{task}.jsonl"
-        if cassette.exists():
-            shutil.copy(cassette, OUT / cassette.name)
+    kept: set[str] = set()
+
+    def keep_finished() -> dict[str, Any] | None:
+        report = read_report(report_path)
+        for entry in (report or {}).get("tasks", []):
+            if entry["task"] in tasks and entry["task"] not in kept:
+                cassette = Path("bench/cassettes") / f"{entry['task']}.jsonl"
+                if cassette.exists():
+                    shutil.copy(cassette, OUT / cassette.name)
+                kept.add(entry["task"])
+        return report
+
+    process = subprocess.Popen(command)
+    while True:
+        try:
+            code = process.wait(timeout=FILL_POLL_SECONDS)
+            break
+        except subprocess.TimeoutExpired:
+            save_result(None, keep_finished())
+    save_result(code, keep_finished())
     return 0
 
 
@@ -934,31 +1032,92 @@ def commit_split(
             yield commit
 
 
+def merge_shards(
+    root: Path, shards: Sequence[Sequence[str]], tasks: Sequence[str]
+) -> tuple[dict[str, Any] | None, int]:
+    """The shards' reports as one, and the exit code `fill_verdict` judges: 0 only when every shard finished clean.
+    A shard that uploaded no result adds nothing. Its files come from a job that ran the pull request's code, so an
+    entry for a task another shard was given is dropped, and any other task nobody asked for is kept for the verdict
+    to reject."""
+    entries: list[dict[str, Any]] = []
+    code, found = 0, False
+    for index, shard in enumerate(shards):
+        path = root / f"refill-result-{index}" / "result.json"
+        if not path.is_file() or path.is_symlink():
+            code = 1
+            continue
+        try:
+            result = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            code = 1  # a job cancelled mid-write: its result is missing, the healthy shards still count
+            continue
+        found = True
+        code = code or (result["exit_code"] if result["exit_code"] is not None else 1)
+        entries += [
+            entry
+            for entry in (result["report"] or {}).get("tasks", [])
+            if entry["task"] in shard or entry["task"] not in tasks
+        ]
+    return ({"tasks": entries} if found else None), code
+
+
+def gather_cassettes(root: Path, shards: Sequence[Sequence[str]], committable: Sequence[str]) -> Path:
+    """One directory holding exactly the cassettes to commit, each taken from the shard that was given its task."""
+    merged = root / "merged"
+    shutil.rmtree(merged, ignore_errors=True)
+    merged.mkdir()
+    for index, shard in enumerate(shards):
+        for task in shard:
+            source = root / f"refill-result-{index}" / f"{task}.jsonl"
+            if task in committable:
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError("a cassette to commit is not a regular file")
+                shutil.copy(source, merged / source.name)
+    return merged
+
+
+def left_over(verdict: FillVerdict, committed: Sequence[str]) -> str:
+    """What the comment says about the tasks that were not committed, and which route refills them."""
+    left = [result.task for result in verdict.tasks if result.task not in committed]
+    if not left:
+        return ""
+    note = f" Left unfilled: {', '.join(left)}."
+    if verdict.unreached:
+        note += (
+            f" The fill never reached {', '.join(verdict.unreached)}: the next CI run refills them"
+            + (" on the new head" if committed else " (or dispatch this workflow with `retry`)")
+            + ", and this head is not marked as tried."
+        )
+    return note
+
+
 def publish() -> int:
     env, repo = os.environ, os.environ["REPO"]
     number, sha, token = env["PR"], env["SHA"], env["GH_TOKEN"]
     tasks: list[str] = json.loads(env["REFILL_TASKS"])
+    shards: list[list[str]] = json.loads(env["REFILL_SHARDS"])
     budget = positive(env["REFILL_BUDGET"])
     artifact = Path(env["ARTIFACT_DIR"])
-    result_path = artifact / "result.json"
-    result = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else None
-    verdict = fill_verdict(result["report"] if result else None, tasks, budget, result["exit_code"] if result else 1)
-    committed = False
+    report, code = merge_shards(artifact, shards, tasks)
+    verdict = fill_verdict(report, tasks, budget, code, shards)
+    committed: tuple[str, ...] = ()
     links: list[str] = []
-    if not result:
-        outcome = "Nothing was committed: the fill job produced no result (see the workflow run)."
-    elif not verdict.accepted:
+    if report is None:
+        outcome = "Nothing was committed: the fill jobs produced no result (see the workflow run)."
+    elif not verdict.committable:
         outcome = "Nothing was committed: the fill was rejected."
     else:
         try:
-            files = validate_cassettes(artifact, tasks)
+            files = validate_cassettes(gather_cassettes(artifact, shards, verdict.committable), verdict.committable)
             facts, branch = pull_facts(repo, number, token)
             if not facts.open or facts.head_sha != sha or facts.head_repo != facts.base_repo:
                 raise ValueError(f"the branch moved to {facts.head_sha[:12]} while the fill ran")
             if not env.get("COMMIT_TOKEN"):
                 raise ValueError("the `AUR_SYNC_TOKEN` repository secret is not set, so no push could start CI again")
             # Each commit builds on the one before it. A commit that is not the branch head by the time its CI ends
-            # starts no refill, since the refill only runs for the current head.
+            # starts no refill, since the refill only runs for the current head. The trailer that stops the next
+            # refill goes on the last commit only when no task was left for it: tasks the fill never reached are
+            # refilled by the CI run of the new head.
             head = sha
             batches = commit_batches(files, COMMIT_PAYLOAD_LIMIT)
             for position, batch in enumerate(batches, 1):
@@ -972,20 +1131,25 @@ def publish() -> int:
                     verdict,
                     token,
                     env["COMMIT_TOKEN"],
-                    last=position == len(batches),
+                    last=position == len(batches) and not verdict.unreached,
                 ):
                     head = commit["oid"]
                     links.append(f"[{head[:12]}]({commit['url']})")
             outcome = f"Committed the refilled cassettes as {', '.join(links)}; CI runs again on it."
-            committed = True
+            committed = verdict.committable
         except (ValueError, RuntimeError) as error:
             outcome = (
                 f"Committed {', '.join(links)}, then stopped: {error}. The next CI run refills what is still missing."
                 if links
                 else f"No batch was confirmed: {error}"
             )
+    outcome += left_over(verdict, committed)
     existing = find_comment(repo, number, token)
     attempted = attempted_shas(existing["body"]) if existing else [sha]
+    if verdict.unreached and not links and not verdict.spent:
+        # A fill that stopped short having paid for nothing leaves the head unspent: a rerun of its CI refills it.
+        # Once money was spent the head stays marked, so a head is refilled at most once.
+        attempted = [tried for tried in attempted if tried != sha]
     body = render_comment(
         head_sha=sha, tasks=tasks, verdict=verdict, outcome=outcome, attempted=attempted, run_url=env["RUN_URL"]
     )
