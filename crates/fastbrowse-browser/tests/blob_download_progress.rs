@@ -20,6 +20,8 @@ async fn test_exporting_the_same_blob_through_a_new_url_is_not_new_progress() {
         fake.queue(
             "Runtime.callFunctionOn",
             [
+                json!({"result": {"value": true}}),
+                json!({"result": {"objectId": "blob"}}),
                 json!({"result": {"value": {"size": 8, "type": "text/plain"}}}),
                 json!({"result": {"value": "YmxvYmZpbGU="}}),
             ],
