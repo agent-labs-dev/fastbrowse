@@ -512,6 +512,9 @@ fn positive(value: Option<String>) -> Option<i64> {
 #[derive(Clone, Copy)]
 struct OpenItem {
     place: Option<ItemPlace>,
+    /// The item's place with lists of one and unknown sizes (count 0) kept, as `capture.js` writes each step of a
+    /// block's item path.
+    step: Option<ItemPlace>,
     close: usize,
 }
 
@@ -580,7 +583,6 @@ impl Tree {
             }
             let (position, count) = match element.posinset {
                 Some(position) => (position, element.setsize.unwrap_or(0)),
-                None if element.size_unknown => (0, 0),
                 None => {
                     let mut up = element.parent;
                     while !self.elements[up].list && up != 0 {
@@ -588,13 +590,14 @@ impl Tree {
                     }
                     let items = owned.get(&up).map(Vec::as_slice).unwrap_or_default();
                     let position = items.iter().position(|&item| item == i).map_or(0, |index| index as i64 + 1);
-                    (position, items.len() as i64)
+                    (position, if element.size_unknown { 0 } else { items.len() as i64 })
                 }
             };
+            let step = (position > 0 && (count == 0 || position <= count)).then_some(ItemPlace { position, count });
             // An item with no place worth stating is still the nearest item around what it holds, so an inner one
             // does not lend its enclosing item's place to the blocks inside it.
-            let place = (position > 0 && count > 1 && position <= count).then_some(ItemPlace { position, count });
-            places.insert(element.start, OpenItem { place, close: element.close });
+            let place = step.filter(|place| place.count > 1);
+            places.insert(element.start, OpenItem { place, step, close: element.close });
         }
         places
     }
@@ -818,6 +821,8 @@ pub struct Found {
     pub whole_record: bool,
     /// The place of the list item the block is or sits inside, as `capture.js` states it.
     pub item_place: Option<ItemPlace>,
+    /// Every list item the block sits inside, outermost first, as `capture.js` states it.
+    pub item_path: Vec<ItemPlace>,
     pub fields: Vec<fastbrowse_core::page::SourceField>,
     /// Where this read wrote its own advice into the block's text, as code point ranges with the space before each.
     pub advice: Vec<(i64, i64)>,
@@ -834,6 +839,7 @@ impl From<fastbrowse_core::page::json::Found> for Found {
             frame_id: None,
             whole_record: block.whole_record,
             item_place: None,
+            item_path: Vec::new(),
             fields: block.fields,
             advice: Vec::new(),
         }
@@ -1021,6 +1027,11 @@ impl<'a> Reader<'a> {
         }
         let part = matches!(name, "table" | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "colgroup");
         if *open > 0 && part { "div" } else { name }
+    }
+
+    /// Every item open around what is read now, outermost first.
+    fn item_path(&self) -> Vec<ItemPlace> {
+        self.places.iter().filter_map(|open| open.step).collect()
     }
 
     /// Ends the items the tag token at `at` closes. An item can end with no block break after it (an inline item, or one
@@ -1574,6 +1585,7 @@ impl<'a> Reader<'a> {
                 frame_id: None,
                 whole_record: false,
                 item_place: self.places.last().and_then(|open| open.place),
+                item_path: self.item_path(),
                 fields: Vec::new(),
             });
         }
@@ -1627,6 +1639,7 @@ impl<'a> Reader<'a> {
             frame_id: None,
             whole_record: false,
             item_place: self.places.last().and_then(|open| open.place),
+            item_path: self.item_path(),
             fields: Vec::new(),
         });
         if let Some(level) = level {
@@ -2661,6 +2674,27 @@ mod tests {
         assert_eq!(place("| Table value |"), Some((3, 3)), "a table row carries its item's place");
         assert_eq!(place("After"), None, "text after the list is no item");
         assert_eq!(place("Alone"), None, "a list of one has no place to state");
+    }
+
+    /// A block names every item it sits inside, a reply in a list of one included, as `capture.js` does (#1763).
+    #[test]
+    fn a_block_carries_every_item_it_sits_inside() {
+        let (_, found) = blocks(
+            "<ul><li><p>user_wa1 asks</p><ul><li><p>cjber replies</p></li></ul><p>Report</p></li>\
+             <li><p>linda535 thanks</p></li></ul><p>Footer</p>\
+             <div role='list'><div role='listitem' aria-setsize='-1'>Unsized</div></div>",
+            "https://example.test/",
+        );
+        let path = |text: &str| {
+            let block = found.iter().find(|block| block.text == text).unwrap();
+            block.item_path.iter().map(|place| (place.position, place.count)).collect::<Vec<_>>()
+        };
+        assert_eq!(path("user_wa1 asks"), [(1, 2)]);
+        assert_eq!(path("cjber replies"), [(1, 2), (1, 1)]);
+        assert_eq!(path("Report"), [(1, 2)]);
+        assert_eq!(path("linda535 thanks"), [(2, 2)]);
+        assert_eq!(path("Footer"), []);
+        assert_eq!(path("Unsized"), [(1, 0)]);
     }
 
     /// An item belongs to its nearest list: layout wrappers between a list and its items do not take them from it, and

@@ -418,7 +418,9 @@ const NOT_FIT: &str =
 /// The fixed instructions every request starts with, kept unchanged across a run so its prefix is cached.
 pub(super) const SYSTEM: &str = "You operate a web browser to complete the user's task. Each turn you are told what \
 your previous actions did, then the current page: its title and address, one line per control as \
-`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# `. A long page \
+`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# `. A line \
+such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items it is nested in, and `(end of list)` \
+ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
 read_text and read_controls show. An id starting with `*` was not on \
 the page you last saw: it is what your last action opened or loaded. Controls in a layer drawn over the page, such \
@@ -2148,6 +2150,14 @@ mod tests {
         assert_eq!(chat.number("two", "main:1"), "2", "the next document's main:1 is another control");
         assert_eq!(chat.id_of("two", "2"), "main:1");
         assert_eq!(chat.id_of("two", "1"), "1", "a number from the document before names nothing here");
+    }
+
+    /// Shown a reply and the comment after it with nothing between them, a run read the comment as the reply (#1763):
+    /// the page text marks each list item, and the driver is told what those lines are.
+    #[test]
+    fn the_system_prompt_explains_the_item_lines() {
+        assert!(SYSTEM.contains("such as `(item 1 of 2, in item 3 of 20)` starts each list item"));
+        assert!(SYSTEM.contains("`(end of list)` ends them; these lines are not the page's words"));
     }
 
     /// The driver ended a flights search complete on Google's "Oops, something went wrong. Reload" panel, which it

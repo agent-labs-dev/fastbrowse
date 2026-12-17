@@ -476,6 +476,11 @@ pub struct Block {
     /// The place of the list item this block is, or sits inside: a label does not say it is the third of the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_place: Option<ItemPlace>,
+    /// Every list item this block sits inside, outermost first, its own included, with lists of one: where one item
+    /// ends and a nested one starts, which `item_place` alone does not say. A count of 0 is a size the page says it
+    /// does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_path: Vec<ItemPlace>,
     /// Some of this block is drawn inside the viewport when the page is captured, so the viewport's place in
     /// `Capture.text` is the span of the blocks that say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -574,6 +579,7 @@ impl Capture {
             links: Vec::new(),
             whole_record: false,
             item_place: None,
+            item_path: Vec::new(),
             in_viewport: false,
             fields: Vec::new(),
         });

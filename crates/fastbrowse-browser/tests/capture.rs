@@ -596,6 +596,33 @@ async fn test_a_list_item_block_carries_its_place_in_the_list() {
     h.close().await;
 }
 
+/// A block names every item it sits inside, a reply in a list of one included: told only the nearest item's place, a
+/// run read CurseForge's lone reply as the top-level comment after it (#1763).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_block_carries_every_item_it_sits_inside() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<ul><li><p>user_wa1 asks</p><ul><li><p>cjber replies</p></li></ul><p>Report</p></li>\
+         <li><p>linda535 thanks</p></li></ul><p>Footer</p>\
+         <div role='list'><div role='listitem' aria-posinset='5' aria-setsize='-1'>Unsized</div></div>",
+    )
+    .await;
+    let capture = content_capture(&h.page).await;
+    let path = |text: &str| {
+        let block = capture.blocks.iter().find(|b| text_of(&capture, b) == text).unwrap();
+        block.item_path.iter().map(|place| (place.position, place.count)).collect::<Vec<_>>()
+    };
+    assert_eq!(path("user_wa1 asks"), [(1, 2)]);
+    assert_eq!(path("cjber replies"), [(1, 2), (1, 1)]);
+    assert_eq!(path("Report"), [(1, 2)]);
+    assert_eq!(path("linda535 thanks"), [(2, 2)]);
+    assert_eq!(path("Footer"), []);
+    assert_eq!(path("Unsized"), [(5, 0)]);
+    h.close().await;
+}
+
 /// A block inside an item is a part of it: a card item that is not a leaf, or an ARIA list item, gives its place to the
 /// blocks read inside it, and a declared size of -1 is an unknown count, not the rendered one.
 #[tokio::test(flavor = "multi_thread")]

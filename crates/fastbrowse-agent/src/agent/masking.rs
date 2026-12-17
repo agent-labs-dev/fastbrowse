@@ -257,6 +257,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
         links,
         whole_record,
         item_place,
+        item_path,
         in_viewport,
         fields,
     } = block;
@@ -293,6 +294,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
             .collect(),
         whole_record: *whole_record,
         item_place: *item_place,
+        item_path: item_path.clone(),
         in_viewport: *in_viewport,
         fields: fields
             .iter()

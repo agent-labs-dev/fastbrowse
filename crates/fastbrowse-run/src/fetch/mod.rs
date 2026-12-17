@@ -90,6 +90,7 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
             links: Link::locate(&block.text, start as i64, &block.links),
             whole_record: block.whole_record,
             item_place: block.item_place,
+            item_path: block.item_path,
             in_viewport: false,
             fields: block.fields.into_iter().map(|field| field.shifted(start as i64)).collect(),
         });
@@ -335,6 +336,7 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
                     frame_id: None,
                     whole_record: false,
                     item_place: None,
+                    item_path: Vec::new(),
                     fields: Vec::new(),
                     advice: Vec::new(),
                 }]

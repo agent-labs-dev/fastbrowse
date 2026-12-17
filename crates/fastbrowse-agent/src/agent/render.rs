@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use fastbrowse_core::page::{BlockKind, Capture, Control, Observation};
+use fastbrowse_core::page::{Block, BlockKind, Capture, Control, ItemPlace, Observation};
 
 /// `observation` as lines, with `seen` the control ids of the page the driver looked at before. `text` is the page's
 /// captured text, the text a quote is checked against; without it the observation's visible text goes instead.
@@ -26,13 +26,10 @@ pub(super) struct Window {
 /// page, so the place is the span of those blocks' lines. A capture that reports none has no place, and the page goes
 /// whole; a window that reaches both ends of the text is the whole page.
 pub(super) fn window_of(capture: &Capture) -> Option<Window> {
-    let page = crate::retrieval::text::Page::new(capture);
     let mut line = 0;
     let mut span: Option<(usize, usize)> = None;
-    for block in
-        capture.blocks.iter().filter(|block| !matches!(block.kind, BlockKind::Observation | BlockKind::DocumentTitle))
-    {
-        let lines = page.slice(block.start, block.end).split('\n').count();
+    for (block, shown) in shown_blocks(capture) {
+        let lines = shown.split('\n').count();
         if block.in_viewport {
             span = Some((span.map_or(line, |(first, _)| first), line + lines - 1));
         }
@@ -150,31 +147,82 @@ pub(super) fn render_view(
 /// Blocks are cut through one offset table: `Capture::block_text` walks the text from its start for each block, and a
 /// fetched page of 30000 rows spent four minutes in this function before the driver's first turn.
 pub(super) fn page_text(capture: &Capture) -> String {
-    let page = crate::retrieval::text::Page::new(capture);
-    let blocks =
-        capture.blocks.iter().filter(|block| !matches!(block.kind, BlockKind::Observation | BlockKind::DocumentTitle));
-    blocks
-        .map(|block| match block.kind {
-            BlockKind::Heading => format!("# {}", page.slice(block.start, block.end)),
-            _ => page.slice(block.start, block.end).to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    shown_blocks(capture).into_iter().map(|(_, shown)| shown).collect::<Vec<_>>().join("\n\n")
 }
 
-/// `quote` without the `# ` that `page_text` puts before a heading, as the page itself has it, or None when it has none.
-/// The marking is code's own, so a quote copied with it is the page's words all the same: a run read "# 15.5.20. 421
+/// Each block `page_text` shows, as it shows it: a heading marked, and the line `item_mark` writes above a block where
+/// the items around it change.
+fn shown_blocks(capture: &Capture) -> Vec<(&Block, String)> {
+    let page = crate::retrieval::text::Page::new(capture);
+    let mut items: &[ItemPlace] = &[];
+    let mut shown = Vec::new();
+    for block in read_blocks(capture) {
+        let text = page.slice(block.start, block.end);
+        let text = match block.kind {
+            BlockKind::Heading => format!("# {text}"),
+            _ => text.to_string(),
+        };
+        let text = match item_mark(items, &block.item_path) {
+            Some(mark) => format!("{mark}\n{text}"),
+            None => text,
+        };
+        items = &block.item_path;
+        shown.push((block, text));
+    }
+    shown
+}
+
+/// The blocks the driver reads: every block but the capture's own observations and its title.
+fn read_blocks(capture: &Capture) -> impl Iterator<Item = &Block> {
+    capture.blocks.iter().filter(|block| !matches!(block.kind, BlockKind::Observation | BlockKind::DocumentTitle))
+}
+
+/// The line that says where list items start and end, between a block read inside the items `before` and one read
+/// inside `now`, both outermost first; None when they are the same items. Shown items one after another with nothing
+/// between them, a run on CurseForge read a reply as the top-level comment after it and left that comment out of the
+/// five newest (#1763). An item nested in another names the items around it, since a window can start inside one.
+fn item_mark(before: &[ItemPlace], now: &[ItemPlace]) -> Option<String> {
+    if before == now {
+        return None;
+    }
+    if now.is_empty() {
+        return Some("(end of list)".to_string());
+    }
+    let place = |item: &ItemPlace| match item.count {
+        0 => format!("item {}", item.position),
+        count => format!("item {} of {count}", item.position),
+    };
+    let places: Vec<String> = now.iter().rev().map(place).collect();
+    let places = places.join(", in ");
+    // Back from an item nested in it, the block is more of an item already begun.
+    Some(if before.starts_with(now) { format!("({places}, continued)") } else { format!("({places})") })
+}
+
+/// `quote` without the marks `page_text` adds to the page's words, as the page itself has it, or None when it has none:
+/// the `# ` before a heading, and the lines `item_mark` writes, of which `marks` are those this page's text holds. The
+/// marking is code's own, so a quote copied with it is the page's words all the same: a run read "# 15.5.20. 421
 /// Misdirected Request" off the page it was shown, quoted it so, and was refused four times with the section on screen.
-pub(super) fn unmarked(quote: &str) -> Option<String> {
-    let plain: Vec<&str> = quote.split('\n').map(|line| line.strip_prefix("# ").unwrap_or(line)).collect();
+fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
+    let plain: Vec<&str> = quote
+        .split('\n')
+        .filter(|line| !marks.contains(*line))
+        .map(|line| line.strip_prefix("# ").unwrap_or(line))
+        .collect();
     let plain = plain.join("\n");
     (plain != quote).then_some(plain)
 }
 
-/// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's heading marks.
+/// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's marks.
 pub(super) fn quoted_in(capture: &Capture, quote: &str) -> Option<fastbrowse_core::models::Evidence> {
-    crate::retrieval::quoted(capture, quote)
-        .or_else(|| unmarked(quote).and_then(|plain| crate::retrieval::quoted(capture, &plain)))
+    crate::retrieval::quoted(capture, quote).or_else(|| {
+        let mut items: &[ItemPlace] = &[];
+        let mut marks = HashSet::new();
+        for block in read_blocks(capture) {
+            marks.extend(item_mark(items, &block.item_path));
+            items = &block.item_path;
+        }
+        unmarked(quote, &marks).and_then(|plain| crate::retrieval::quoted(capture, &plain))
+    })
 }
 
 /// One control: what it is, what it holds, and the states that decide what acting on it does.
@@ -333,6 +381,58 @@ mod tests {
         assert_eq!(window_of(&capture), Some(Window { first: 55, last: 69 }));
     }
 
+    /// A CurseForge-like thread: comment 3 of 20 with one reply nested in it, then comment 4 and the page's footer.
+    fn thread() -> Capture {
+        let place = |position, count| ItemPlace { position, count };
+        let mut capture = crate::retrieval::testing::capture(&[
+            (BlockKind::Paragraph, "user_wa1 2 days ago Does it work in caves?"),
+            (BlockKind::Paragraph, "cjber 1 day ago Yes."),
+            (BlockKind::Paragraph, "Report"),
+            (BlockKind::Paragraph, "linda535 1 day ago Thanks!"),
+            (BlockKind::Paragraph, "Terms of service"),
+        ]);
+        let paths =
+            [vec![place(3, 20)], vec![place(3, 20), place(1, 1)], vec![place(3, 20)], vec![place(4, 20)], vec![]];
+        for (block, path) in capture.blocks.iter_mut().zip(paths) {
+            block.item_path = path;
+        }
+        capture
+    }
+
+    #[test]
+    fn the_page_text_says_where_each_list_item_starts_and_ends() {
+        assert_eq!(
+            page_text(&thread()),
+            "(item 3 of 20)\nuser_wa1 2 days ago Does it work in caves?\n\n\
+             (item 1 of 1, in item 3 of 20)\ncjber 1 day ago Yes.\n\n\
+             (item 3 of 20, continued)\nReport\n\n\
+             (item 4 of 20)\nlinda535 1 day ago Thanks!\n\n\
+             (end of list)\nTerms of service"
+        );
+        let unknown = ItemPlace { position: 41, count: 0 };
+        assert_eq!(item_mark(&[], &[unknown]).as_deref(), Some("(item 41)"));
+        assert_eq!(item_mark(&[unknown], &[unknown]), None);
+    }
+
+    #[test]
+    fn a_quote_copied_across_item_marks_is_the_pages_words() {
+        let capture = thread();
+        let evidence = quoted_in(&capture, "Report\n\n(item 4 of 20)\nlinda535 1 day ago Thanks!").expect("as shown");
+        assert_eq!(evidence.quote, "Report\n\nlinda535 1 day ago Thanks!");
+        assert!(quoted_in(&capture, "Report\n\n(item 5 of 20)\nlinda535").is_none(), "a mark the page lacks");
+    }
+
+    #[test]
+    fn the_window_counts_the_item_marks_it_shows() {
+        let mut capture = thread();
+        capture.blocks[3].in_viewport = true;
+        let text = page_text(&capture);
+        let lines: Vec<&str> = text.lines().collect();
+        // The viewport is comment 4 with its mark, lines 9 and 10, and a screen is two lines each side of it.
+        assert_eq!(lines[9..=10], ["(item 4 of 20)", "linda535 1 day ago Thanks!"]);
+        assert_eq!(window_of(&capture), Some(Window { first: 7, last: 12 }));
+    }
+
     #[test]
     fn a_page_the_window_covers_or_cannot_place_goes_whole() {
         assert_eq!(window_of(&capture_of(3, &[0, 1, 2], &[])), None, "the window covers the page");
@@ -408,8 +508,9 @@ mod tests {
         let evidence = quoted_in(&capture, "# 15.5.20. 421 Misdirected Request").expect("the heading as shown");
         assert_eq!(evidence.quote, "15.5.20. 421 Misdirected Request");
         assert!(quoted_in(&capture, "# 15.5.21. 422").is_none(), "words the page lacks stay refused");
-        assert_eq!(unmarked("The 421 status\n# 15.5.20. x"), Some("The 421 status\n15.5.20. x".into()));
-        assert_eq!(unmarked("a # b"), None);
+        let none = HashSet::new();
+        assert_eq!(unmarked("The 421 status\n# 15.5.20. x", &none), Some("The 421 status\n15.5.20. x".into()));
+        assert_eq!(unmarked("a # b", &none), None);
     }
 
     #[test]

@@ -382,6 +382,9 @@ struct SnapshotBlock {
     /// The place of the list item the block is or sits inside.
     #[serde(default)]
     item_place: Option<ItemPlace>,
+    /// Every list item the block sits inside, outermost first.
+    #[serde(default)]
+    item_path: Vec<ItemPlace>,
     /// Some of the block is drawn inside the viewport.
     #[serde(default)]
     in_viewport: bool,
@@ -1343,6 +1346,7 @@ impl CdpPage {
                         links: Vec::new(),
                         whole_record: block.whole_record,
                         item_place: None,
+                        item_path: Vec::new(),
                         in_viewport: false,
                         fields: block.fields.into_iter().map(|field| field.shifted(int(start))).collect(),
                     });
@@ -1401,6 +1405,7 @@ impl CdpPage {
                     links,
                     whole_record: block.whole_record,
                     item_place: block.item_place,
+                    item_path: block.item_path.clone(),
                     in_viewport: block.in_viewport,
                     fields: Vec::new(),
                 });
@@ -1444,6 +1449,7 @@ impl CdpPage {
                     links: Vec::new(),
                     whole_record: false,
                     item_place: None,
+                    item_path: Vec::new(),
                     in_viewport: false,
                     fields: Vec::new(),
                 });
