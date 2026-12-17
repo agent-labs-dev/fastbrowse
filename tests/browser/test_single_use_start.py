@@ -21,7 +21,8 @@ DENIED = "<!doctype html><title>Denied</title><body><p>Access denied, this link 
 
 class Gate(BaseHTTPRequestHandler):
     """A gate that trades a token for a session cookie once, as a single-use sign-in link does: the token's first
-    request answers a cookie and a redirect, and a request without the cookie is denied."""
+    request answers a cookie and a redirect, a used token is denied whatever cookie comes with it, and a request
+    without the cookie is denied."""
 
     used: set[str]
 
@@ -38,7 +39,7 @@ class Gate(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "session=granted; HttpOnly; Path=/")
             self.end_headers()
             return
-        signed_in = "session=granted" in self.headers.get("Cookie", "")
+        signed_in = token is None and "session=granted" in self.headers.get("Cookie", "")
         body = APP if signed_in else DENIED
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

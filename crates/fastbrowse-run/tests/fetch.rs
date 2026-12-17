@@ -55,7 +55,7 @@ fn html(body: &str) -> Http {
 }
 
 async fn fetched(http: &Http, url: &str) -> Result<fastbrowse_core::page::Capture, NotFetched> {
-    fetch_document(http, url, None, 15.0, &Jar::default()).await.map(|fetched| fetched.capture)
+    fetch_document(http, url, None, 15.0, &Jar::default(), &mut String::new()).await.map(|fetched| fetched.capture)
 }
 
 #[test]
@@ -288,10 +288,17 @@ async fn test_a_redirect_outside_the_grant_is_refused() {
         }
     });
     let shop = ["https://shop.example.com".to_string()];
-    let error = fetch_document(&http, "https://shop.example.com/orders", Some(&shop), 15.0, &Jar::default())
-        .await
-        .err()
-        .expect("refused");
+    let error = fetch_document(
+        &http,
+        "https://shop.example.com/orders",
+        Some(&shop),
+        15.0,
+        &Jar::default(),
+        &mut String::new(),
+    )
+    .await
+    .err()
+    .expect("refused");
     assert!(error.0.contains("outside the origins"), "{error}");
 }
 
@@ -310,8 +317,9 @@ async fn test_a_redirect_inside_the_grant_is_followed() {
 }
 
 #[tokio::test]
-async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
-    // Google Flights redirects a client that is not a browser to its unsupported-browser page.
+async fn test_a_browser_carries_on_from_the_address_the_read_reached() {
+    // Asking for the first address again repeats a request the server answered, which a single-use sign-in link
+    // refuses (#1599). The driver sees the page and the start it was given, so it can open the start again.
     let http = serving(|request| {
         if request.url.ends_with("/travel/flights") {
             Response::new(302, "").with_header("location", "/travel/flights/unsupported")
@@ -323,7 +331,26 @@ async fn test_a_browser_carries_on_from_the_address_the_read_asked_for() {
     assert_eq!(page.browser_address(), None);
     page.navigate("https://www.google.com/travel/flights", None).await.unwrap();
     assert_eq!(page.observe().await.unwrap().url, "https://www.google.com/travel/flights/unsupported");
-    assert_eq!(page.browser_address().as_deref(), Some("https://www.google.com/travel/flights"));
+    assert_eq!(page.browser_address().as_deref(), Some("https://www.google.com/travel/flights/unsupported"));
+}
+
+#[tokio::test]
+async fn test_a_browser_carries_on_from_where_a_failed_read_reached() {
+    // The token is spent on the redirect, and the page it leads to is built by scripts, so the read hands the run to a
+    // browser, which must not ask for the spent token again (#1599).
+    let http = serving(|request| {
+        if request.url.ends_with("?gate=once") {
+            Response::new(302, "").with_header("location", "/app").with_header("set-cookie", "session=granted")
+        } else {
+            Response::new(200, "<script>build()</script>").with_header("content-type", "text/html")
+        }
+    });
+    let page = FetchedPage::new(http, None, None);
+    let started = page.navigate("https://app.example.com/app?gate=once", None).await;
+    assert!(matches!(started, Err(BrowserError::NeedsBrowser(_))));
+    assert_eq!(page.browser_address().as_deref(), Some("https://app.example.com/app"));
+    let observation = page.observe().await.unwrap();
+    assert_eq!((observation.url.as_str(), observation.tabs.len()), ("about:blank", 0));
 }
 
 #[tokio::test]
@@ -693,8 +720,15 @@ async fn test_scripts_a_frame_or_handler_carries_are_unrun_scripts_of_the_page()
         Response::new(200, body.to_string()).with_header("content-type", "text/html")
     });
     for (path, scripts) in [("framed", true), ("inline", true), ("handler", true), ("plain", false)] {
-        let fetched =
-            fetch_document(&http, &format!("https://docs.example.test/{path}"), None, 15.0, &Jar::default()).await;
+        let fetched = fetch_document(
+            &http,
+            &format!("https://docs.example.test/{path}"),
+            None,
+            15.0,
+            &Jar::default(),
+            &mut String::new(),
+        )
+        .await;
         assert_eq!(fetched.expect("read").scripts, scripts, "{path}");
     }
     let unread = |page: FetchedPage, path: &'static str| async move {

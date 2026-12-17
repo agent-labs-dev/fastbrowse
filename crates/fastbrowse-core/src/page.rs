@@ -854,9 +854,10 @@ pub trait Page: Send + Sync {
     }
 
     /// The address a browser opens to carry on from this page, when it is not the page's own. A page fetched over HTTP
-    /// was redirected by a server answering a client that is not a browser, so a browser asks for the address the
-    /// read asked for and meets the server's answer to a browser: Google Flights sends the reader's request to its
-    /// unsupported-browser page, and a browser opened there started past a warning it was never shown.
+    /// names the last address its read asked for, past the redirects it followed, even when that read failed: asking
+    /// for the first address again repeats a request the server already answered, and a single-use sign-in link
+    /// refuses the second one (#1599). The driver is told the start it was given and sees the page the browser opened,
+    /// so it can open the start again where a server sent a client that is not a browser somewhere else.
     fn browser_address(&self) -> Option<String> {
         None
     }

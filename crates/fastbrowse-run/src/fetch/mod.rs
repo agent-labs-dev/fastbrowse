@@ -190,7 +190,8 @@ struct Served {
     scripts: bool,
 }
 
-/// `url` read over HTTP, or [`NotFetched`] with the reason a browser is needed.
+/// `url` read over HTTP, or [`NotFetched`] with the reason a browser is needed. `reached` is left at the last address
+/// the read asked for, past every redirect it followed, whether or not that address was read.
 ///
 /// A frame of the page's own origin is read into it where it stands, as a browser capture reads a same-origin frame:
 /// the email form a page embeds is the page's text to the reader. A frame from another origin, or one that cannot be
@@ -201,9 +202,10 @@ pub async fn fetch_document(
     allowed_origins: Option<&[String]>,
     seconds: f64,
     jar: &Jar,
+    reached: &mut String,
 ) -> Result<Fetched, NotFetched> {
     let Served { url, title, mut found, mut controls, frames, mut scripts } =
-        serve(http, url, allowed_origins, seconds, jar).await?;
+        serve(http, url, allowed_origins, seconds, jar, reached).await?;
     let origin = origin_of(&url);
     let mut unread = 0;
     let mut framed = Vec::new();
@@ -218,7 +220,7 @@ pub async fn fetch_document(
                 Some((found, controls))
             }
             FrameDocument::Address(address) if origin.is_some() && origin_of(&address) == origin => {
-                match serve(http, &address, allowed_origins, seconds, jar).await {
+                match serve(http, &address, allowed_origins, seconds, jar, &mut String::new()).await {
                     Ok(inner) => {
                         unread += inner.frames.len();
                         scripts |= inner.scripts;
@@ -262,13 +264,14 @@ pub async fn fetch_document(
     Ok(Fetched { capture: capture(&url, title, found, unread), controls, scripts })
 }
 
-/// `url`'s own document over HTTP, its frames unread.
+/// `url`'s own document over HTTP, its frames unread, with `reached` left at the last address asked for.
 async fn serve(
     http: &Http,
     url: &str,
     allowed_origins: Option<&[String]>,
     seconds: f64,
     jar: &Jar,
+    reached: &mut String,
 ) -> Result<Served, NotFetched> {
     eligible(url, allowed_origins)?;
     // The codings this decodes. A server may compress whatever it is asked, as python.org's CDN gzips a
@@ -294,6 +297,7 @@ async fn serve(
             return Err(refused("the page redirects further than this follows"));
         }
         hops += 1;
+        reached.clone_from(&target);
         let mut sent = headers.to_vec();
         sent.extend(jar.header(&target).map(|cookie| ("cookie".to_string(), cookie)));
         let response = http
@@ -378,7 +382,9 @@ async fn serve(
 
 struct Loaded {
     capture: Capture,
-    /// The address to open on browser handoff, before any HTTP redirects.
+    /// The address a browser carries on from: the last one the read asked for, past the redirects it followed. Asking
+    /// for the first one again would repeat a request the server has answered, and a single-use sign-in link refuses
+    /// a second request whatever session comes with it (#1599).
     requested: Option<String>,
     controls: Vec<Control>,
     scripts: bool,
@@ -465,11 +471,24 @@ impl FetchedPage {
             .then(|| target.to_string())
     }
 
-    async fn open(&self, url: &str) -> Result<(), NotFetched> {
-        let fetched = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS, &self.jar).await?;
+    /// The run goes to a browser after a read of `message` failed at `reached`, which the browser opens when the grant
+    /// allows it: the browser should attempt the chosen navigation even when the HTTP read failed.
+    fn hand_over(&self, message: String, reached: String) -> BrowserError {
+        if eligible(&reached, self.origins.as_deref()).is_ok() {
+            self.loaded.lock().unwrap().requested = Some(reached);
+        }
+        self.needs_browser(message)
+    }
+
+    /// Reads `url` in place of the loaded page. A read that fails leaves the page as it was and names the last address
+    /// it asked for, past the redirects it followed.
+    async fn open(&self, url: &str) -> Result<(), (NotFetched, String)> {
+        let mut reached = url.to_string();
+        let read = fetch_document(&self.http, url, self.origins.as_deref(), TIMEOUT_SECONDS, &self.jar, &mut reached);
+        let fetched = read.await.map_err(|error| (error, reached))?;
         let mut loaded = self.loaded.lock().unwrap();
+        loaded.requested = Some(fetched.capture.url.clone());
         loaded.capture = fetched.capture;
-        loaded.requested = Some(url.to_string());
         loaded.controls = fetched.controls;
         loaded.scripts = fetched.scripts;
         loaded.generation += 1;
@@ -507,6 +526,8 @@ impl Page for FetchedPage {
             self.gate().await?;
             let loaded = self.loaded.lock().unwrap();
             let capture = &loaded.capture;
+            // A read that failed leaves no document behind, whatever address a browser would carry on from.
+            let read = loaded.generation > 0;
             Ok(Observation {
                 selection: None,
                 selection_place: None,
@@ -523,22 +544,21 @@ impl Page for FetchedPage {
                 visual_content: false,
                 media: Vec::new(),
                 // Nothing here can be scrolled, clicked or looked at, so no step may be chosen to do it.
-                tabs: loaded
-                    .requested
-                    .iter()
-                    .map(|_| Tab {
+                tabs: read
+                    .then(|| Tab {
                         id: "fetched".into(),
                         url: capture.url.clone(),
                         title: capture.title.clone(),
                         active: true,
                         opener_id: None,
                     })
+                    .into_iter()
                     .collect(),
                 dialog: None,
                 inaccessible_frames: capture.inaccessible_frames,
                 can_go_back: false,
                 modal: None,
-                history_entry: loaded.requested.as_ref().map(|_| capture.url.clone()),
+                history_entry: read.then(|| capture.url.clone()),
             })
         })
     }
@@ -557,10 +577,10 @@ impl Page for FetchedPage {
                 Ok(()) => Ok(()),
                 // A guessed address, not the caller's page: the loop falls back to `start` on a browser failure, and
                 // concluding that the task needs a browser here would end the run.
-                Err(NotFetched(message)) if back_to.is_some() => {
+                Err((NotFetched(message), _)) if back_to.is_some() => {
                     Err(BrowserError::failed("fetch/not-fetched", message))
                 }
-                Err(NotFetched(message)) => Err(self.needs_browser(message)),
+                Err((NotFetched(message), reached)) => Err(self.hand_over(message, reached)),
             }
         })
     }
@@ -592,12 +612,8 @@ impl Page for FetchedPage {
                         .into(),
                 ));
             };
-            if let Err(NotFetched(message)) = self.open(&url).await {
-                // The browser should attempt the chosen navigation even when the HTTP read failed.
-                if eligible(&url, self.origins.as_deref()).is_ok() {
-                    self.loaded.lock().unwrap().requested = Some(url);
-                }
-                return Err(self.needs_browser(message));
+            if let Err((NotFetched(message), reached)) = self.open(&url).await {
+                return Err(self.hand_over(message, reached));
             }
             Ok(ActResult {
                 outcome: StepOutcome::Executed,
