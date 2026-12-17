@@ -15,7 +15,7 @@ The run loop is [crates/fastbrowse-agent/src/agent](../../crates/fastbrowse-agen
   drives a window already open instead of a new tab, and `connect_cdp` yields that page without the agent), a Browser
   Use Cloud browser (`browser_api_key`), or local Chrome. `start` is optional; without one the driver is told no page is open
   and opens one with `goto`. The HTTP reader supplies that same empty first observation before fetching any page.
-- **[fastbrowse-browser](../../crates/fastbrowse-browser/src)** indexes the page. [browser/snapshot.js](../../crates/fastbrowse-browser/js/snapshot.js) runs in the page and returns the controls
+- **[fastbrowse-browser](../../crates/fastbrowse-browser/src)** indexes the page. [browser/snapshot.js](../../crates/fastbrowse-browser/js/snapshot.js) runs in an isolated world of each document, on the browser's own built-ins, asks [page_world.js](../../crates/fastbrowse-browser/js/page_world.js) in the page's world what only that world sees, and returns the controls
   with what tells them apart (role, label, the card or row that disambiguates twins, whether a field blocks
   its form); [browser/capture.js](../../crates/fastbrowse-browser/js/capture.js) returns the text as source blocks with stable spans, so a reader can cite them.
 - **[driver.rs](../../crates/fastbrowse-agent/src/agent/driver.rs)** is the loop: one LLM conversation (purpose `action`) names a chain of tool actions each turn, and [render.rs](../../crates/fastbrowse-agent/src/agent/render.rs) shows it the page as `[id] role "name" = value` lines. Every action runs through the gates, and a `done` is checked against the quotes it cites.

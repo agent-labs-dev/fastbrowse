@@ -1,6 +1,8 @@
 mod common;
 
-use common::{eval_active, harness, turn};
+use common::{control, eval_active, harness, turn};
+use fastbrowse_core::models::{Operation, StepOutcome};
+use fastbrowse_core::page::Action;
 
 /// Salesforce's LWC synthetic shadow replaces `Node.prototype.getRootNode`, and its replacement returns null for a node
 /// whose owner it lost track of; its `MutationObserver.prototype.observe` then reads a field off that null. Every read
@@ -83,5 +85,34 @@ async fn a_frame_whose_document_is_a_revoked_proxy_is_left_out() {
     let labels: Vec<_> = observation.controls.iter().map(|c| c.label.as_str()).collect();
     assert!(labels.contains(&"Outside"), "{labels:?}");
     assert!(h.page.fingerprint().await.is_ok(), "the fingerprint read the revoked document");
+    h.close().await;
+}
+
+/// Salesforce's LWC replaces `Node.prototype.contains` with one that checks which component owns each node, and a node
+/// it lost track of has no owner to read. The read and a click's checks call `contains` throughout (#1780). The page
+/// here replaces it with one that throws for the nodes it owns.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_whose_contains_throws_is_still_read_and_clicked() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h.session,
+        r##"(() => {
+          document.body.innerHTML = '<div class="owned"><h2>Appointments</h2><button onclick="this.textContent = \'Scheduled\'">Schedule appointment</button></div>';
+          const native = Node.prototype.contains;
+          Node.prototype.contains = function (other) {
+            if (this.closest?.('.owned') || other?.parentElement?.closest('.owned')) return null.owner;
+            return native.call(this, other);
+          };
+        })()"##,
+    )
+    .await;
+    let observation = h.page.observe().await.expect("observe a page whose contains throws");
+    let target = control(&observation, "Schedule appointment");
+    let action = Action { target_id: Some(target.id.clone()), ..Action::new(Operation::Click) };
+    let result = h.page.act(&action, &observation).await.expect("click on a page whose contains throws");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert!(h.page.observe().await.expect("observe").controls.iter().any(|c| c.label == "Scheduled"));
     h.close().await;
 }

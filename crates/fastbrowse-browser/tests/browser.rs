@@ -1051,14 +1051,15 @@ async fn test_an_observation_counts_the_page_text_outside_the_viewport() {
     h.close().await;
 }
 
+/// A getter the page replaces in its own world does not reach the read world: the page's title is read with the
+/// browser's getter, so a page that throws from it neither fails the observation nor gets its text into it.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_page_exception_is_typed_and_does_not_echo_page_text() {
+async fn test_a_getter_the_page_replaces_is_read_with_the_browsers_own() {
     let _turn = turn().await;
     let Some(h) = loaded().await else { return };
     eval_active(&h, "Object.defineProperty(document, 'title', {get() { throw new Error('echoed-secret'); }});").await;
-    let raised = h.page.observe().await.expect_err("the title getter throws");
-    assert!(raised.to_string().contains("Runtime.evaluate failed (JavaScriptError)"), "{raised:?}");
-    assert!(!raised.to_string().contains("echoed-secret"));
+    let observation = h.page.observe().await.expect("the read world reads the title with the browser's getter");
+    assert_eq!(observation.title, "Main site");
     h.close().await;
 }
 
@@ -2814,7 +2815,7 @@ async fn test_an_unchanged_document_is_not_read_for_its_status_again() {
         assert!(!calls.iter().any(|(m, _)| m == "Page.getFrameTree" || m == "Page.createIsolatedWorld"), "{calls:?}");
         assert!(
             !calls.iter().any(|(m, p)| m == "Runtime.evaluate"
-                && (p.get("contextId").is_some() || p.get("uniqueContextId").is_some())),
+                && p["expression"].as_str().is_some_and(|e| e.contains("getEntriesByType('navigation')"))),
             "{calls:?}"
         );
     }
@@ -2953,8 +2954,9 @@ async fn test_the_cursor_is_drawn_in_the_page_but_not_in_the_models_screenshot()
     h.close().await;
 }
 
+/// Making the read world took two round trips more than reading in it, so each document's is made once.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_http_status_world_is_made_once_per_document() {
+async fn test_the_read_world_is_made_once_per_document() {
     let _turn = turn().await;
     let Some(connection) = chrome().cloned() else { return };
     let sent = Arc::new(Mutex::new(vec![]));
@@ -2970,21 +2972,19 @@ async fn test_http_status_world_is_made_once_per_document() {
     h.close().await;
 }
 
+/// Chrome reuses context ids across renderer processes, so a read addressed by one could reach the page's own world,
+/// where the page's replacements answer; a unique id reaches the read world or nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_the_kept_status_world_is_addressed_only_by_its_unique_id() {
+async fn test_reads_address_the_read_world_only_by_its_unique_id() {
     let _turn = turn().await;
     let Some(connection) = chrome().cloned() else { return };
     let sent = Arc::new(Mutex::new(vec![]));
     let Some(h) = proxied(connection, recording(sent.clone())).await else { return };
-    let world = |h: &Harness, session_id: &str| {
-        testing::status_worlds(&h.page).into_iter().find(|(s, _)| s == session_id).map(|(_, w)| w)
-    };
     h.goto("").await;
     assert_eq!(h.observe().await.response_status, Some(200));
     let session_id = active(&h);
-    let kept = world(&h, &session_id).expect("a kept status world");
-    // Chrome reuses context ids across renderer processes, so a kept context id could reach the page's own world,
-    // where this forgery would be read; a unique id reaches the status world or nothing.
+    let kept = h.session.read_world(&session_id).await.expect("a read world").unique;
+    assert!(!kept.is_empty());
     eval_value(
         &h.session,
         &session_id,
@@ -2992,29 +2992,27 @@ async fn test_the_kept_status_world_is_addressed_only_by_its_unique_id() {
          responseStatus: 401}]; true",
     )
     .await;
-    // The document's status is kept once read; dropped, it is read again in the kept world.
+    // The document's status is kept once read; dropped, it is read again.
     testing::forget_document(&h.page);
     sent.lock().unwrap().clear();
     assert_eq!(h.observe().await.response_status, Some(200));
-    let addressed: Vec<Value> = sent
+    let reads: Vec<Value> = sent
         .lock()
         .unwrap()
         .iter()
-        .filter(|(m, p)| {
-            m == "Runtime.evaluate" && (p.get("contextId").is_some() || p.get("uniqueContextId").is_some())
-        })
+        .filter(|(m, p)| m == "Runtime.evaluate" && p.get("includeCommandLineAPI").is_none())
         .map(|(_, p)| p.clone())
         .collect();
-    assert_eq!(addressed.len(), 1, "{addressed:?}");
-    assert_eq!(
-        addressed,
-        vec![json!({"expression": addressed[0]["expression"], "returnByValue": true, "awaitPromise": true,
-            "uniqueContextId": kept})]
-    );
+    // The page's cross-origin frame is read in its own session's read world, so the tab's is one of the worlds named.
+    for read in &reads {
+        assert_eq!(read.get("contextId"), None, "{read:?}");
+        assert!(read["uniqueContextId"].is_string(), "{read:?}");
+    }
+    assert!(reads.iter().any(|read| read["uniqueContextId"] == json!(kept)), "{reads:?}");
     // A new document's world replaces the kept one, which then names nothing.
     h.goto("/http-error/404").await;
     assert_eq!(h.observe().await.response_status, Some(404));
-    assert_ne!(world(&h, &session_id), Some(kept));
+    assert_ne!(h.session.read_world(&session_id).await.expect("a read world").unique, kept);
     h.close().await;
 }
 

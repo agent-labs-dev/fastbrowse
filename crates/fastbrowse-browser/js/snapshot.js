@@ -23,17 +23,23 @@
         !(r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(cursorHost)),
     );
   const POINTER = ['click', 'mousedown', 'pointerdown', 'mouseup', 'pointerup'];
-  // Whether `read`, this document's `getEventListeners` (`listeners` below), finds a listener for one of `types` on `e`.
-  const hears = (read, e, types = POINTER) => {
-    let listeners = null;
+  // This runs in a world of its own, on built-ins the page cannot replace (#1780), and asks the page's world what only
+  // that world sees (page_world.js): a question goes out as an `own.ask` event on the element or document it is about,
+  // and the answer comes back, synchronously, as an `own.reply` event on the same target. A string detail is the one
+  // that crosses worlds. Undefined when no page world script answers: the document started before the run installed it.
+  const ask = (target, question) => {
+    let answer;
+    const hear = event => {
+      answer = JSON.parse(event.detail).answer;
+    };
+    target.addEventListener(own.reply, hear);
     try {
-      listeners = read?.(e);
-    } catch {}
-    return Boolean(listeners) && types.some(type => Array.isArray(listeners[type]) && listeners[type].length);
+      target.dispatchEvent(new CustomEvent(own.ask, { detail: JSON.stringify(question), composed: true }));
+    } finally {
+      target.removeEventListener(own.reply, hear);
+    }
+    return answer;
   };
-  // A parent document's look asks this one, a frame inside it, about this document's elements (`readerOf` below). It
-  // returns before anything else here runs, and hands out only that answer, never the function.
-  if (mode === 'reader') return 'listeners' in own ? (own.reader ||= (e, types) => hears(own.listeners, e, types)) : null;
   // The frame element each document was reached through. A page can hide a frame from its own window: Salesforce's
   // sandbox frame reports a null `frameElement` from a document the parent reads, and following that null ended every
   // read of such a page (#1780). The frame the walk came through is the owner, whatever the window says.
@@ -137,7 +143,7 @@
       case 'validity': return target.validity?.valid;
       case 'selection': return selectionOf(target);
       case 'selectionPlace': return selectionPlaceOf(target);
-      case 'prop': return target?.[args];
+      case 'prop': return pageOwns(target, args) ? pageProperty(target, args) : target?.[args];
     }
   };
   const renderValue = (kind, value) =>
@@ -171,6 +177,39 @@
   const visibilityOf = (target, options) => renderFact('visible', target, options);
   const boxOf = target => renderFact('box', target);
   const textBoxOf = target => renderFact('textBox', target);
+  // A custom element's properties are defined by the page's class, and a handler a script set as `onclick` is the
+  // page's object: neither is visible from this world, so both are asked of the page's. A function is told by a mark
+  // that one is there, kept the same, as a read compares the facts it consumed when it is replayed. Only an
+  // autonomous custom element has a class of the page's (its name holds a hyphen, as the HTML standard requires of
+  // every such name); a built-in element lacking a property has it nowhere but in what the page wrote onto it, so it is
+  // read here, and asking for each cost hundreds of crossings a look. A customized built-in (`is=`) is read as the
+  // element it extends.
+  const pageOwns = (target, property) =>
+    typeof target?.nodeType === 'number' &&
+    (property === 'onclick' || (target.localName?.includes('-') === true && !(property in target)));
+  const PAGE_FUNCTION = () => {};
+  // React 17+ attaches no listener to an element: its root hears every hover and calls the handler the element's
+  // current props name, which it keeps on an expando (page_world.js `reactProps`). Chrome's reader sees only the root,
+  // so the props are the one place the page says which element reveals something on hover.
+  const REACT_HOVER = [
+    'onMouseEnter', 'onMouseOver', 'onPointerEnter', 'onPointerOver',
+    'onMouseEnterCapture', 'onMouseOverCapture', 'onPointerEnterCapture', 'onPointerOverCapture',
+  ];
+  // What the page's world knows of an element (the event types it listens for, whether its React props name a hover
+  // handler, its `onclick`), asked once a look: one crossing per element rather than one per question.
+  let elementFacts = new Map();
+  const factsOf = e => {
+    let facts = elementFacts?.get(e);
+    if (!facts) {
+      facts = ask(e, ['element', REACT_HOVER]) ?? {};
+      elementFacts?.set(e, facts);
+    }
+    return facts;
+  };
+  const pageProperty = (target, property) => {
+    const answer = property === 'onclick' ? factsOf(target).onclick : ask(target, ['property', property]);
+    return answer?.function ? PAGE_FUNCTION : answer?.value;
+  };
   const nativeProperty = (target, property) => renderFact('prop', target, property);
   // Password and agent-typed secret values never leave the page: only their length is observed.
   const secret = e => nativeProperty(e, 'type') === 'password' || nativeProperty(nativeProperty(e, 'dataset'), 'fastbrowseSecret') === '1';
@@ -224,187 +263,6 @@
   registry.nativeClearTimeout ||= window.clearTimeout.bind(window);
   registry.nativeRequestAnimationFrame ||= window.requestAnimationFrame.bind(window);
   registry.nativeCancelAnimationFrame ||= window.cancelAnimationFrame.bind(window);
-  // A click can schedule its first write after the next frame. Only work descended from the current action's input
-  // holds a settle: unrelated page timers must not charge an idle click the whole deadline, and a loop an earlier
-  // action started (a poll that reschedules itself, an animation frame chain) belongs to that action, so it must not
-  // hold every later one. `action` numbers the run's actions: the first input after a read opens the next one.
-  if (!registry.pendingWork) {
-    registry.pendingWork = new Set();
-    registry.action = 0;
-    // The action whose input the running task descends from, or null. It lasts to the next task, so the promise
-    // reactions and observer callbacks the task queued count as its work too. `turnInFrame` says the task is a frame
-    // callback.
-    registry.turn = null;
-    registry.turnInFrame = false;
-    let turns = 0;
-    registry.inputTurn = (action, inFrame = false) => {
-      registry.turn = action;
-      registry.turnInFrame = inFrame;
-      const current = ++turns;
-      registry.nativeSetTimeout(() => {
-        if (current === turns) registry.turn = null;
-      }, 0);
-    };
-    // Whether the current action has work that runs before `deadline`, a `performance.now()` time. A timer cannot run
-    // before its delay, so one due later cannot change what a settle bounded by `deadline` reads. A frame callback that
-    // asks for the next frame is the page drawing, which never has to end: it holds only while `drawing`, which the
-    // settle answers as it does for mutations, by its quiet window.
-    registry.pendingBefore = (deadline, drawing) => {
-      for (const work of registry.pendingWork)
-        if (work.action === registry.action && work.due <= deadline && (drawing || !work.nextFrame)) return true;
-      return false;
-    };
-    // `delayed` says whether the second argument is a delay: a frame callback is due at the next frame.
-    const wrap = (schedule, cancel, delayed) => {
-      const pending = new Map();
-      const start = (callback, ...args) => {
-        if (registry.turn === null || typeof callback !== 'function') return schedule(callback, ...args);
-        // Web IDL converts a timer delay to a signed long. Convert once: an object's valueOf can change the page
-        // or return another delay on a second call, so tracking and Chrome must receive the same number.
-        if (delayed && args.length) args[0] = +args[0] | 0;
-        const work = {
-          action: registry.turn,
-          due: performance.now() + (delayed ? Math.max(0, args[0] || 0) : 0),
-          nextFrame: !delayed && registry.turnInFrame,
-        };
-        registry.pendingWork.add(work);
-        let id;
-        try {
-          id = schedule(function (...values) {
-            pending.delete(id);
-            registry.pendingWork.delete(work);
-            registry.inputTurn(work.action, !delayed);
-            return Reflect.apply(callback, this, values);
-          }, ...args);
-        } catch (error) {
-          registry.pendingWork.delete(work);
-          throw error;
-        }
-        pending.set(id, work);
-        return id;
-      };
-      const stop = id => {
-        const key = delayed ? +id | 0 : +id >>> 0;
-        registry.pendingWork.delete(pending.get(key));
-        pending.delete(key);
-        return cancel(key);
-      };
-      return [start, stop];
-    };
-    [window.setTimeout, window.clearTimeout] = wrap(registry.nativeSetTimeout, registry.nativeClearTimeout, true);
-    // HTML timers share one handle map, so clearInterval can cancel a setTimeout too.
-    window.clearInterval = window.clearTimeout;
-    [window.requestAnimationFrame, window.cancelAnimationFrame] = wrap(
-      registry.nativeRequestAnimationFrame,
-      registry.nativeCancelAnimationFrame,
-      false,
-    );
-    // React's scheduler runs the update a click starts, and the client-side navigation a router begins with it, in
-    // a task it posts through a MessageChannel rather than a timer. A settle that held only timers and frames answered
-    // before such a navigation began, so the run read the page it was leaving beside a screenshot of the next one,
-    // and Jev took the mismatch for a site failure (#1336). A message posted in an action's turn is that action's work
-    // until the port it was posted to delivers it, and the delivery is a turn of the same action. A port sent to
-    // another context delivers there, never here, so a transferred port's messages stop holding a settle.
-    const NativeChannel = window.MessageChannel;
-    if (NativeChannel) {
-      const peers = new WeakMap();
-      // Each port's undelivered messages in the order they were posted: the work of the action each was posted in, or
-      // null for one posted outside any action's turn. Every post is listed because every delivery takes the oldest:
-      // a list of action posts alone handed a background message's delivery the click's entry, and the settle answered
-      // before the click's render.
-      const inboxes = new WeakMap();
-      const deliver = event => {
-        const work = inboxes.get(event.currentTarget)?.shift();
-        if (!work) return;
-        registry.pendingWork.delete(work);
-        registry.inputTurn(work.action);
-      };
-      // A port that closes or leaves for another context delivers nothing more here, so what waits at it is no one's
-      // work, and later posts to it are not tracked.
-      const forget = port => {
-        for (const work of inboxes.get(port) ?? []) if (work) registry.pendingWork.delete(work);
-        inboxes.delete(port);
-        peers.delete(port);
-      };
-      const listen = EventTarget.prototype.addEventListener;
-      window.MessageChannel = class MessageChannel extends NativeChannel {
-        constructor() {
-          super();
-          peers.set(this.port1, this.port2);
-          peers.set(this.port2, this.port1);
-          for (const port of [this.port1, this.port2]) {
-            inboxes.set(port, []);
-            // Registered before the page can set its own handler, so the delivery's turn is open when it runs.
-            listen.call(port, 'message', deliver);
-          }
-        }
-      };
-      // The transfer list in `args[at]`, read once and handed to Chrome as read: an options getter or an iterable can
-      // change the page or answer differently on a second read, so the ports tracked must be the ports sent. `list`
-      // says the argument may be the list itself, which Chrome takes when it is iterable; `keys` names the options
-      // members Chrome reads, in its order, or is empty where only a list is taken.
-      const transferred = (args, at, list, keys) => {
-        const given = args[at];
-        if (given === null || typeof given !== 'object') return undefined;
-        const iterable = value =>
-          value !== null && typeof value === 'object' && typeof value[Symbol.iterator] === 'function';
-        if (list && iterable(given)) return (args[at] = [...given]);
-        if (!keys.length) return undefined;
-        const options = {};
-        for (const key of keys) {
-          const value = given[key];
-          if (value !== undefined) options[key] = key === 'transfer' && iterable(value) ? [...value] : value;
-        }
-        args[at] = options;
-        return options.transfer;
-      };
-      // Run only once Chrome has sent the message: a send that throws, such as a DataCloneError, leaves the ports here.
-      const away = list => {
-        if (Array.isArray(list)) for (const port of list) if (inboxes.has(port)) forget(port);
-      };
-      const nativeClose = MessagePort.prototype.close;
-      MessagePort.prototype.close = function () {
-        const peer = peers.get(this);
-        forget(this);
-        // Closing a sender stops new posts, but its peer can still deliver messages already queued there.
-        if (peer) peers.delete(peer);
-        return Reflect.apply(nativeClose, this, arguments);
-      };
-      const nativePost = MessagePort.prototype.postMessage;
-      MessagePort.prototype.postMessage = function () {
-        const args = [...arguments];
-        const list = transferred(args, 1, true, ['transfer']);
-        const result = Reflect.apply(nativePost, this, args);
-        away(list);
-        const inbox = inboxes.get(peers.get(this));
-        if (inbox) {
-          const work =
-            registry.turn === null ? null : { action: registry.turn, due: performance.now(), nextFrame: false };
-          if (work) registry.pendingWork.add(work);
-          inbox.push(work);
-        }
-        return result;
-      };
-      for (const target of [window, window.Worker?.prototype, window.ServiceWorker?.prototype]) {
-        const post = target?.postMessage;
-        if (typeof post !== 'function') continue;
-        target.postMessage = function () {
-          const args = [...arguments];
-          // window.postMessage(message, targetOrigin, transfer) takes a list third, and (message, options) options
-          // second; a worker takes a list or options second.
-          const list =
-            target !== window
-              ? transferred(args, 1, true, ['transfer'])
-              : args.length > 2
-                ? transferred(args, 2, true, [])
-                : transferred(args, 1, false, ['targetOrigin', 'transfer']);
-          const result = Reflect.apply(post, this, args);
-          away(list);
-          return result;
-        };
-      }
-    }
-  }
   // What was offered to be acted on; `ids` also names hover targets and fingerprinted nodes.
   registry.controls ||= new WeakSet();
   // A change counter, so a read can tell later whether the page it described has moved since. Everything here can
@@ -540,58 +398,64 @@
       `[role="${role}"]` + (['listbox', 'tablist', 'grid', 'treegrid', 'tree', 'menu', 'menubar'].includes(role) ? '[tabindex]' : ''),
     ).join(',');
   // Elements a script gave a pointer listener, such as a Vue click handler on a bare span: the page's only sign that
-  // it is pressed. Chrome's own `getEventListeners` reads them, but it exists only in an evaluate with the command line
-  // API, so that evaluate (this mode, once per document) keeps it in `own`, the installed function's closure, where the
-  // page cannot reach it. A look then asks it only about the elements it weighs (`pressable`), live, so a removed
-  // listener takes its control away. A look before it is kept throws `own.unread`, which page/mod.rs answers with this
-  // mode. A page that defines a global of that name answers for its own elements, as its cursor and `onclick` do.
-  if (mode === 'listeners') {
-    const read = globalThis.getEventListeners;
-    own.listeners = typeof read === 'function' ? read : null;
-    return 0;
-  }
-  if ((mode === 'snapshot' || mode === 'glance') && !('listeners' in own))
-    throw new Error(own.unread);
+  // it is pressed. Chrome's own `getEventListeners` reads them, but in the page's world only, and only in an evaluate
+  // with the command line API, so the page's world keeps it (page_world.js `listeners`) and a look asks it about the
+  // elements it weighs (`pressable`), live, so a removed listener takes its control away. A same-origin frame's
+  // document has a page world of its own, which reads its own: read from the parent, a frame's listened span was no
+  // control (#1312). A document whose page world has not kept the function, or has no script to keep it, throws
+  // `own.unread`, which page/mod.rs answers by installing and marking every page world, rather than reading as no
+  // listener anywhere. A document whose page world runs no listener, as a CSP sandbox without allow-scripts serves,
+  // never answers, and no script of the page's can listen there either: its page world says so when marked, with an
+  // event this world hears on the document, and the document then reads as having no listener API.
+  const readyDocs = new Map();
+  const silentDocs = (own.silentDocs ||= new WeakSet());
+  const noteSilent = (own.noteSilent ||= event => silentDocs.add(event.currentTarget));
+  // The notice comes as the page worlds are marked, after this look threw, so it is heard only on a document this world
+  // already listens on: every same-origin document in the page, not only the one that threw, since the look stops at
+  // the first unread document and a frame's page world is marked in the same round as the top's.
+  const listenForSilence = win => {
+    let doc = null;
+    try {
+      doc = win.document;
+    } catch {
+      return;
+    }
+    doc.addEventListener(`${own.reply}:silent`, noteSilent);
+    for (let i = 0; i < win.length; i++) listenForSilence(win[i]);
+  };
+  const listenerAPI = doc => {
+    if (!readyDocs.has(doc)) {
+      const answer = ask(doc, ['ready']);
+      if (typeof answer === 'boolean') readyDocs.set(doc, answer);
+      else if (silentDocs.has(doc)) readyDocs.set(doc, false);
+      else {
+        listenForSilence(window);
+        // Chrome makes a frame document's page world only when something in a page world reaches it, and a frame
+        // whose scripts are disabled has nothing of its own to: unmade, it was never marked, and the look waited out
+        // its deadline on every read. Its parent's page world reaching it through the frame makes it, for the mark.
+        const owner = frameOf(doc);
+        if (owner) ask(owner, ['reach']);
+        throw new Error(own.unread);
+      }
+    }
+    return readyDocs.get(doc);
+  };
+  if (mode === 'snapshot' || mode === 'glance') listenerAPI(document);
   // What a script listens for to show something while the pointer is over an element.
   const HOVER = ['mouseenter', 'mouseover', 'pointerenter', 'pointerover'];
   let listenerStates = new Map();
   let hoverStates = new Map();
-  // The function answers only for elements of the realm it was read in, and a same-origin frame's document has a realm
-  // of its own: read from the parent, a frame's listened span was no control (#1312). So a frame's elements are asked of
-  // that document's own function, through its `reader` mode, which throws `own.unread` there until it has read its own.
-  const readers = new Map([[document, (e, types) => hears(own.listeners, e, types)]]);
-  const readerOf = doc => {
-    if (!readers.has(doc)) {
-      const reader = doc.defaultView?.__fastbrowseScripts?.[own.key]?.('reader');
-      if (typeof reader !== 'function') throw new Error(own.unread);
-      readers.set(doc, reader);
-    }
-    return readers.get(doc);
-  };
   // The root element and the body hear clicks on the whole page, as the document does, so neither counts.
   const listened = (e, types = POINTER, states = listenerStates) => {
     if (e === e.ownerDocument.documentElement || e === e.ownerDocument.body) return false;
     if (states?.has(e)) return states.get(e);
-    const value = readerOf(e.ownerDocument)(e, types);
+    const value = listenerAPI(e.ownerDocument) && types.some(type => factsOf(e).listens?.includes(type) === true);
     states?.set(e, value);
     return value;
   };
-  // React 17+ attaches no listener to an element: its root hears every hover and calls the handler the element's
-  // current props name, which it keeps on a `__reactProps$<id>` expando (`__reactEventHandlers$<id>` before 17). Chrome's
-  // reader sees only the root, so the props are the one place the page says which element reveals something on hover.
-  // The expando is React's own record of the handlers it will call, not a guess at the page's markup.
-  const REACT_HOVER = [
-    'onMouseEnter', 'onMouseOver', 'onPointerEnter', 'onPointerOver',
-    'onMouseEnterCapture', 'onMouseOverCapture', 'onPointerEnterCapture', 'onPointerOverCapture',
-  ];
-  const reactHover = e => {
-    const key = Object.keys(e).find(k => k.startsWith('__reactProps$') || k.startsWith('__reactEventHandlers$'));
-    const props = key && e[key];
-    return Boolean(props) && REACT_HOVER.some(name => typeof props[name] === 'function');
-  };
   const hoverListened = e => {
     if (hoverStates?.has(e)) return hoverStates.get(e);
-    const value = listened(e, HOVER, hoverStates) || reactHover(e);
+    const value = listened(e, HOVER, hoverStates) || factsOf(e).react === true;
     hoverStates?.set(e, value);
     return value;
   };
@@ -602,36 +466,25 @@
   if (!registry.selfUpdating) {
     registry.selfUpdating = new Set();
     registry.changed = new Set();
-    registry.quiet = false;
-    // When the document last moved and when the run last touched it, as `performance.now()` reads them. A settle
-    // resolves from these rather than from re-reading the page: the observer is the page's own report that it is still
-    // writing, so one evaluation waits on it instead of being sent again until two reads agree. The action's own input
-    // is stamped apart from its mutations, so an action that changes nothing is not charged a quiet window it has no
-    // reason to wait out.
+    // When the document last moved, as `performance.now()` reads it, and when the run last touched it, which the page's
+    // world stamps (page_world.js), as it numbers the actions whose timers it files. A settle resolves from these
+    // rather than from re-reading the page: the observer is the page's own report that it is still writing, so one
+    // evaluation waits on it instead of being sent again until two reads agree. The action's own input is stamped apart
+    // from its mutations, so an action that changes nothing is not charged a quiet window it has no reason to wait out.
     registry.lastMutation = performance.now();
-    registry.lastInput = 0;
-    const input = event => {
-      // Filling a field dispatches input and change, but a page's synthetic click is background work.
-      if (!event.isTrusted && event.type !== 'input' && event.type !== 'change') return;
-      // `quiet` is set by a read and cleared by input, so the first input since a read is a new action's.
-      if (registry.quiet) registry.action++;
-      registry.inputTurn(registry.action);
-      registry.quiet = false;
-      registry.lastInput = performance.now();
-    };
-    // Chrome can deliver release in a later task than press, after the press's input turn has ended.
-    // A frame's window hears its own events, so each same-origin child document asks for the same listeners.
-    // `beforeinput` comes before `input`, and an editor such as ProseMirror or Tiptap updates its model and can
-    // schedule its debounced change there; that work is the action's, even though the later `input` events are not.
+    registry.inputAt = () => ask(document, ['lastInput']) ?? 0;
+    registry.pendingBefore = (deadline, drawing) => ask(document, ['pending', deadline, drawing]) === true;
+    // A same-origin frame's window hears its own input, which is the page's as much, so it is passed to the top
+    // document's page world. That world hears the top window's itself.
+    const forward = event => ask(document, ['input', event.type, event.isTrusted]);
     registry.listenInput = target => {
       for (const type of [
         'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick', 'dblclick',
         'keydown', 'keyup', 'keypress', 'submit', 'beforeinput', 'input', 'change', 'wheel', 'scroll',
       ]) {
-        target.addEventListener(type, input, true);
+        target.addEventListener(type, forward, true);
       }
     };
-    registry.listenInput(window);
     registry.moved = records => {
       registry.lastMutation = performance.now();
       for (const r of records) {
@@ -650,10 +503,10 @@
     }).observe(document, { subtree: true, characterData: true, childList: true, attributes: true, attributeOldValue: true });
   }
   if (mode !== 'glance') {
-    if (registry.quiet) for (const e of registry.changed) registry.selfUpdating.add(e);
+    // Whether no input came since the last read, which the page's world answers as it marks this read.
+    if (ask(document, ['read']) === true) for (const e of registry.changed) registry.selfUpdating.add(e);
     for (const e of registry.selfUpdating) if (!e.isConnected) registry.selfUpdating.delete(e);
     registry.changed.clear();
-    registry.quiet = true;
   }
   const clock = () => ({
     ready: document.readyState === 'interactive' || document.readyState === 'complete',
@@ -776,7 +629,7 @@
     // attachShadow emits no mutation, so every element of every tree read must still hold only the roots walked.
     kept.roots.every(([, elements]) => elements.every(e => !e.shadowRoot || kept.walked.has(e.shadowRoot))) &&
     kept.roots.every(([root], i) => sameRenderValue(kept.states[i], rootState(root)) && kept.states[i].at(-1) === 0) &&
-    kept.listenerAPI === Boolean(own.listeners) &&
+    kept.listenerAPI === listenerAPI(document) &&
     // Upgrading a form-associated custom element can change HTML label ownership without a DOM mutation.
     !kept.undefinedElements?.some(e => e.isConnected && e.matches(':defined')) &&
     // Adding, removing or aborting a native listener writes no DOM node or attribute.
@@ -815,6 +668,7 @@
     reading = false;
     listenerStates = null;
     hoverStates = null;
+    elementFacts = null;
     for (const cache of caches) cache.clear();
     caches.length = 0;
   });
@@ -3127,7 +2981,7 @@
     undefinedElements: walkedRoots.flatMap(([root]) => own.queryTrees.get(root).undefinedElements),
     listenerStates: [...listenerStates],
     hoverStates: [...hoverStates],
-    listenerAPI: Boolean(own.listeners),
+    listenerAPI: listenerAPI(document),
     inputs: renderInputs,
     url: location.href,
     title: document.title,

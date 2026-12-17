@@ -762,10 +762,9 @@ async fn test_a_page_that_never_stops_replacing_itself_ends_with_what_happened()
     let status_reads = Arc::new(AtomicU32::new(0));
     let (rule_armed, rule_reads) = (armed.clone(), status_reads.clone());
     let Some(h) = relayed(move |command, _| {
-        // The status read, in its isolated world by context id: Python's `context_id is not None`.
+        // The status read, in the read world.
         if rule_armed.load(Ordering::SeqCst)
             && method(command) == "Runtime.evaluate"
-            && command["params"].get("contextId").is_some()
             && expression(command).contains("getEntriesByType('navigation')")
         {
             rule_reads.fetch_add(1, Ordering::SeqCst);
@@ -781,7 +780,8 @@ async fn test_a_page_that_never_stops_replacing_itself_ends_with_what_happened()
     armed.store(true, Ordering::SeqCst);
     let lost = h.page.observe().await.expect_err("raises");
     assert!(lost.is_context_lost(), "{lost:?}");
-    assert_eq!(status_reads.load(Ordering::SeqCst), rereads() + 1);
+    // Each read is made in the read world known, then once more in one made for the document that replaced it.
+    assert_eq!(status_reads.load(Ordering::SeqCst), 2 * (rereads() + 1));
     assert!(lost.to_string().starts_with("Runtime.evaluate failed (CDP -32000) on "), "{lost}");
     assert!(lost.to_string().contains("reads in a row"));
     armed.store(false, Ordering::SeqCst);

@@ -97,12 +97,19 @@ pub enum ProtocolFailure {
     NavigationDenied,
     /// Chrome refused a Page-domain command because the session no longer has a page behind it.
     NotAttached,
+    /// Chrome found no context with the `uniqueContextId` a command named: the document that world belonged to is
+    /// gone. Chrome answers it with -32602, not the -32000 a stale context id gets, so it is named here.
+    ContextNotFound,
 }
 
 impl ProtocolFailure {
     /// Chrome's own fixed wording, matched whole: a message that merely contains it can be quoting page text.
     fn of_chrome_message(message: &str) -> Option<Self> {
-        (message == "Not attached to an active page").then_some(Self::NotAttached)
+        match message {
+            "Not attached to an active page" => Some(Self::NotAttached),
+            "uniqueContextId not found" => Some(Self::ContextNotFound),
+            _ => None,
+        }
     }
 }
 
@@ -480,6 +487,9 @@ pub fn browser_error(method: &str, error: &CdpError, lost_is_outage: bool) -> Br
         CdpError::Protocol { code: SERVER_ERROR, failure: Some(ProtocolFailure::NotAttached), .. } => {
             BrowserError::ContextLost(format!("{method} failed (CDP {SERVER_ERROR}, not attached to an active page)"))
         }
+        CdpError::Protocol { failure: Some(ProtocolFailure::ContextNotFound), .. } => {
+            BrowserError::ContextLost(format!("{method} failed (its world's document is gone)"))
+        }
         CdpError::Protocol { code: SERVER_ERROR, reason, .. } => {
             BrowserError::ContextLost(protocol_failed(method, SERVER_ERROR, reason.as_deref()))
         }
@@ -659,6 +669,17 @@ mod tests {
             if denied {
                 assert!(text.contains("access policy"));
             }
+        }
+    }
+
+    /// A world named by its unique id after its document went was a failed step, not a lost context, so a read made
+    /// as a page navigated failed the run where a context id's -32000 is read again in the new document.
+    #[tokio::test]
+    async fn an_unknown_unique_context_is_a_lost_context() {
+        for (message, lost) in [("uniqueContextId not found", true), ("invalid uniqueContextId", false)] {
+            let response = serde_json::json!({"id": 7, "error": {"code": -32602, "message": message}});
+            let public = browser_error("Runtime.evaluate", &error_of(response).await, true);
+            assert_eq!(public.is_context_lost(), lost, "{public:?}");
         }
     }
 

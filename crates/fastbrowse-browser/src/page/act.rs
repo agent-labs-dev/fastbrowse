@@ -134,7 +134,7 @@ impl Drop for WaitCleanup {
             let (session, finish) = (self.session.clone(), self.finish.clone());
             runtime.spawn(async move {
                 let params = json!({"expression": finish, "returnByValue": true});
-                let _ = session.send("Runtime.evaluate", params, Some(&session_id)).await;
+                let _ = session.evaluate_read(&session_id, params).await;
             });
         }
     }
@@ -854,10 +854,8 @@ impl CdpPage {
              const hit = deepHit(e.ownerDocument, r.x + r.width / 2, r.y + r.height / 2); \
              return hit?.tagName === 'IFRAME' || hit?.tagName === 'FRAME' ? hit : null; }})()"
         );
-        let out = self
-            .session
-            .send("Runtime.evaluate", json!({"expression": expression, "returnByValue": false}), Some(session_id))
-            .await?;
+        let out =
+            self.session.evaluate_read(session_id, json!({"expression": expression, "returnByValue": false})).await?;
         let Some(handle) = out["result"]["objectId"].as_str() else { return Ok(vec![]) };
         let node = self.session.send("DOM.describeNode", json!({"objectId": handle}), Some(session_id)).await;
         let _ = self.session.send("Runtime.releaseObject", json!({"objectId": handle}), Some(session_id)).await;

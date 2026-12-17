@@ -40,9 +40,7 @@ use crate::PdfUnread;
 use crate::cdp::secs;
 use crate::error::{BrowserError, Failure};
 use crate::pdf::PARSE_SECONDS;
-use crate::session::{
-    BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, STATUS_WORLD, py_json,
-};
+use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, py_json};
 use crate::urlsplit::urlsplit;
 use scripts::py_float;
 
@@ -513,8 +511,6 @@ pub(crate) struct PageState {
     pub(crate) back_to: HashMap<String, String>,
     /// Child frame session -> when its last read missed the full deadline.
     pub(crate) unanswered: HashMap<String, Instant>,
-    /// Tab session -> the unique id of the isolated world its HTTP status is read in.
-    pub(crate) status_worlds: HashMap<String, String>,
     /// The last document response read, so an observation of the same document sends no status read.
     pub(crate) document: Option<KeptDocument>,
     /// Frame session, when it was read, and the viewport size that pre-action measurement already returned. The wheel
@@ -1642,38 +1638,12 @@ impl CdpPage {
     }
 
     async fn document_response(&self) -> Result<DocumentResponse, BrowserError> {
-        // Page scripts can replace timing APIs, so status is read in a world they cannot modify.
+        // Page scripts can replace timing APIs; the read world has the browser's own, which the page cannot reach.
         let session_id = self.session.active_session_id()?;
         let read = "(() => { const navigation = performance.getEntriesByType('navigation')[0]; \
                     return {url: location.href, document_key: String(performance.timeOrigin), \
                     entry: navigation?.name ?? null, status: navigation?.responseStatus || null}; })()";
-        // Making the world took two round trips more than reading it, on every observation, so one is kept until its
-        // document goes. It is kept by the unique id Chrome gives each context, never by its context id: Chrome reuses
-        // context ids across renderer processes, so a kept context id could name another document's world, even the
-        // page's own, while a unique id names this world or nothing.
-        let kept = self.state.lock().unwrap().status_worlds.get(&session_id).cloned();
-        if let Some(kept) = kept {
-            if let Ok(raw) = self.evaluate_in(&session_id, read, None, Some(&kept)).await
-                && let Ok(response) = parse::<StatusRead>(raw, "_DocumentResponse")
-            {
-                return Ok(self.answered(&session_id, response));
-            }
-            self.state.lock().unwrap().status_worlds.remove(&session_id);
-        }
-        let tree = self.session.send("Page.getFrameTree", json!({}), Some(&session_id)).await?;
-        let world = self
-            .session
-            .send(
-                "Page.createIsolatedWorld",
-                json!({"frameId": tree["frameTree"]["frame"]["id"], "worldName": STATUS_WORLD}),
-                Some(&session_id),
-            )
-            .await?;
-        let context = world["executionContextId"].as_i64().unwrap_or_default();
-        let raw = self.evaluate_in(&session_id, read, Some(context), None).await?;
-        if let Some(unique) = self.session.status_context(&session_id, context) {
-            self.state.lock().unwrap().status_worlds.insert(session_id.clone(), unique);
-        }
+        let raw = self.evaluate_in(&session_id, read, None, None).await?;
         Ok(self.answered(&session_id, parse(raw, "_DocumentResponse")?))
     }
 
@@ -2084,9 +2054,9 @@ impl CdpPage {
              const check = () => {{ \
                if (settled) return; const now = performance.now(); \
                const ready = document.readyState !== 'loading'; const held = busy(); \
-               const last = r.lastMutation || 0; \
-               const moved = last >= (r.lastInput || 0); \
-               const drawing = now - Math.max(last, r.lastInput || 0) < quiet; \
+               const last = r.lastMutation || 0; const input = r.inputAt ? r.inputAt() : 0; \
+               const moved = last >= input; \
+               const drawing = now - Math.max(last, input) < quiet; \
                const pending = Boolean(r.pendingBefore && r.pendingBefore(deadline, drawing)); \
                if (ready && !held && !pending && (!moved || now - last >= quiet) && frameAt >= last) \
                  return done(moved ? 'quiet' : 'idle'); \
@@ -2123,24 +2093,34 @@ impl CdpPage {
         if let Some(unique) = unique_context_id {
             params["uniqueContextId"] = unique.into();
         }
-        let mut out = self.session.send("Runtime.evaluate", params.clone(), Some(session_id)).await?;
+        // Every read the run makes is in the read world, on the browser's own built-ins, unless the caller names a world.
+        let read = context_id.is_none() && unique_context_id.is_none();
+        let run = |params: Value| async move {
+            if read {
+                self.session.evaluate_read(session_id, params).await
+            } else {
+                self.session.send("Runtime.evaluate", params, Some(session_id)).await
+            }
+        };
+        let mut out = run(params.clone()).await?;
         if out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(SNAPSHOT_UNINSTALLED)) {
             // A document older than the session never ran the script that installs snapshot.js. The call threw as it
             // looked the function up, before doing anything, so it is made again once installed.
             let mut install = params.clone();
             install["expression"] = format!("void {}", self.session.snapshot().install).into();
-            self.session.send("Runtime.evaluate", install, Some(session_id)).await?;
-            out = self.session.send("Runtime.evaluate", params.clone(), Some(session_id)).await?;
+            run(install).await?;
+            out = run(params.clone()).await?;
         }
         if out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(LISTENERS_UNREAD)) {
             // A look weighs pointer listeners through `getEventListeners`, which only an evaluate with the command
-            // line API has. That API also lends the page `$` and the rest while it runs, so it gets an evaluate of its
-            // own, once per document, which keeps the function for every later look (snapshot.js `listeners`). The
+            // line API has, in the page's world only. That API also lends the page `$` and the rest while it runs, so
+            // it gets an evaluate of its own, once per document, which keeps the function for every later look
+            // (page_world.js `listeners`) and installs that script in a document that started before the run. The
             // function answers only for its own realm, so each same-process frame's page world reads its own too:
             // read from the parent alone, a frame's listened span was no control (#1312).
             let mark = |unique: Option<String>| {
                 let mut mark = json!({
-                    "expression": format!("({})('listeners')", self.session.snapshot().install),
+                    "expression": format!("({})('listeners')", self.session.snapshot().page_install),
                     "includeCommandLineAPI": true,
                     "returnByValue": true,
                 });
@@ -2175,7 +2155,7 @@ impl CdpPage {
                 )
                 .await;
                 marked.extend(worlds);
-                out = self.session.send("Runtime.evaluate", params.clone(), Some(session_id)).await?;
+                out = run(params.clone()).await?;
                 if !out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(LISTENERS_UNREAD))
                     || !matches!(timeout_at(deadline, changed.changed()).await, Ok(Ok(())))
                 {

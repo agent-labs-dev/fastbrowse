@@ -41,43 +41,86 @@ const BROWSER_INTERNAL_SCHEMES: [&str; 5] = ["chrome-extension", "chrome", "chro
 
 pub const SNAPSHOT_JS: &str = include_str!("../js/snapshot.js");
 pub const CAPTURE_JS: &str = include_str!("../js/capture.js");
+pub const PAGE_WORLD_JS: &str = include_str!("../js/page_world.js");
 /// What a call to the installed snapshot function throws in a document that never installed it.
 pub const SNAPSHOT_UNINSTALLED: &str = "fastbrowse: snapshot.js is not installed in this document";
-/// Thrown by snapshot.js's `snapshot` and `glance` before its `listeners` mode has run in the document.
+/// Thrown by snapshot.js's `snapshot` and `glance` while a document's page world has not kept `getEventListeners`.
 pub const LISTENERS_UNREAD: &str = "fastbrowse: listeners are not read in this document";
+/// The isolated world every page read runs in. A page's scripts can replace any built-in in their own world, and
+/// Salesforce's LWC replaces `getRootNode`, `contains` and `frameElement`: read through them, every read of such a page
+/// ended (#1780). This world has the browser's own, and Chrome creates it in each frame's document as it starts.
+pub const READ_WORLD: &str = "fastbrowse-read";
 
-/// snapshot.js, compiled once in each document and called by name after that.
+/// snapshot.js, compiled once in each document's read world and called by name after that, and page_world.js, its
+/// counterpart in the page's own world.
 ///
 /// Sent whole with every evaluate, its source cost about 3ms of transfer and compiling per call, and each call started
-/// again from unoptimized code. A document installs it as it starts, from the tracking script every new document runs;
-/// a document older than the session installs it when a call first finds it missing. The key names the source and the
-/// grant, so another build or another grant never calls this one's function.
+/// again from unoptimized code. A document installs both as it starts, from the scripts every new document runs; a
+/// document older than the session installs them when a call first finds them missing. The key names the sources, the
+/// grant and the names the two worlds talk by, so another build, grant or run never calls this one's function.
 #[derive(Debug, Clone)]
 pub struct SnapshotScript {
-    /// An expression that installs the function, if this document has none, and evaluates to it.
+    /// An expression that installs snapshot.js in the read world, if this document has none, and evaluates to it.
     pub install: String,
     /// An expression for the installed function, which throws `SNAPSHOT_UNINSTALLED` where there is none.
     pub function: String,
+    /// An expression that installs page_world.js in the page's world, if this document has none, and evaluates to it.
+    pub page_install: String,
 }
 
 impl SnapshotScript {
     /// `origins` is the grant as the page script reads it: `null`, or the sorted origins as a JSON list.
     pub fn new(origins: &str) -> Self {
-        let digest = crate::page::sha256_hex(&format!("{origins}\n{SNAPSHOT_JS}"));
+        // The event names the read world asks the page's by. Drawn for each run, so a page cannot listen for a question
+        // or forge an answer by name; its answers are hints about page data either way, never a gate's input.
+        let [ask, reply] = [(); 2].map(|()| {
+            let mut bytes = [0u8; 16];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+                .expect("the system random source is available");
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        });
+        let digest = crate::page::sha256_hex(&format!("{origins}\n{ask}\n{reply}\n{SNAPSHOT_JS}\n{PAGE_WORLD_JS}"));
         let key = py_json(&json!(&digest[..16]));
         let unread = py_json(&json!(LISTENERS_UNREAD));
+        let (ask, reply) = (py_json(&json!(ask)), py_json(&json!(reply)));
         Self {
             install: format!(
                 "((globalThis.__fastbrowseScripts ||= {{}})[{key}] ||= \
-                 (snapshot => {{ const own = {{ unread: {unread}, key: {key} }}; return (mode, base) => snapshot(mode, {origins}, own, base); }})({SNAPSHOT_JS}))"
+                 (snapshot => {{ const own = {{ unread: {unread}, ask: {ask}, reply: {reply} }}; return (mode, base) => snapshot(mode, {origins}, own, base); }})({SNAPSHOT_JS}))"
             ),
             function: format!(
                 "(globalThis.__fastbrowseScripts?.[{key}] ?? (() => {{ throw new Error({}); }})())",
                 py_json(&json!(SNAPSHOT_UNINSTALLED))
             ),
+            // The page can read this world's globals and a function's source, so the names are held in a closure,
+            // never written into the source of what the page can reach.
+            page_install: format!(
+                "((globalThis.__fastbrowseScripts ||= {{}})[{key}] ||= \
+                 ((page, ask, reply) => {{ const own = {{}}; return mode => page(mode, ask, reply, own); }})({PAGE_WORLD_JS}, {ask}, {reply}))"
+            ),
         }
     }
 }
+/// A document's `READ_WORLD`, as Chrome reported it.
+#[derive(Debug, Clone)]
+pub struct ReadWorld {
+    pub id: i64,
+    /// Empty when Chrome made the world without reporting it first. Context ids are reused across a tab's renderer
+    /// processes, so the unique id is the one that cannot reach another document's world.
+    pub unique: String,
+}
+
+impl ReadWorld {
+    /// Address a `Runtime.evaluate` to this world.
+    pub fn address(&self, params: &mut Value) {
+        if self.unique.is_empty() {
+            params["contextId"] = self.id.into();
+        } else {
+            params["uniqueContextId"] = self.unique.clone().into();
+        }
+    }
+}
+
 /// DuckDuckGo's autoconsent (MPL-2.0, vendored unmodified): refuses consent banners on known platforms and hides
 /// them before they paint, so neither the agent's steps nor a recording are spent on one. Its bundle detects other
 /// banners at "tier2", which clicks a banner's only button when that button accepts; refusing never consents, so
@@ -165,8 +208,6 @@ pub const INPUT_WATCH_FROM_START_JS: &str = "if (!globalThis.__watching) globalT
 pub const POPUP_ANNOUNCE_SECONDS: f64 = 5.0;
 /// The isolated world a blob or data download is read back in, out of reach of the page's scripts.
 const DOWNLOAD_WORLD: &str = "fastbrowse-download";
-/// The isolated world a tab's HTTP status is read in, out of reach of the page's scripts.
-pub const STATUS_WORLD: &str = "fastbrowse-status";
 
 // `Network` reports the requests a page makes itself, which is how a settle tells a page still answering an action
 // from one the action left as it was.
@@ -344,11 +385,13 @@ pub(crate) struct State {
     pub(crate) requests_open: HashMap<(String, String), u64>,
     /// (session, request id) -> bytes of a declared body still to arrive, for each open request whose response has come.
     pub(crate) request_bytes_due: HashMap<(String, String), i64>,
-    /// (session, context id) -> unique id, for each world named `STATUS_WORLD` Chrome reported creating.
-    pub(crate) status_contexts: HashMap<(String, i64), String>,
     /// Session -> context id -> unique id, for each page world of a document that session shows: its own and every
     /// same-process frame's, each of which reads its own listeners (snapshot.js `reader`).
     pub(crate) main_worlds: HashMap<String, HashMap<i64, String>>,
+    /// Session -> frame id -> the `READ_WORLD` Chrome last reported creating in that frame's document.
+    pub(crate) read_worlds: HashMap<String, HashMap<String, ReadWorld>>,
+    /// Session -> the id of the frame whose document it shows, its own top frame.
+    pub(crate) root_frames: HashMap<String, String>,
     pub(crate) active_target_id: String,
     /// Set while the page may show a secret: frames are still acked, so the cast keeps pace, but not delivered.
     pub(crate) frames_withheld: bool,
@@ -495,7 +538,7 @@ impl BrowserSession {
             None => "null".to_owned(),
             Some(_) => py_json(&json!(origins)),
         });
-        let mut new_document_scripts = vec![format!("{}('fingerprint')", snapshot.install)];
+        let mut new_document_scripts = vec![format!("{}('install')", snapshot.page_install)];
         if options.refuse_cookie_banners {
             new_document_scripts.push(REFUSE_COOKIES_JS.clone());
         }
@@ -1148,11 +1191,6 @@ impl BrowserSession {
         }
     }
 
-    /// The unique id of the status world `context_id` names on `session_id`, once, if Chrome reported it.
-    pub fn status_context(&self, session_id: &str, context_id: i64) -> Option<String> {
-        self.0.state.lock().unwrap().status_contexts.remove(&(session_id.to_owned(), context_id))
-    }
-
     /// Wakes each time a page world is reported or goes away.
     pub fn worlds_changed(&self) -> watch::Receiver<u64> {
         self.0.worlds_changed.subscribe()
@@ -1372,10 +1410,62 @@ impl BrowserSession {
         let scripts = self.0.new_document_scripts.iter().map(|source| async move {
             let _ = self.send("Runtime.evaluate", json!({"expression": source}), Some(session_id)).await;
         });
-        futures_util::future::join(futures_util::future::join_all(scripts), async {
+        let read = async {
+            let expression = format!("void {}('fingerprint')", self.0.snapshot.install);
+            let _ = self.evaluate_read(session_id, json!({"expression": expression})).await;
+        };
+        futures_util::future::join3(futures_util::future::join_all(scripts), read, async {
             let _ = self.watch_input_now(session_id).await;
         })
         .await;
+    }
+
+    /// The read world of the document `session_id` shows: the one Chrome last reported in its top frame, else one made
+    /// now, which Chrome makes in the frame's current document.
+    pub async fn read_world(&self, session_id: &str) -> Result<ReadWorld, BrowserError> {
+        let known = self.0.state.lock().unwrap().root_frames.get(session_id).cloned();
+        let frame = match known {
+            Some(frame) => frame,
+            None => {
+                let tree = self.send("Page.getFrameTree", json!({}), Some(session_id)).await?;
+                let frame = str_of(&tree["frameTree"]["frame"]["id"]);
+                self.0.state.lock().unwrap().root_frames.insert(session_id.to_owned(), frame.clone());
+                frame
+            }
+        };
+        let reported = |state: &State| state.read_worlds.get(session_id).and_then(|worlds| worlds.get(&frame)).cloned();
+        if let Some(world) = reported(&self.0.state.lock().unwrap()) {
+            return Ok(world);
+        }
+        let made = self
+            .send("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": READ_WORLD}), Some(session_id))
+            .await?;
+        let id = made["executionContextId"].as_i64().unwrap_or_default();
+        // Chrome reports the world it made before it answers, with the unique id a context id alone does not give.
+        Ok(reported(&self.0.state.lock().unwrap())
+            .filter(|world| world.id == id)
+            .unwrap_or(ReadWorld { id, unique: String::new() }))
+    }
+
+    /// `Runtime.evaluate` with `params` in the read world of the document `session_id` shows. A navigation can replace
+    /// the document between Chrome's report of its world and this call, which then finds no world: the call is made
+    /// once more in the world the new document has.
+    pub async fn evaluate_read(&self, session_id: &str, params: Value) -> Result<Value, BrowserError> {
+        let mut retried = false;
+        loop {
+            let world = self.read_world(session_id).await?;
+            let mut call = params.clone();
+            world.address(&mut call);
+            match self.send("Runtime.evaluate", call, Some(session_id)).await {
+                Err(error) if error.is_context_lost() && !retried => {
+                    retried = true;
+                    if let Some(worlds) = self.0.state.lock().unwrap().read_worlds.get_mut(session_id) {
+                        worlds.retain(|_, known| known.id != world.id);
+                    }
+                }
+                out => return out,
+            }
+        }
     }
 
     /// Count a move the page makes while code dispatches its own input events as the run's: a select's or a date
@@ -1517,6 +1607,10 @@ impl BrowserSession {
                     "worldName": INPUT_WORLD,
                     "runImmediately": blank,
                 }),
+            ),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": format!("{}('fingerprint')", self.0.snapshot.install), "worldName": READ_WORLD}),
             ),
             ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": scoped, "flatten": true})),
         ];
@@ -1764,11 +1858,14 @@ impl Shared {
             "Runtime.executionContextCreated" => {
                 let context = &params["context"];
                 if let Some(session) = session
-                    && context["name"] == STATUS_WORLD
+                    && context["name"] == READ_WORLD
                 {
-                    let id = context["id"].as_i64().unwrap_or_default();
-                    let unique = str_of(&context["uniqueId"]);
-                    self.state.lock().unwrap().status_contexts.insert((session.to_owned(), id), unique);
+                    let world = ReadWorld {
+                        id: context["id"].as_i64().unwrap_or_default(),
+                        unique: str_of(&context["uniqueId"]),
+                    };
+                    let frame = str_of(&context["auxData"]["frameId"]);
+                    self.state.lock().unwrap().read_worlds.entry(session.to_owned()).or_default().insert(frame, world);
                 }
                 if let Some(session) = session
                     && context["auxData"]["isDefault"] == true
@@ -1780,16 +1877,25 @@ impl Shared {
                 }
             }
             "Runtime.executionContextDestroyed" => {
+                let id = params["executionContextId"].as_i64().unwrap_or_default();
+                if let Some(session) = session
+                    && let Some(worlds) = self.state.lock().unwrap().read_worlds.get_mut(session)
+                {
+                    worlds.retain(|_, world| world.id != id);
+                }
                 if let Some(session) = session
                     && let Some(worlds) = self.state.lock().unwrap().main_worlds.get_mut(session)
                 {
-                    worlds.remove(&params["executionContextId"].as_i64().unwrap_or_default());
+                    worlds.remove(&id);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
             "Runtime.executionContextsCleared" => {
                 if let Some(session) = session {
-                    self.state.lock().unwrap().main_worlds.remove(session);
+                    let mut state = self.state.lock().unwrap();
+                    state.read_worlds.remove(session);
+                    state.main_worlds.remove(session);
+                    drop(state);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
@@ -1937,6 +2043,8 @@ impl Shared {
                 state.request_bytes_due.retain(|(sid, _), _| *sid != child);
                 state.documents.remove(&child);
                 state.main_worlds.remove(&child);
+                state.read_worlds.remove(&child);
+                state.root_frames.remove(&child);
                 state.error_pages.remove(&child);
                 state.navigating.retain(|(sid, _), _| *sid != child);
                 state.frames_loading.retain(|(sid, _), _| *sid != child);
@@ -2304,7 +2412,9 @@ impl Drop for ChooserPin {
 async fn pin_chooser(shared: &Arc<Shared>, session: &str, input: i64, opener: i64) {
     let session_id = Some(session);
     let browser = shared.session();
-    let Ok(resolved) = browser.send("DOM.resolveNode", json!({"backendNodeId": input}), session_id).await else {
+    let Ok(world) = browser.read_world(session).await else { return };
+    let resolve = json!({"backendNodeId": input, "executionContextId": world.id});
+    let Ok(resolved) = browser.send("DOM.resolveNode", resolve, session_id).await else {
         return;
     };
     let Some(object) = resolved["object"]["objectId"].as_str() else { return };
