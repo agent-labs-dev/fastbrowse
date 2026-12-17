@@ -651,7 +651,7 @@ impl Page for FetchedPage {
             };
             let Some(url) = link else {
                 return Err(self.needs_browser(
-                    "this run reads pages over HTTP and can only follow links; run it again without fetch mode to \
+                    "this run reads pages over HTTP and can only follow links and scroll; run it again without fetch mode to \
                      use a browser"
                         .into(),
                 ));

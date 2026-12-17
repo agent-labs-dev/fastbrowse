@@ -26,7 +26,7 @@ use serde_json::json;
 use super::answers::{TYPED, context_limit, request_bytes};
 use super::reduction::{GroupReads, Within, group_text, select_extremes};
 use super::text::{SpanKind, currency, spans};
-use crate::batches::{evaluate_batches, recall, remember};
+use crate::batches::evaluate_batches;
 use crate::error::{AgentError, Result};
 use crate::memory::{Notes, address, fact_id};
 use crate::pyre::{Pat, digit};
@@ -1681,8 +1681,12 @@ pub(super) async fn work_selected_with_slots(
             }
         }
         let example = example(notes, cited);
-        // `written` is in `text` exactly once, checked above.
-        let counted = (text.trim() != tally.written.trim()).then(|| text.replacen(tally.written.as_str(), "N", 1));
+        // `written` is in `text` exactly once, checked above. A count per group asks one question per note for every
+        // group its kind and field share, and its claim names one group: told "Ada wrote N quotes", Jev would leave
+        // Bo's quotes out of the records Bo's claim is then worked from. Its records are the kind and scope alone,
+        // and each one's group is read after.
+        let counted = (tally.grouped().is_none() && text.trim() != tally.written.trim())
+            .then(|| text.replacen(tally.written.as_str(), "N", 1));
         for (note, candidate) in found.iter().enumerate() {
             if !selections.contains_key(index) && !flat_ids.contains(&candidate.id) {
                 continue;
@@ -2241,44 +2245,14 @@ async fn ask(
     if questions.is_empty() {
         return Ok(None);
     }
-    // A question about a note is answered once a run. Beside each page's notes, every done re-asked every note: a
-    // page's labels grow as the run reads it, and its quotes are read in as notes on each done, so no state repeated
-    // and one run asked 66 notes three times, 14.8k to 20.7k input tokens each (#1771). The question holds the note,
-    // its page and what the claim counts; the labels read since only frame it, so an answer had is kept, and a claim
-    // rewritten to count something else asks a question of its own. The rest of the state (the task, and the kind,
-    // claim or field some questions are asked beside) is part of the input, so it keys the answer.
-    let mut subject = state.clone();
-    if let Some(state) = subject.as_object_mut() {
-        state.remove("labels_on_the_page");
+    // The run keeps Jev's answers beside the exact state they were asked with, so a done that re-checks an unchanged
+    // question asks nothing (#1771). The page's labels are part of that state: a label read since can make a record the
+    // one the task counts, so a question beside new labels is a new question.
+    match evaluate_batches(JevPurpose::Verify, jev, state, questions, tokens, ledger, false).await {
+        Ok(answered) => Ok(answered.map(|answered| answered.answers)),
+        Err(AgentError::Jev(_)) => Ok(None),
+        Err(error) => Err(error),
     }
-    let subject = format!("tally {}", dumps(&subject));
-    let mut answered = IndexMap::new();
-    let mut unknown = IndexMap::new();
-    for (key, question) in questions {
-        match recall(&subject, question) {
-            Some(answer) => {
-                answered.insert(key.clone(), answer);
-            }
-            None => {
-                unknown.insert(key.clone(), question.clone());
-            }
-        }
-    }
-    if !unknown.is_empty() {
-        match evaluate_batches(JevPurpose::Verify, jev, state, &unknown, tokens, ledger, false).await {
-            Ok(Some(fresh)) => {
-                for (key, answer) in fresh.answers {
-                    if let Some(question) = unknown.get(&key) {
-                        remember(&subject, question, &answer);
-                    }
-                    answered.insert(key, answer);
-                }
-            }
-            Ok(None) | Err(AgentError::Jev(_)) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok((!answered.is_empty()).then_some(answered))
 }
 
 #[cfg(test)]
@@ -4307,6 +4281,95 @@ mod tests {
         assert!(groups.is_none(), "a member of unknown group leaves the tally unworked");
     }
 
+    /// Jev applying a claim's own wording: a note is a member only when it is by the group a claim it is told of names.
+    struct ByNamedGroup;
+
+    impl DecisionClient for ByNamedGroup {
+        fn evaluate<'a>(
+            &'a self,
+            _state: &'a serde_json::Value,
+            questions: &'a IndexMap<String, Question>,
+        ) -> fastbrowse_core::BoxFuture<
+            'a,
+            std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
+        > {
+            use fastbrowse_core::decision::{Evaluation, NoulAnswer};
+            let answers = questions
+                .iter()
+                .map(|(key, question)| {
+                    let Question::Noul(noul) = question else { panic!("a count asks membership") };
+                    let (asked, note) = noul.instructions.split_once(" Note: ").unwrap();
+                    let named =
+                        ["Ada", "Bo"].into_iter().find(|name| asked.contains(&format!("'{name} wrote N quotes'")));
+                    let probability =
+                        if named.is_none_or(|name| note.contains(&format!("by {name}"))) { 1.0 } else { 0.0 };
+                    (key.clone(), Answer::Noul(NoulAnswer { kind: Default::default(), probability }))
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(Evaluation {
+                    model: "test".into(),
+                    answers,
+                    input_tokens: 1,
+                    cost: CostLine::new(CostComponent::Jev, CostBasis::Estimated, Some(0.0)),
+                    requests: 1,
+                })
+            })
+        }
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            fastbrowse_core::decision::DecisionProfile::jev()
+        }
+    }
+
+    /// The counts of one kind per group share one membership question per note, so it names no one group: told the
+    /// first claim, "Ada wrote 2 quotes", Jev left Bo's quotes out, and Bo's claim was refused as a group no record has.
+    #[tokio::test]
+    async fn counts_per_group_judge_membership_without_one_groups_claim() {
+        use crate::memory::Fact;
+        use crate::retrieval::chunks::evidence;
+        use crate::retrieval::testing::capture;
+        use crate::retrieval::text::Page;
+        use fastbrowse_core::models::FactReader;
+
+        let mut captured = capture(&[
+            (BlockKind::Record, "One by Ada"),
+            (BlockKind::Record, "Two by Ada"),
+            (BlockKind::Record, "Three by Bo"),
+            (BlockKind::Record, "Four by Bo"),
+        ]);
+        for block in &mut captured.blocks {
+            block.whole_record = true;
+        }
+        let page = Page::new(&captured);
+        let facts = captured.blocks.iter().map(|block| {
+            let quote = evidence(&page, block, block.start, block.end);
+            Fact::read(&quote.quote.clone(), quote, FactReader::Code)
+        });
+        let mut notes = Notes::new(facts.collect::<Vec<_>>());
+        notes.remember_capture(&captured, 0);
+        let by = |group: &str| Tally {
+            op: Op::Count,
+            of: "quote".into(),
+            scope: None,
+            field: None,
+            rank: None,
+            by: Some("author".into()),
+            group: Some(group.into()),
+            written: "2".into(),
+        };
+        let (ada, bo) = (by("Ada"), by("Bo"));
+        let claims = [(0, &ada, "Ada wrote 2 quotes", &[][..]), (1, &bo, "Bo wrote 2 quotes", &[][..])];
+        let groups = ReadsGroups(&[("r0", Some("Ada")), ("r1", Some("Ada")), ("r2", Some("Bo")), ("r3", Some("Bo"))]);
+        let tokens = ByNamedGroup.profile().fit(None).tokens;
+        let worked =
+            work(&ByNamedGroup, &groups, "How many quotes did each author write?", &claims, &notes, &tokens, None)
+                .await
+                .unwrap();
+        for index in [0, 1] {
+            assert_eq!(worked[&index].as_ref().map(|worked| worked.value.as_str()), Ok("2"), "{:?}", worked[&index]);
+        }
+    }
+
     /// Membership questions a count sends, each one's instructions as sent.
     #[derive(Default)]
     struct Members(std::sync::Mutex<Vec<String>>);
@@ -4406,9 +4469,9 @@ mod tests {
         }
     }
 
-    /// Every done re-asked Jev about every note: the page's labels grew as the run read on, so no request repeated an
-    /// earlier one, and a run asked 66 notes three times (#1771). A note's question is answered once a run, a rewrite
-    /// that changes only the number asks nothing again, and a claim narrowed by its scope asks anew.
+    /// Every done re-asked Jev about every note, and a run asked 66 notes three times (#1771). A note's question beside
+    /// the same page is answered once a run, so a rewrite that changes only the number asks nothing again, and a claim
+    /// narrowed by its scope asks anew.
     #[tokio::test]
     async fn a_second_done_asks_jev_only_about_notes_it_has_not_judged() {
         let jev = Members::default();
@@ -4417,11 +4480,10 @@ mod tests {
         let asked = crate::batches::knowing(Default::default(), async {
             let first = image_count("3", None);
             let claims = [(0, &first, "The Gallery holds 3 images", &[][..])];
-            let worked = work(&jev, &ReadsGroups(&[]), task, &claims, &gallery_notes(2), &tokens, None).await.unwrap();
+            let worked = work(&jev, &ReadsGroups(&[]), task, &claims, &gallery_notes(3), &tokens, None).await.unwrap();
             assert_eq!(worked[&0].as_ref().unwrap().value, "2");
             let after_first = jev.0.lock().unwrap().len();
-            assert_eq!(after_first, 2, "one question per note");
-            // The logo is read before the second done, so the page's labels differ from the first done's.
+            assert_eq!(after_first, 3, "one question per note");
             let second = image_count("2", None);
             let claims = [(0, &second, "The Gallery holds 2 images", &[][..])];
             let worked = work(&jev, &ReadsGroups(&[]), task, &claims, &gallery_notes(3), &tokens, None).await.unwrap();
@@ -4433,12 +4495,12 @@ mod tests {
             (after_first, after_second, jev.0.lock().unwrap().len())
         })
         .await;
-        assert_eq!(asked.1 - asked.0, 1, "the second done asks only about the note read since the first");
+        assert_eq!(asked.1, asked.0, "the second done asks nothing it asked before");
         assert_eq!(asked.2 - asked.1, 3, "a narrower scope is a new question about every note");
     }
 
-    /// A run's answer is kept beside what the question is asked about, less the page's labels: labels read since
-    /// reuse it, and a question asked beside another kind of record is asked again rather than given the first's answer.
+    /// A run's answer is kept beside everything the question was asked with. A label read since can make a record
+    /// the one the task counts, such as the "Current" beside one of several dates, so the question is asked again.
     #[tokio::test]
     async fn a_kept_answer_is_reused_only_beside_the_same_input() {
         let jev = Members::default();
@@ -4447,11 +4509,12 @@ mod tests {
         crate::batches::knowing(Default::default(), async {
             let task = "How many images?";
             ask(&jev, &json!({"task": task, "labels_on_the_page": []}), &questions, &tokens, None).await.unwrap();
-            ask(&jev, &json!({"task": task, "labels_on_the_page": ["Logo"]}), &questions, &tokens, None).await.unwrap();
-            assert_eq!(jev.0.lock().unwrap().len(), 1, "labels read since reuse the answer");
-            ask(&jev, &json!({"task": task, "of": "image"}), &questions, &tokens, None).await.unwrap();
-            ask(&jev, &json!({"task": task, "of": "avatar"}), &questions, &tokens, None).await.unwrap();
-            assert_eq!(jev.0.lock().unwrap().len(), 3, "another kind is another input");
+            ask(&jev, &json!({"task": task, "labels_on_the_page": []}), &questions, &tokens, None).await.unwrap();
+            assert_eq!(jev.0.lock().unwrap().len(), 1, "the same input reuses the answer");
+            ask(&jev, &json!({"task": task, "labels_on_the_page": ["Current"]}), &questions, &tokens, None)
+                .await
+                .unwrap();
+            assert_eq!(jev.0.lock().unwrap().len(), 2, "a label read since is asked with");
         })
         .await;
     }

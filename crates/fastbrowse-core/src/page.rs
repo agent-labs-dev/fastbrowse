@@ -857,7 +857,7 @@ pub trait Page: Send + Sync {
         crate::keys::chord(key).err().map(|error| error.to_string())
     }
 
-    /// Whether this page was fetched over HTTP: its scripts never ran, and it can only follow links.
+    /// Whether this page was fetched over HTTP: its scripts never ran, and it can only follow links and scroll.
     fn over_http(&self) -> bool {
         false
     }
