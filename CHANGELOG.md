@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A page failure at an address the driver built itself is told as that ([#1663](https://github.com/agent-labs-dev/fastbrowse/issues/1663)). After a 404 at a sibling address nobody gave it, a refused done said only that the site failed and to reload the page, so the driver opened the same address three times. The run now records which opened addresses the task or a page's links gave, and the refusal says when this one was its own construction and that the address may be what is wrong.
 - The README and docs now present the LLM driver and the decision model as two choices you make: any LLM provider or
   OpenAI-compatible endpoint drives the run, and Jev is the default decision model, replaceable by another decision
   host or the driver LLM itself. Nothing about routing changed.
