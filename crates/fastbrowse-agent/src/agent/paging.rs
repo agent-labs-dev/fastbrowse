@@ -49,7 +49,7 @@ impl Agent {
             // The page as the model was shown it, unless it has changed since: each read captured it again.
             None => match super::driving::shown_capture(state, observation) {
                 Some(shown) => shown.clone(),
-                None => self.capture().await?,
+                None => self.capture(observation).await?,
             },
             Some(wanted) => {
                 let held = state.chat.shown.iter().map(|shown| shown.url.as_str());

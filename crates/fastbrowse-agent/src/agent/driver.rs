@@ -987,7 +987,7 @@ impl Agent {
         let shown = std::mem::take(&mut state.sent_text);
         if shown.iter().any(|piece| piece.added) {
             // A failed capture loses only the quotes: the step's effect still records what the page added.
-            if let Ok(capture) = self.capture().await {
+            if let Ok(capture) = self.capture(observation).await {
                 self.record_sent_notice(state, &capture, &shown);
             }
         }
@@ -1224,7 +1224,7 @@ impl Agent {
             control.id = chat.number(&observation.document_key, &control.id);
         }
         let reads = std::mem::take(&mut state.chat.reads);
-        let capture = self.capture().await?;
+        let capture = self.capture(observation).await?;
         let text = page_text(&capture);
         // A page with something outside its viewport goes as the viewport and a screen each side, the rest named and
         // read by `read_text` and `read_controls`: sent whole, a Wikipedia article's 100k tokens went with every turn.
@@ -1481,7 +1481,7 @@ impl Agent {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
                     );
-                    let capture = self.capture().await?;
+                    let capture = self.capture(observation).await?;
                     let earlier = std::mem::take(&mut state.chat.shown);
                     let ranging: Vec<String> = crate::memory::unique(
                         answer.iter().filter(|claim| claim.ranges()).flat_map(|claim| claim.quotes().iter().cloned()),
