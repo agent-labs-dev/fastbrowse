@@ -476,7 +476,13 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
         if let Some(url) = &task.cdp_url
             && !(url.starts_with("ws://") || url.starts_with("wss://"))
         {
-            return refuse(format!("{} expects a ws:// or wss:// URL, got {}", names(Field::CdpUrl), repr(url)));
+            // A DevTools address carries its access token (Browser Use's `?token=`), and a caller logs the refusal
+            // it is handed, so the refusal names only the scheme it got.
+            let got = match url.split_once("://") {
+                Some((scheme, _)) => format!("a {scheme}:// URL"),
+                None => "an address with no scheme".to_owned(),
+            };
+            return refuse(format!("{} expects a ws:// or wss:// URL, got {got}", names(Field::CdpUrl)));
         }
         if task.cdp_port == Some(0) {
             return refuse(format!("{} expects a port from 1 to 65535, got 0", names(Field::CdpPort)));
@@ -1806,17 +1812,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_refusal_names_each_option_as_its_caller_does_and_leaves_what_it_quotes() {
+    fn test_a_refusal_names_each_option_as_its_caller_does_and_never_repeats_the_address() {
         let task = RunTask {
             task: "Read it".into(),
-            cdp_url: Some("http://site.test/record/fetch/local?start=1".into()),
+            cdp_url: Some("https://browser.test/devtools?token=secret".into()),
             ..RunTask::default()
         };
         let sdk = check(&task, false).unwrap_err().to_string();
-        assert_eq!(sdk, "cdp_url expects a ws:// or wss:// URL, got 'http://site.test/record/fetch/local?start=1'");
+        assert_eq!(sdk, "cdp_url expects a ws:// or wss:// URL, got a https:// URL");
         let flags = |field: Field| format!("--{}", field.sdk_name().replace(['_', '.'], "-"));
         let named = check_named(&task, false, &flags).unwrap_err().to_string();
-        assert_eq!(named, "--cdp-url expects a ws:// or wss:// URL, got 'http://site.test/record/fetch/local?start=1'");
+        assert_eq!(named, "--cdp-url expects a ws:// or wss:// URL, got a https:// URL");
     }
 
     /// Sets the flag when dropped, as a cloud browser's start is stopped when its future is.

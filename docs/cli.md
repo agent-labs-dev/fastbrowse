@@ -84,7 +84,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 Some flags are refused together, with exit status 1 before the run starts. `fastbrowse --help` ends with the same list.
 
-- `--fetch` starts no browser and its pages can only follow links, so it refuses every browser flag: `--browser`,
+- `--fetch` starts no browser and its pages can only follow links and scroll, so it refuses every browser flag: `--browser`,
   `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`,
   `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`,
   `--downloads`, `--cursor` and `--open-chrome`.
