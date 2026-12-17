@@ -145,7 +145,8 @@ def _runs(repo: str, workflow: str, *extra: str) -> list[dict[str, Any]]:
 def fixture_run(repo: str, tree: str) -> int:
     """The newest successful dispatched Evals run on a commit with `tree`."""
     for run in _runs(repo, "evals.yml", "--event", "workflow_dispatch", "--status", "success"):
-        if _tree(repo, run["headSha"]) == tree:
+        # A run on other models than the build's defaults is titled "Evals models ...": it measured those models.
+        if run["displayTitle"] == "Evals" and _tree(repo, run["headSha"]) == tree:
             return int(run["databaseId"])
     raise GateError("no successful dispatched Evals run on this tree: `gh workflow run evals.yml --ref <sha>`")
 

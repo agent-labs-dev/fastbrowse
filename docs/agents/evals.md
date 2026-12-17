@@ -11,6 +11,18 @@ The fixture bench and runner derive the run's limit from their one
 client timeout (`TASK_SECONDS` in `src/fastbrowse/evals/runner.py`), less the agent's ending-frame allowance, so
 the agent stops itself as `budget_exceeded` with its evidence before the client's backstop fires.
 
+## Other models
+
+The Evals workflow's `models` input runs the fixture suites on other models than the build's defaults, as
+space-separated `FASTBROWSE_LLM_PROVIDER`, `FASTBROWSE_LLM_MODEL`, `FASTBROWSE_DECISION_SOURCE` and
+`FASTBROWSE_DECISION_MODEL` settings. The judge stays on Jev, so runs on different models compare. Such a run is
+titled `Evals models ...`, never counts toward a release, and is not tracked in Langfuse:
+
+```sh
+gh workflow run evals.yml -f repeat=3 \
+  -f models="FASTBROWSE_LLM_MODEL=google/gemini-4-neon FASTBROWSE_DECISION_MODEL=google/gemini-decision-1"
+```
+
 ## Local checks
 
 From the repository root, install the pinned eval environment and the local
