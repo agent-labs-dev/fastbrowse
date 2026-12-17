@@ -4465,11 +4465,13 @@ impl LLMClient for StalledCompose {
     }
 }
 
-#[tokio::test]
+/// The clock is tokio's paused one: the stalled compose call leaves the runtime idle, so the clock jumps to the run
+/// deadline with no wall time spent, and a loaded machine cannot let the deadline pass before the compose call reserves.
+#[tokio::test(start_paused = true)]
 async fn test_partial_composition_obeys_the_run_deadline() {
     let agent =
         Agent::new(Arc::new(FinishPage(observation(&[]))), Arc::new(ComposeSupport(true)), Arc::new(StalledCompose));
-    let ledger = Arc::new(Ledger::new(Limits { max_steps: Some(1), max_seconds: Some(0.05), ..Limits::default() }));
+    let ledger = Arc::new(Ledger::new(Limits { max_steps: Some(1), max_seconds: Some(600.0), ..Limits::default() }));
     ledger.state().steps = 1;
     let mut state = run_state();
     state.compose = true;
@@ -4480,7 +4482,7 @@ async fn test_partial_composition_obeys_the_run_deadline() {
         resume: Some(super::Resume { state: Box::new(state), url: Some("https://example.test/".into()) }),
         ..Default::default()
     };
-    let result = tokio::time::timeout(std::time::Duration::from_secs(1), agent.run("Read the record", options))
+    let result = tokio::time::timeout(std::time::Duration::from_secs(3600), agent.run("Read the record", options))
         .await
         .expect("partial composition must stop at the run deadline")
         .unwrap();
