@@ -33,7 +33,7 @@ use fastbrowse_core::page::{
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::{sha256_hex, text};
 
-use html::{Found, Frame, FrameDocument, clean, join, read};
+use html::{Found, Frame, FrameDocument, Markup, clean, join, read};
 
 /// A page that never finishes arriving would hold a run for its whole deadline, so the read is bounded.
 const TIMEOUT_SECONDS: f64 = 15.0;
@@ -64,7 +64,30 @@ fn refused(message: impl Into<String>) -> NotFetched {
     NotFetched(message.into())
 }
 
-/// The fetched blocks as a `Capture`, with the spans and hash a quote is validated against.
+/// How much of a page's reading order a fetched page counts as one screen, in characters. A fetched page has no layout,
+/// yet sent whole a Hacker News thread was 222k tokens in every turn of the driver (#1768), so it is cut into screens as
+/// a browser lays a page out, and the driver is shown its first screen and the next, the rest named and read on request.
+/// This is what the run's 1280x900 browser window shows of running text: about 36 lines of 100 characters.
+const SCREEN_CHARS: i64 = 36 * 100;
+
+/// The screen of the reading order a block starting at `start` is on.
+fn screen_of(start: i64) -> i32 {
+    i32::try_from(start / SCREEN_CHARS).unwrap_or(i32::MAX)
+}
+
+/// Each control placed on the screen of the block it was read before (`places`), as a browser capture places a control
+/// by where it is drawn: placed nowhere, every control of a fetched page was listed in every turn.
+fn place_controls(capture: &Capture, controls: &mut [Control], places: &[usize]) {
+    let blocks: Vec<&Block> = capture.blocks.iter().filter(|block| block.kind != BlockKind::DocumentTitle).collect();
+    for (control, place) in controls.iter_mut().zip(places) {
+        let start = blocks.get(*place).map_or(text::len(&capture.text) as i64, |block| block.start);
+        control.screen = screen_of(start);
+        control.offscreen = control.screen != 0;
+    }
+}
+
+/// The fetched blocks as a `Capture`, with the spans and hash a quote is validated against. The blocks on its first
+/// screen are the ones in its viewport.
 fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) -> Capture {
     let mut text_out = String::new();
     let mut captured = Vec::with_capacity(found.len());
@@ -91,7 +114,7 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
             whole_record: block.whole_record,
             item_place: block.item_place,
             item_path: block.item_path,
-            in_viewport: false,
+            in_viewport: screen_of(start as i64) == 0,
             fields: block.fields.into_iter().map(|field| field.shifted(start as i64)).collect(),
         });
         offset += 2;
@@ -182,10 +205,7 @@ pub struct Fetched {
 /// One fetched document before its frames are read into it.
 struct Served {
     url: String,
-    title: String,
-    found: Vec<Found>,
-    controls: Vec<Control>,
-    frames: Vec<Frame>,
+    markup: Markup,
     scripts: bool,
 }
 
@@ -200,11 +220,13 @@ pub async fn fetch_document(
     allowed_origins: Option<&[String]>,
     seconds: f64,
 ) -> Result<Fetched, NotFetched> {
-    let Served { url, title, mut found, mut controls, frames, mut scripts } =
-        serve(http, url, allowed_origins, seconds).await?;
+    let Served { url, markup, mut scripts } = serve(http, url, allowed_origins, seconds).await?;
+    let Markup { title, mut found, mut controls, places, frames } = markup;
     let origin = origin_of(&url);
     let mut unread = 0;
-    let mut framed = Vec::new();
+    let mut framed: Vec<(usize, Vec<Found>)> = Vec::new();
+    // Each frame control's place within its frame's blocks, and the frame it is in, placed once the frames are in.
+    let mut frame_places: Vec<(usize, usize)> = Vec::new();
     for (index, Frame { at, document, headings }) in frames.into_iter().enumerate() {
         let read_in = match document {
             _ if index >= MAX_FRAMES => None,
@@ -212,15 +234,14 @@ pub async fn fetch_document(
             // known to lead nowhere than a script of its own would (#1380 review).
             FrameDocument::Markup(markup) => {
                 scripts |= html::scripts(&markup) > 0;
-                let (_, found, controls, _) = read(&markup, &url);
-                Some((found, controls))
+                Some(read(&markup, &url))
             }
             FrameDocument::Address(address) if origin.is_some() && origin_of(&address) == origin => {
                 match serve(http, &address, allowed_origins, seconds).await {
                     Ok(inner) => {
-                        unread += inner.frames.len();
+                        unread += inner.markup.frames.len();
                         scripts |= inner.scripts;
-                        Some((inner.found, inner.controls))
+                        Some(inner.markup)
                     }
                     Err(_) => None,
                 }
@@ -228,13 +249,16 @@ pub async fn fetch_document(
             FrameDocument::Address(_) => None,
         };
         match read_in {
-            Some((blocks, frame_controls)) if blocks.iter().any(|block| !block.text.is_empty()) => {
+            Some(Markup { found: blocks, controls: frame_controls, places: inner, .. })
+                if blocks.iter().any(|block| !block.text.is_empty()) =>
+            {
                 // A frame read into the page brings its controls too, as a browser capture lists a same-origin frame's:
                 // a list of families read in from a frame showed each "Learn more" link with no control to follow it,
                 // and the run answered from another site's page instead.
-                for mut control in frame_controls {
+                for (mut control, place) in frame_controls.into_iter().zip(inner) {
                     control.id = format!("fetched-{}", controls.len());
                     controls.push(control);
+                    frame_places.push((framed.len(), place));
                 }
                 // A frame's text stands under the page's headings above the frame, as a browser capture reads it:
                 // the heading an embedded form shows is that form's, which its own document alone does not say.
@@ -249,6 +273,18 @@ pub async fn fetch_document(
             _ => unread += 1,
         }
     }
+    // Where each frame's blocks land once spliced in: after the page's blocks before it and every earlier frame's.
+    let mut starts = Vec::with_capacity(framed.len());
+    let mut before = 0;
+    for (at, blocks) in &framed {
+        starts.push(at + before);
+        before += blocks.len();
+    }
+    let mut placed: Vec<usize> = places
+        .iter()
+        .map(|place| place + framed.iter().filter(|(at, _)| at <= place).map(|(_, blocks)| blocks.len()).sum::<usize>())
+        .collect();
+    placed.extend(frame_places.iter().map(|(frame, place)| starts[*frame] + place));
     for (at, blocks) in framed.into_iter().rev() {
         found.splice(at..at, blocks);
     }
@@ -257,7 +293,9 @@ pub async fn fetch_document(
         // build, and reading the shell as the page would answer from nothing.
         return Err(refused("the page renders its content with scripts, so the markup holds no readable text"));
     }
-    Ok(Fetched { capture: capture(&url, title, found, unread), controls, scripts })
+    let capture = capture(&url, title, found, unread);
+    place_controls(&capture, &mut controls, &placed);
+    Ok(Fetched { capture, controls, scripts })
 }
 
 /// `url`'s own document over HTTP, its frames unread.
@@ -343,10 +381,13 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
             });
         return Ok(Served {
             url: final_url,
-            title: String::new(),
-            found,
-            controls: Vec::new(),
-            frames: Vec::new(),
+            markup: Markup {
+                title: String::new(),
+                found,
+                controls: Vec::new(),
+                places: Vec::new(),
+                frames: Vec::new(),
+            },
             scripts: false,
         });
     }
@@ -354,8 +395,8 @@ async fn serve(http: &Http, url: &str, allowed_origins: Option<&[String]>, secon
         let named = if mime.is_empty() { "the response" } else { &mime };
         return Err(refused(format!("{named} is not a document read as text")));
     }
-    let (title, found, controls, frames) = read(&body, &final_url);
-    Ok(Served { url: final_url, title, found, controls, frames, scripts: html::scripts(&body) > 0 })
+    let markup = read(&body, &final_url);
+    Ok(Served { url: final_url, markup, scripts: html::scripts(&body) > 0 })
 }
 
 struct Loaded {

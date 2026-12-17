@@ -44,6 +44,8 @@ struct DatePage {
     relabeled: std::sync::atomic::AtomicBool,
     /// A real PNG for a screenshot, in place of none.
     png: bool,
+    /// A screenshot of random pixels this wide and high, in place of `png`'s small blank one.
+    noise: Option<(u32, u32)>,
     /// Each control sits in the screenshot's lower right quarter, as `edges` measures it, in place of nowhere.
     boxed: bool,
     /// Each measure finds every control a little lower than the one before, as a layout that shifts under the picture.
@@ -191,7 +193,16 @@ impl Page for DatePage {
 
     fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
         let mut png = std::io::Cursor::new(Vec::new());
-        if self.png {
+        if let Some((width, height)) = self.noise {
+            // Noise does not compress, so the PNG is as long as a busy page's screenshot of that size.
+            let mut seed = 1u32;
+            let pixels = image::RgbImage::from_fn(width, height, |_, _| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let [r, g, b, _] = seed.to_le_bytes();
+                image::Rgb([r, g, b])
+            });
+            pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        } else if self.png {
             image::DynamicImage::new_rgba8(200, 100).write_to(&mut png, image::ImageFormat::Png).unwrap();
         }
         Box::pin(async move { Ok(png.into_inner()) })
@@ -997,6 +1008,41 @@ async fn first_request_bytes(page: DatePage) -> i64 {
     serde_json::to_vec(&driver.sent.lock().unwrap()[0]).unwrap().len() as i64
 }
 
+/// A screenshot counted at its base64 length weighed millions of tokens, so one ended a run with a 1.05M-token context
+/// `budget_exceeded` (#1767): it is counted at what the provider bills for its pixels.
+#[tokio::test]
+async fn test_a_screenshot_is_counted_at_the_tokens_its_pixels_cost() {
+    let page = Arc::new(DatePage { noise: Some((1568, 922)), ..DatePage::default() });
+    let turns = [json!({"next": "", "actions": [{"tool": "screenshot"}]}), give_up()];
+    let driver = Arc::new(Driver { context: Some(200_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
+    let sent = driver.sent.lock().unwrap();
+    let image = sent[1].iter().find_map(|message| message.images.first()).expect("the screenshot is attached");
+    assert!(image.0.len() > 4_000_000, "the screenshot is as long as a busy page's: {}", image.0.len());
+}
+
+/// Each earlier screenshot stayed in the request for the rest of the run, so one more turn past the context could only
+/// end it (#1767): the oldest goes first, and the turn it was in says so.
+#[tokio::test]
+async fn test_an_earlier_screenshot_leaves_the_request_when_the_next_does_not_fit() {
+    let page = Arc::new(DatePage { noise: Some((2800, 2800)), ..DatePage::default() });
+    let turns = [
+        json!({"next": "", "actions": [{"tool": "screenshot"}]}),
+        json!({"next": "", "actions": [{"tool": "screenshot"}]}),
+        give_up(),
+    ];
+    // Each screenshot costs 10,000 tokens and the rest of the request about 19,000: one fits, two do not.
+    let driver = Arc::new(Driver { context: Some(34_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
+    let sent = driver.sent.lock().unwrap();
+    let with_images: Vec<_> = sent[2].iter().filter(|message| !message.images.is_empty()).collect();
+    assert_eq!(with_images.len(), 1, "only the latest screenshot is sent");
+    assert!(sent[2].last().unwrap().images.len() == 1, "the latest is the turn's own");
+    assert!(sent[2].iter().any(|message| message.content.contains("(the screenshot sent with this turn was removed)")));
+}
+
 #[tokio::test]
 async fn test_a_screenshot_kept_in_the_conversation_is_counted_against_the_models_context() {
     let page = Arc::new(DatePage { png: true, ..DatePage::default() });
@@ -1045,20 +1091,26 @@ async fn test_a_screenshot_draws_no_number_where_the_layout_moved_under_it() {
     assert!(!png.pixels().any(|pixel| *pixel == image::Rgba([255, 0, 255, 255])));
 }
 
+/// Every earlier page stayed in each request until the model's context was full, so a run of long pages sent each of
+/// them again every turn (#1769): the request for a turn holds its own page whole and earlier pages as their title and
+/// address, read again by `read_text`.
 #[tokio::test]
-async fn test_a_conversation_past_the_models_context_drops_the_pages_it_moved_on_from() {
+async fn test_a_turn_sends_its_own_page_whole_and_earlier_pages_by_address() {
     let offscreen = "comment ".repeat(4000);
-    let first =
-        first_request_bytes(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() }).await;
     let page = Arc::new(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() });
     let turns = [json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}), give_up()];
-    let driver = Arc::new(Driver { context: Some(first + 12_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let driver = Driver::new(turns);
     run(page, driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
-    assert!(sent[0][1].content.contains(&offscreen), "the first page fits in full");
+    assert!(sent[0][1].content.contains(&offscreen), "the first page goes whole in its own turn");
     let earlier = sent[1][1].content.as_str();
-    assert!(!earlier.contains("comment comment") && earlier.contains("is no longer shown"), "{earlier}");
-    assert!(earlier.contains(r#"Page: "Pick a date" https://example.test/"#), "{earlier}");
+    assert!(
+        !earlier.contains("comment comment")
+            && earlier.ends_with(
+                "Page: \"Pick a date\" https://example.test/\n(this page is shown only in the turn it came in: read_text with its address reads it again)"
+            ),
+        "{earlier}"
+    );
     assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
 }
 
@@ -1370,10 +1422,12 @@ async fn test_an_action_planned_with_the_secret_value_is_not_taken() {
 
 #[tokio::test]
 async fn test_a_value_shown_before_its_secret_resolved_is_not_sent_again() {
-    // Turns are sent whole each time, so a page that showed the value before the run typed it carried it on.
+    // Turns are sent whole each time, so a reply that repeated the value before the run typed it carried it on.
     let page = Arc::new(DatePage { offscreen: "Demo password: hunter2".into(), unplaced: true, ..Default::default() });
-    let driver =
-        Driver::new([json!({"next": "", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}), give_up()]);
+    let driver = Driver::new([
+        json!({"next": "The page shows hunter2", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}),
+        give_up(),
+    ]);
     Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver.clone())
         .with_secrets(Some(Arc::new(Secret)))
         .run(

@@ -906,6 +906,8 @@ struct Reader<'a> {
     labels_for: Vec<(String, String)>,
     /// Each control's element id, and whether an `aria-label` named it, which a `<label>` does not override.
     control_ids: Vec<(Option<String>, bool)>,
+    /// Each control's place in reading order: how many blocks were read before it.
+    control_blocks: Vec<usize>,
     /// An open `<li class="next">`, the pager markup most sites use instead of `rel="next"`; its link is the next page.
     pager_item: bool,
     /// Open pagination containers, by tag: a `nav`, or an element whose class or label names paging. A `next` class
@@ -1077,6 +1079,7 @@ impl<'a> Reader<'a> {
             label: None,
             labels_for: Vec::new(),
             control_ids: Vec::new(),
+            control_blocks: Vec::new(),
             pager_item: false,
             paging: Vec::new(),
             stamps: Vec::new(),
@@ -1153,6 +1156,7 @@ impl<'a> Reader<'a> {
             inside.push(self.controls.len());
         }
         self.control_ids.push((get("id"), get("aria-label").is_some_and(|value| !clean(&value).is_empty())));
+        self.control_blocks.push(self.blocks.len());
         self.controls.push(control);
     }
 
@@ -1656,13 +1660,13 @@ pub fn join(base: &str, href: &str) -> String {
 
 /// The document's title and its blocks, in reading order.
 pub fn blocks(html: &str, url: &str) -> (String, Vec<Found>) {
-    let (title, found, ..) = read(html, url);
+    let Markup { title, found, .. } = read(html, url);
     (title, found)
 }
 
 /// The document's title, its blocks in reading order, the controls its markup offers, and the rendered frames that
 /// hold documents of their own.
-pub fn read(html: &str, url: &str) -> (String, Vec<Found>, Vec<Control>, Vec<Frame>) {
+pub fn read(html: &str, url: &str) -> Markup {
     // A card is told by its siblings, which come after it, so the tree is read before the text.
     let mut tree = tokenize(html, Sink::new(Tree::new(url))).into_inner();
     let notes = tree.note_references();
@@ -1716,7 +1720,24 @@ pub fn read(html: &str, url: &str) -> (String, Vec<Found>, Vec<Control>, Vec<Fra
             reader.name_by_label(index, &text);
         }
     }
-    (clean(&reader.title), reader.blocks, reader.controls, reader.frames)
+    Markup {
+        title: clean(&reader.title),
+        found: reader.blocks,
+        controls: reader.controls,
+        places: reader.control_blocks,
+        frames: reader.frames,
+    }
+}
+
+/// One document's markup as read: its title, blocks, controls and frames.
+pub struct Markup {
+    pub title: String,
+    pub found: Vec<Found>,
+    pub controls: Vec<Control>,
+    /// Each control's place in reading order, as the number of blocks read before it: a fetched page has no layout to
+    /// place a control by.
+    pub places: Vec<usize>,
+    pub frames: Vec<Frame>,
 }
 
 /// The first `<meta>` charset in a document's first 1024 bytes, which is where the HTML standard's prescan looks for
@@ -2091,7 +2112,7 @@ mod tests {
 
     #[test]
     fn a_rendered_frame_is_kept_with_its_document_and_place() {
-        let (_, found, _, frames) = read(
+        let Markup { found, frames, .. } = read(
             "<h2>Internal frame</h2><iframe src=/inner></iframe><iframe srcdoc='<p>x'></iframe>\
              <iframe></iframe><iframe hidden src=/a></iframe><div style='display:none'><iframe src=/b></iframe></div>\
              <noscript><iframe src=/c></iframe></noscript>",
@@ -2158,7 +2179,7 @@ mod tests {
 
     #[test]
     fn the_markup_names_its_links_and_fields() {
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<h2>Pages</h2><a href='/b' rel='next'>More <b>items</b></a><a href='/c'><img src=x></a>\
              <nav><ul class='pager'><li class='next'><a href='/e'>Next</a></li><li><a href='/f'>Other</a></li></ul></nav>\
              <div hidden><a href='/secret'>x</a></div><table><tr><td><a href=/d>In a row</a></table>\
@@ -2188,7 +2209,7 @@ mod tests {
     fn a_disabled_control_is_shown_offering_nothing_and_a_disabled_next_link_is_no_next_page() {
         // The last page of GitHub's issue list, as served: its Next link is disabled but still points one page past
         // the end, and every page past it does the same (#863).
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<nav aria-label='Pagination'><a href='/issues?page=1' rel='prev'>Previous</a>\
              <a rel='next' aria-hidden='true' aria-disabled='true' href='/issues?page=3'>Next</a></nav>\
              <form><button disabled>Send</button><input name=q disabled><button>Go</button>\
@@ -2207,7 +2228,7 @@ mod tests {
     fn a_control_is_disabled_by_what_is_around_it_as_a_browser_disables_it() {
         // A fieldset disables the form controls inside it but not a link, and not what its first legend holds; an
         // aria-disabled container disables every control in it, a pager link included.
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<fieldset disabled><legend><input name=agree type=checkbox></legend><legend><button>Late</button>\
              </legend><button>Save</button><a href='/help'>Help</a>\
              <fieldset><legend><button>Inner</button></legend></fieldset></fieldset><button>Cancel</button>\
@@ -2225,7 +2246,7 @@ mod tests {
 
     #[test]
     fn a_nested_element_of_the_containers_tag_does_not_close_the_pagination() {
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<div class='pagination'><div>Page 1 of 3</div><a class='next' href='/page/2'>Next</a></div>",
             "https://a.example/list",
         );
@@ -2235,7 +2256,7 @@ mod tests {
 
     #[test]
     fn a_next_class_marks_a_pager_only_inside_pagination_on_this_site() {
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<div class='carousel'><a class='next' href='/slide/2'>Next</a></div>\
              <article><li class='next'><a href='/post/9'>Next article</a></li></article>\
              <nav aria-label='Pagination'><a class='next' href='https://other.example/page/2'>Next</a>\
@@ -2249,7 +2270,7 @@ mod tests {
 
     #[test]
     fn review_a_page_layout_class_does_not_turn_a_carousel_into_pagination() {
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<body class='page'><main><div class='carousel'>\
              <a class='next' href='/slide/2'>Next slide</a></div></main></body>",
             "https://a.example/list",
@@ -2277,7 +2298,7 @@ mod tests {
             text("<table><tr><td><time datetime=\"2026-03-04\">March</time></td></tr></table>"),
             ["| March (2026-03-04) |"]
         );
-        let (_, found, controls, _) =
+        let Markup { found, controls, .. } =
             read("<p><a href=\"/c\"><time datetime=\"2026-11-01\">5 days ago</time></a></p>", "https://a.example/");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, BlockKind::Link);
@@ -2289,7 +2310,7 @@ mod tests {
     /// still wins. Unnamed, a comment box read as a textbox with no label (#1112).
     #[test]
     fn a_label_names_its_control() {
-        let (_, _, controls, _) = read(
+        let Markup { controls, .. } = read(
             "<label for=\"c\">Comment text area</label><textarea id=\"c\"></textarea>\
              <input id=\"q\" placeholder=\"Search\"><label for=\"q\">Find</label>\
              <label><input type=\"checkbox\"> Remember me</label>\
@@ -2422,7 +2443,7 @@ mod tests {
 
     #[test]
     fn icon_only_social_links_and_controls_do_not_add_labels_to_prose() {
-        let (title, found, controls, _) = read(
+        let Markup { title, found, controls, .. } = read(
             "<h2>Follow us</h2><nav><a href='/twitter' aria-label=Twitter></a>\
              <a href='/github' aria-label=GitHub><svg><title>GitHub icon</title></svg></a>\
              <button aria-label=Share></button></nav><p>After links</p>",
@@ -2456,14 +2477,14 @@ mod tests {
             "<a href='/add'><span><span aria-label='Add'></span></span></a>",
             "<svg><g><span aria-label='Add'></span></g></svg>",
         ] {
-            let (_, found, _, _) = read(&format!("<p>Before</p>{control}<p>After</p>"), "https://a.example/");
+            let Markup { found, .. } = read(&format!("<p>Before</p>{control}<p>After</p>"), "https://a.example/");
             assert_eq!(found.iter().map(|block| block.text.as_str()).collect::<Vec<_>>(), ["Before", "After"]);
         }
     }
 
     #[test]
     fn empty_wrappers_keep_one_drawn_fact_in_records() {
-        let (_, found, _, _) = read(
+        let Markup { found, .. } = read(
             "<ul><li><h3>First</h3><span aria-label='5 stars'><i></i></span></li>\
              <li><h3>Second</h3><span aria-label='4 stars'><i></i></span></li>\
              <li><h3>Third</h3><span aria-label='3 stars'><i></i></span></li></ul>",
@@ -2479,7 +2500,7 @@ mod tests {
     /// was taken for advice, and a quote that left it out passed as quoting the page.
     #[test]
     fn page_text_that_repeats_title_advice_is_not_advice() {
-        let (_, found, _, _) =
+        let Markup { found, .. } =
             read("<p><span title='Tokyo'>東京</span>, 1887 and 東京 (title: Tokyo)</p>", "https://a.example/");
         let block = found.iter().find(|block| block.text.contains("1887")).expect("the paragraph");
         assert_eq!(block.text, "東京 (title: Tokyo), 1887 and 東京 (title: Tokyo)");
@@ -2488,7 +2509,7 @@ mod tests {
 
     #[test]
     fn title_advice_stays_with_its_record_and_visible_text() {
-        let (_, found, _, _) = read(
+        let Markup { found, .. } = read(
             "<ul><li><h3><a href='/first' title='The Complete First Volume'>First...</a></h3><p>GBP 54.81</p></li>\
              <li><h3><a href='/second' title='A Different Volume'>Second...</a></h3><p>GBP 53.90</p></li>\
              <li><h3>Third Volume</h3><p>GBP 10</p></li></ul>\
@@ -2644,7 +2665,7 @@ mod tests {
             "<h2>Group</h2><div><h3>Earlier</h3><p>Value</p></div>{}",
             "<a class='card' href='/item'><h3>Item</h3><p>Value</p></a>".repeat(3)
         );
-        let (_, _, controls, _) = read(&markup, "https://example.test/");
+        let Markup { controls, .. } = read(&markup, "https://example.test/");
         assert_eq!(controls.len(), 3);
         assert!(controls.iter().all(|control| control.context.as_deref() == Some("Group")));
     }

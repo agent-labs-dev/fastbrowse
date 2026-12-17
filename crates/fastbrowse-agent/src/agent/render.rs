@@ -43,6 +43,15 @@ pub(super) fn window_of(capture: &Capture) -> Option<Window> {
     (window.first > 0 || window.last + 1 < total).then_some(window)
 }
 
+/// What `window` leaves out of a page text of `total` lines, as a sentence without its full stop.
+pub(super) fn left_out(window: Window, total: usize) -> String {
+    match (window.first, total - 1 - window.last) {
+        (0, below) => format!("The last {below} lines are not shown"),
+        (above, 0) => format!("The first {above} lines are not shown"),
+        (above, below) => format!("The first {above} lines and the last {below} are not shown"),
+    }
+}
+
 /// Whether a windowed page lists `control`: it is in the viewport or the screen each side, as the window's text is.
 /// Listed by the viewport alone, a login form one screen down was named in the text with no ids to type into, and the
 /// driver spent a turn on `read_controls` to find them (practice-login).
@@ -110,12 +119,7 @@ pub(super) fn render_view(
             lines.len()
         );
         out += &lines[window.first..=window.last].join("\n");
-        let (above, below) = (window.first, lines.len() - 1 - window.last);
-        let left = match (above, below) {
-            (0, below) => format!("The last {below} lines are not shown"),
-            (above, 0) => format!("The first {above} lines are not shown"),
-            (above, below) => format!("The first {above} lines and the last {below} are not shown"),
-        };
+        let left = left_out(window, lines.len());
         out += &format!(
             "\n({left}: read_text(null, from, lines, null) reads any lines of the page, read_text(null, 1, lines, text) lists the lines holding text under their numbers, and scroll moves the viewport.)"
         );

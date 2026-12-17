@@ -801,3 +801,33 @@ fn test_the_handler_lists_are_every_spec_and_chrome_handler() {
         assert_eq!(scripts(&format!("<p {handler}=go()>Text</p><svg {handler}=go()></svg>")), 0, "{handler}");
     }
 }
+
+/// A fetched page had no viewport, so the driver was sent all of a Hacker News thread every turn, 222k tokens (#1768):
+/// its blocks and controls are placed on screens of its reading order, as a browser places them where it draws them,
+/// and its first screen is its viewport.
+#[tokio::test]
+async fn test_a_fetched_page_is_placed_on_screens_with_its_first_as_the_viewport() {
+    let paragraphs =
+        |word: &str| (0..40).map(|n| format!("<p>{word} {n} {}</p>", "text ".repeat(35))).collect::<String>();
+    let body = format!(
+        "<a href=/top>Top</a>{}<iframe srcdoc='<a href=/framed>Framed</a>'></iframe>{}<a href=/bottom>Bottom</a>",
+        paragraphs("Early"),
+        paragraphs("Late")
+    );
+    let page = FetchedPage::new(html(&body), None, None);
+    page.navigate("https://shop.example.com/", None).await.expect("navigate");
+    let observation = page.observe().await.expect("observe");
+    let placed: Vec<(&str, i32, bool)> = observation
+        .controls
+        .iter()
+        .map(|control| (control.label.as_str(), control.screen, control.offscreen))
+        .collect();
+    // A frame's controls follow the page's own in the list, each placed where its frame stands in the text.
+    assert_eq!(placed, [("Top", 0, false), ("Bottom", 4, true), ("Framed", 2, true)]);
+    let capture = page.capture().await.expect("capture");
+    let text = |block: &fastbrowse_core::page::Block| &capture.text[block.start as usize..block.end as usize];
+    let shown: Vec<&str> = capture.blocks.iter().filter(|block| block.in_viewport).map(text).collect();
+    assert!(shown.first().is_some_and(|first| first.starts_with("Top")), "{shown:?}");
+    assert!(shown.iter().all(|block| !block.starts_with("Late")), "{shown:?}");
+    assert!(capture.blocks.iter().any(|block| !block.in_viewport));
+}

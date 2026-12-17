@@ -826,16 +826,23 @@ fn estimated_context_bytes(messages: &[Message]) -> usize {
     request_bytes(messages, &Typed::<AnswerDraft>::default())
 }
 
-/// The bytes of a request for `schema`, envelope included, as `estimated_context_bytes` counts them. An image counts as
-/// the base64 data URL a client sends it in, apart from the rest: serialized as it is held, PNG bytes are not UTF-8,
-/// and the driver's context check panicked on the turn after a screenshot.
+/// The bytes of a request for `schema`, envelope included, as `estimated_context_bytes` counts them, with each image
+/// counted apart from the rest at the tokens its provider bills for it: serialized as it is held, PNG bytes are not
+/// UTF-8, and the driver's context check panicked on the turn after a screenshot.
 pub(crate) fn request_bytes(messages: &[Message], schema: &dyn ResponseSchema) -> usize {
     // `{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"}},` around each image's payload.
     const IMAGE_PART: usize = 67;
     let images: usize = messages
         .iter()
         .flat_map(|message| &message.images)
-        .map(|image| IMAGE_PART + image.0.len().div_ceil(3) * 4)
+        .map(|image| {
+            // A JPEG's header is not read here for its size, so one counts as the base64 text it is sent in.
+            IMAGE_PART
+                + fastbrowse_core::decision::png_size(&image.0)
+                    .map_or(image.0.len().div_ceil(3) * 4, |(width, height)| {
+                        fastbrowse_core::llm::image_tokens(width, height) as usize
+                    })
+        })
         .sum();
     let messages: Vec<Message> =
         messages.iter().map(|message| Message { images: Vec::new(), ..message.clone() }).collect();

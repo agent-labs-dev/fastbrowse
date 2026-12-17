@@ -206,6 +206,19 @@ impl Message {
     }
 }
 
+/// The most input tokens a driver model's provider bills for an image `width` by `height` pixels. Anthropic counts one
+/// for each 28-pixel square it covers, ceil(width / 28) x ceil(height / 28) (platform.claude.com, vision, "Resolution
+/// and token cost"), and OpenAI 1.2 for each 32-pixel square on GPT-5.2 and later, whose default `auto` detail keeps the
+/// image's size (developers.openai.com, images and vision, "Patch-based image tokenization"). Each provider only ever
+/// shrinks an image before counting it, so each rule bounds its own count from above and the larger bounds both.
+/// Counted at its base64 length instead, a screenshot weighed millions of tokens and ended a run with a 1.05M-token
+/// context `budget_exceeded` (#1767).
+pub fn image_tokens(width: u64, height: u64) -> u64 {
+    let anthropic = width.div_ceil(28) * height.div_ceil(28);
+    let openai = (width.div_ceil(32) * height.div_ceil(32) * 6).div_ceil(5);
+    anthropic.max(openai)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Generation<T> {
     pub data: T,
@@ -449,6 +462,16 @@ impl<C: LLMClient + ?Sized> LLMClientExt for C {}
 mod tests {
     use super::*;
     use crate::py::dump::Dump;
+
+    /// A screenshot is billed by its pixels, at the larger of the two providers' counts (#1767).
+    #[test]
+    fn an_image_is_counted_at_the_tokens_its_provider_bills_for_its_pixels() {
+        // Anthropic: 56 by 33 squares of 28 pixels; OpenAI: 49 by 29 squares of 32 pixels, times 1.2.
+        assert_eq!(image_tokens(1568, 922), 1848);
+        // A tall narrow image costs OpenAI more: 1 by 100 squares of 32, times 1.2, against 1 by 115 of 28.
+        assert_eq!(image_tokens(10, 3200), 120);
+        assert_eq!(image_tokens(0, 0), 0);
+    }
 
     /// A client that hands back data without validating it against the schema it was given.
     struct Unvalidated;
