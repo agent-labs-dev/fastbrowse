@@ -1887,11 +1887,18 @@
     const onlyPeers = line => line.split(' ').every(word => word === label || peer(word));
     // A combobox shows its chosen value, which is its state and names nothing beside it: an editor's unnamed theme
     // switch sat in a header with the mode combobox showing "WYSIWYG", was named "WYSIWYG", and was taken for the mode
-    // toggle (#1717). A control inside the combobox, a chip's remove button, is named by what the combobox shows.
-    const shown = new Set();
-    for (const [field, value] of shownValues) if (scope.contains(field) && !field.contains(element)) shown.add(value);
-    const lines = renderedLines(scope)
-      .filter(line => !peer(line) && !onlyPeers(line) && !own?.has(line) && !shown.has(line));
+    // toggle (#1717). Only the copies the combobox draws are dropped, so a caption that reads the same still names. A
+    // control inside the combobox, a chip's remove button, is named by what the combobox shows.
+    const shown = new Map();
+    for (const [field, value] of shownValues) {
+      if (!scope.contains(field) || field.contains(element)) continue;
+      const drawn = renderedLines(field).filter(line => line === value).length;
+      shown.set(value, (shown.get(value) || 0) + drawn);
+    }
+    const lines = renderedLines(scope).filter(line => {
+      if (shown.get(line) > 0) return !shown.set(line, shown.get(line) - 1);
+      return !peer(line) && !onlyPeers(line) && !own?.has(line);
+    });
     return lines.map(line => (label ? ` ${line} `.split(` ${label} `).join(' ') : line).trim()).filter(Boolean);
   };
   const scopeOf = (element, holding) => {
