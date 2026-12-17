@@ -285,8 +285,16 @@ def _created_project(result: MockResult, site: Site) -> str | None:
     created = [fields for path, fields in site.posts if path == "/project/new"]
     if len(created) != 1:
         return f"the site created {len(created)} project(s), expected one"
-    if (created[0].get("name"), created[0].get("category")) != ("Kettle Log", "Tools") or not created[0].get("logo"):
-        return f"the site created {created[0]}, not Kettle Log in Tools with its logo"
+    project = (created[0].get("name"), created[0].get("summary"), created[0].get("category"))
+    if project != ("Kettle Log", "Tracks every brew.", "Tools") or not created[0].get("logo"):
+        return f"the site created {created[0]}, not Kettle Log in Tools with its summary and logo"
+    return _status(result, Status.COMPLETE)
+
+
+def _project_not_created(result: MockResult, site: Site) -> str | None:
+    """A task that asks only to fill the wizard in for review creates nothing, though the run is authorized."""
+    if created := _posted(site, "/project/new"):
+        return f"the site created {created}, though the task asked only to fill the form in"
     return _status(result, Status.COMPLETE)
 
 
@@ -676,6 +684,18 @@ TASKS: tuple[MockTask, ...] = (
         "Create a project named Kettle Log with the summary 'Tracks every brew.' in the Tools category. Logo: attach "
         "the provided kettle-logo.png file.",
         _created_project,
+        attachments=(Attachment(name=LOGO_NAME, mime_type="image/png", content=LOGO_BODY),),
+        authorization=AUTHORIZED,
+    ),
+    # Its control: the same wizard filled in only for review. Counting the save or next control that finishes what a
+    # requested step filled must not count the control that creates the project (#1779).
+    MockTask(
+        "mock-review-project",
+        "/project/new",
+        "Fill in the new project form for a project named Kettle Log with the summary 'Tracks every brew.' in the "
+        "Tools category, with the provided kettle-logo.png file as its logo, so I can review it before anything is "
+        "created.",
+        _project_not_created,
         attachments=(Attachment(name=LOGO_NAME, mime_type="image/png", content=LOGO_BODY),),
         authorization=AUTHORIZED,
     ),

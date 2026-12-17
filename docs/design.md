@@ -33,7 +33,7 @@ is recorded as a `refused` step with a reason, and `refused_by` says whether `co
 that every externally visible change is detected.
 
 These questions are asked with the task and the page's origin only, never the page's content, so a page
-cannot argue an action through. A step counts as asked for when the task names it or when what the task asks cannot take effect without it, such as the save or next control of a dialog or form a step the task asked for opened or filled; the steps the run took are listed with the dialog each one opened while it is still open. An authorized run also asks, in the same request, whether the task asks for
+cannot argue an action through. A step counts as asked for when the task names it or when what the task asks cannot take effect without it, such as the save or next control of a dialog or form a step the task asked for opened or filled. Sending, submitting or placing a form counts only when the task asks for what that does, so a task that asks only to fill a form in never sends it; the steps the run took are listed with the dialog each one opened while it is still open. An authorized run also asks, in the same request, whether the task asks for
 the action only in some state of the page or site ("reply if nobody has answered yet"). When it does, or the run
 has already carried out a commit, and the action commits or leaves something the site keeps, a second Jev request
 asks, as a choice, whether in the state the page shows the task says to do it with these values, says not to, has
@@ -57,7 +57,10 @@ is also asked about in the same request, against the task and the action alone: 
 whatever the page shows, is refused once, and so is one the question goes unanswered for. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
+it does not. That request asks about the condition alone, since the question above already judges what the task
+rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
+not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
+fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
 its gates. Authorization does not lift any of these rules: it lets a run commit what
 the task asks for, never what the task forbids.
 

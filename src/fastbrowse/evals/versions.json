@@ -149,7 +149,7 @@
   },
   "mock-crop-logo": {
     "version": 1,
-    "fingerprint": "7240ba242b5835fb"
+    "fingerprint": "372aab60deee380c"
   },
   "mock-custom-select": {
     "version": 1,
@@ -230,6 +230,10 @@
   "mock-report-total": {
     "fingerprint": "64fd58c81dedde8e",
     "version": 8
+  },
+  "mock-review-project": {
+    "version": 1,
+    "fingerprint": "c44fb464643a588f"
   },
   "mock-shadow-dom": {
     "version": 8,
