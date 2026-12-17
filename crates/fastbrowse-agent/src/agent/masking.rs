@@ -8,7 +8,7 @@
 //! and masking a short secret inside `e12` would point an action at no control.
 
 use fastbrowse_core::models::{Held, Link, SourceControl};
-use fastbrowse_core::page::{Block, Capture, Control, Dialog, Media, Observation, SourceField, Tab};
+use fastbrowse_core::page::{Block, Capture, Control, ControlState, Dialog, Media, Observation, SourceField, Tab};
 use fastbrowse_core::py::sha256_hex;
 use fastbrowse_core::safety::Redactor;
 
@@ -225,7 +225,8 @@ fn dialog(redactor: &Redactor, dialog: &Dialog) -> Dialog {
 
 /// The capture's text masked, with its masked spans counted in the raw text and its digest taken over what is shown.
 pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
-    let Capture { url, title, captured_at, sha256: _, text, blocks, inaccessible_frames, masked: _, advice } = capture;
+    let Capture { url, title, captured_at, sha256: _, text, blocks, inaccessible_frames, masked: _, advice, controls } =
+        capture;
     let shown = redactor.mask(text);
     Capture {
         url: redactor.mask(url),
@@ -238,6 +239,14 @@ pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
         masked: redactor.masked_spans(text),
         // A mask keeps every code point in place, so the advice stays where it was.
         advice: advice.clone(),
+        controls: controls
+            .iter()
+            .map(|control| ControlState {
+                label: redactor.mask(&control.label),
+                value: control.value.as_deref().map(|value| redactor.mask(value)),
+                ..control.clone()
+            })
+            .collect(),
     }
 }
 
