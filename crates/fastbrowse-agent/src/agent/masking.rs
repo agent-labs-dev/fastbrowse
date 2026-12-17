@@ -8,7 +8,7 @@
 //! and masking a short secret inside `e12` would point an action at no control.
 
 use fastbrowse_core::models::{Held, Link, SourceControl};
-use fastbrowse_core::page::{Block, Capture, Control, Dialog, Media, Observation, SourceField, Tab};
+use fastbrowse_core::page::{Block, Capture, Control, ControlState, Dialog, Media, Observation, SourceField, Tab};
 use fastbrowse_core::py::sha256_hex;
 use fastbrowse_core::safety::Redactor;
 
@@ -225,8 +225,19 @@ fn dialog(redactor: &Redactor, dialog: &Dialog) -> Dialog {
 
 /// The capture's text masked, with its masked spans counted in the raw text and its digest taken over what is shown.
 pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
-    let Capture { url, title, captured_at, sha256: _, text, blocks, inaccessible_frames, masked: _, advice, viewport } =
-        capture;
+    let Capture {
+        url,
+        title,
+        captured_at,
+        sha256: _,
+        text,
+        blocks,
+        inaccessible_frames,
+        masked: _,
+        advice,
+        viewport,
+        controls,
+    } = capture;
     let shown = redactor.mask(text);
     Capture {
         url: redactor.mask(url),
@@ -240,6 +251,17 @@ pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
         // A mask keeps every code point in place, so the advice and the viewport stay where they were.
         advice: advice.clone(),
         viewport: *viewport,
+        controls: controls
+            .iter()
+            .map(|ControlState { role, label, context, value, checked, selected }| ControlState {
+                role: redactor.mask(role),
+                label: redactor.mask(label),
+                context: context.as_deref().map(|context| redactor.mask(context)),
+                value: value.as_deref().map(|value| redactor.mask(value)),
+                checked: *checked,
+                selected: *selected,
+            })
+            .collect(),
     }
 }
 
@@ -340,6 +362,21 @@ mod tests {
         }
         *at = Value::String(text.into());
         value
+    }
+
+    /// A capture's controls travel with its notes into the questions about a stated extreme, so a credential a page
+    /// echoes in any of their words is masked there as in the observation.
+    #[test]
+    fn every_string_of_a_captures_controls_is_masked() {
+        let mut redactor = Redactor::new();
+        redactor.register_address(&format!("https://ops:{CANARY}@shop.test/"));
+        let controls = json!([{"role": format!("r {CANARY}"), "label": format!("l {CANARY}"),
+            "context": format!("c {CANARY}"), "value": format!("v {CANARY}"), "checked": true, "selected": false}]);
+        let read = json!({"url": "https://shop.test/", "title": "t", "captured_at": "2026-01-01T00:00:00Z",
+            "sha256": "", "text": "", "blocks": [], "controls": controls});
+        let read = serde_json::from_value::<Capture>(read).expect("the sample is a capture");
+        let shown = serde_json::to_string(&super::capture(&redactor, &read).controls).unwrap();
+        assert!(!shown.contains(CANARY), "{shown}");
     }
 
     /// Each string field of an observation, written with a registered credential, reaches a model masked unless the

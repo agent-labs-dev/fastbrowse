@@ -144,6 +144,7 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
         inaccessible_frames: unread_frames as i64,
         masked: Vec::new(),
         advice,
+        controls: Vec::new(),
         viewport: Some(viewport_at(0)),
     }
     .with_document_title()
