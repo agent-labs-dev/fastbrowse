@@ -89,7 +89,7 @@ An embedded host that hands frames out by another route (`webContents.capturePag
 | `Fetch.enable` patterns: Document at Response stage always, Document at Request stage when scoped (`download_pattern`, `scope_pattern`) | `session.rs:158,164,1427` |
 | event `Fetch.requestPaused` -> decide, then `Fetch.continueRequest` or `Fetch.failRequest` (scope refusal as `ERR_ABORTED`) | `session.rs:1937,2160-2184,2560` |
 | `Fetch.getResponseBody` (download/PDF bytes, over the socket whole) | `session.rs:2587` |
-| event `Page.downloadWillBegin` (blob:/data: only; bytes read back with `callFunctionOn` in an isolated world, 16 MiB chunks) | `session.rs:1938,2125,2618-2669` |
+| event `Page.downloadWillBegin` (blob:/data:, and a `download` attribute on a response `Fetch` did not read; bytes read back with `callFunctionOn` in an isolated world, 16 MiB chunks) | `session.rs:1938,2125,2618-2669` |
 | `Fetch.disable` at teardown (best-effort) | `session.rs:675`; `extension/protocol.rs:43` |
 | `Page.setInterceptFileChooserDialog`, event `Page.fileChooserOpened` | `session.rs:1452,1914` |
 
