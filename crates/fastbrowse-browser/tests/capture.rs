@@ -1223,6 +1223,30 @@ async fn test_two_item_styled_sections_keep_child_records_and_parent_headings() 
     }
 }
 
+/// #1789: a results page split one set into two "Top flights" above a longer list of the same item. The pair was read
+/// line by line, so a minimum over the records never saw the fare in it. A short list's cards are records when a
+/// longer run of the same kind stands elsewhere on the page; two short lists with no such run stay layout.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_short_list_of_a_kind_the_page_lists_at_length_is_read_as_records() {
+    let card = |name: &str, price: u32| format!("<li class='result'><div>{name}</div><div>${price}</div></li>");
+    let list = |cards: &[(&str, u32)]| {
+        format!("<ul>{}</ul>", cards.iter().map(|(name, price)| card(name, *price)).collect::<String>())
+    };
+    let top = list(&[("Alpha", 298), ("Beta", 489)]);
+    let other = list(&[("Gamma", 743), ("Delta", 974), ("Epsilon", 988)]);
+    let Some(h) = icons_with(&format!("<h2>Top</h2>{top}<h2>Other</h2>{other}")).await else { return };
+    let capture = content_capture(&h.page).await;
+    let records: Vec<_> = capture.blocks.iter().filter(|b| b.whole_record).map(|b| text_of(&capture, b)).collect();
+    assert_eq!(records, ["Alpha\n$298", "Beta\n$489", "Gamma\n$743", "Delta\n$974", "Epsilon\n$988"]);
+    h.close().await;
+
+    let pair = list(&[("Alpha", 298), ("Beta", 489)]);
+    let Some(h) = icons_with(&format!("<div>{pair}</div><div>{pair}</div>")).await else { return };
+    let capture = content_capture(&h.page).await;
+    assert!(capture.blocks.iter().all(|b| !b.whole_record), "{:?}", capture.blocks);
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_two_linked_cards_inside_unlabelled_wrappers_remain_separate_records() {
     let markup = concat!(

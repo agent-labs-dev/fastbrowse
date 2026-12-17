@@ -663,12 +663,40 @@
     return runs;
   }
 
+  // Whether a card of this kind (its tag and run's classes) is one of a run of three or more under another parent: a page
+  // can split one result set into lists, and a short list's cards are the same records as the long one's. A flight
+  // search listed two "Top flights" above 33 "Other flights" of the same item; the pair was read line by line, a
+  // minimum over the records never saw the $489 fare in it, and the run answered $743. A classless kind is left out:
+  // every plain list item on a page shares it. Kept per root and kind, so a long list asks the document once.
+  const elsewhere = new WeakMap();
+  function listedElsewhere(el, key) {
+    if (!key || !el.classList.length) return false;
+    const root = el.getRootNode();
+    if (!elsewhere.has(root)) elsewhere.set(root, new Map());
+    const known = elsewhere.get(root);
+    if (known.has(key)) return known.get(key);
+    const [tag, ...classes] = key.split(' ').filter(Boolean);
+    let found = false;
+    if (classes.length) {
+      const selector = `${tag.toLowerCase()}${classes.map(c => `.${CSS.escape(c)}`).join('')}`;
+      for (const other of root.querySelectorAll(selector)) {
+        const runs = other.parentNode ? runsOf(other.parentNode) : null;
+        if (runs?.keyOf.get(other) === key && runs.cardsOf.get(key).length >= 3) {
+          found = true;
+          break;
+        }
+      }
+    }
+    known.set(key, found);
+    return found;
+  }
+
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
   function repeated(el) {
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
     const runs = el.parentNode ? runsOf(el.parentNode) : null;
     const siblings = runs?.cardsOf.get(runs.keyOf.get(el)) ?? [];
-    if (siblings.length >= 3) return true;
+    if (siblings.length >= 3 || listedElsewhere(el, runs?.keyOf.get(el))) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {
       return new Set(siblings.map(sibling => sibling.href)).size === siblings.length;
