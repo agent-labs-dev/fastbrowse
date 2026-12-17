@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use fastbrowse_core::config::TokenBudget;
 use fastbrowse_core::decision::{Answer, ChoiceQuestion, DecisionClient, NoulQuestion, Question};
 use fastbrowse_core::llm::{LLMClient, Message, Typed, image_tokens};
-use fastbrowse_core::models::{JevPurpose, LLMPurpose, UNTRUSTED};
+use fastbrowse_core::models::{Evidence, JevPurpose, LLMPurpose, UNTRUSTED};
 use fastbrowse_core::page::BlockKind;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::dumps;
@@ -493,7 +493,7 @@ fn candidates(notes: &Notes) -> Vec<Candidate> {
 }
 
 fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
-    let live: Vec<(String, &fastbrowse_core::models::Evidence)> = notes
+    let live: Vec<(String, &Evidence)> = notes
         .facts()
         .into_iter()
         .filter_map(|fact| fact.evidence.as_ref().map(|evidence| (fact_id(fact), evidence)))
@@ -534,7 +534,7 @@ fn candidates_from(notes: &Notes, deduplicate: bool) -> Vec<Candidate> {
 }
 
 /// A note as a membership question shows it.
-fn shown(notes: &Notes, evidence: &fastbrowse_core::models::Evidence) -> serde_json::Value {
+fn shown(notes: &Notes, evidence: &Evidence) -> serde_json::Value {
     // The quoted text is "text", not "quote": asked whether a note {"quote": "Made with love by Zyte"} was one whole quote,
     // Jev said yes at 0.55 to 0.64 in three replays, and 0.18 to 0.27 once the key no longer named the kind counted.
     let mut note = json!({"text": evidence.quote, "page": evidence.url, "headings": evidence.heading_path});
@@ -556,12 +556,28 @@ fn membership_state(task: &str, notes: &Notes, page: &str) -> serde_json::Value 
     // A label qualifies the records of its own page, and a whole record is all its item shows, judged in a question
     // of its own: sent every page's notes, records included, two PyPI responses were 800,000 characters of context
     // per question, and no question was sent.
-    let context: Vec<_> = notes
+    let live: Vec<_> = notes
         .facts()
         .into_iter()
         .filter(|fact| !notes.superseded(&fact_id(fact)))
         .filter_map(|fact| fact.evidence.as_ref())
-        .filter(|evidence| address(&evidence.url) == page && !notes.whole_record(evidence))
+        .filter(|evidence| address(&evidence.url) == page)
+        .collect();
+    // A passage quoted from a block another note holds more of is text already here, or already judged with its
+    // record. Listed again, the quotes of each done changed the context of every note on the page, and Jev was asked
+    // about all of them again (#1771).
+    let repeated = |part: &Evidence| {
+        notes.typed_by_step(part).is_none()
+            && live.iter().any(|whole| {
+                (&whole.capture_sha256, &whole.source_id) == (&part.capture_sha256, &part.source_id)
+                    && whole.start <= part.start
+                    && part.end <= whole.end
+                    && (whole.start, whole.end) != (part.start, part.end)
+            })
+    };
+    let context: Vec<_> = live
+        .iter()
+        .filter(|evidence| !notes.whole_record(evidence) && !repeated(evidence))
         .map(|evidence| shown(notes, evidence))
         .collect();
     // Named for what it holds: listed as the page's "notes", the labels left once its records were taken out read as
@@ -2523,7 +2539,7 @@ mod tests {
     #[test]
     fn membership_context_is_its_own_pages_labels_and_uncited_fields() {
         use crate::memory::Fact;
-        use fastbrowse_core::models::{Evidence, FactReader};
+        use fastbrowse_core::models::FactReader;
 
         let fact = |page: &str, quote: &str, start: usize| {
             let evidence: Evidence = serde_json::from_value(json!({
@@ -2554,6 +2570,56 @@ mod tests {
         assert_eq!(context[1]["headings"], json!(["Product", "Offer"]));
         let state = membership_state("Compare current offers", &notes, &address("https://a.test"));
         assert_eq!(state["labels_on_the_page"].as_array().unwrap().len(), 1);
+    }
+
+    /// A later done quotes passages of a page already read whole. Added to the page's labels, each changed what every
+    /// note's question was asked beside, so the run asked Jev about every note again (#1771).
+    #[tokio::test]
+    async fn a_passage_quoted_from_a_note_already_read_asks_no_other_note_again() {
+        use crate::memory::Fact;
+        use crate::retrieval::chunks::evidence;
+        use crate::retrieval::testing::capture;
+        use crate::retrieval::text::Page;
+        use fastbrowse_core::models::FactReader;
+
+        let mut captured = capture(&[
+            (BlockKind::Record, "Gallery image 1 of the addon"),
+            (BlockKind::Paragraph, "Images 1. Uploaded by Ann."),
+        ]);
+        captured.blocks[0].whole_record = true;
+        let page = Page::new(&captured);
+        let read = |quoted: &[(usize, i64)]| {
+            let whole = captured.blocks.iter().map(|block| (block, block.end));
+            let parts = quoted.iter().map(|&(block, chars)| {
+                let block = &captured.blocks[block];
+                (block, block.start + chars)
+            });
+            let facts: Vec<_> = whole
+                .chain(parts)
+                .map(|(block, end)| {
+                    let quote = evidence(&page, block, block.start, end);
+                    Fact::read(&quote.quote.clone(), quote, FactReader::Code)
+                })
+                .collect();
+            let mut notes = Notes::new(facts);
+            notes.remember_capture(&captured, 0);
+            notes
+        };
+        let jev = Members::default();
+        let tokens = jev.profile().fit(None).tokens;
+        let task = "How many images does its Gallery hold?";
+        let tally = image_count("1", None);
+        let claims = [(0, &tally, "The Gallery holds 1 image", &[][..])];
+        crate::batches::knowing(Default::default(), async {
+            work(&jev, &ReadsGroups(&[]), task, &claims, &read(&[]), &tokens, None).await.unwrap();
+            assert_eq!(jev.0.lock().unwrap().len(), 2, "one question per note");
+            // "Gallery" off the record and "Images 1" off the paragraph.
+            let quoted = read(&[(0, 7), (1, 8)]);
+            work(&jev, &ReadsGroups(&[]), task, &claims, &quoted, &tokens, None).await.unwrap();
+            let asked = jev.0.lock().unwrap().clone();
+            assert_eq!(asked.len(), 4, "only the two passages are new: {asked:?}");
+        })
+        .await;
     }
 
     /// Two PyPI responses read whole were thousands of notes, and every membership question was sent beside all of
