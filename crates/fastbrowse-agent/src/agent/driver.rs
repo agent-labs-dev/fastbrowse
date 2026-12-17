@@ -1210,6 +1210,7 @@ impl Agent {
         }
         // Links to pages already read are marked, so the model sees which pages of a list it has covered.
         let mut shown = observation.clone();
+        state.note_offered(observation);
         state.mark_links(&mut shown);
         let chat = &mut state.chat;
         let seen: HashSet<String> = chat.seen.iter().map(|key| chat.numbers[key].to_string()).collect();
@@ -1757,6 +1758,9 @@ impl Agent {
             });
             return Ok(None);
         };
+        if let (Operation::Navigate, Some(url)) = (decision.operation, &decision.url) {
+            state.note_opened(url);
+        }
         // A disabled control is listed so a Save an edit left disabled does not read as no Save (#1561); the page lets
         // nothing act on it, a key included, and the driver is told that rather than which operations it lacks.
         // A drag onto a disabled destination is refused as one from a disabled control, naming the one that is.

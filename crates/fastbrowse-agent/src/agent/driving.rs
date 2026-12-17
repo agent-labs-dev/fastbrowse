@@ -403,7 +403,8 @@ impl Agent {
             // A page that shows a choice only in a label or in text holds it in no field it reports, so the run
             // cannot say which field it set: it says what it clicked.
             let stayed = observation.url == landed.url && observation.document_key == landed.document_key;
-            if set.is_empty() && done.set_something && stayed {
+            let unreported = set.is_empty() && done.set_something && stayed;
+            if unreported {
                 set.push(FieldChange {
                     label: describe(target),
                     value: UNREPORTED.to_string(),
@@ -412,7 +413,18 @@ impl Agent {
                 });
             }
             put_now = (!done.put.is_empty()).then(|| (landed.url.clone(), done.put));
-            effect_now = Some(done.summary);
+            // A menu that shows its choice in a label or a reordered list has no field to say it was applied, so the
+            // driver is told that, or it reads a closed menu as a choice that did not take and picks it again (#1587).
+            effect_now = Some(if unreported {
+                format!(
+                    "{}; the page changed, but no field it reports shows what {} now holds: read the page for the \
+                     choice, such as a control's label or the order of a list",
+                    done.summary,
+                    describe(target)
+                )
+            } else {
+                done.summary
+            });
         }
         // What the browser saw the action do (a download, a new tab, why it failed) is stated to Jev beside the
         // page change the next observation finds: a download leaves the page as it was.
