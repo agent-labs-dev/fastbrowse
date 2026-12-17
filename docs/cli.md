@@ -299,9 +299,9 @@ its sessions: close the app, or restart it without the flag, when you are done.
 
 ## Models
 
-A run uses two models, each set separately. The LLM drives every turn of the run, opens a page with `goto` when no
-start page is given, and writes an answer that must be composed from more than one fact. Jev, the decision model,
-judges what code gates on, such as whether an action is irreversible. The LLM defaults to `openai/gpt-6-luna` at low
+A run uses two models, and you pick each one. The LLM drives every turn of the run, opens a page with `goto` when no
+start page is given, and writes an answer that must be composed from more than one fact. The decision model judges
+what code gates on, such as whether an action is irreversible; it is Jev unless you pick another. The LLM defaults to `openai/gpt-6-luna` at low
 reasoning.
 
 | Setting | Effect |
@@ -312,15 +312,15 @@ reasoning.
 | `FASTBROWSE_LLM_BASE_URL`, `FASTBROWSE_LLM_API_KEY` | any OpenAI-compatible endpoint, such as a local vLLM at `http://127.0.0.1:8000/v1`; it needs `FASTBROWSE_LLM_MODEL` unless the provider is `openrouter`, and never receives the OpenRouter or gateway key. With `FASTBROWSE_LLM_PROVIDER=openrouter`, the address is a proxy in front of OpenRouter and gets OpenRouter's requests |
 | `FASTBROWSE_LLM_STRICT=0`, `FASTBROWSE_LLM_EXTRA_BODY` | for that endpoint: send schemas in non-strict form, and add a JSON object to every request |
 
-[LLM providers](llm-providers.md) lists what each preset sends and its default models. The decision model (Jev) is
+[LLM providers](llm-providers.md) lists what each preset sends and its default models. The decision model is
 configured separately below: hosted routes need a key, while local `ollama` and `custom` routes do not. An endpoint
 that reports no price leaves those calls' cost unknown, so `--max-dollars` stops the run after the first one.
 
-Jev has settings of its own:
+The decision model has settings of its own:
 
 | Setting | Effect |
 |:--|:--|
-| `FASTBROWSE_DECISION_SOURCE` | `typesafe`, `openrouter` or `gateway` picks Jev's first provider, `llm` asks the run's own LLM every question instead (one model, no Jev key; see [Jev](jev.md)), or another decision host by name |
+| `FASTBROWSE_DECISION_SOURCE` | `typesafe`, `openrouter` or `gateway` picks Jev's first provider; `telnyx`, `openai`, `perplexity`, `aimlapi`, `ollama` or `custom` picks another decision model; `llm` asks the run's own LLM every question instead (one model, no Jev key; see [Jev](jev.md#the-runs-own-llm)) |
 | `FASTBROWSE_DECISION_BASE_URL` | retargets the selected source, and turns off automatic failover |
 | `FASTBROWSE_DECISION_MODEL` | pins the decision model, and turns off automatic failover |
 | `FASTBROWSE_DECISION_API_KEY` | the key for a decision host that takes one |
@@ -330,8 +330,8 @@ Jev has settings of its own:
 
 ### Local and self-hosted models
 
-fastbrowse always uses two models: an **LLM driver** for planning and answers, and a **decision model** (Jev or
-another System One classifier) for safety gates and tallies. You can run both locally or on your internal network
+fastbrowse always uses two models: an **LLM driver** for planning and answers, and a **decision model** (Jev, another
+decision model, or the driver LLM itself) for safety gates and tallies. You can run both locally or on your internal network
 with no cloud API keys.
 
 1. **Point the LLM driver at a local OpenAI-compatible server:** Set `FASTBROWSE_LLM_PROVIDER` to `ollama`
@@ -343,6 +343,7 @@ with no cloud API keys.
      `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.14`).
    - **Ollama decision model:** Set `FASTBROWSE_DECISION_SOURCE=ollama` (defaults to `http://localhost:11434`;
      override with `FASTBROWSE_DECISION_BASE_URL`) and `FASTBROWSE_DECISION_MODEL`.
+   - **The driver LLM:** Set `FASTBROWSE_DECISION_SOURCE=llm`, and the local LLM answers the gates' questions too.
 
 ```sh
 # Example: local vLLM for the driver + self-hosted Jev on your network
