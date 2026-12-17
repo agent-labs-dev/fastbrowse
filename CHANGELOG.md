@@ -14,6 +14,11 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - The README and docs now present the LLM driver and the decision model as two choices you make: any LLM provider or
   OpenAI-compatible endpoint drives the run, and Jev is the default decision model, replaceable by another decision
   host or the driver LLM itself. Nothing about routing changed.
+- A file an SDK uploads is carried across the core boundary as base64, so a binary file such as an image arrives intact
+  instead of failing as invalid UTF-8.
+- A refused conditional step now says whether the page showed another state or too little to show the condition, and a
+  sign-in form or its bot check counts as part of the sign-in the task asks for. When an option click changes no field
+  the page reports, the driver is told to read the page for the choice.
 
 ## [0.13.0] - 2026-12-16
 

@@ -1093,7 +1093,8 @@ impl Schema for LocalChrome {
     }
 }
 
-/// Raw bytes in a model. pydantic writes `bytes` into JSON as UTF-8 text, so this does too.
+/// Raw bytes in a model. pydantic writes `bytes` into JSON as UTF-8 text, so this does too. A field that must carry
+/// any bytes, such as a file's content, writes base64 instead through [`as_base64`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Bytes(pub Vec<u8>);
 
@@ -1112,11 +1113,31 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
+/// Reads and writes `Bytes` as base64, in the standard alphabet a browser's `atob` reads and with `b64decode`'s
+/// leniency on the way in. A file is not UTF-8 text, so the text form of `Bytes` could not carry a PNG (#1761).
+pub mod as_base64 {
+    use super::{Bytes, base64};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64::encode(&bytes.0))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Bytes, D::Error> {
+        let text = String::deserialize(d)?;
+        base64::decode(&text)
+            .map(Bytes)
+            .map_err(|error| serde::de::Error::custom(format!("Base64 decoding error: '{error}'")))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub name: String,
     pub mime_type: String,
+    /// Base64 in JSON, as `RunAttachment` writes it: a file's bytes are not text.
+    #[serde(with = "as_base64")]
     pub content: Bytes,
 }
 
@@ -1572,6 +1593,18 @@ mod tests {
         }))
         .unwrap();
         assert!(matches!(evaluation.answers["login_required"], Answer::Noul(_)));
+    }
+
+    #[test]
+    fn test_an_attachment_carries_bytes_that_are_not_text() {
+        // The first bytes of a PNG: no UTF-8 text starts with 0x89.
+        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00];
+        let attachment =
+            Attachment { name: "a.png".into(), mime_type: "image/png".into(), content: Bytes(png.clone()) };
+        let written = serde_json::to_value(&attachment).unwrap();
+        assert_eq!(written["content"], "iVBORw0KGgr/AA==");
+        let read: Attachment = serde_json::from_value(written).unwrap();
+        assert_eq!(read.content.0, png);
     }
 
     #[test]
