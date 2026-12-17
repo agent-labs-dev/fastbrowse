@@ -2710,21 +2710,33 @@ async fn capture_local_download(
         .await?;
     let context = world["executionContextId"].as_i64().ok_or("the frame that made the file has no live context")?;
     let expression = format!(
-        "fetch({address}).then((response) => response.ok ? response.blob() : Promise.reject(response.status))",
+        "fetch({address}).then((response) => response.ok ? response.blob().then((blob) => ({{blob, \
+         complete: response.status === 200 && !response.headers.has('content-range')}})) : Promise.reject(response.status))",
         address = Value::String(url.to_owned())
     );
     let params = json!({"expression": expression, "contextId": context, "awaitPromise": true});
     let out = session.send("Runtime.evaluate", params, Some(session_id)).await?;
-    let Some(blob) = out["result"]["objectId"].as_str().filter(|_| out.get("exceptionDetails").is_none()) else {
+    let Some(reply) = out["result"]["objectId"].as_str().filter(|_| out.get("exceptionDetails").is_none()) else {
         return Err("the page would not hand the file over".into());
     };
-    let read = read_blob(shared, session_id, blob, url, name).await;
+    // A 206 or a Content-Range answer is a slice of the file, so the reply carries whether the body is all of it.
+    let unpack = |field: &str, by_value: bool| json!({"objectId": reply, "functionDeclaration": format!("function() {{ return this.{field}; }}"), "returnByValue": by_value});
+    let unpacked = async {
+        let complete = session.send("Runtime.callFunctionOn", unpack("complete", true), Some(session_id)).await?;
+        let blob = session.send("Runtime.callFunctionOn", unpack("blob", false), Some(session_id)).await?;
+        Ok::<_, BoxError>((complete["result"]["value"] == true, blob["result"]["objectId"].as_str().map(str::to_owned)))
+    }
+    .await;
+    let _ = session.send("Runtime.releaseObject", json!({"objectId": reply}), Some(session_id)).await;
+    let (complete, blob) = unpacked?;
+    let blob = blob.ok_or("the page would not hand the file over")?;
+    let read = read_blob(shared, session_id, &blob, url, name).await;
     let _ = session.send("Runtime.releaseObject", json!({"objectId": blob}), Some(session_id)).await;
     let Some((raw, mime)) = read? else { return Ok(()) };
     // A page mints a new object address on every export, so what repeats is the name and the bytes; a network
     // address repeats as itself, as one `handle_paused` kept does.
     let identity = if url.starts_with("blob:") || url.starts_with("data:") { name } else { url };
-    keep_download(shared, name.to_owned(), url, identity, &mime, &raw, true).await
+    keep_download(shared, name.to_owned(), url, identity, &mime, &raw, complete).await
 }
 
 /// The blob's bytes and type, or `None` after recording the refusal for a blob over the ceiling. The length that
