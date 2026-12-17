@@ -88,6 +88,9 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
+    /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
+    /// again stands as its reading.
+    pub(super) counts_told: HashSet<String>,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
     pub(super) record: Option<OutputModel>,
     /// The latest accepted done's `data`, as the caller's schema validated it.
@@ -465,7 +468,7 @@ checking the browser. The next turn tells you whether it changed.
 - dialog() answers the open dialog: it is accepted when it goes ahead with what the task asks, dismissed otherwise.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
 answer is the answer to what the task asks to be told, as claims in reading order, each {text, across, quotes, pages, \
-tally, within, excluded}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
+tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
@@ -498,14 +501,15 @@ authors with the most quotes, is one such claim per group with its rank, never a
 the value it computes; for a minimum or maximum that names the record, the record's name; do not repeat the written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
-with across false has tally and within null. excluded is empty until a refusal quotes a record the claim does not count.
+with across false has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
-a count of 0 quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
+a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
 refused tally quotes the records code counted, each judged a record from its text, which does not prove it is one. \
-When each is a record the claim counts, write code's value. When one is not, do not copy code's value: copy that \
-record's text into excluded, one entry for each such record, or set tally.scope to the records the task names, and \
-write the value of the records left. Every later done repeats excluded.
+When each is a record the claim counts, write code's value. When one is not, do not copy code's value: for a total or \
+an extreme, set tally.scope to the records the task names and write the value of the records left; for a count, \
+write the count you read again, with the quotes it rests on. Code tells you a count's records once: written again, \
+your count stands as your reading of its quotes, and the answer says it is not a count code checked.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -2194,7 +2198,7 @@ mod tests {
     /// by its order or summary is one, and a page's own count it repeats is not.
     #[test]
     fn the_driver_is_told_a_claim_across_records_always_has_a_tally() {
-        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within, excluded}"));
+        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within}"));
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
@@ -2211,8 +2215,10 @@ mod tests {
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
         // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
         assert!(SYSTEM.contains("each judged a record from its text, which does not prove it is one"));
-        assert!(SYSTEM.contains("When one is not, do not copy code's value: copy that record's text into excluded"));
-        assert!(SYSTEM.contains("or set tally.scope to the records the task names"));
+        assert!(SYSTEM.contains("for a total or an extreme, set tally.scope to the records the task names"));
+        // Jev took the header's thumbnail for a gallery image however asked, so a right count of 0 never stood (#1764).
+        assert!(SYSTEM.contains("for a count, write the count you read again, with the quotes it rests on"));
+        assert!(SYSTEM.contains("your count stands as your reading of its quotes"));
         assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));

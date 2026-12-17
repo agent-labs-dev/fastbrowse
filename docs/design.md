@@ -317,12 +317,12 @@ between a symbol and an ISO code is assumed.
 Packing continues only when fewer requests are needed or the rewritten claim text shrinks. Removing source-state
 metadata alone does not count as progress.
 Jev's answer that a note is a record is a leaning from the note's text, not proof, so the arithmetic is all a refused
-count, total or extreme proves. The refusal quotes the records code used and says so. The driver can write code's value, narrow the
-tally's scope, or name a record that is none of those it counts in the claim's `excluded`, by its whole text and one
-entry for each note. Code leaves those notes out, works the value out again and still refuses a number that differs
-from it. An entry that is no note's whole text rules nothing out, and the refusal names it. So an accepted count with
-`excluded` set rests on the driver's reading of those notes. The driver cannot add a record Jev said no to. A count of
-0 has no record to cite, so it cites the passage the driver quotes to show there are none, and is refused without one.
+count, total or extreme proves. The refusal quotes the records code used and says so. For a total or an extreme, the
+driver writes code's value or narrows the tally's scope to the records the task names, and code refuses any other
+number however often it is written. For a count, the driver is told once which notes code counted. A count it writes
+again stands as its reading of the passages it quotes, and the answer says so beside code's count over every note
+read, so it is never shown as a count code checked. A count of 0 has no record to cite, so it cites the passage the
+driver quotes to show there are none, and is refused without one.
 A claim whose tally code cannot work out, such as one whose value is not written once in its text, one that names
 its record twice, or one whose records Jev left unjudged, is left out of the answer, and the driver is told
 the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
