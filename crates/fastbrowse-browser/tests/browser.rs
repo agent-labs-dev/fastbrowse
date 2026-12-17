@@ -3778,6 +3778,67 @@ async fn test_a_navigation_at_any_script_of_an_action_is_a_step_result() {
     h.close().await;
 }
 
+fn enter(control: &Control) -> Action {
+    Action { target_id: Some(control.id.clone()), ..Action::new(Operation::Enter) }
+}
+
+/// A frame in a process of its own can be taken off the page while the driver chooses. Chrome then refuses the frame's
+/// session, not its document, and as an error that ended the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_removed_before_an_action_leaves_the_step_stale() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    for (operation, action) in [("click", click as fn(&Control) -> Action), ("enter", enter)] {
+        h.goto("/").await;
+        let observation = observe_until(&h.page, "Frame button").await;
+        eval_active(&h, "document.querySelector('iframe').remove(); 0").await;
+        wait_until(|| async { h.session.frame_sessions().is_empty() }).await;
+        let action = action(find(&observation, "Frame button"));
+        let result = h.page.act(&action, &observation).await.expect("a step result");
+        assert_eq!(result.outcome, StepOutcome::Stale, "{operation}: {result:?}");
+        assert_eq!(result.failure, Some(StepFailure::TargetGone), "{operation}: {result:?}");
+        assert!(!result.page_changed, "{operation}: {result:?}");
+    }
+    h.close().await;
+}
+
+/// A key press can close the frame it was made in, which takes the session its release is sent to. The press was sent,
+/// so the step says so. The tab's own session refused is the tab gone, which stays an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_that_an_enter_closes_is_an_action_sent() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    // The release reaches Chrome once the frame has gone, or is refused as a lost tab's is.
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let hook: Hook = Arc::new(move |toward, value| {
+        let release = method(&value) == "Input.dispatchKeyEvent" && value["params"]["type"] == "keyUp";
+        if toward != Toward::Browser || !release {
+            return Some((value, Duration::ZERO));
+        }
+        if refusing.load(Ordering::SeqCst) {
+            return Some((refused(&value, -32001, "Session with given id not found."), Duration::ZERO));
+        }
+        Some((value, Duration::from_secs(1)))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/").await;
+    let observation = observe_until(&h.page, "Frame field").await;
+    eval_active(&h, "addEventListener('message', () => document.querySelector('iframe').remove()); 0").await;
+    let (_, frame) = h.session.frame_sessions().into_iter().next().expect("frame session");
+    eval_value(&h.session, &frame, "addEventListener('keydown', () => parent.postMessage('close', '*')); 0").await;
+    let result = h.page.act(&enter(find(&observation, "Frame field")), &observation).await.expect("a step result");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert!(result.detail.as_deref().is_some_and(|detail| detail.contains("not known")), "{result:?}");
+    let after = h.observe().await;
+    assert!(after.controls.iter().all(|control| control.label != "Frame field"));
+
+    refuse.store(true, Ordering::SeqCst);
+    let error = h.page.act(&enter(find(&after, "Open popup")), &after).await.expect_err("the tab is gone");
+    assert_eq!(error.to_string(), "Input.dispatchKeyEvent failed (CDP -32001)");
+    h.close().await;
+}
+
 /// A navigation that commits just before or just after a fill's typing: the next script runs in the next document, which
 /// has its own field focused. Text meant for the first field was typed there, and the check after a fill took the next
 /// document's silence for a field that did not keep its text.

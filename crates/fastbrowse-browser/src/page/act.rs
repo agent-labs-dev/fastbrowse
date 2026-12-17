@@ -104,7 +104,7 @@ const UNCHANGED: &str = "the page did not change";
 const REPLACED: &str = "control changed since observation";
 const OUT_OF_DATE: &str = "observation is out of date";
 
-/// How far an action had got when a navigation took the document it was working in.
+/// How far an action had got when the document it was working in went away.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Sent {
     /// Only measurements: the page is as the action found it.
@@ -172,6 +172,16 @@ impl Drop for WaitCleanup {
 struct Waited {
     semantic: bool,
     clock: bool,
+}
+
+/// Whether an action failed because the document its target was in is gone: the page navigated, or the target's `frame`,
+/// in a process of its own, left the page. Any other session that is gone is the tab itself.
+fn document_lost(error: &BrowserError, frame: Option<&str>) -> bool {
+    match error {
+        BrowserError::ContextLost(_) => true,
+        BrowserError::SessionGone { session, .. } => frame == Some(session),
+        _ => false,
+    }
 }
 
 /// A failure that ends the run's wait instead of counting as the page changing: the browser is gone or the tab hangs.
@@ -445,8 +455,9 @@ impl CdpPage {
         self.act_within(action, observation, seconds).await
     }
 
-    /// [`Self::act_guarded`], with an action a navigation cut off told as a step that happened to the page, by how far
-    /// it had got: a page moving under a run is ordinary, and as an error it ended the run.
+    /// [`Self::act_guarded`], with an action cut off by a navigation, or by its frame leaving the page, told as a step
+    /// that happened to the page, by how far it had got: a page moving under a run is ordinary, and as an error it ended
+    /// the run.
     async fn act_within(
         &self,
         action: &Action,
@@ -454,8 +465,15 @@ impl CdpPage {
         wait_seconds: f64,
     ) -> Result<ActResult, BrowserError> {
         self.state.lock().unwrap().sent = Sent::Nothing;
-        let lost = match self.act_guarded(action, observation, wait_seconds).await {
-            Err(BrowserError::ContextLost(_)) => self.state.lock().unwrap().sent,
+        // The session of the target's frame when that is not the tab's own. Read before the action, since a tab it
+        // closes leaves another tab active.
+        let frame = action
+            .target_id
+            .as_ref()
+            .and_then(|id| self.last()?.controls.get(id).map(|target| target.0.clone()))
+            .filter(|session| self.session.active_session_id().is_ok_and(|active| active != *session));
+        let lost = match self.act_guarded(action, observation, wait_seconds, frame.as_deref()).await {
+            Err(error) if document_lost(&error, frame.as_deref()) => self.state.lock().unwrap().sent,
             other => return other,
         };
         let (outcome, failure, detail) = match lost {
@@ -494,6 +512,7 @@ impl CdpPage {
         action: &Action,
         observation: &Observation,
         wait_seconds: f64,
+        frame: Option<&str>,
     ) -> Result<ActResult, BrowserError> {
         self.session.assert_clear().await?;
         let result = |outcome, page_changed, detail: &str, failure| ActResult {
@@ -659,8 +678,8 @@ impl CdpPage {
             None => None,
         };
         let (outcome, mut detail, failure) = match dispatched {
-            // The navigation that cut it off can be the action's own, so it is settled and followed as any other is.
-            Err(BrowserError::ContextLost(_)) if self.state.lock().unwrap().sent == Sent::Acted => {
+            // What cut it off can be the action's own doing, so it is settled and followed as any other is.
+            Err(error) if document_lost(&error, frame) && self.state.lock().unwrap().sent == Sent::Acted => {
                 (StepOutcome::Executed, Some(cut_off(action.operation)), None)
             }
             other => other?,

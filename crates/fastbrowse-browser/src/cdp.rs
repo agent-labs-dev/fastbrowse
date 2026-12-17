@@ -316,7 +316,7 @@ impl Cdp {
     /// `_BrowserClient.send_raw`: a command under the reply, liveness and command deadlines, its failure mapped to
     /// the browser error a run reports.
     pub async fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
-        self.answer(method, params, session).await?.map_err(|error| browser_error(method, &error, true))
+        self.answer(method, params, session).await?.map_err(|error| browser_error(method, &error, session, true))
     }
 
     /// [`Cdp::send`], keeping an error the browser answered with as it came, for a caller that must know which it was.
@@ -476,7 +476,7 @@ impl Cdp {
 
 /// `_browser_error`: a failure safe to report. A lost connection is an outage, not the run's failure, unless it was
 /// lost while closing.
-pub fn browser_error(method: &str, error: &CdpError, lost_is_outage: bool) -> BrowserError {
+pub fn browser_error(method: &str, error: &CdpError, session: Option<&str>, lost_is_outage: bool) -> BrowserError {
     match error {
         CdpError::Closed(why) if lost_is_outage => {
             BrowserError::BrowserUnresponsive(format!("{method} failed ({why})"))
@@ -497,7 +497,14 @@ pub fn browser_error(method: &str, error: &CdpError, lost_is_outage: bool) -> Br
             BrowserError::ContextLost(protocol_failed(method, SERVER_ERROR, reason.as_deref()))
         }
         CdpError::Protocol { code, reason, .. } => {
-            BrowserError::failed(format!("{method}/cdp-{code}"), protocol_failed(method, *code, reason.as_deref()))
+            let failure =
+                Failure::new(format!("{method}/cdp-{code}"), protocol_failed(method, *code, reason.as_deref()));
+            match session {
+                Some(session) if *code == SESSION_NOT_FOUND => {
+                    BrowserError::SessionGone { session: session.to_owned(), failure }
+                }
+                _ => BrowserError::Failed(failure),
+            }
         }
     }
 }
@@ -664,7 +671,7 @@ mod tests {
             if marked {
                 response["error"]["fastbrowseFailure"] = serde_json::json!("navigation_denied");
             }
-            let public = browser_error(method, &error_of(response).await, true);
+            let public = browser_error(method, &error_of(response).await, None, true);
             assert_eq!(matches!(public, BrowserError::Failed(_)), denied);
             assert_eq!(matches!(public, BrowserError::ContextLost(_)), !denied);
             let text = public.to_string();
@@ -694,7 +701,7 @@ mod tests {
                 unstarted,
                 "{error:?}"
             );
-            let public = browser_error("Runtime.evaluate", &error, true);
+            let public = browser_error("Runtime.evaluate", &error, None, true);
             assert_eq!(public.is_context_lost(), lost, "{public:?}");
         }
     }
@@ -708,7 +715,7 @@ mod tests {
             ("private page text", false),
         ] {
             let response = serde_json::json!({"id": 7, "error": {"code": -32000, "message": message}});
-            let public = browser_error("Page.startScreencast", &error_of(response).await, true);
+            let public = browser_error("Page.startScreencast", &error_of(response).await, None, true);
             assert!(matches!(public, BrowserError::ContextLost(_)));
             let text = public.to_string();
             assert_eq!(text.contains("not attached to an active page"), named, "{text}");
@@ -737,7 +744,7 @@ mod tests {
                 response["error"]["fastbrowseReason"] = reason.into();
             }
             inner.dispatch(serde_json::from_value(response).unwrap());
-            let text = browser_error("Target.createTarget", &rx.await.unwrap().unwrap_err(), true).to_string();
+            let text = browser_error("Target.createTarget", &rx.await.unwrap().unwrap_err(), None, true).to_string();
             assert!(text.contains("Target.createTarget failed (CDP -32000)"), "{text}");
             assert_eq!(text.contains("Cannot attach to this target"), reported, "{text}");
             assert!(!text.contains("private"), "{text}");

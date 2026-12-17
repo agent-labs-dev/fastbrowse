@@ -1484,7 +1484,7 @@ impl BrowserSession {
                         worlds.retain(|_, known| known.id != world.id);
                     }
                 }
-                out => return out.map_err(|error| browser_error("Runtime.evaluate", &error, true)),
+                out => return out.map_err(|error| browser_error("Runtime.evaluate", &error, Some(session_id), true)),
             }
         }
     }

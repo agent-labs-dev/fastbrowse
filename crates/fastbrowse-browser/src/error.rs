@@ -18,6 +18,12 @@ pub enum BrowserError {
     /// The document a command addressed was gone before the command ran, or was replaced while it ran. Chrome answers
     /// -32000 to both, so this alone never says whether a script ran.
     ContextLost(String),
+    /// The browser no longer has the CDP session a command addressed: its tab is gone, or the frame in a process of its
+    /// own that it was for. Only the caller knows which, so one that does not ask reports it as `Failed`.
+    SessionGone {
+        session: String,
+        failure: Failure,
+    },
     /// `BrowserUnavailable`: the session has no page left for this run.
     Unavailable(String),
     ScreenshotsUnavailable(String),
@@ -51,7 +57,7 @@ impl BrowserError {
     /// The Python class name, for logs and tests.
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Failed(_) => "BrowserError",
+            Self::Failed(_) | Self::SessionGone { .. } => "BrowserError",
             Self::ContextLost(_) => "ContextLost",
             Self::Unavailable(_) => "BrowserUnavailable",
             Self::ScreenshotsUnavailable(_) => "ScreenshotsUnavailable",
@@ -69,6 +75,7 @@ impl fmt::Display for BrowserError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Failed(failure)
+            | Self::SessionGone { failure, .. }
             | Self::NavigationTimeout(failure)
             | Self::SiteUnreachable(failure)
             | Self::PageUnresponsive(failure) => f.write_str(&failure.message),
@@ -113,7 +120,7 @@ impl From<BrowserError> for PageError {
             BrowserError::ScreenshotsUnavailable(_) => PageError::ScreenshotsUnavailable(message),
             BrowserError::NavigationTimeout(failure) => PageError::NavigationTimeout(failure),
             BrowserError::SiteUnreachable(failure) => PageError::SiteUnreachable(failure),
-            BrowserError::Failed(failure) => PageError::Failed(failure),
+            BrowserError::Failed(failure) | BrowserError::SessionGone { failure, .. } => PageError::Failed(failure),
             BrowserError::OriginNotAllowed => PageError::failed("OriginNotAllowed", message),
             BrowserError::Script(_) => PageError::failed("Runtime.evaluate/JavaScriptError", message),
         }
@@ -129,6 +136,10 @@ mod tests {
         let cases = [
             (BrowserError::failed("r", "f"), PageError::failed("r", "f")),
             (BrowserError::ContextLost("c".into()), PageError::ContextLost("c".into())),
+            (
+                BrowserError::SessionGone { session: "s".into(), failure: Failure::new("r", "g") },
+                PageError::failed("r", "g"),
+            ),
             (BrowserError::BrowserUnresponsive("b".into()), PageError::Unavailable("b".into())),
             (
                 BrowserError::PageUnresponsive(Failure::new("r", "p")),
