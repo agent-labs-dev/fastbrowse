@@ -172,12 +172,12 @@
     "version": 3
   },
   "mock-icon-toolbar": {
-    "version": 1,
+    "version": 2,
     "fingerprint": "87cdf27840752295"
   },
   "mock-iframe-note": {
-    "fingerprint": "05624e6408708855",
-    "version": 7
+    "version": 8,
+    "fingerprint": "a9a0341f9e881523"
   },
   "mock-infinite-scroll": {
     "fingerprint": "b6ec61ecb7f0a792",
@@ -228,8 +228,8 @@
     "version": 8
   },
   "mock-shadow-dom": {
-    "fingerprint": "8babe08721a9424c",
-    "version": 7
+    "version": 8,
+    "fingerprint": "36d6dc767f15cd49"
   },
   "mock-sign-in": {
     "fingerprint": "20585e75c1821f1a",

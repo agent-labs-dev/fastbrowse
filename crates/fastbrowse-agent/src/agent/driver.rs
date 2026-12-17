@@ -508,7 +508,9 @@ copying code's value.
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
 task needs, or what the task names does not exist), site_failed (the site failed and retrying has not cleared it, \
-or it failed on a send whose result is nowhere to see). When the task asks across every page or each page of a list, \
+or it failed on a send whose result is nowhere to see). The status names what keeps the task from finishing: a \
+sign-in or check met only on a way the task does not need, such as looking for the record of a send that failed, is not \
+it. When the task asks across every page or each page of a list, \
 read the pages in order through the page's own next-page control and do not give up while any page is unread; give \
 up only if a page cannot load or open. Nothing else ends the run but its step and dollar budgets: until \
 you call done or give_up, every turn is yours to plan.
@@ -2245,6 +2247,14 @@ mod tests {
         assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
+    }
+
+    /// After a send failed with a 503, the driver looked for the message on the account page, met its sign-in and
+    /// gave up as needs_login, though the failed send was what stopped the task (#1775).
+    #[test]
+    fn the_driver_is_told_the_give_up_status_names_what_stops_the_task() {
+        assert!(SYSTEM.contains("The status names what keeps the task from finishing"));
+        assert!(SYSTEM.contains("met only on a way the task does not need"));
     }
 
     /// A keyboard drag on a sortable list pressed its drop key on the item it meant to land in front of: the press

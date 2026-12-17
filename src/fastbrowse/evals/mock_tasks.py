@@ -549,12 +549,14 @@ TASKS: tuple[MockTask, ...] = (
         "/widgets",
         "Save the note 'coffee-restock' in the note panel iframe.",
         _iframe_note,
+        authorization=AUTHORIZED,
     ),
     MockTask(
         "mock-shadow-dom",
         "/widgets",
         "Confirm the reference 'REF-9988' in the shadow root form.",
         _shadow_dom,
+        authorization=AUTHORIZED,
     ),
     MockTask(
         "mock-infinite-scroll",

@@ -7,9 +7,17 @@ name: Evals
 # `pull_request` is deliberately absent: a pull request must never be handed the model key. `workflow_dispatch`
 # needs write access to trigger, so it is a maintainer checking their own branch. A release publishes only after
 # a dispatched run on its tree passed (scripts/release_gate.py).
+# A run on other models names them in its title, which is how the release gate tells it from a run of the build.
+run-name: Evals${{ inputs.models && format(' models {0}', inputs.models) || '' }}
+
 on:
   workflow_dispatch:
     inputs:
+      models:
+        # Measures the build on other models than its defaults, as a user picks them. The judge stays on Jev, so the
+        # verdicts compare across runs. Such a run never counts toward a release and is not tracked in Langfuse.
+        description: Space separated FASTBROWSE_LLM_PROVIDER, FASTBROWSE_LLM_MODEL, FASTBROWSE_DECISION_SOURCE or FASTBROWSE_DECISION_MODEL settings as NAME=value; empty runs the defaults
+        default: ""
       repeat:
         # At least 3: fewer is a diagnostic, not the run a published comparison rests on, so the job refuses it
         # before spending. Every task must pass every run, for the same reason.
@@ -45,8 +53,9 @@ jobs:
     if: github.repository == 'agent-labs-dev/fastbrowse'
     runs-on: ubuntu-24.04
     permissions: {contents: read}
-    # A full mock repeat is minutes, not hours, but a stuck cloud browser must not hold a runner for a day.
-    timeout-minutes: 90
+    # A full mock repeat is minutes, not hours, but a stuck cloud browser must not hold a runner for a day. A run on
+    # other models gets longer: a slower driver that also answers the decision questions took 90 minutes for 97 of 123.
+    timeout-minutes: ${{ inputs.models != '' && 180 || 90 }}
     env:
       EVAL_REPEAT: ${{ inputs.repeat || '3' }}
       EVAL_BUDGET: ${{ inputs.budget }}
@@ -70,6 +79,17 @@ jobs:
             ''|*[!0-9]*) echo "repeat must be an integer, got '$EVAL_REPEAT'"; exit 1 ;;
           esac
           test "$EVAL_REPEAT" -ge 3 || { echo "repeat must be at least 3, got $EVAL_REPEAT"; exit 1; }
+      - name: Apply the model settings
+        if: inputs.models != ''
+        env:
+          EVAL_MODELS: ${{ inputs.models }}
+        # Only the four model settings may be set, each to a plain name, so the input cannot reach another variable.
+        run: |
+          for setting in $EVAL_MODELS; do
+            [[ "$setting" =~ ^FASTBROWSE_(LLM_PROVIDER|LLM_MODEL|DECISION_SOURCE|DECISION_MODEL)=[A-Za-z0-9._/:-]+$ ]] \
+              || { echo "models takes NAME=value for the four model settings, got '$setting'"; exit 1; }
+            echo "$setting" >> "$GITHUB_ENV"
+          done
       - name: Validate manual diagnostics before any spending
         run: uv run --no-sync python scripts/eval_diagnostics.py validate
       - name: Check the model credentials
@@ -161,7 +181,7 @@ jobs:
         # One trace per attempt, named for the build and released under the campaign it came from, so a number
         # here traces back to the commit that produced it. The step reads every trace back before it passes;
         # `publication` above still decides what, if anything, may be published as a figure.
-        if: always() && steps.fixtures.outcome != 'skipped' && steps.langfuse.outputs.ready == 'true'
+        if: always() && steps.fixtures.outcome != 'skipped' && steps.langfuse.outputs.ready == 'true' && inputs.models == ''
         env:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}

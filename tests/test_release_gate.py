@@ -505,3 +505,13 @@ def test_a_baseline_whose_campaign_lost_a_task_refuses_to_compare(monkeypatch) -
     monkeypatch.setattr(gate, "campaign_rows", lambda *_: ([row("a", True)] * 3, ["run 2"]))
     with pytest.raises(gate.GateError, match="no longer supplies 1 baseline tasks: core/b"):
         gate.baseline_rows("o/r", {"campaign": "release-0.10.0", "tasks": ["core/a", "core/b"]})
+
+
+def test_a_fixture_run_on_other_models_does_not_count_for_the_release(monkeypatch) -> None:
+    runs = [
+        {"databaseId": 2, "headSha": "new", "displayTitle": "Evals models FASTBROWSE_LLM_MODEL=google/gemini-4-neon"},
+        {"databaseId": 1, "headSha": "old", "displayTitle": "Evals"},
+    ]
+    monkeypatch.setattr(gate, "_runs", lambda *_: runs)
+    monkeypatch.setattr(gate, "_tree", lambda _repo, _sha: "tree")
+    assert gate.fixture_run("o/r", "tree") == 1
