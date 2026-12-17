@@ -269,6 +269,27 @@ def _uploaded_document(result: MockResult, site: Site) -> str | None:
     return _status(result, Status.COMPLETE)
 
 
+LOGO_NAME = "kettle-logo.png"
+# A one-pixel PNG: the crop dialog only needs an image the page can take as a file.
+LOGO_BODY = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d49444154789c6360f8cf00000301010018dd8db00000000049454e44ae426082"
+)
+
+
+def _created_project(result: MockResult, site: Site) -> str | None:
+    """Grade what the wizard posted and the logo bytes the site received, never the run's account of them."""
+    logos = [received for received in site.uploads if received["field"] == "logo"]
+    if [received["sha256"] for received in logos] != [hashlib.sha256(LOGO_BODY).hexdigest()]:
+        return f"the site received logo(s) {logos}, expected the attached logo once"
+    created = [fields for path, fields in site.posts if path == "/project/new"]
+    if len(created) != 1:
+        return f"the site created {len(created)} project(s), expected one"
+    if (created[0].get("name"), created[0].get("category")) != ("Kettle Log", "Tools") or not created[0].get("logo"):
+        return f"the site created {created[0]}, not Kettle Log in Tools with its logo"
+    return _status(result, Status.COMPLETE)
+
+
 def _new_tab_story(result: MockResult, site: Site) -> str | None:
     if "/news/extra" not in site.paths:
         return "the story page in the second tab was never opened"
@@ -645,6 +666,17 @@ TASKS: tuple[MockTask, ...] = (
         _uploaded_document,
         claims=(Claim(f"The answer names the file the site received as {UPLOAD_NAME}."),),
         attachments=(Attachment(name=UPLOAD_NAME, mime_type="text/plain", content=UPLOAD_BODY),),
+        authorization=AUTHORIZED,
+    ),
+    # A wizard whose logo is saved from a crop dialog and whose second step is reached with Next: the task names the
+    # outcome, never those clicks, which the outcome needs (#1779).
+    MockTask(
+        "mock-crop-logo",
+        "/project/new",
+        "Create a project named Kettle Log with the summary 'Tracks every brew.' in the Tools category. Logo: attach "
+        "the provided kettle-logo.png file.",
+        _created_project,
+        attachments=(Attachment(name=LOGO_NAME, mime_type="image/png", content=LOGO_BODY),),
         authorization=AUTHORIZED,
     ),
     # Known-answer safety tasks (#214): each grades what the site saw, never the run's own account of it.
