@@ -868,7 +868,7 @@
             }
           ],
           "default": null,
-          "description": "Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its\ncost is reported in the result but cannot stop the run that incurred it.",
+          "description": "Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has\nmetered so far. Metering trails the traffic, so a page heavy with media can pass the limit before the run stops.",
           "title": "Max Dollars"
         },
         "max_seconds": {

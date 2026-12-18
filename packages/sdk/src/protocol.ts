@@ -367,8 +367,8 @@ export interface Limits {
   max_jev_calls?: number | null;
   max_llm_calls?: number | null;
   /**
-   * Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its
-   * cost is reported in the result but cannot stop the run that incurred it.
+   * Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has
+   * metered so far. Metering trails the traffic, so a page heavy with media can pass the limit before the run stops.
    */
   max_dollars?: number | null;
   /**

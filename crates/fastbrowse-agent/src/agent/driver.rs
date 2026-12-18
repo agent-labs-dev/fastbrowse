@@ -113,7 +113,9 @@ pub(super) struct Chat {
 /// ended the run, with the facts it had read still unreported (#1214). The clock is not stated: it moves with wall
 /// time, so each request would differ from the same run replayed from its cassette. Percentages are of the allowance this ledger
 /// enforces, which after a fetched attempt is what that attempt left, and of the spend that is priced: an unpriced
-/// call makes the spend unknown, so no percentage is shown for it. A run that composes its answer is told it is
+/// call makes the spend unknown, so no percentage is shown for it. A cloud browser's cost so far is part of the spend, so
+/// the driver is not told of room its traffic has used, and its share is named: told only the total, a driver on a page
+/// that keeps loading video could not tell the page, not its own calls, was spending the limit. A run that composes its answer is told it is
 /// written from the notes; any other returns the notes as they are.
 fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Option<Text> {
     let allowance = &ledger.limits;
@@ -124,11 +126,13 @@ fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Op
         ((used / limit) * 100.0).round().clamp(0.0, 100.0) as usize
     };
     let mut parts: Vec<Text> = Vec::new();
-    if let Some(limit) = allowance.max_dollars {
-        let spent = ledger.breakdown();
-        if !spent.has_unknown() {
-            parts.push(Text::default().number(percent(spent.known_dollars(), limit)).rule("% of the spend limit"));
+    if let (Some(limit), Some(spent)) = (allowance.max_dollars, ledger.spent()) {
+        let mut part = Text::default().number(percent(spent, limit)).rule("% of the spend limit");
+        let browser = ledger.state().browser_dollars;
+        if browser > 0.0 {
+            part = part.rule(" (the cloud browser and its proxy ").number(percent(browser, limit)).rule("%)");
         }
+        parts.push(part);
     }
     if let Some(limit) = allowance.max_steps {
         let steps = ledger.state().steps;
@@ -2036,6 +2040,15 @@ mod tests {
         ledger.state().steps = 5;
         let told = used(&ledger, false).unwrap();
         assert!(told.starts_with("Used so far: 25% of the spend limit, 5 of 20 steps. "), "{told}");
+        // What the cloud browser has cost so far is spent too, and its share is named.
+        ledger.meter_browser(0.05);
+        let told = used(&ledger, false).unwrap();
+        assert!(
+            told.starts_with(
+                "Used so far: 75% of the spend limit (the cloud browser and its proxy 50%), 5 of 20 steps. "
+            ),
+            "{told}"
+        );
     }
 
     /// After a fetched attempt the run enforces what was left, so that is what the share is of.
