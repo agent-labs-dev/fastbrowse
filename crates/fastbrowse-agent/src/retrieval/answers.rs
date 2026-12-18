@@ -812,13 +812,10 @@ const COMPOSITION: &str = "Write text as an array of parts, and each table cell 
 
 /// Why a claim is refused when it names a record's place among records by a value, or a count or total across them, with
 /// no tally: its quotes are one record's, and nothing else checks such a value against the other records or an extreme a
-/// page states (#1584).
-const UNRANKED: &str = "A claim that names a record's place among records by a value it compares, such as the cheapest, or a count or total of several records, has a tally, which code works out from every record read and checks against an extreme a page states, even when the claim says it covers only what was shown; these have none";
-
-/// Told to the driver beside `UNRANKED`: a claim no tally can back is still the driver's to give, as what it is. Told
-/// only to add a tally, a driver whose pages list no records to work one out from had no way to finish but a done
-/// refused again.
-pub(crate) const PARTIAL: &str = "An answer you cannot back with a tally, since no page read lists the records it compares or counts, can be given as a partial answer: give_up with the status that names what keeps the task from finishing, saying in its reason what you read, and the run reports what it read as partial.";
+/// page states (#1584). A count of none is named as one: told only that a count of several records has a tally, and that
+/// an answer no page's records back could be given up as partial, a driver whose gallery held no images gave the count
+/// up as unsupported instead of writing 0 with a tally (#1764).
+const UNRANKED: &str = "A claim that names a record's place among records by a value it compares, such as the cheapest, or a count or total of records, has a tally, which code works out from every record on the pages it names and checks against an extreme a page states, even when the claim says it covers only what was shown; a count of none has one too, quoting what shows there are none, such as the list's heading, and stands when code finds no record on those pages; these have none";
 
 /// Said of claims Jev left unanswered whether they need a tally: they are held back as a tally code cannot work out is.
 const UNASKED: &str = "Jev left unanswered whether these claims name a record's place among records by a value, or a count or total of several records, so they are not given as checked";
@@ -1767,7 +1764,7 @@ async fn worked_claims(
         problems.push(format!("Claims citing no note are left out: {}.", uncited.join("; ")));
     }
     if !unranked.is_empty() {
-        problems.push(format!("{UNRANKED}: {}. {PARTIAL}", unranked.join("; ")));
+        problems.push(format!("{UNRANKED}: {}.", unranked.join("; ")));
     }
     if !unasked.is_empty() {
         problems.push(format!("{UNASKED}: {}.", unasked.join("; ")));
@@ -2294,10 +2291,7 @@ mod tests {
         let task = "How many Mystery books cost under £20, and which is the cheapest?";
         let checked = tallied_claims(&Reach(cheapest, count), task, claims, &notes).await;
         assert_eq!(checked.claims.iter().map(|claim| claim.text.as_str()).collect::<Vec<_>>(), [own]);
-        assert_eq!(
-            checked.problem,
-            Some(format!("{UNRANKED}: {}; {}. {PARTIAL}", text::repr(count), text::repr(cheapest)))
-        );
+        assert_eq!(checked.problem, Some(format!("{UNRANKED}: {}; {}.", text::repr(count), text::repr(cheapest))));
         assert!(COMPOSER.contains("always has a tally, even when it cites only that one record"));
         assert!(COMPOSER.contains("an item's place in the order its list gives it"));
         assert!(COMPOSER.contains("Any other claim has tally null."));
@@ -2430,7 +2424,7 @@ mod tests {
             problem.contains(&format!("Claims citing no note are left out: {}.", text::repr(cheapest))),
             "{problem}"
         );
-        assert!(problem.contains(&format!("{UNRANKED}: {}. {PARTIAL}", text::repr(cheapest))), "{problem}");
+        assert!(problem.contains(&format!("{UNRANKED}: {}.", text::repr(cheapest))), "{problem}");
     }
 
     /// A composed cheapest with no tally was left out once the answer was finished, and the refusal went to the driver,

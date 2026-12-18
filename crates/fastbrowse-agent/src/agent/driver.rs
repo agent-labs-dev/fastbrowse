@@ -31,7 +31,7 @@ use super::state::{FailureCause, Flow, RunState, Step, Stop};
 use super::states_nothing;
 use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
-use crate::retrieval::{PARTIAL, TallyNeed, WrittenAnswer, WrittenClaim, needs_tally};
+use crate::retrieval::{TallyNeed, WrittenAnswer, WrittenClaim, needs_tally};
 use fastbrowse_core::models::{BudgetResource, BudgetStop};
 use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::py::json::dumps;
@@ -1693,8 +1693,7 @@ impl Agent {
                             Notice::new()
                                 .rule("done was refused: data's ")
                                 .quoted(self, &unranked.join(", "))
-                                .rule(" names a record's place among records by a value it compares, or a count or total of several records, which code works out only from a claim's tally: write it as a claim with a tally too. ")
-                                .rule(PARTIAL),
+                                .rule(" names a record's place among records by a value it compares, or a count or total of several records, which code works out only from a claim's tally: write it as a claim with a tally too."),
                         )
                     } else {
                         None

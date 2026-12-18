@@ -1270,9 +1270,19 @@ async fn test_a_tally_whose_value_the_claim_text_does_not_write_is_refused_and_t
     assert!(told.contains(r#"written value "3" must appear exactly once in its text"#), "{told}");
 }
 
-/// The scripted Jev, except that it judges every claim or data field it is asked about as naming a record's place among
-/// records by a compared value.
+/// The scripted Jev, except that it judges every claim or data field it is asked about as needing a tally: `Placing` as
+/// naming a record's place among records by a compared value, `Counting` as a number of records counted across those read.
 struct Placing(ScriptedJev);
+struct Counted(ScriptedJev);
+
+/// Sets the answer to every tally-need question keyed `question:i` to `choice`.
+fn judged(evaluation: &mut Evaluation, question: &str, choice: &str) {
+    for (key, answer) in &mut evaluation.answers {
+        if let (true, Answer::Choice(answer)) = (key.starts_with(&format!("{question}:")), answer) {
+            answer.choice = choice.into();
+        }
+    }
+}
 
 impl DecisionClient for Placing {
     fn profile(&self) -> DecisionProfile {
@@ -1286,14 +1296,61 @@ impl DecisionClient for Placing {
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         Box::pin(async move {
             let mut evaluation = self.0.evaluate(state, questions).await?;
-            for (key, answer) in &mut evaluation.answers {
-                if let (true, Answer::Choice(answer)) = (key.starts_with("place:"), answer) {
-                    answer.choice = "place".into();
-                }
-            }
+            judged(&mut evaluation, "place", "place");
             Ok(evaluation)
         })
     }
+}
+
+impl DecisionClient for Counted {
+    fn profile(&self) -> DecisionProfile {
+        self.0.profile()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a Value,
+        questions: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = self.0.evaluate(state, questions).await?;
+            judged(&mut evaluation, "count", "counted");
+            Ok(evaluation)
+        })
+    }
+}
+
+/// An addon's gallery held no images, and the driver answered "The Gallery holds 0 images" with no tally. Refused, it
+/// was told only that a count of several records has a tally and that an answer no page's records back can be given up
+/// as partial, so it gave the count up as unsupported (#1764). The refusal names a count of none as one a tally backs,
+/// quoting what shows there are none, and the count written with one completes.
+#[tokio::test]
+async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_with_one() {
+    let page = "https://quotes.test/page/1/";
+    let claim = |tally: Value| {
+        json!({"text": "The gallery holds 0 images.", "quotes": ["Quote 1a by Ann"], "pages": [page],
+            "tally": tally, "within": null})
+    };
+    let tally = json!({"op": "count", "of": "gallery image", "scope": null, "field": null, "rank": null,
+        "by": null, "group": null, "written": "0"});
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim(Value::Null)], "numbered": false}]}),
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim(tally)], "numbered": false}]}),
+        give_up(),
+    ]);
+    let agent = Agent::new(QuotesPage::new(0), Arc::new(Counted(ScriptedJev::new(Vec::new()))), driver.clone());
+    let options = RunOptions {
+        start: Some(page.into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        ..Default::default()
+    };
+    let result = agent.run("How many images does the gallery hold?", options).await.expect("a result");
+    let told = driver.told(1);
+    assert!(told.contains("'The gallery holds 0 images.'"), "{told}");
+    assert!(told.contains("a count of none has one too, quoting what shows there are none"), "{told}");
+    assert!(!told.contains("partial answer"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("The gallery holds 0 images"));
 }
 
 /// The driver answered "the cheapest nonstop is British Airways at $1,087" with no tally, quoting that one flight,
@@ -1316,10 +1373,11 @@ async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is
         if refused {
             let told = driver.told(1);
             assert!(told.contains("done was refused"), "{told}");
-            assert!(told.contains("even when the claim says it covers only what was shown; these have none"), "{told}");
+            assert!(told.contains("stands when code finds no record on those pages; these have none"), "{told}");
             assert!(told.contains("'The earliest date shown is a date.'"), "{told}");
-            // With no page listing the records to tally, the driver can still end with what it read, marked partial.
-            assert!(told.contains("can be given as a partial answer: give_up with the status"), "{told}");
+            // The refusal leaves giving up, which the system prompt states, to the driver: told it beside a refused count
+            // of none, the driver gave the count up as unsupported instead of writing 0 with a tally (#1764).
+            assert!(!told.contains("partial answer"), "{told}");
         } else {
             assert_eq!(result.status, Status::Complete, "{:?}", result.error);
         }
@@ -1352,7 +1410,7 @@ async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refu
     let told = driver.told(1);
     assert!(told.contains("done was refused: data's \"label\" names a record's place among records"), "{told}");
     assert!(told.contains("write it as a claim with a tally too"), "{told}");
-    assert!(told.contains("can be given as a partial answer: give_up with the status"), "{told}");
+    assert!(!told.contains("partial answer"), "{told}");
 }
 
 #[tokio::test]
