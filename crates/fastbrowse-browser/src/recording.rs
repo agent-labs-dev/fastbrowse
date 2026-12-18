@@ -117,7 +117,8 @@ impl Pass {
     }
 }
 
-/// Writes the session's active tab to `path` (an .mp4) from `start` until `finish`.
+/// Writes the session's active tab to `path` (an .mp4) from `start` until `stop`, which hands back the `Footage` to
+/// encode.
 pub struct Recording {
     /// The session whose active tab is cast.
     session: BrowserSession,
@@ -131,8 +132,6 @@ pub struct Recording {
     captions: Vec<(Instant, String)>,
     pointer_marks: Arc<Mutex<Vec<PointerMark>>>,
     card_at: Option<Instant>,
-    /// The finished videos, set only once both are encoded: a failed run must not report a file it did not write.
-    pub outputs: Vec<PathBuf>,
 }
 
 impl Recording {
@@ -215,14 +214,7 @@ impl Recording {
             captions: vec![],
             pointer_marks: Arc::default(),
             card_at: None,
-            outputs: vec![],
         })
-    }
-
-    fn plain_path(&self) -> PathBuf {
-        let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let suffix = self.path.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
-        self.path.with_file_name(format!("{stem}.plain{suffix}"))
     }
 
     /// Caption `step` from when its action began; it arrives once the step is over.
@@ -298,63 +290,42 @@ impl Recording {
         Ok(())
     }
 
-    /// stop the ticker, close the lossless pass and encode both videos.
-    pub async fn finish(mut self) -> Vec<PathBuf> {
+    /// Stop the cast and take everything the video needs from the browser, so the browser can be stopped before
+    /// the slow encode: a cloud browser bills its time and proxy traffic until it stops, and encoding a long run took
+    /// minutes while it stayed up (#1804). What comes back holds no session, so encoding cannot reach the browser.
+    pub async fn stop(mut self) -> Footage {
         if let Some(ticker) = self.ticker.take() {
             ticker.abort();
             let _ = ticker.await;
         }
         self.session.set_frame_tap(None);
-        self.close().await;
-        let _ = std::fs::remove_dir_all(&self.scratch);
-        std::mem::take(&mut self.outputs)
-    }
-
-    async fn close(&mut self) {
-        let mut pass = self.pass.lock().await;
         // Chrome can acknowledge a cast and then send nothing, and a short run, an attached one with no result card,
         // ends before the cast is restarted: the video is then one still of the tab rather than nothing at all.
-        let (first, held) = {
+        let (mut first, held) = {
             let frames = self.frames.lock().unwrap();
             (frames.first_frame_at, frames.frame.clone())
         };
-        let mut first = first;
         if first.is_none() {
             let frame = match held {
                 Some(frame) => Some(frame),
                 None => self.still().await,
             };
             if let Some(frame) = frame
-                && pass.write(&frame).await
+                && self.pass.lock().await.write(&frame).await
             {
                 first = Some(Instant::now());
             }
         }
-        let (child, stdin) = (pass.child.take(), pass.stdin.take());
-        drop(pass);
-        let Some(first) = first else {
-            if let Some(mut ffmpeg) = child {
-                let _ = ffmpeg.start_kill();
-                let _ = ffmpeg.wait().await;
-            }
-            warn(&format!("the browser sent no frames, so nothing was recorded to {}", self.path.display()));
-            return;
-        };
-        let Some(ffmpeg) = child else { return };
-        drop(stdin);
-        match ffmpeg.wait_with_output().await {
-            Ok(done) if done.status.success() => {}
-            Ok(done) => {
-                let error = String::from_utf8_lossy(&done.stderr);
-                warn(&format!("ffmpeg could not write {}: {}", self.path.display(), cut(error.trim(), 400)));
-                return;
-            }
-            Err(error) => {
-                warn(&format!("ffmpeg could not write {}: {}", self.path.display(), error.kind()));
-                return;
-            }
+        Footage {
+            path: self.path,
+            ffmpeg_path: self.ffmpeg_path,
+            scratch: self.scratch,
+            pass: self.pass,
+            captions: self.captions,
+            pointer_marks: self.pointer_marks,
+            card_at: self.card_at,
+            first,
         }
-        self.encode_all(first).await;
     }
 
     /// One screenshot of the active tab, or None while frames are withheld or when the capture fails.
@@ -386,9 +357,68 @@ impl Recording {
         // come to show a secret while the capture is in flight.
         (!session.frames_withheld()).then_some(frame)
     }
+}
+
+/// A stopped recording: the lossless pass and what the final videos are drawn from, with no browser left to read.
+pub struct Footage {
+    path: PathBuf,
+    ffmpeg_path: PathBuf,
+    scratch: PathBuf,
+    pass: Arc<tokio::sync::Mutex<Pass>>,
+    captions: Vec<(Instant, String)>,
+    pointer_marks: Arc<Mutex<Vec<PointerMark>>>,
+    card_at: Option<Instant>,
+    /// When the video's first frame was written, or None when it holds none.
+    first: Option<Instant>,
+}
+
+impl Footage {
+    /// Close the lossless pass and encode both videos; the videos written, empty when either could not be: a failed
+    /// run must not report a file it did not write.
+    pub async fn encode(self) -> Vec<PathBuf> {
+        let written = self.close().await;
+        let _ = std::fs::remove_dir_all(&self.scratch);
+        written
+    }
+
+    async fn close(&self) -> Vec<PathBuf> {
+        let (child, stdin) = {
+            let mut pass = self.pass.lock().await;
+            (pass.child.take(), pass.stdin.take())
+        };
+        let Some(first) = self.first else {
+            if let Some(mut ffmpeg) = child {
+                let _ = ffmpeg.start_kill();
+                let _ = ffmpeg.wait().await;
+            }
+            warn(&format!("the browser sent no frames, so nothing was recorded to {}", self.path.display()));
+            return vec![];
+        };
+        let Some(ffmpeg) = child else { return vec![] };
+        drop(stdin);
+        match ffmpeg.wait_with_output().await {
+            Ok(done) if done.status.success() => {}
+            Ok(done) => {
+                let error = String::from_utf8_lossy(&done.stderr);
+                warn(&format!("ffmpeg could not write {}: {}", self.path.display(), cut(error.trim(), 400)));
+                return vec![];
+            }
+            Err(error) => {
+                warn(&format!("ffmpeg could not write {}: {}", self.path.display(), error.kind()));
+                return vec![];
+            }
+        }
+        self.encode_all(first).await
+    }
+
+    fn plain_path(&self) -> PathBuf {
+        let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let suffix = self.path.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+        self.path.with_file_name(format!("{stem}.plain{suffix}"))
+    }
 
     /// Encode the final video twice from the lossless pass, one pass after the other: with step captions, and plain.
-    async fn encode_all(&mut self, origin: Instant) {
+    async fn encode_all(&self, origin: Instant) -> Vec<PathBuf> {
         let subtitles = self.scratch.join("steps.srt");
         // A run that opens straight onto its answer takes no steps, and has no captions to end.
         let mut timed = self.captions.clone();
@@ -433,7 +463,7 @@ impl Recording {
         // libass cannot open an empty subtitle file. The filter names it relative to ffmpeg's working directory: an
         // absolute path's drive colon and backslashes are filter syntax, and a Windows run failed on them.
         let captions = (!cues.is_empty()).then(|| format!("subtitles=steps.srt:force_style='{style}'"));
-        let mut error = self.encode(captions.as_deref(), &drawn).await;
+        let mut error = self.encode_videos(captions.as_deref(), &drawn).await;
         if let Some(failure) = &error
             && (captions.is_some() || !drawn.is_empty())
         {
@@ -442,11 +472,11 @@ impl Recording {
                 "ffmpeg could not caption {}, so it is written without captions: {failure}",
                 self.path.display()
             ));
-            error = self.encode(None, &[]).await;
+            error = self.encode_videos(None, &[]).await;
         }
         if let Some(failure) = error {
             warn(&format!("ffmpeg could not write {}: {failure}", self.path.display()));
-            return;
+            return vec![];
         }
         // Encoded in scratch, then copied beside each path and renamed over it: a failed encode or copy leaves whatever
         // was already there untouched, and scratch cleanup takes the partial files with it.
@@ -457,7 +487,7 @@ impl Recording {
                 Err(error) => warn(&format!("could not write {}: {error}", path.display())),
             }
         }
-        self.outputs = written;
+        written
     }
 
     async fn frame_dimensions(&self) -> Option<(u32, u32)> {
@@ -490,7 +520,7 @@ impl Recording {
     /// Write both videos into scratch, the captioned one with `captions` and both with `overlays`; return ffmpeg's
     /// error, if any. Each video is its own ffmpeg pass over the lossless one, so a recording holds one x264 encoder's
     /// memory at a time; the plain pass does not start when the captioned one failed.
-    async fn encode(&self, captions: Option<&str>, overlays: &[String]) -> Option<String> {
+    async fn encode_videos(&self, captions: Option<&str>, overlays: &[String]) -> Option<String> {
         for (output, filter) in encode_passes(captions, overlays) {
             let done = Command::new(&self.ffmpeg_path)
                 .args(encode_args(&filter, output))
