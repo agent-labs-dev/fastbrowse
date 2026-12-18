@@ -161,6 +161,26 @@ async fn test_local_field_groups_do_not_include_a_sidebar_search() {
     h.close().await;
 }
 
+// A wizard step whose fields and Next sit directly in a <section> had no form, so Jev was never told what Next's form
+// held (#1806).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_section_of_fields_is_the_form_its_button_sends() {
+    let Some(h) = harness().await else { return };
+    form(&h, "").await;
+    let html = "<aside><label>Search<input type=search></label></aside>\
+                <section><p><label>Name<input></label></p><p><label>Summary<input></label></p>\
+                <button type=button>Next</button></section>\
+                <section><label>Category<select><option>Tools</select></label><button type=button>Create</button></section>";
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    let before = h.observe().await;
+    assert!(find(&before, "Next").form_id.is_some());
+    assert_eq!(find(&before, "Next").form_id, find(&before, "Name").form_id);
+    assert_eq!(find(&before, "Name").form_id, find(&before, "Summary").form_id);
+    assert_eq!(find(&before, "Search").form_id, None);
+    assert_eq!(find(&before, "Create").form_id, None);
+    h.close().await;
+}
+
 // test_form_evidence.py
 
 #[tokio::test(flavor = "multi_thread")]

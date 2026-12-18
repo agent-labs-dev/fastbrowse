@@ -1717,13 +1717,12 @@
     const form = e.form || e.closest('form,fieldset,[role="form"]');
     if (form) return String(identity(form));
     // Script-built forms can use a local group of labelled fields without an HTML form owner.
-    // Stop at document sections so a sidebar search never joins the content's fields.
-    for (
-      let p = e.parentElement;
-      p && !p.matches('body,main,article,section,aside,nav,header,footer');
-      p = p.parentElement
-    ) {
+    // Stop at document sections so a sidebar search never joins the content's fields. A section is itself such a group:
+    // skipped, a wizard step whose fields and Next sit directly in a <section> had no form, so Jev, asked whether Next
+    // keeps anything, was never told what its form held and scored it a coin toss (#1806).
+    for (let p = e.parentElement; p && !p.matches('body,main'); p = p.parentElement) {
       if (descendants(p, 'input:not([type=hidden]),textarea,select').length > 1) return String(identity(p));
+      if (p.matches('article,section,aside,nav,header,footer')) break;
     }
     return null;
   };
