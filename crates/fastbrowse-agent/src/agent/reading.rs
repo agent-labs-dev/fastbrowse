@@ -138,19 +138,15 @@ impl Agent {
     /// them: each page's notes are recorded off it again, and a page the driver was shown that no note came from is read
     /// whole, as a done naming it in `pages` reads it. Notes come only from a done's quotes, so a driver that read a fare
     /// and gave up as site_failed before any done returned an empty answer (#1800). `Notes::record` supersedes as it did
-    /// live, at every address a page holds, its frames' included, so the newest page met stands. Only the notes standing
-    /// at the stop are recorded again: one a later read retired stays retired.
+    /// live, at every address a page holds, its frames' included, so the newest page met stands. Every note read off a
+    /// page is recorded again, retired or not, since the replay works out what supersedes what itself: kept to the notes
+    /// standing at the stop, a fare shown again after a later one retired it stayed retired, though it was shown last.
     pub(super) fn replay_sources(&self, state: &mut RunState) {
         let sources = state.chat.sources.clone();
-        let standing: std::collections::HashSet<String> =
-            state.notes.facts_by_id().keys().filter(|key| state.notes.current(key)).cloned().collect();
         // A page a single picked fact kept whole for the composer stays kept whole when its notes are recorded again.
         let whole = state.read_whole.clone();
-        let standing_facts = |state: &RunState, ids: &[String]| -> Vec<Fact> {
-            ids.iter()
-                .filter(|id| standing.contains(*id))
-                .filter_map(|id| state.notes.facts_by_id().get(id).cloned())
-                .collect()
+        let notes = |state: &RunState, ids: &[String]| -> Vec<Fact> {
+            ids.iter().filter_map(|id| state.notes.facts_by_id().get(id).cloned()).collect()
         };
         for source in &sources {
             match source {
@@ -168,14 +164,14 @@ impl Agent {
                     state.compose = true;
                 }
                 Source::Page { capture, read, .. } => {
-                    let facts = standing_facts(state, read);
+                    let facts = notes(state, read);
                     let kept = whole.iter().any(|page| page.sha256 == capture.sha256 && page.url == capture.url);
                     self.record_read(state, capture, facts, !kept);
                 }
                 // Added beside a page, such a note supersedes nothing; added again, it stands again if a page replayed
                 // before it retired it.
                 Source::Added(ids) => {
-                    for fact in standing_facts(state, ids) {
+                    for fact in notes(state, ids) {
                         state.notes.add(fact);
                     }
                 }

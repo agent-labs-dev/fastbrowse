@@ -8510,3 +8510,6 @@ mod unclicked_retry;
 
 #[path = "tests/stopped_chronology.rs"]
 mod stopped_chronology;
+
+#[path = "tests/stopped_revisit.rs"]
+mod stopped_revisit;
