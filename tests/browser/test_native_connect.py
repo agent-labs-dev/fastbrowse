@@ -88,6 +88,32 @@ async def test_a_download_goes_to_the_callers_artifact_sink(cdp_url: str, main_s
     assert len(sink.artifacts) == 1
 
 
+async def test_frame_origins_and_an_elements_place_cross_from_the_core(
+    cdp_url: str, main_site: str, iframe_site: str
+) -> None:
+    # Both are written by the Rust core and validated by the Python models: a frame the run may not read is named by
+    # its origin, and an image read apart from the text is placed between the blocks around it, with no block after
+    # the last one.
+    async with connect_cdp(cdp_url=cdp_url, attach=False, allowed_origins=[main_site]) as page:
+        await page.navigate(f"{main_site}/index.html")
+        observation = await page.observe()
+        await page.navigate(f"{main_site}/placed-images.html")
+        capture = await page.capture()
+    assert observation.inaccessible_frame_origins == (iframe_site,)
+
+    def text(source_id: str | None) -> str | None:
+        block = next((block for block in capture.blocks if block.source_id == source_id), None)
+        return None if block is None else capture.text[block.start : block.end]
+
+    def placed(alt: str) -> tuple[str | None, str | None]:
+        image = next(block for block in capture.blocks if f'"alt":"{alt}"' in capture.text[block.start : block.end])
+        assert image.between is not None
+        return text(image.between.before), text(image.between.after)
+
+    assert placed("Middle") == ("Before", "After")
+    assert placed("Last") == ("After", None)
+
+
 def pages(cdp_url: str) -> set[str]:
     """The ids of the pages Chrome has open, read from its HTTP endpoint without a session of our own."""
     address = urlsplit(cdp_url)
