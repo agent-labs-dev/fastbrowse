@@ -143,23 +143,31 @@ impl Agent {
     /// standing at the stop, a fare shown again after a later one retired it stayed retired, though it was shown last.
     pub(super) fn replay_sources(&self, state: &mut RunState) {
         let sources = state.chat.sources.clone();
-        // A page a single picked fact kept whole for the composer is read whole where it was met: kept aside and added
-        // at composing, its facts superseded nothing, so a frame fare it showed unquoted left the older fare it replaced
-        // standing beside it.
-        let whole = state.read_whole.clone();
         let notes = |state: &RunState, ids: &[String]| -> Vec<Fact> {
             ids.iter().filter_map(|id| state.notes.facts_by_id().get(id).cloned()).collect()
         };
+        let unread =
+            |state: &RunState, read: &[String]| !read.iter().any(|id| state.notes.facts_by_id().contains_key(id));
+        // A page a single picked fact kept whole for the composer is read whole where it was met when the stop composes:
+        // kept aside and added at composing, its facts superseded nothing, so a frame fare it showed unquoted left the
+        // older fare it replaced standing beside it. A stop that does not compose answers from the notes alone, as a
+        // done does, and a composer it never needed was asked to write the answer.
+        let composing = state.compose
+            || sources
+                .iter()
+                .any(|source| matches!(source, Source::Page { shown: true, read, .. } if unread(state, read)));
+        let whole = state.read_whole.clone();
         for source in &sources {
             match source {
                 Source::Page { capture, shown, read } => {
-                    let mut facts = notes(state, read);
-                    let unread = facts.is_empty();
+                    let unread = unread(state, read);
                     if unread && !shown {
                         continue;
                     }
                     let kept = whole.iter().any(|page| page.sha256 == capture.sha256 && page.url == capture.url);
-                    if unread || kept {
+                    let mut facts = notes(state, read);
+                    let read_whole = unread || (kept && composing);
+                    if read_whole {
                         facts.extend(crate::retrieval::whole_page_facts(capture));
                         if !facts.is_empty() {
                             self.seen()
@@ -169,7 +177,7 @@ impl Agent {
                         }
                         state.compose = true;
                     }
-                    self.record_read(state, capture, facts, true);
+                    self.record_read(state, capture, facts, read_whole || !kept);
                 }
                 // Added beside a page, such a note supersedes nothing; added again, it stands again if a page replayed
                 // before it retired it.
