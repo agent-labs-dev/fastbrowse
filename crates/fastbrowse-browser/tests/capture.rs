@@ -768,9 +768,35 @@ async fn test_a_slotted_image_is_placed_between_the_blocks_rendered_around_it() 
     let named = |id: &Option<String>| {
         id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
     };
-    let image = capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
+    let image =
+        capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
     let between = image.between.as_ref().expect("an image is placed");
     assert_eq!((named(&between.before), named(&between.after)), (Some("Header".into()), Some("Gallery".into())));
+    h.close().await;
+}
+
+/// An element in a table row takes that row's place: the table is read as one block per row, each anchored on the
+/// table, so an image in the second row was placed before the table's first row.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_image_in_a_table_row_is_placed_between_the_rows_around_it() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<h2>Rows</h2><table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alpha</td></tr>\
+         <tr><td>Beta <img alt='Badge' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20></td></tr>\
+         <tr><td>Gamma</td></tr></tbody></table><p>After</p>",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let named = |id: &Option<String>| {
+        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+    };
+    let image = capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Badge\"")).expect("the image");
+    let between = image.between.as_ref().expect("an image is placed");
+    let (before, after) = (named(&between.before).expect("a row before"), named(&between.after).expect("a row after"));
+    assert!(before.ends_with("| Alpha |"), "{before}");
+    assert!(after.ends_with("| Gamma |"), "{after}");
     h.close().await;
 }
 

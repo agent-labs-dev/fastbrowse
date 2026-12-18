@@ -471,9 +471,9 @@
     let node = at;
     while (node && !reached.has(node)) node = renderedParent(node);
     if (!node) return null;
-    const { read, count } = reached.get(node);
+    const { read, count, own } = reached.get(node);
     const before = read[count - 1] ?? null;
-    const following = read[count] ?? null;
+    const following = read[own ? count + 1 : count] ?? null;
     return before === null && following === null ? null : [before, following];
   }
 
@@ -619,7 +619,9 @@
     const line = ({ cells }) => '| ' + cells.map(c => cellText(c).replace(/\|/g, '\\|')).join(' | ') + ' |';
     const divider = headers.length ? '| ' + headers[0].cells.map(() => '---').join(' | ') + ' |' : '';
     // A row block is its text with the links of the rows it writes, in the order it writes them.
+    // A block's row is the last it writes, the one it reads; the headers it repeats are not its own.
     const of = (written, headed) => ({
+      row: written.at(-1)?.row,
       text: [...(headed ? [...headers.map(line), divider] : []), ...written.map(line)].join('\n'),
       links: linksIn([...(headed ? headers : []), ...written].flatMap(row => row.cells)),
       hosts: hostsOf([...(headed ? headers : []), ...written].flatMap(row => row.cells)),
@@ -959,7 +961,12 @@
     // item around the block, and a nested list's items would lose their own.
     const atomic = (el.tagName === 'TABLE' || el.tagName === 'PRE') && !holdsPlaced(el);
     if (el.tagName === 'TABLE' && atomic) {
-      for (const { text, links, hosts } of renderTable(el)) push('table', text, { links, hosts }, [el]);
+      // An element in a row takes that row's place, its own block left out: every row block is anchored on the table,
+      // so an image in a later row was placed before the first.
+      for (const { row, text, links, hosts } of renderTable(el)) {
+        if (row) reached.set(row, { read: reading, count: reading.length, own: true });
+        push('table', text, { links, hosts }, [el]);
+      }
       // A form laid out in a table: its cells render as text, which holds none of the controls' values.
       pushFields(el);
       return;
