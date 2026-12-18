@@ -472,7 +472,9 @@ impl CdpPage {
             .as_ref()
             .and_then(|id| self.last()?.controls.get(id).map(|target| target.0.clone()))
             .filter(|session| self.session.active_session_id().is_ok_and(|active| active != *session));
-        let lost = match self.act_guarded(action, observation, wait_seconds, frame.as_deref()).await {
+        // Boxed, as are `dispatch` and `fill` below, so each caller holds a pointer rather than the whole action, which an
+        // unoptimized build copies into every frame between: inline, a run's fill overflowed a 2 MB thread stack.
+        let lost = match Box::pin(self.act_guarded(action, observation, wait_seconds, frame.as_deref())).await {
             Err(error) if document_lost(&error, frame.as_deref()) => self.state.lock().unwrap().sent,
             other => return other,
         };
@@ -658,7 +660,7 @@ impl CdpPage {
             waited = Some(seen);
             Ok((StepOutcome::Executed, (!seen.semantic && !seen.clock).then(|| UNCHANGED.into()), None))
         } else {
-            self.dispatch(action, target.as_ref(), point, drawn).await
+            Box::pin(self.dispatch(action, target.as_ref(), point, drawn)).await
         };
         // A dialog the click's own handler opened holds the page's renderer, and the listener runs only once it is
         // answered, so the address is read after the dialog step instead.
@@ -848,8 +850,9 @@ impl CdpPage {
             }
             Operation::Fill => {
                 let secret_origin = action.secret_origin.as_deref();
-                let filled =
-                    self.until_dialog(self.fill(target, text, point, action.secret, secret_origin, drawn)).await;
+                let filled = self
+                    .until_dialog(Box::pin(self.fill(target, text, point, action.secret, secret_origin, drawn)))
+                    .await;
                 match filled {
                     Some(filled) => filled,
                     None => Ok((

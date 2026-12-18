@@ -3700,6 +3700,10 @@ async fn test_a_navigation_at_any_script_of_an_action_is_a_step_result() {
     let hook: Hook = Arc::new(move |toward, value| {
         if toward == Toward::Browser {
             match method(&value) {
+                // The read that asks whether a renderer is alive follows a press only when the page's report of it is
+                // late, so counted, a loaded machine shifted every later script by one and the sweep skipped the fill's
+                // check after its insert.
+                "Runtime.evaluate" if expression(&value) == "typeof window.__fastbrowse" => {}
                 "Runtime.evaluate" => {
                     let left = countdown.load(Ordering::SeqCst);
                     countdown.store(left.saturating_sub(1), Ordering::SeqCst);
