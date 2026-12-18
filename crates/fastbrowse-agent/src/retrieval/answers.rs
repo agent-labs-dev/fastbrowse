@@ -194,7 +194,7 @@ type Drafted = (Option<Vec<String>>, bool, Vec<BoundClaim>);
 
 /// What the driver wrote its claims with: the counts it was already told the records of, and the data fields it gave
 /// a tally's value in.
-type DriverWrote<'a> = (&'a HashSet<String>, &'a [(String, String)]);
+type DriverWrote<'a> = (&'a HashSet<String>, &'a [(String, Value)]);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1343,7 +1343,7 @@ pub(crate) struct WrittenAnswer {
     numbered: bool,
     /// Data values Jev judged to name a place among records or a count across them, each at its path with its value
     /// as written: code checks each against the values the claims' tallies work out.
-    fields: Vec<(String, String)>,
+    fields: Vec<(String, Value)>,
 }
 
 impl WrittenAnswer {
@@ -1366,7 +1366,7 @@ impl WrittenAnswer {
 
     /// This answer with data `fields` that state a value only a tally works out, each at its path with its value as
     /// written.
-    pub(crate) fn with_fields(self, fields: Vec<(String, String)>) -> Self {
+    pub(crate) fn with_fields(self, fields: Vec<(String, Value)>) -> Self {
         Self { fields, ..self }
     }
 
@@ -1757,7 +1757,9 @@ async fn worked_claims(
     let untallied_fields: Vec<String> = fields
         .iter()
         .filter(|(_, value)| !computed.iter().any(|worked| tally::states_value(value, worked)))
-        .map(|(path, value)| format!("{} holds {}", text::repr(path), text::repr(value)))
+        .map(|(path, value)| {
+            format!("{} holds {}", text::repr(path), value.as_str().map_or_else(|| dumps(value), text::repr))
+        })
         .collect();
     let data_problem = (!untallied_fields.is_empty()).then(|| {
         let worked = if computed.is_empty() {
@@ -2483,7 +2485,7 @@ mod tests {
         for (claim, held, problem) in [(&claim, "$489", true), (&claim, "$476", false), (&named, "$476", false)] {
             let written = WrittenAnswer::new(vec![(claim.clone(), Vec::new())], false)
                 .unwrap()
-                .with_fields(vec![("price".into(), held.into())]);
+                .with_fields(vec![("price".into(), json!(held))]);
             let answer = written_answer(
                 &StatedLowest,
                 &READS,

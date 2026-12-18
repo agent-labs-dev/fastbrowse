@@ -22,7 +22,7 @@ use fastbrowse_core::schema::{Field, ModelTy, Schema, Ty};
 use fastbrowse_core::telemetry::Ledger;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::answers::{TYPED, context_limit, request_bytes};
 use super::reduction::{GroupReads, Within, group_text, select_extremes};
@@ -1481,13 +1481,21 @@ fn amount(written: &str) -> Option<Amount> {
     })
 }
 
-/// Whether `written` states the value `worked`: the same text, or the same amount of the same kind and unit. A data
-/// field holds a value as the driver wrote it, such as 476 for a price code worked out as "$476".
-pub(super) fn states_value(written: &str, worked: &str) -> bool {
-    if written.trim() == worked.trim() {
+/// Whether the data value `written` states the value `worked`: the same text, or the same amount of the same kind and
+/// unit. A data field holds a value as the driver wrote it, such as 476 for a price code worked out as "$476".
+pub(super) fn states_value(written: &Value, worked: &str) -> bool {
+    // A JSON number is compared by its value: its text form writes 0.00000001 as 1e-8, which no page writes, so a
+    // correct number was refused when read as text.
+    if let Value::Number(number) = written {
+        return number.as_f64().zip(amount(worked)).is_some_and(|(value, worked)| {
+            worked.kind == Kind::Number && value.total_cmp(&worked.value) == std::cmp::Ordering::Equal
+        });
+    }
+    let text = written.as_str().map_or_else(|| written.to_string(), str::to_string);
+    if text.trim() == worked.trim() {
         return true;
     }
-    match (amount(written), amount(worked)) {
+    match (amount(&text), amount(worked)) {
         (Some(written), Some(worked)) => {
             written.kind == worked.kind
                 && written.order(&worked) == std::cmp::Ordering::Equal
@@ -3164,6 +3172,14 @@ mod tests {
         assert_eq!(super::dates("2024-02-29 and 29 Feb 2000").len(), 2, "a leap year's 29 February");
         assert!(super::dates("1900-02-29").is_empty(), "a century not divisible by 400 is no leap year");
         assert_eq!(super::numbers("Mayday 14, 2026"), ["2026", "14"], "a month is a whole word");
+    }
+
+    #[test]
+    fn a_numeric_data_value_states_the_amount_it_equals_and_no_other() {
+        assert!(states_value(&json!(0.00000001), "$0.00000001"));
+        assert!(states_value(&json!(476), "$476"));
+        assert!(!states_value(&json!(0.00000002), "$0.00000001"));
+        assert!(!states_value(&json!(489), "$476"));
     }
 
     #[test]

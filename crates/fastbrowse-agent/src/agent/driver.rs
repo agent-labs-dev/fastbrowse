@@ -1662,8 +1662,7 @@ impl Agent {
                         .flat_map(|(cite, value)| {
                             leaves(cite.field.clone(), value).into_iter().map(|(path, leaf)| {
                                 let said = dumps(&json!({path.clone(): leaf}));
-                                let written = leaf.as_str().map_or_else(|| leaf.to_string(), str::to_string);
-                                (path, written, (said, cite.quotes.clone()))
+                                (path, leaf.clone(), (said, cite.quotes.clone()))
                             })
                         })
                         .collect();
