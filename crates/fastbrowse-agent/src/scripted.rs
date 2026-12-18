@@ -109,6 +109,9 @@ impl DecisionClient for ScriptedJev {
                     let scripted = match key.as_str() {
                         "steps" => Some(if self.acts { "acts" } else { "reads" }.to_string()),
                         "pick" if self.acts => Some("carried_out".to_string()),
+                        // A script writes the tally each claim needs, so none it leaves out is one code must work out.
+                        "place" => Some("other".to_string()),
+                        "count" => Some("none".to_string()),
                         _ => None,
                     };
                     let choice = scripted

@@ -31,9 +31,10 @@ use super::state::{FailureCause, Flow, RunState, Step, Stop};
 use super::states_nothing;
 use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
-use crate::retrieval::{WrittenAnswer, WrittenClaim};
+use crate::retrieval::{WrittenAnswer, WrittenClaim, needs_tally};
 use fastbrowse_core::models::{BudgetResource, BudgetStop};
 use fastbrowse_core::output_schema::OutputModel;
+use fastbrowse_core::py::json::dumps;
 use fastbrowse_core::schema::Schema;
 use fastbrowse_core::telemetry::BudgetExceeded;
 
@@ -557,7 +558,7 @@ colours, icons, charts, a canvas, or where things sit. Actions after it in the s
 checking the browser. The next turn tells you whether it changed.
 - dialog() answers the open dialog: it is accepted when it goes ahead with what the task asks, dismissed otherwise.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
-answer is the answer to what the task asks to be told, as claims in reading order, each {text, across, quotes, pages, \
+answer is the answer to what the task asks to be told, as claims in reading order, each {text, quotes, pages, \
 tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 A task that asks for a form to be filled in and leaves sending, saving or creating what it holds to the person is \
 carried out once every field it names holds what it gives, with that control left unpressed. \
@@ -574,13 +575,13 @@ invent one, read on, and when no page shows it because what the task names does 
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
-  across says whether the claim names a record's place among records by a value it compares, such as the cheapest, \
-the latest or the second highest, or which of two records is cheaper, or states a count or total of several records. A claim naming such a place sets \
-across true even when it quotes only that one record, and even when a page's order by that value or its own summary \
-of the list, such as a starting price, shows it. A claim that states a record's values and no place among records by \
-a value, an item's place in the order the page lists it, such as the first result, or a count or total one page \
-states as its own, such as a page's own count of its results, sets across false. A claim with across true always \
-has a tally: code checks its value against every record read and against an extreme a page states across them.
+  A claim that names a record's place among records by a value it compares, such as the cheapest, the latest or \
+the second highest, or which of two records is cheaper, or that states a count or total of several records, always \
+has a tally, even when it quotes only that one record, and even when a page's order by that value or its own summary \
+of the list, such as a starting price, shows it: code checks its value against every record read and against an \
+extreme a page states across them. A claim that states a record's values and no place among records by a value, an \
+item's place in the order the page lists it, such as the first result, or a count or total one page states as its \
+own, such as a page's own count of its results, has no tally.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
 pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
@@ -592,10 +593,10 @@ that groups them and the group this claim counts; else null; a ranking of groups
 authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code replaces with \
 the value it computes; for a minimum or maximum that names the record, the record's name; do not repeat the written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
-{by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
-with across false has tally and within null.
+{by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
+claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
+tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
 a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
 refused tally quotes the records code counted, each judged a record from its text, which does not prove it is one. \
 When each is a record the claim counts, write code's value. When one is not, do not copy code's value: for a total or \
@@ -1646,6 +1647,40 @@ impl Agent {
                             return Ok(None);
                         }
                     }
+                    // A field naming a place among records or a count across them, given with no claim, has no tally
+                    // for code to work it out by, so it would ship as the driver wrote it (#1789).
+                    let fields = state.chat.data.as_ref().and_then(Value::as_object).filter(|_| answer.is_empty());
+                    let asked: Vec<(String, (String, Vec<String>))> = cites
+                        .iter()
+                        .filter_map(|cite| {
+                            let value = fields?.get(&cite.field).filter(|value| !states_nothing(value))?;
+                            let said = dumps(&json!({cite.field.clone(): value}));
+                            Some((cite.field.clone(), (said, cite.quotes.clone())))
+                        })
+                        .collect();
+                    if !asked.is_empty() {
+                        let (names, claims): (Vec<String>, Vec<_>) = asked.into_iter().unzip();
+                        let needs =
+                            needs_tally(&*self.jev, &self.model_task(state), &claims, Some(&state.ledger)).await?;
+                        let unranked: Vec<String> = names
+                            .iter()
+                            .zip(needs)
+                            .filter(|(_, needs)| *needs)
+                            .map(|(name, _)| format!("{name:?}"))
+                            .collect();
+                        if !unranked.is_empty() {
+                            state.chat.data = None;
+                            state.chat.queue.clear();
+                            state.chat.notices.push(
+                                Notice::new().rule("done was refused: data's ").quoted(self, &unranked.join(", ")).rule(
+                                    " names a record's place among records by a value it compares, or a count or total \
+                                     of several records, which code works out only from a claim's tally: write it as a \
+                                     claim with a tally too.",
+                                ),
+                            );
+                            return Ok(None);
+                        }
+                    }
                 }
                 state.chat.answer = None;
                 if !answer.is_empty() || !cited_quotes.is_empty() {
@@ -2496,21 +2531,21 @@ mod tests {
     /// A datepicker run set Date Picker 2 to 31/01/2027 and ended stuck: each done quoted the field's control line
     /// (`textbox = "31/01/2027" in "Date Picker 2"`), which no capture holds, though the capture held the value itself.
     /// Left to set a tally or not, the driver answered a cheapest flight with no tally, quoting one flight, so the check
-    /// of a stated extreme never ran (#1584). Asked whether each claim reaches across records, an extreme a page shows
-    /// by its order or summary is one, and a page's own count it repeats is not.
+    /// of a stated extreme never ran (#1584). Told which claims need one, an extreme a page shows by its order or summary
+    /// does, and a page's own count it repeats does not; Jev judges which each claim is, so the driver's word does not
+    /// decide it (#1789).
     #[test]
     fn the_driver_is_told_a_claim_across_records_always_has_a_tally() {
-        assert!(SYSTEM.contains("each {text, across, quotes, pages, tally, within}"));
+        assert!(SYSTEM.contains("each {text, quotes, pages, tally, within}"));
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
-        assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        assert!(SYSTEM.contains("always has a tally, even when it quotes only that one record"));
         // A run that gave up on a site error after reading its fare returned only the fields it changed (#1800).
         assert!(SYSTEM.contains("What the run read comes back with every give_up, cited and marked partial"));
         assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
-        assert!(SYSTEM.contains("A claim with across true always has a tally"));
-        assert!(SYSTEM.contains("such as a page's own count of its results, sets across false"));
-        assert!(SYSTEM.contains("a claim with across true has no tally"));
+        assert!(SYSTEM.contains("such as a page's own count of its results, has no tally"));
+        assert!(SYSTEM.contains("or data stating one with no claim, has no tally"));
         // A maximum written as a book's name was never checked against the book code found, and the wrong name shipped
         // beside the right book's citation (#1741): done is refused for it now, and the driver is told it can be.
         assert!(SYSTEM.contains("or a minimum or maximum names a record other than the one code finds at that value"));

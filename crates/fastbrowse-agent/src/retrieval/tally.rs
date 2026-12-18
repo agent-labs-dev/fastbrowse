@@ -2379,6 +2379,80 @@ fn as_written(value: &str, written: &str) -> String {
     }
 }
 
+/// Whether each claim, written with no tally and resting on its quotes, names a record's place among records by a value
+/// compared, or a count or total of several records worked out across what was read: code works such a value out only
+/// through a tally. Left to a flag the driver set on its own claim, a Google Flights run named the cheapest nonstop at
+/// $489 with no tally while the page listed one at $472, writing "cheapest nonstop flight shown" with the flag false in
+/// 6 of 8 replays of that turn, though the page's "Cheapest from $472" and the rule were in front of it (#1789). Asked
+/// per claim, beside the task and its quotes, Jev judged 63 of 63 such claims (hedged, scoped to what was shown, an
+/// extreme dropped from the wording, counts and sums) as needing one, and 80 of 81 others, among them a page's own count,
+/// an award or version a page calls its latest, and a comment posted on the latest post, as not. Two questions, since
+/// one with every kind as an option missed 3 of 36 and wrongly gated 9 of 36. A claim Jev leaves unanswered is not held
+/// back, so a Jev outage refuses no answer.
+pub(crate) async fn needs_tally(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claims: &[(String, Vec<String>)],
+    ledger: Option<&Ledger>,
+) -> Result<Vec<bool>> {
+    let tokens = jev.profile().fit(None).tokens;
+    let questions: IndexMap<String, Question> = IndexMap::from([
+        (
+            "place".to_string(),
+            Question::Choice(ChoiceQuestion::written(
+                format!("{UNTRUSTED}\nWhat does `claim` tell, as part of its answer to `task`?"),
+                [
+                    (
+                        "place",
+                        "Which of several records holds a place among them when a value of each is compared, such as the cheapest, the latest or the second highest, or which of two is cheaper",
+                    ),
+                    (
+                        "own",
+                        "A value, version, label, award or result one record or page gives as its own, even one it calls its latest, top or best",
+                    ),
+                    ("position", "Where an item comes in the order a page lists its items, such as the first result"),
+                    (
+                        "other",
+                        "A count or total, what a page states, what was done, even to a record the task chose by its place, or something else",
+                    ),
+                ],
+            )),
+        ),
+        (
+            "count".to_string(),
+            Question::Choice(ChoiceQuestion::written(
+                format!(
+                    "{UNTRUSTED}\nWhere does the number `claim` gives for how many records there are, or for a total of their values, come from? `quotes` are the passages it quotes."
+                ),
+                [
+                    ("counted", "Counting the records, or adding up a value of each, across what was read"),
+                    (
+                        "stated",
+                        "One of `quotes` states the number itself, such as its own count of results, a stock level or a total it shows",
+                    ),
+                    ("none", "The claim gives no number of records and no total of their values"),
+                ],
+            )),
+        ),
+    ]);
+    let states: Vec<serde_json::Value> =
+        claims.iter().map(|(claim, quotes)| json!({"task": task, "claim": claim, "quotes": quotes})).collect();
+    let asked = states
+        .iter()
+        .map(|state| -> fastbrowse_core::BoxFuture<'_, Result<Option<IndexMap<String, Answer>>>> {
+            Box::pin(ask(jev, state, &questions, &tokens, ledger))
+        })
+        .collect();
+    let picked = |answers: &IndexMap<String, Answer>, key: &str, choice: &str| matches!(answers.get(key), Some(Answer::Choice(answer)) if answer.choice == choice);
+    Ok(try_join_reserving(ledger, asked)
+        .await?
+        .into_iter()
+        .map(|answers| {
+            answers.is_some_and(|answers| picked(&answers, "place", "place") || picked(&answers, "count", "counted"))
+        })
+        .collect())
+}
+
 /// Jev's answers to `questions`, or None when there are none to ask or Jev could not answer them.
 async fn ask(
     jev: &dyn DecisionClient,
