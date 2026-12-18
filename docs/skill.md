@@ -65,8 +65,8 @@ In Claude Code:
 ```
 
 The skill also supports automatic selection from its description. It uses the CLI's uncapped resource defaults
-unless you supply limits or an existing task budget requires them. MCP server ceilings still apply. Cloud browser
-charges are added when the browser stops, separately from any model-spend cap.
+unless you supply limits or an existing task budget requires them. MCP server ceilings still apply. A dollar
+limit also holds a cloud browser's charges as the service meters them.
 
 For a form, include its URL and the values to fill, and state whether the agent should stop before submission or
 submit the specified content. The skill does not authorize writes on its own.

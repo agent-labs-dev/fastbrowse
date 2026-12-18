@@ -113,7 +113,7 @@
         }
       ],
       "default": null,
-      "description": "Stop past this model spend in USD.",
+      "description": "Stop past this spend in USD: model calls and a cloud browser's charges as its service meters them.",
       "title": "Max Dollars"
     },
     "max_seconds": {

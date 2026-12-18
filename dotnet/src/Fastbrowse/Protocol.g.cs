@@ -518,8 +518,8 @@ public sealed record Limits
     public long? MaxLlmCalls { get; init; }
 
     /// <summary>
-    /// Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its
-    /// cost is reported in the result but cannot stop the run that incurred it.
+    /// Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has
+    /// metered so far. Metering trails the traffic, so a page heavy with media can pass the limit before the run stops.
     /// </summary>
     [JsonPropertyName("max_dollars")]
     public double? MaxDollars { get; init; }

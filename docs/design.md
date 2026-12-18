@@ -367,7 +367,16 @@ these calls share the run's receipts and still obey its dollar, time and model-c
 wraps browsing and partial composition, so a stalled reporting call is cancelled when time runs out. A composing run
 stops browsing a tenth of its time limit (at most 60 s) early to write that partial answer within the limit, and a tenth of its
 dollar limit early so the answer's request is not refused by the cap. Each turn the driver is told how much of the dollar and
-step limits it has used (no dollar share while a call's cost is unknown) and that reaching one ends the run. A time budget stops
+step limits it has used (no dollar share while a call's cost is unknown) and that reaching one ends the run. Under a
+dollar limit, a run on a Browser Use Cloud browser it started reads the browser's cost from `GET /browsers/{id}` every
+five seconds and holds the latest reading, browser and proxy together, against the limit beside the model calls. The
+reading that brings the spend to the limit ends the run at once, as the time limit does, naming the browser's share, so
+a long step or an approval held for a person does not let the browser bill on; the driver's budget line names that share
+too. The reading replaces the last and is no cost line: the lines read at the stop are the bill, and a reading taken
+while the browser runs is unsettled, so a stop that fails does not report it as the bill. A throttled reading waits as
+long as the service asks, but no longer than the run has left. It trails the traffic, since the service meters proxy
+data in steps after it flows, so a run can pass its limit by one step plus what was still unmetered when it stopped. Nothing a page loads
+is held back, so screenshots, recordings and the live view show what a person's browser would. A time budget stops
 active work; the return also waits for owned requests and browser cleanup. Injected clients must honor
 cancellation and finish their cleanup. Returning while a paid request still runs would lose its cost receipt.
 

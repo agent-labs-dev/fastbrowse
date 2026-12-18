@@ -7,7 +7,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 /**
  * @param maxSteps Actions the run takes: each the driver chooses, a read or a refused done included, and each step code takes for it. None sets no step limit, which removes the only default bound.
  * @param maxJevCalls Logical Jev evaluations. A retried request adds cost but not a call.
- * @param maxDollars Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its cost is reported in the result but cannot stop the run that incurred it.
+ * @param maxDollars Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has metered so far. Metering trails the traffic, so a page heavy with media can pass the limit before the run stops.
  * @param maxSeconds Stops active work at the time budget. Returning also waits for owned request and browser cleanup.
  */
 public record Limits(

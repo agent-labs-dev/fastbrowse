@@ -4,7 +4,7 @@ description: "Install the fastbrowse extension, check it is connected, run a rea
 topic: Browsers and logins
 published: 2026-11-12
 updated: 2026-12-17
-verifiedAgainst: v0.12.2
+verifiedAgainst: v0.13.0
 verifiedOn: 2026-12-17
 ---
 
