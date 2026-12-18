@@ -5,7 +5,7 @@ one LLM conversation names the actions to take. Code owns authorization gates, s
 sends a done whose answer it cannot back with page quotes back to the LLM.
 
 ```sh
-dotnet add package Fastbrowse
+dotnet add reference path/to/fastbrowse/dotnet/src/Fastbrowse/Fastbrowse.csproj
 ```
 
 ```csharp
@@ -21,9 +21,8 @@ RunResult result = await fastbrowse.RunAsync("What is the top story's title?", n
 Console.WriteLine($"{result.Status} {result.Answer}");
 ```
 
-`StartAsync` runs the fastbrowse binary as `fastbrowse serve --stdio`. The package carries the binary for macOS
-(arm64, x64), Linux with glibc (arm64, x64) and Windows (x64) under `runtimes/<rid>/native`; `StartOptions.BinaryPath`
-or `FASTBROWSE_BINARY` runs a binary of your own instead. Model keys come from the environment, as the fastbrowse
+`StartAsync` runs a fastbrowse binary of your own as `fastbrowse serve --stdio`: set `StartOptions.BinaryPath` or
+`FASTBROWSE_BINARY`, and it throws naming both when neither is set. Model keys come from the environment, as the fastbrowse
 command reads them: `TYPESAFE_API_KEY` for Jev and `OPENROUTER_API_KEY` for the LLM. A run uses a Browser Use Cloud
 browser with `BROWSER_USE_API_KEY`, or your own Chrome through the fastbrowse extension with
 `new BrowserOptions { Local = true }`; `Launch = true` starts a separate Chrome instead. .NET 10 or newer.

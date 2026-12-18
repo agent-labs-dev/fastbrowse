@@ -614,8 +614,8 @@ once its browser has closed. `RunOptions` takes the same options as the SDK: `Ou
 
 Clients for Rust ([crates/fastbrowse](crates/fastbrowse)), Java and Kotlin ([java](java)) and .NET
 ([dotnet](dotnet)) are in this repository and run tasks the way the JavaScript and Go SDKs do. None is on
-crates.io, Maven Central or NuGet yet, so `cargo add fastbrowse`, the Maven coordinates and
-`dotnet add package Fastbrowse` do not resolve today.
+crates.io, Maven Central or NuGet, so `cargo add fastbrowse`, the Maven coordinates and
+`dotnet add package Fastbrowse` do not resolve. Build each from a checkout and give it a fastbrowse binary of your own.
 
 ## Use fastbrowse with your agent
 

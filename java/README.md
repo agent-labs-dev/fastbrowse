@@ -4,31 +4,22 @@ A browser agent that picks from the controls a page has. Every page is indexed i
 one LLM conversation names the actions to take. Code owns authorization gates, secret resolution and cost limits, and
 sends a done whose answer it cannot back with page quotes back to the LLM.
 
-The client is not on Maven Central yet, so the coordinates below do not resolve from a public repository. Until
-it is, install it from a checkout with `mvn -f java/pom.xml install` and run a fastbrowse binary of your own through
-`StartOptions.binaryPath` or `FASTBROWSE_BINARY`. Once published, add the client and the binary for each platform
-you run on (`natives-darwin-arm64`, `natives-darwin-x64`, `natives-linux-arm64`, `natives-linux-x64`,
-`natives-win32-x64`). Java 17 or newer.
+The client is built from this repository and is not on a package registry. Install it from a checkout with
+`mvn -f java/pom.xml install`, then depend on it as `dev.agentlabs:fastbrowse` at the checkout's version (in
+`java/pom.xml`). It needs a fastbrowse binary of your own, named by `StartOptions.binaryPath` or `FASTBROWSE_BINARY`.
+Java 17 or newer.
 
 ```xml
 <dependency>
   <groupId>dev.agentlabs</groupId>
   <artifactId>fastbrowse</artifactId>
-  <version>0.9.1</version>
-</dependency>
-<dependency>
-  <groupId>dev.agentlabs</groupId>
-  <artifactId>fastbrowse</artifactId>
-  <version>0.9.1</version>
-  <classifier>natives-linux-x64</classifier>
-  <scope>runtime</scope>
+  <version>0.13.0</version>
 </dependency>
 ```
 
 ```kotlin
-// Gradle
-implementation("dev.agentlabs:fastbrowse:0.9.1")
-runtimeOnly("dev.agentlabs:fastbrowse:0.9.1:natives-linux-x64")
+// Gradle, with mavenLocal() among the repositories
+implementation("dev.agentlabs:fastbrowse:0.13.0")
 ```
 
 ```java
@@ -50,9 +41,8 @@ Fastbrowse.start().use { fastbrowse ->
 }
 ```
 
-`Fastbrowse.start()` runs the fastbrowse binary as `fastbrowse serve --stdio`. The binary comes from the natives jar
-for the platform, unpacked once into the user cache directory; `StartOptions.binaryPath` or `FASTBROWSE_BINARY` runs
-a binary of your own instead. Model keys come from the environment, as the fastbrowse command reads them:
+`Fastbrowse.start()` runs the fastbrowse binary as `fastbrowse serve --stdio`: the one `StartOptions.binaryPath` or
+`FASTBROWSE_BINARY` names, and a start with neither fails. Model keys come from the environment, as the fastbrowse command reads them:
 `TYPESAFE_API_KEY` for Jev and `OPENROUTER_API_KEY` for the LLM. A run uses a Browser Use Cloud browser with
 `BROWSER_USE_API_KEY`, or your own Chrome through the fastbrowse extension with `BrowserOptions.builder().local(true)`;
 `.launch(true)` starts a separate Chrome instead.
