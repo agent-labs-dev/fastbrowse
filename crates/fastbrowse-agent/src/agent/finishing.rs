@@ -13,7 +13,7 @@ use super::{Agent, Outcome};
 use std::collections::HashSet;
 
 use crate::memory::{Fact, Notes};
-use crate::retrieval::{Screenshot, compose_answer, draft_answer, written_answer};
+use crate::retrieval::{Screenshot, WrittenAnswer, compose_answer, draft_answer, written_answer};
 
 /// The stop of a run that finished on a page asking to sign in before it shows what the task asks for (#1582).
 fn sign_in_wall() -> Stop {
@@ -277,6 +277,22 @@ impl Agent {
         }
         let evidence: Vec<Evidence> = state.notes.facts().iter().filter_map(|fact| fact.evidence.clone()).collect();
         let reports = intent != OutputIntent::CarriedOut;
+        // Data is the result whatever the answer shows, so a field Jev judged to need a tally is checked against the
+        // claims' tallies even where no written answer is worked out: a task asking for a screenshot or an action
+        // shipped a lowest price of $489 its claim's tally worked out as $476.
+        let data_problem = match state.chat.answer.clone().filter(WrittenAnswer::checks_data) {
+            Some(written) if matches!(intent, OutputIntent::Image | OutputIntent::CarriedOut) => {
+                let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
+                let steps = state.executed_steps();
+                let told = &state.chat.counts_told;
+                let checked =
+                    written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps, told);
+                let checked = self.trace.phase("tally", checked).await?;
+                state.chat.counts_told.extend(checked.told.iter().cloned());
+                checked.problem
+            }
+            _ => None,
+        };
         let answered = if intent == OutputIntent::Image {
             None
         } else if intent == OutputIntent::CarriedOut {
@@ -318,7 +334,7 @@ impl Agent {
             return Ok(None);
         }
         // A tally code cannot work out, or works out as another value, goes back with what code found.
-        if let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone()) {
+        if let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone()).or(data_problem) {
             self.stop_at_wall(state, observation).await?;
             // An answer that fails its checks on the page the site failed is that failure: a DONE on a 404 that read
             // only "Not Found" is refused for "no supported claims", naming nothing of the 404.

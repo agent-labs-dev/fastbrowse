@@ -1365,6 +1365,11 @@ impl WrittenAnswer {
     pub(crate) fn with_fields(self, fields: Vec<(String, String)>) -> Self {
         Self { fields, ..self }
     }
+
+    /// Whether data holds a value code checks against the claims' tallies.
+    pub(crate) fn checks_data(&self) -> bool {
+        !self.fields.is_empty()
+    }
 }
 
 /// The answer the driver wrote, with each tally worked out by code.
@@ -1414,10 +1419,14 @@ async fn finished_answer(
     driver: Option<(&HashSet<String>, &[(String, String)])>,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
-    let (claims, problem, told) = worked_claims(jev, llm, task, claims, notes, ledger, steps, driver).await?;
+    let (claims, problem, told, data_problem) =
+        worked_claims(jev, llm, task, claims, notes, ledger, steps, driver).await?;
     let claims = if numbers { numbered(claims) } else { claims };
     // Nothing was asked to be told, so the write-up is shown only where it holds and is never a shortfall.
     let problem = if reports { problem.or_else(|| (!reduced).then(|| UNREDUCED.to_string())) } else { None };
+    // Data is the result whatever the write-up shows: a task asking to be told nothing shipped a lowest price of $489
+    // its claim's tally worked out as $476.
+    let problem = [problem, data_problem].into_iter().flatten().reduce(|problem, data| format!("{problem} {data}"));
     Ok(tabled(columns, ComposedAnswer { problem, told, ..assemble_answer(&claims, notes, steps) }))
 }
 
@@ -1426,7 +1435,8 @@ async fn finished_answer(
 /// code works out is also left out, with the value code found: the text the driver wrote around its value describes
 /// that value, so writing code's value into it could pair it with the wrong record. A count the driver was already
 /// told the records of, in `driver`, stands as its reading instead, and the third value is the counts told now. Each of
-/// the driver's data fields that states a value only a tally works out must be one a claim's tally worked out.
+/// the driver's data fields that states a value only a tally works out must be one a claim's tally worked out; the
+/// fourth value says which are not.
 #[allow(clippy::too_many_arguments)]
 async fn worked_claims(
     jev: &dyn DecisionClient,
@@ -1437,10 +1447,10 @@ async fn worked_claims(
     ledger: Option<&Ledger>,
     steps: &[Value],
     driver: Option<(&HashSet<String>, &[(String, String)])>,
-) -> Result<(Vec<Claim>, Option<String>, Vec<String>)> {
+) -> Result<(Vec<Claim>, Option<String>, Vec<String>, Option<String>)> {
     let (driver, fields) = (driver.map(|(told, _)| told), driver.map_or(&[][..], |(_, fields)| fields));
     if claims.is_empty() {
-        return Ok((Vec::new(), Some("The composer returned no claims.".into()), Vec::new()));
+        return Ok((Vec::new(), Some("The composer returned no claims.".into()), Vec::new(), None));
     }
     let tokens = jev.profile().fit(None).tokens;
     // A record's name as tally.written puts that name in the computed part, so a claim that also copies it as a
@@ -1745,7 +1755,7 @@ async fn worked_claims(
         .filter(|(_, value)| !computed.iter().any(|worked| tally::states_value(value, worked)))
         .map(|(path, value)| format!("{} holds {}", text::repr(path), text::repr(value)))
         .collect();
-    if !untallied_fields.is_empty() {
+    let data_problem = (!untallied_fields.is_empty()).then(|| {
         let worked = if computed.is_empty() {
             "no claim's tally works out such a value: write it as a claim with a tally too".to_string()
         } else {
@@ -1754,13 +1764,13 @@ async fn worked_claims(
                 computed.iter().map(|value| text::repr(value)).collect::<Vec<_>>().join(", ")
             )
         };
-        problems.push(format!(
+        format!(
             "data states a record's place among records by a value, or a count or total of several records, that code \
              did not work out: {}, where {worked}.",
             untallied_fields.join("; ")
-        ));
-    }
-    Ok((claims, (!problems.is_empty()).then(|| problems.join(" ")), told))
+        )
+    });
+    Ok((claims, (!problems.is_empty()).then(|| problems.join(" ")), told, data_problem))
 }
 
 /// Said after a count the driver was told once which notes code counted, and wrote again as it read them: what it rests
@@ -2019,7 +2029,7 @@ mod tests {
     }
 
     async fn worked(jev: &dyn DecisionClient, task: &str, claims: Vec<BoundClaim>, notes: &Notes) -> Worked {
-        let (claims, problem, _) = worked_claims(jev, &READS, task, claims, notes, None, &[], None).await.unwrap();
+        let (claims, problem, _, _) = worked_claims(jev, &READS, task, claims, notes, None, &[], None).await.unwrap();
         Worked { claims, problem }
     }
 
@@ -2471,8 +2481,18 @@ mod tests {
                 .unwrap()
                 .with_fields(vec![("price".into(), held.into())]);
             let answer =
-                written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
-                    .await
+                written_answer(
+                &StatedLowest,
+                &READS,
+                "Find the cheapest flight",
+                &written,
+                &notes,
+                None,
+                true,
+                &[],
+                &HashSet::new(),
+            )
+            .await
                     .unwrap();
             assert_eq!(answer.problem.is_some(), problem, "{held}: {:?}", answer.problem);
             if let Some(problem) = answer.problem {
@@ -3904,18 +3924,18 @@ mod tests {
             let jev = Tallying::new(member, "£");
             async move {
                 let claims = claims.into_iter().map(BoundClaim::from).collect();
-                worked_claims(&jev, &READS, task, claims, notes, None, &[], Some(&told)).await.unwrap()
+                worked_claims(&jev, &READS, task, claims, notes, None, &[], Some((&told, &[]))).await.unwrap()
             }
         };
         // Written first, the count is refused with the records code counted, and code says it told them.
-        let (claims, problem, counted) = run(vec![count()], told.clone()).await;
+        let (claims, problem, counted, _) = run(vec![count()], told.clone()).await;
         assert!(claims.is_empty());
         let problem = problem.unwrap();
         assert!(problem.contains("writes '1' where code worked out '2' from these 2 records read"), "{problem}");
         assert_eq!(counted, [count().tally.unwrap().counted().unwrap()]);
         told.extend(counted);
         // Written again, it stands, marked as the driver's reading beside code's count.
-        let (claims, problem, counted) = run(vec![count()], told.clone()).await;
+        let (claims, problem, counted, _) = run(vec![count()], told.clone()).await;
         assert_eq!(problem, None);
         assert!(counted.is_empty());
         assert_eq!(
@@ -3929,11 +3949,11 @@ mod tests {
         // Quoting nothing, it rests on nothing.
         let mut bare = count();
         bare.evidence_ids.clear();
-        let (claims, problem, _) = run(vec![bare], told.clone()).await;
+        let (claims, problem, _, _) = run(vec![bare], told.clone()).await;
         assert!(claims.is_empty());
         assert!(problem.unwrap().contains("A count has no quote to rest on"));
         // A total is never told as a count, so it stays refused.
-        let (claims, problem, counted) = run(vec![sum()], told.clone()).await;
+        let (claims, problem, counted, _) = run(vec![sum()], told.clone()).await;
         assert!(claims.is_empty() && counted.is_empty());
         assert!(problem.unwrap().contains("A claim's total or extreme is not the one code works out"));
         told.insert(sum().tally.unwrap().counted().unwrap_or_default());
@@ -4268,7 +4288,7 @@ mod tests {
         let claims = vec![placed("Ada has the most quotes, with 5.", "Ada", 1, "5")];
         let checked = {
             let claims = claims.into_iter().map(BoundClaim::from).collect();
-            let (claims, problem, _) =
+            let (claims, problem, _, _) =
                 worked_claims(&jev, &misreads, task, claims, &notes, None, &[], None).await.unwrap();
             Worked { claims, problem }
         };
