@@ -67,8 +67,8 @@ fastbrowse is MIT-licensed open source software. Choose whether to run the agent
 
 | | Run it yourself (local / self-hosted) | fastbrowse Cloud (hosted API) |
 |:--|:--|:--|
-| **Where it runs** | Your machine via the CLI, MCP server or Python, JS or Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai` |
-| **Browser** | Your signed-in Chrome (via extension), local Chrome or Browser Use Cloud (`--cloud`) | Operated by Agent Labs; sealed sessions persist logins across runs |
+| **Where it runs** | Your machine via the CLI, MCP server or Python, JS or Go SDK | Managed, isolated Chrome per run behind `api.fastbrowse.ai`, from its SDK or `fastbrowse --hosted` |
+| **Browser** | Your signed-in Chrome (via extension), local Chrome or a Browser Use Cloud browser (`--cloud`, which is not fastbrowse Cloud) | Operated by Agent Labs; sealed sessions persist logins across runs |
 | **Keys and billing** | Bring your own model key (`OPENROUTER_API_KEY`), or point both models at local endpoints with no API key | One console account; pay per run (free tier includes $2.00/month in run credit) |
 | **Extra features** | Direct access to desktop sessions, local files and custom SDK callbacks | Schedules, webhooks, stored vaults, multi-user isolation and run history |
 | **Best for** | Local development, coding agents and tasks using your own signed-in Chrome | Production apps, parallel jobs and tasks that run while your laptop is closed |
@@ -190,7 +190,7 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
-`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting, sending or signing out; without it the
+`--authorize` lets the run take irreversible actions, such as submitting, paying, deleting, sending or signing out, when the task asks for them; without it the
 run stops at `needs_input` before one.
 
 The [command-line reference](docs/cli.md#flags) has every flag, your own signed-in Chrome and Bitwarden logins,
@@ -666,7 +666,7 @@ The server's flags set what a calling model may do; a call can ask for less, nev
 | `--allow-authorize` | let a call pass `authorize`; without it irreversible actions always stop at `needs_input` |
 | `--secret NAME=ENV_VAR@ORIGIN` | typed when a call's start page is on `ORIGIN`; the model sees `NAME` only |
 | `--bitwarden ITEM` | a vault login a call may name in `bitwarden` |
-| `--max-steps N`, `--max-dollars N`, `--max-seconds N` | ceilings per call; steps default to 100, the others to unlimited; with no step limit and no other limit, nothing bounds a run |
+| `--max-steps N`, `--max-dollars N`, `--max-seconds N` | ceilings per call; the dollar ceiling covers a cloud browser's charges as the service meters them; steps default to 100, the others to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--max-concurrent N` | runs at once, default 1; more calls wait |
 | `--transport http`, `--host`, `--port` | streamable HTTP at `/mcp` instead of stdio |
 
@@ -683,6 +683,9 @@ Three rules keep a run from doing harm or leaking a credential.
 - **Irreversible actions.** Jev judges each click, key chord, file attached to an input and dialog acceptance,
   including Enter presses.
   - Without authorization, an irreversible action stops at `needs_input`.
+  - Authorization covers what the task asks for: a step it names, or one its outcome cannot take effect without, such
+    as a crop dialog's save or a wizard's next. A task that asks only to fill a form in does not ask to send it, and a
+    step the task leaves for you is not taken.
   - An action the task says not to take ("do not click Upload") is refused, authorized or not.
   - This is a classifier, not a guarantee: a page can word a harmful control to look harmless.
   - Each question about a save names the fields the run replaced, with their values before and after, so an edit of

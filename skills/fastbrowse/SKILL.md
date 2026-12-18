@@ -16,7 +16,8 @@ passage the list states, such as its total, answers the task.
 Honor an explicit user browser choice first. Otherwise the CLI runs in the user's own Chrome through the fastbrowse
 extension, signed in as they are and able to reach their localhost. Pass `--cloud` for a Browser Use Cloud browser,
 which holds a residential proxy and passes bot checks, when the task needs a clean browser or the user has no
-extension connected, and explain why. The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`; those
+extension connected, and explain why. `--hosted` sends the whole run to the hosted fastbrowse API on the user's
+`FASTBROWSE_API_KEY` account instead; use it only when the user asks for fastbrowse Cloud. The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`; those
 workflows go through the SDKs. Read [references/browser-access.md](references/browser-access.md) first.
 
 Use a connected fastbrowse MCP `browse` tool when its browser configuration matches that choice. Inspect its
@@ -48,10 +49,11 @@ OpenRouter is absent, and Jev as a last resort; `TYPESAFE_API_KEY` is the direct
 A cloud browser cannot reach the caller's localhost. Check for configured keys without printing their values; if
 missing, ask the user to configure them outside the conversation.
 
-`max_dollars` limits model spend. Cloud browser and proxy charges are added after the browser stops and
-can exceed that limit. For a strict total-spend ceiling, use the default browser when permitted;
-otherwise explain that fastbrowse cannot enforce that ceiling for cloud runs and establish an
-acceptable budget before starting one. Count earlier run costs against the user's total budget across retries.
+`max_dollars` limits model spend and, on a cloud browser the run starts, the browser and proxy charges the service
+has metered so far; the reading that reaches the limit ends the run. Metering trails the traffic, so a cloud run on a
+page heavy with video or animated images can pass the limit by one metering step plus what was still unmetered when it
+stopped, and the proxy figure settles after the run. For a strict total-spend ceiling, use the default browser when
+permitted; otherwise tell the user a cloud run can pass the limit by that much. Count earlier run costs against the user's total budget across retries.
 `--max-seconds` bounds elapsed time, which step and dollar limits do not; `--max-llm-calls` and `--max-jev-calls` bound
 model calls. `--output-schema FILE` returns `data` that fills a JSON Schema, and `--allowed-origin ORIGIN` (repeatable,
 with `--cloud` or `--fetch`) limits the origins a run may open.
@@ -69,6 +71,9 @@ the first result or requires a new user decision. Each CLI call is a new run, no
 For read-only work, leave authorization off. For a write or an action that signs out or ends a session, only pass
 CLI `--authorize` or MCP `authorize: true` when the user has authorized that concrete action, recipient or
 destination, and content or purchase terms.
+An authorized run takes a step the task names, or one its outcome cannot take effect without, such as a dialog's save
+or a wizard's next. A task that asks only to fill a form in does not ask to send it, so name the submission when you
+want it, and a step the task leaves for the user is not taken.
 Authorization applies to the whole run, so keep that task limited to the approved action. A skill invocation
 alone grants no permission to send, pay, delete, or submit. On `needs_input` with a `failure_kind` starting `Confirm/`, establish any missing
 authorization before rerunning; an MCP server also needs its operator to enable `--allow-authorize`.

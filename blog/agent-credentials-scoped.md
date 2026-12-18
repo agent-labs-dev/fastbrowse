@@ -3,9 +3,9 @@ title: Browser agent logins without sharing passwords
 description: "Three ways to let a fastbrowse run act in your account: your own signed-in Chrome, a cloud profile, or a login typed from a Bitwarden vault."
 topic: Browsers and logins
 published: 2026-11-01
-updated: 2026-12-11
-verifiedAgainst: v0.12.2
-verifiedOn: 2026-12-11
+updated: 2026-12-17
+verifiedAgainst: v0.13.0
+verifiedOn: 2026-12-17
 ---
 
 fastbrowse offers three ways to let a run act in your account. In order of how much you hand over:
@@ -43,7 +43,7 @@ await run_task(
 
 ## Use a cloud profile
 
-With `--cloud`, `--cloud-profile` runs as a profile someone signed into once. The run inherits its cookies, and no model sees a credential. A cloud browser is billed for its time, separately from any cap on model spend.
+With `--cloud`, `--cloud-profile` runs as a profile someone signed into once. The run inherits its cookies, and no model sees a credential. A cloud browser is billed for its time and proxy traffic, and a dollar cap holds those charges as the service meters them.
 
 ## Type the login from a vault
 

@@ -8,7 +8,6 @@ one catches a doc that has drifted from the code.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import posixpath
 import re
@@ -210,27 +209,25 @@ def media_references(sources: dict[str, str]) -> dict[str, list[str]]:
     return found
 
 
-def surface(root: Path) -> str:
-    """A fingerprint of the user-visible command line: the flags, statuses and exit codes a recording shows."""
+def surface(root: Path) -> set[str]:
+    """The user-visible command line as items: each declared flag, status and exit code."""
     # Only the modules that build the command line `fastbrowse` ships. Every other `--flag` in the tree belongs to
     # an internal tool (the eval harness, an audit runner), and counting one here failed a recording that still
     # showed the same product whenever such a tool gained a switch.
     # A checkout may not carry every one of them, and a missing file declares no flag.
-    parts = sorted(
-        {
-            flag
-            for name in CLI_SURFACE
-            if (root / name).is_file()
-            for flag in FLAG_DECLARATION.findall(read(root / name))
-        }
-    )
-    parts += sorted(f"{member}={name}" for member, name in statuses(root).items())
-    parts += sorted(f"{member}:{code}" for member, code in exit_codes(root).items())
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+    items = {
+        f"flag:{flag}"
+        for name in CLI_SURFACE
+        if (root / name).is_file()
+        for flag in FLAG_DECLARATION.findall(read(root / name))
+    }
+    items |= {f"status:{member}={name}" for member, name in statuses(root).items()}
+    items |= {f"exit:{member}:{code}" for member, code in exit_codes(root).items()}
+    return items
 
 
 def check_media(root: Path, copy: dict[str, str]) -> list[str]:
-    """Every asset the copy shows exists, is not empty, and was recorded against the surface we ship now."""
+    """Every asset the copy shows exists, is not empty, and still shows only what we ship."""
     problems = []
     referenced = media_references(copy)
     for path, sources in sorted(referenced.items()):
@@ -247,15 +244,19 @@ def check_media(root: Path, copy: dict[str, str]) -> list[str]:
 
     recorded = json.loads(read(record)).get("assets", {}) if record.exists() else {}
     now = surface(root)
+    # An asset records the flags, statuses and exit codes it shows (none for a logo or a diagram that names
+    # none). Only losing one of those makes it a picture of a product we no longer ship; a flag added elsewhere
+    # does not touch it.
     for path in sorted(referenced):
         entry = recorded.get(path)
         if entry is None:
             problems.append(f"{MEDIA_RECORD}: no record for `{path}`")
             continue
-        if entry.get("surface") != now:
+        gone = sorted(set(entry.get("surface", [])) - now)
+        if gone:
             problems.append(
-                f"{MEDIA_RECORD}: `{path}` was recorded against a different command line or status set, "
-                "so it shows a product we no longer ship. Re-record it and run --write"
+                f"{MEDIA_RECORD}: `{path}` shows {', '.join(gone)}, which the command line no longer has, "
+                "so it shows a product we no longer ship. Re-record it and update its `surface`"
             )
     for path in sorted(set(recorded) - set(referenced)):
         problems.append(f"{MEDIA_RECORD}: `{path}` is recorded but no copy shows it")
@@ -278,14 +279,14 @@ def check(root: Path = ROOT) -> list[str]:
 
 
 def write_record(root: Path = ROOT) -> None:
-    """Record what each shown asset is, and the surface it was recorded against."""
+    """List each shown asset, keeping what it shows. A new asset starts with no surface: name what it shows."""
     copy = {name: read(root / name) for name in COPY if (root / name).exists()}
     record = root / MEDIA_RECORD
     existing = json.loads(read(record)).get("assets", {}) if record.exists() else {}
     assets = {}
     for path in sorted(media_references(copy)):
         entry = existing.get(path, {})
-        entry["surface"] = surface(root)
+        entry.setdefault("surface", [])
         assets[path] = entry
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({"assets": assets}, indent=2) + "\n", encoding="utf-8")

@@ -147,6 +147,10 @@
     "fingerprint": "56aab0583458129c",
     "version": 7
   },
+  "mock-crop-logo": {
+    "version": 3,
+    "fingerprint": "124ad582fb941ea2"
+  },
   "mock-custom-select": {
     "version": 1,
     "fingerprint": "97a7e2edd06d0f18"
@@ -226,6 +230,10 @@
   "mock-report-total": {
     "fingerprint": "64fd58c81dedde8e",
     "version": 8
+  },
+  "mock-review-project": {
+    "version": 2,
+    "fingerprint": "20c4d3e85ddc06c6"
   },
   "mock-shadow-dom": {
     "version": 8,

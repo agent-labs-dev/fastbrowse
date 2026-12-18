@@ -213,14 +213,18 @@ def test_encryption_retains_raw_artifacts_without_plaintext_upload(tmp_path, mon
         ({}, 0, 0),
         ({}, 1, 1),
         ({"unpriced_exchanges": 1}, 0, 1),
-        ({"recorded_cost_usd": 4.0}, 0, 1),
+        ({"recorded_cost_usd": 4.0, "second": True}, 0, 1),
         ({"misses": ["missing request"]}, 0, 1),
         ({"result": {"grade": {"passed": False}}}, 0, 1),
     ],
 )
 def test_fill_requires_priced_complete_converged_result(tmp_path, monkeypatch, changes, returncode, expected):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(helper, "configuration", lambda _: (None, ["fixture-id"]))
+    # A lone task holds any overshoot of its share (the last request can carry a shard past it), so a fill is
+    # over budget only when the spend before its last task exceeds the budget.
+    second = changes.pop("second", False)
+    ids = ["fixture-id", "second-id"] if second else ["fixture-id"]
+    monkeypatch.setattr(helper, "configuration", lambda _: (None, ids))
     monkeypatch.setattr(helper, "identity", lambda: {"git_sha": "exact"})
     monkeypatch.setenv("EVAL_FILL_BUDGET", "3")
     monkeypatch.setattr(sys, "argv", ["eval_diagnostics", "fill"])
@@ -232,9 +236,10 @@ def test_fill_requires_priced_complete_converged_result(tmp_path, monkeypatch, c
         "result": {"grade": {"passed": True}},
         **changes,
     }
+    entries = [entry, {**entry, "task": "second-id", "recorded_cost_usd": 0.5}] if second else [entry]
 
     def run(command, **kwargs):
-        Path("artifacts/evals/diagnostics/fill.json").write_text(json.dumps({"tasks": [entry]}))
+        Path("artifacts/evals/diagnostics/fill.json").write_text(json.dumps({"tasks": entries}))
         return SimpleNamespace(returncode=returncode)
 
     monkeypatch.setattr(helper.subprocess, "run", run)

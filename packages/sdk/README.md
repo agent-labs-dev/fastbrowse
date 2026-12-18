@@ -26,6 +26,10 @@ Chrome instead. A process inside a sandbox reaches the extension only when the s
 directory and connect to its sockets; otherwise the run ends `error` and
 [names the refusal](../../docs/troubleshooting.md#the-extension-is-not-connected). Without either a run starts a Browser Use Cloud browser, which needs `BROWSER_USE_API_KEY`.
 
+This SDK always runs the agent on your machine, with your model keys, whichever browser it drives. To send the whole
+run to the hosted fastbrowse API instead, with its models and browser billed to your `FASTBROWSE_API_KEY` account, use
+the command line's [`--hosted`](../../docs/cli.md).
+
 `await fastbrowse.extensionStatus()` reads the extension's state without starting a run: whether this fastbrowse is registered as its host, which browsers are connected (by the label `extensionBrowser` takes) and which hosts this process could not reach. When the registry cannot be read, `registrationError` says why and `registered` is false. It spends nothing.
 
 ## First run
@@ -112,8 +116,10 @@ A run reads pages over HTTP until the task needs a browser. `fetch: true` never 
 starts one from the first step; the server refuses the two together. A fetched page can only follow links and scroll, so the
 server also refuses `fetch: true` with the browser choices, `inputs`, `attachments`, any `secrets` or
 `authorization.irreversibleActions`. `authorization.irreversibleActions` allows the run to commit actions code
-judges irreversible, such as submitting, paying, deleting, sending or ending a signed-in session; without it an
-unauthorized run stops at `needs_input` before one. `allowedOrigins` limits the documents a run
+judges irreversible, such as submitting, paying, deleting, sending or ending a signed-in session, when the task names
+the step or its outcome cannot take effect without it; a task that asks only to fill a form in does not ask to send
+it, and a step the task leaves for the person is not taken. Without it a run stops at `needs_input` before an
+irreversible action. `allowedOrigins` limits the documents a run
 may open, read and control to those exact origins: navigations, redirects, frames and popups elsewhere are refused
 before they are sent, so a sign-in that redirects through another origin needs it listed too. It scopes documents,
 not the network, and a scoped run sends no frames and cannot `record`.

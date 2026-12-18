@@ -35,15 +35,17 @@ async fn a_secret_fill_withholds_every_later_frame_whatever_a_reading_says() {
         "fingerprint", "guard", [100, 100], false, false, "https://example.test/", [1280, 720], true, true
     ]}});
     // The measurements, then the field handed focus with nothing over it; the insertion is the next script. The
-    // press that focuses the field is reported by the input watch, as a page's would.
+    // press that focuses the field, and the click it makes, are reported by the input watch, as a page's would.
     fake.queue(
         "Runtime.evaluate",
         [measured.clone(), measured, json!({"result": {"value": [1, false, true, "none"]}})],
     );
-    fake.emit_on(
-        "Input.dispatchMouseEvent",
-        json!({"method": "Runtime.bindingCalled", "params": {"name": "__fastbrowseInputPress", "payload": "1"}}),
-    );
+    for payload in ["1", "click"] {
+        fake.emit_on(
+            "Input.dispatchMouseEvent",
+            json!({"method": "Runtime.bindingCalled", "params": {"name": "__fastbrowseInputPress", "payload": payload}}),
+        );
+    }
     let action = Action {
         target_id: Some(observation.controls[0].id.clone()),
         text: Some("not-a-real-secret".into()),

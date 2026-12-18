@@ -338,14 +338,23 @@ impl Agent {
                     Err(flow) => (self.stopped(flow, slot.as_mut(), &ledger).await, false, false),
                 }
             });
-            // Reporting can await providers too, so the same deadline must cover the stop path.
-            let outcome = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline.into(), running).await.ok(),
-                None => Some(running.await),
+            // Reporting can await providers too, so the same deadline must cover the stop path. A cloud browser's
+            // reading that reaches the dollar limit ends the run as the clock does: checked only between actions, a
+            // long step or an approval held for a person let the browser bill on past the limit.
+            let clock = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let outcome = tokio::select! {
+                ended = running => Ok(ended),
+                () = clock => Err(None),
+                reached = ledger.browser_reached() => Err(Some(reached)),
             };
             let ended = match outcome {
-                Some(ended) => ended,
-                None => {
+                Ok(ended) => ended,
+                Err(None) => {
                     let limit = ledger.stated().max_seconds.unwrap_or_default();
                     let notes = slot.as_ref().map(|state| state.notes.clone()).unwrap_or_default();
                     let mut result = self.partial_result(
@@ -357,6 +366,19 @@ impl Agent {
                         Some(BudgetStop { resource: BudgetResource::Seconds, limit }),
                     );
                     result.failure_kind = Some(BROWSING_TIME.into());
+                    (result, false, false)
+                }
+                Err(Some(reached)) => {
+                    let notes = slot.as_ref().map(|state| state.notes.clone()).unwrap_or_default();
+                    let mut result = self.partial_result(
+                        &notes,
+                        slot.as_ref(),
+                        &ledger,
+                        Status::BudgetExceeded,
+                        Some(reached.to_string()),
+                        Some(reached.budget.clone()),
+                    );
+                    result.failure_kind = Some(reached.failure_kind());
                     (result, false, false)
                 }
             };
@@ -587,7 +609,12 @@ impl Agent {
         // treating other opening failures as a run that reached its first page.
         if let Err(flow) = opened {
             match prepared {
-                Ok(state) if matches!(&flow, Flow::Browser(BrowserError::NeedsBrowser(_))) => {
+                Ok(mut state) if matches!(&flow, Flow::Browser(BrowserError::NeedsBrowser(_))) => {
+                    // The browser opens where the read reached: asking for the start again repeats a request the
+                    // server answered, and a single-use sign-in link refuses the second one (#1599).
+                    if let Some(reached) = self.page.browser_address() {
+                        state.started_url = Some(reached);
+                    }
                     self.seen().resume = Some(Resume { state, url: None });
                 }
                 Ok(_) | Err(_) => {}

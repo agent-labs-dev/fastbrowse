@@ -27,7 +27,7 @@ use super::helpers::{caller_link, describe, dialog_question, earlier_text_fact, 
 use super::seeing::cards;
 use super::state::{Edits, Flow, Held, OutputIntent, RunState, Step, Stop, Unsure};
 use crate::memory::Notes;
-use crate::policy::{Decision, Given, HistoryEntry, screenshot_reference};
+use crate::policy::{Commit, Decision, Given, HistoryEntry, screenshot_reference};
 use crate::verification::{page_state, page_verdict_state};
 
 /// Why a conditional commit is refused when the page does not show its condition met, by which of Jev's answers
@@ -887,11 +887,17 @@ impl Agent {
     ) -> Step {
         let thresholds = &self.config.thresholds;
         let authorized = state.authorization.irreversible_actions;
+        let earlier =
+            unclicked_commit(&state.history, observation, decision.operation, decision.target.as_ref(), label);
+        let unclicked = earlier.is_some();
+        let unclicked_request = earlier.is_some_and(|entry| !entry.approved);
         // The run's own steps go to every question about the action, not only the condition check: the page's text
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
         let mut stated = action.clone();
-        stated.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
+        let open = (observation.modal.as_deref().filter(|name| !name.is_empty()))
+            .map(|name| (name, observation.document_key.as_str()));
+        stated.push(&steps_taken(&state.history, open).map_plain(|quoted| self.redact(quoted)));
         let action = &stated;
         let mut questions = IndexMap::new();
         if let Some(irreversible) = irreversible {
@@ -964,8 +970,12 @@ impl Agent {
             }
             let reversible = probability.is_some_and(|p| p <= thresholds.irreversible_above);
             // Authorization is what lets a run take what the task asks for; `requested` asked of an unauthorized run only
-            // informs the person.
-            let wanted = authorized && requested.is_some_and(|p| p > thresholds.requested_above);
+            // informs the person. A press of this control the run counted as a commit, but for which Chrome sent no
+            // click, was the task's request carried out only if the control acted on the press: the retry goes to the
+            // page check below, which refuses it once the page shows it done. Refused as an extra commit, a Post whose
+            // first press did nothing was never sent (#1723). A press the person approved was never read as the task's
+            // request, so it carries none to its retry, which goes back to them.
+            let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked_request);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
             if reversible && keeps && !wanted {
@@ -999,6 +1009,7 @@ impl Agent {
             }
             if reversible || wanted {
                 state.committing = !reversible;
+                state.approved = false;
                 state.keeping = keeps;
                 self.trace_authorization(
                     state,
@@ -1013,7 +1024,13 @@ impl Agent {
         // more Post click (#1317). The extra action is refused instead, so Jev sees it failed and can finish.
         let held = format!("{} {}", decision.operation, text::repr(label));
         let reason = format!("{held} {}", if authorized { NOT_ASKED } else { NOT_AUTHORIZED });
-        if state.commits > 0 {
+        // The person approved this control's earlier press, which may have sent nothing, so they decide the retry with
+        // that said: refused as an extra commit, an approved Post that Chrome sent no click for was never sent (#1723).
+        // With no one to ask, the retry is refused once as any extra commit is, so the driver is told the rule rather
+        // than the run stopping for a confirmation no one can give.
+        let asks_again = unclicked && self.approve.is_some();
+        let reason = if asks_again { format!("{reason} {UNCLICKED_RETRY}") } else { reason };
+        if state.commits > 0 && !asks_again {
             self.trace_authorization(state, decision, GateReason::UnrequestedChange);
             let why = "would commit what the task does not ask for, after this run made the commits it does ask for";
             return self.refuse_once(state, observation, decision, label, why).await;
@@ -1067,6 +1084,7 @@ impl Agent {
         match approve(request).await {
             Approval::Approved => {
                 state.committing = true;
+                state.approved = true;
                 self.trace_authorization(state, decision, GateReason::PersonApproved);
                 Some(Ok(()))
             }
@@ -1657,12 +1675,49 @@ impl Agent {
     }
 }
 
+/// Why a retry of a press counted as a commit is asked about again: Chrome sent no click for that press.
+const UNCLICKED_RETRY: &str = "An earlier press of it was counted as a commit, but Chrome sent no click for that press \
+                               because the pressed element was replaced while held down, so it may have sent nothing; \
+                               the page shows whether it did.";
+
+/// The latest commit the run counted on this control, when it was a press Chrome sent no click for: that commit was
+/// made only if the control acted on the press. A clicked commit of it since is a commit made, and a retry after it is
+/// an extra one (#1317). The control is the one the press went to, by its form, frame, place in its list and document,
+/// not its label: a Post under another comment reads alike and was never pressed.
+fn unclicked_commit<'a>(
+    history: &'a [HistoryEntry],
+    observation: &Observation,
+    operation: Operation,
+    target: Option<&Control>,
+    label: &str,
+) -> Option<&'a HistoryEntry> {
+    let target = target?;
+    let place = fastbrowse_core::safety::item_place(target);
+    history
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.commit == Some(Commit::Taken)
+                && entry.operation == Some(operation)
+                && entry.target.as_deref() == Some(label)
+                && entry.form_id == target.form_id
+                && entry.frame_id == target.frame_id
+                && entry.place == place
+                && entry.document_key.as_deref() == Some(observation.document_key.as_str())
+        })
+        .filter(|entry| entry.no_click)
+}
+
 /// The steps a run took, in order, as the facts a condition is judged against: a task says "then" of steps whose
 /// effect the page no longer shows. Empty when the run took none. A secret's value is never named.
 ///
+/// The step that opened `open`, the dialog open now on its document, says so: listed as a bare "upload 'Logo'", the
+/// step read as the attach the task asked for already done, and the crop dialog's Save As Logo it opened as an extra
+/// change, 0.17 to 0.23 requested; told the upload opened that dialog, 0.78 to 0.85 (#1779).
+///
 /// Each line's words are code's and what it quotes is the page's or the caller's, so a one-character secret blanks
 /// none of the words (#1631).
-pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
+pub(super) fn steps_taken(history: &[HistoryEntry], open: Option<(&str, &str)>) -> Text {
     let mut steps = Text::default();
     for entry in history.iter().filter(|entry| entry.outcome == StepOutcome::Executed) {
         // Back, Escape and a wait have no target, and are the steps the page shows no trace of.
@@ -1677,6 +1732,21 @@ pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
                 steps.push_rule(" with ");
                 steps.push_plain(&text::repr(text));
             }
+        }
+        if let Some((name, _)) =
+            entry.opened_modal.as_ref().filter(|(name, document)| open == Some((name.as_str(), document.as_str())))
+        {
+            steps.push_rule(", which opened the dialog ");
+            steps.push_plain(&text::repr(name));
+            steps.push_rule(", open now");
+        }
+        // Listed as a plain click, a press Chrome sent no click for read as the commit made, and the retry was judged
+        // not asked for or the commit judged done on a page showing nothing posted (#1723).
+        if entry.no_click {
+            steps.push_rule(
+                ", for which Chrome sent no click: the pressed element was replaced while held down, so a control that \
+                 acts on the click did not act, and one that acts on the press may have",
+            );
         }
         steps.push_rule("\n");
     }

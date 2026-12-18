@@ -28,9 +28,10 @@
     return source;
   };
   const registry = (window.__fastbrowse ||= { ids: new WeakMap(), nodes: new Map(), next: 1 });
-  const granted = doc => {
+  // `frame` is the frame the walk came through, not `frameElement`: Salesforce's sandbox frame answers that with null,
+  // and a frame with no `src` whose document was written from a granted page was read as the page itself (#1780).
+  const granted = (doc, frame) => {
     if (allowedOrigins === null) return true;
-    const frame = doc.defaultView.frameElement;
     if (frame) {
       if (frame.hasAttribute('srcdoc') || !frame.getAttribute('src')) return false;
       const source = new URL(frame.src);
@@ -479,6 +480,8 @@
   // chosen was refused as unanswered because "the dates chosen" had nothing to quote. A filled control reads as
   // "Label: value" after the text around it. Password and agent-typed secret values never leave the page.
   const CONTROLS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
+  // WAI-ARIA 1.2 marks these roles' children presentational, and HTML lets a button hold phrasing content only.
+  const ONE_LABEL = `button,${roleSelector(['button', 'tab', 'option', 'radio', 'checkbox', 'switch', 'menuitemradio', 'menuitemcheckbox'])}`;
   const UNFILLED = new Set(['hidden', 'password', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file']);
   const nameOf = (e, seen = new Set()) => {
     if (!e || seen.has(e)) return '';
@@ -663,12 +666,39 @@
     return runs;
   }
 
+  // Whether an item is of a kind (its tag and run's classes) that a list like its own holds three or more of. A page can
+  // split one result set into lists: a flight search listed two "Top flights" above 33 "Other flights", the pair was
+  // read line by line, a minimum over the records never saw the $489 fare in it, and the run answered $743. The
+  // evidence is the page's own markup: it declares both containers lists and the card an item, and builds both lists
+  // alike. Classes alone are no evidence, on the card or on its container too: utility classes repeat across unrelated
+  // parts, and a lone section styled like three footer columns lost its heading inside one record. An item can add
+  // state classes to its run's, as in `runsOf`: the one highlighted result is still a result. A classless run is left
+  // out, since every plain list item is of its kind. Kept per root and kind of list, so each is searched for once.
+  const kindOf = e => `${e.tagName} ${e.getAttribute('role') ?? ''} ${[...e.classList].sort().join(' ')}`;
+  const longRuns = new WeakMap();
+  function listedElsewhere(el) {
+    const list = el.parentElement;
+    if (!el.matches(ITEM) || !list?.matches(LIST)) return false;
+    const root = el.getRootNode();
+    if (!longRuns.has(root)) longRuns.set(root, new Map());
+    const known = longRuns.get(root);
+    const kind = kindOf(list);
+    if (!known.has(kind)) {
+      const alike = [...root.querySelectorAll(LIST)].filter(other => kindOf(other) === kind);
+      known.set(kind, alike.flatMap(other => [...runsOf(other).cardsOf])
+        .filter(([, cards]) => cards.length >= 3)
+        .map(([key]) => key.split(' ').filter(Boolean))
+        .filter(([, ...classes]) => classes.length));
+    }
+    return known.get(kind).some(([tag, ...classes]) => tag === el.tagName && classes.every(c => el.classList.contains(c)));
+  }
+
   // A classless div repeated three times is usually page layout; a record is a styled unit or a semantic item.
   function repeated(el) {
     if (!el.classList.length && el.tagName !== 'ARTICLE' && el.tagName !== 'LI') return false;
     const runs = el.parentNode ? runsOf(el.parentNode) : null;
     const siblings = runs?.cardsOf.get(runs.keyOf.get(el)) ?? [];
-    if (siblings.length >= 3) return true;
+    if (siblings.length >= 3 || listedElsewhere(el)) return true;
     // Linked cards can sit inside an unlabelled list wrapper, so distinct destinations establish the pair.
     if (siblings.length === 2 && el.tagName === 'A' && siblings.every(sibling => sibling.hasAttribute('href'))) {
       return new Set(siblings.map(sibling => sibling.href)).size === siblings.length;
@@ -811,6 +841,7 @@
   const flatAll = (root, selector) =>
     flatChildren(root).flatMap(n => (n.nodeType === 1 ? [...(n.matches(selector) ? [n] : []), ...flatAll(n, selector)] : []));
   const holdsPlaced = e => flatAll(e, PLACED).length > 0;
+  const OWN_BLOCK = `${PLACED},h1,h2,h3,h4,h5,h6,table,iframe,frame,a[href]`;
   // An item's place, or null where it has none: a size of 0 is one the page says it does not know. Read once per item,
   // since every block inside an item, and inside the items nested in it, asks for it.
   const places = new Map();
@@ -926,6 +957,17 @@
       pushFields(el);
       return;
     }
+    // A button and the ARIA roles whose children are presentational have one label, however its parts are laid out.
+    // A sort tab's "Cheapest" and "from $476" read as two blocks: the value lost what it was the lowest of, Jev judged
+    // it no stated minimum, and an answer over a list ranked otherwise went unchecked against it (#1789).
+    // Pages nest more than a label in one all the same, and what has a block or a place of its own keeps it: a fare
+    // option's repeated perks are records, a link has a destination, and a shadow tree of blocks is read as those.
+    const apart = c => c.matches(OWN_BLOCK) || shadowBlocks(c) || recordText(c) !== null;
+    if (el.matches(ONE_LABEL) && !shadowBlocks(el) && !flatAll(el, '*').some(apart)) {
+      push('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, [el]);
+      pushFields(el);
+      return;
+    }
     walk(el);
   }
 
@@ -937,18 +979,20 @@
   const enteredShadows = new WeakSet();
   function enter(e, headings) {
     entered.add(e);
+    // Reading a cross-origin frame's document throws, and so does any read of a document the page hands out as a
+    // proxy it has revoked, as Salesforce's sandbox frame does (#1780): either is a frame the read cannot see into.
     let inner = null;
+    let body = null;
     try {
       inner = e.contentDocument;
-    } catch {
-      inner = null;
-    }
-    if (!inner?.body || !granted(inner)) {
+      body = inner?.body;
+    } catch {}
+    if (!body || !granted(inner, e)) {
       inaccessible++;
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;
-    scope(inner.body, child, child, headings);
+    scope(body, child, child, headings);
   }
 
   // `text` false reads only what the root's elements observe: its text was read in a run around its host.

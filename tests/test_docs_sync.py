@@ -1,5 +1,6 @@
 """The doc check has to catch the drift it exists for, not just pass on a clean tree."""
 
+import json
 from pathlib import Path
 
 from scripts.docs_sync import (
@@ -9,7 +10,6 @@ from scripts.docs_sync import (
     check_links,
     check_media,
     check_statuses,
-    surface,
 )
 
 
@@ -150,17 +150,55 @@ def test_media_without_a_record_is_reported(tmp_path: Path) -> None:
     assert any("no record" in problem for problem in problems)
 
 
-def test_a_recording_of_a_surface_we_no_longer_ship_is_reported(tmp_path: Path) -> None:
-    (tmp_path / "docs/assets").mkdir(parents=True)
-    (tmp_path / "docs/assets/demo.gif").write_bytes(b"GIF89a")
-    (tmp_path / "docs/assets/media.json").write_text('{"assets": {"docs/assets/demo.gif": {"surface": "old"}}}\n')
-    (tmp_path / "src/fastbrowse").mkdir(parents=True)
-    (tmp_path / "src/fastbrowse/models.py").write_text('class Status(StrEnum):\n    COMPLETE = "complete"\n')
-    (tmp_path / "crates/fastbrowse-cli/src").mkdir(parents=True)
-    (tmp_path / "crates/fastbrowse-cli/src/cli.rs").write_text("pub fn exit_code(status: Status) -> i32 {\n}\n")
-    copy = {"README.md": "![a demo](docs/assets/demo.gif)\n"}
+def _checkout(root: Path, flags: list[str]) -> None:
+    (root / "src/fastbrowse").mkdir(parents=True, exist_ok=True)
+    (root / "src/fastbrowse/models.py").write_text('class Status(StrEnum):\n    COMPLETE = "complete"\n')
+    (root / "crates/fastbrowse-cli/src").mkdir(parents=True, exist_ok=True)
+    declared = "".join(f'Opt::flag("{flag}"),\n' for flag in flags)
+    (root / "crates/fastbrowse-cli/src/cli.rs").write_text(
+        declared + "pub fn exit_code(status: Status) -> i32 {\n    Status::Complete => 0,\n}\n"
+    )
+
+
+def _record(root: Path, shown: dict[str, list[str]]) -> dict[str, str]:
+    (root / "docs/assets").mkdir(parents=True, exist_ok=True)
+    assets = {}
+    for name, items in shown.items():
+        (root / "docs/assets" / name).write_bytes(b"GIF89a")
+        assets[f"docs/assets/{name}"] = {"surface": items}
+    (root / "docs/assets/media.json").write_text(json.dumps({"assets": assets}))
+    return {"README.md": "".join(f"![x](docs/assets/{name})\n" for name in shown)}
+
+
+def test_an_added_flag_leaves_every_recording_valid(tmp_path: Path) -> None:
+    _checkout(tmp_path, ["--start", "--hosted"])
+    copy = _record(tmp_path, {"demo.gif": ["flag:--start"], "logo.svg": []})
+    assert check_media(tmp_path, copy) == []
+
+
+def test_a_removed_flag_an_asset_shows_is_reported(tmp_path: Path) -> None:
+    _checkout(tmp_path, ["--start"])
+    copy = _record(tmp_path, {"demo.gif": ["flag:--start", "flag:--authorize"]})
     problems = check_media(tmp_path, copy)
-    assert any("Re-record it" in problem for problem in problems)
+    assert any("flag:--authorize" in problem and "demo.gif" in problem for problem in problems)
+
+
+def test_a_renamed_flag_an_asset_shows_is_reported(tmp_path: Path) -> None:
+    _checkout(tmp_path, ["--begin"])
+    copy = _record(tmp_path, {"demo.gif": ["flag:--start"]})
+    assert any("flag:--start" in problem for problem in check_media(tmp_path, copy))
+
+
+def test_a_changed_exit_code_an_asset_shows_is_reported(tmp_path: Path) -> None:
+    _checkout(tmp_path, ["--start"])
+    copy = _record(tmp_path, {"demo.gif": ["exit:COMPLETE:1"]})
+    assert any("exit:COMPLETE:1" in problem for problem in check_media(tmp_path, copy))
+
+
+def test_a_logo_showing_nothing_never_fails(tmp_path: Path) -> None:
+    _checkout(tmp_path, [])
+    copy = _record(tmp_path, {"logo.svg": []})
+    assert check_media(tmp_path, copy) == []
 
 
 def test_a_relative_media_link_resolves_from_its_doc_directory(tmp_path: Path) -> None:
@@ -171,7 +209,7 @@ def test_a_relative_media_link_resolves_from_its_doc_directory(tmp_path: Path) -
     (tmp_path / "crates/fastbrowse-cli/src").mkdir(parents=True)
     (tmp_path / "crates/fastbrowse-cli/src/cli.rs").write_text("pub fn exit_code(status: Status) -> i32 {\n}\n")
     (tmp_path / "docs/assets/media.json").write_text(
-        f'{{"assets": {{"docs/assets/loop.svg": {{"surface": "{surface(tmp_path)}"}}}}}}\n',
+        '{"assets": {"docs/assets/loop.svg": {"surface": []}}}\n',
         encoding="utf-8",
     )
     copy = {"docs/how-it-works.md": "![loop](assets/loop.svg)\n"}

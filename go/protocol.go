@@ -308,8 +308,8 @@ type Limits struct {
 	// Logical Jev evaluations. A retried request adds cost but not a call.
 	MaxJevCalls *int64 `json:"max_jev_calls,omitempty"`
 	MaxLLMCalls *int64 `json:"max_llm_calls,omitempty"`
-	// Bounds Jev and LLM spend as it happens. A cloud browser bills when it stops, after the run, so its
-	// cost is reported in the result but cannot stop the run that incurred it.
+	// Bounds Jev and LLM spend and, on a cloud browser the run starts, the browser and proxy cost its service has
+	// metered so far. Metering trails the traffic, so a page heavy with media can pass the limit before the run stops.
 	MaxDollars *float64 `json:"max_dollars,omitempty"`
 	// Stops active work at the time budget. Returning also waits for owned request and browser cleanup.
 	MaxSeconds *float64 `json:"max_seconds,omitempty"`

@@ -532,6 +532,8 @@ pub(crate) struct PageState {
     /// For the fill just made: the editable that held focus as its text was inserted, named as the observation names
     /// a control. Taken by `act` once the fill is done.
     pub(crate) fill_receiver: Option<FillReceiver>,
+    /// The click just made was pressed and released with no click sent. Taken by `act` once the click is done.
+    pub(crate) no_click: bool,
 }
 
 pub struct CdpPage {
@@ -1304,6 +1306,7 @@ impl CdpPage {
                 inaccessible_frames: 0,
                 masked: Vec::new(),
                 advice: Vec::new(),
+                controls: Vec::new(),
                 viewport: None,
             });
         };
@@ -1473,6 +1476,7 @@ impl CdpPage {
             inaccessible_frames: int(self.inaccessible_frames(&coverage)?),
             masked: Vec::new(),
             advice,
+            controls: Vec::new(),
             viewport: None,
         }
         .with_document_title())

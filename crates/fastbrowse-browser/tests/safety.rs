@@ -936,7 +936,9 @@ async fn test_a_blank_popup_inherits_no_foreign_document_grant() {
 async fn test_opaque_child_documents_never_enter_a_scoped_read() {
     let _turn = turn().await;
     let connection = chrome().expect(NEEDS_CHROME);
-    for source in ["blank", "srcdoc", "blob"] {
+    // `hidden` is a written frame whose window answers `frameElement` with null, as Salesforce's sandbox frame does
+    // (#1780): its document takes the granted page's address, so only the frame it was reached through refuses it.
+    for source in ["blank", "srcdoc", "blob", "hidden"] {
         let h = harness().await.expect(NEEDS_CHROME);
         let sites = origin_sites();
         h.page.navigate(&format!("{}/ok", sites.granted), None).await.expect("navigate");
@@ -945,7 +947,9 @@ async fn test_opaque_child_documents_never_enter_a_scoped_read() {
              const html = '<p>{SECRET_TEXT}</p><button>Opaque child action</button>'; \
              if (kind === 'srcdoc') frame.srcdoc = html; \
              if (kind === 'blob') frame.src = URL.createObjectURL(new Blob([html], {{type:'text/html'}})); \
-             document.body.append(frame); if (kind === 'blank') frame.contentDocument.write(html); return true; }})({})",
+             document.body.append(frame); if (kind === 'blank' || kind === 'hidden') frame.contentDocument.write(html); \
+             if (kind === 'hidden') Object.defineProperty(frame.contentWindow, 'frameElement', {{ get: () => null }}); \
+             return true; }})({})",
             json!(source)
         );
         eval_active(&h.session, &script).await;

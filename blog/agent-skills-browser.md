@@ -3,9 +3,9 @@ title: Add a browser skill to Claude Code and Codex
 description: Install the fastbrowse skill so Claude Code or Codex can browse a site and come back with an answer, its quotes and a run status.
 topic: Coding agents and MCP
 published: 2026-11-01
-updated: 2026-12-16
+updated: 2026-12-17
 verifiedAgainst: v0.13.0
-verifiedOn: 2026-12-16
+verifiedOn: 2026-12-17
 ---
 
 The fastbrowse skill lets a coding agent hand a browser task to fastbrowse and get back an answer, the quotes behind it and a run status it can branch on.
@@ -37,6 +37,7 @@ The skill picks a browser in this order:
 1. The browser you name, if you name one.
 2. Otherwise your own Chrome through the [fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop), signed in as you are and able to reach your localhost.
 3. A Browser Use Cloud browser (`--cloud`), which passes most bot checks and needs `BROWSER_USE_API_KEY`, when the task needs a clean browser or no extension is connected.
+4. The hosted fastbrowse API (`--hosted`), which runs the whole task on the service and bills the account of `FASTBROWSE_API_KEY`, only when you ask for fastbrowse Cloud.
 
 The command line has no `--headed`, `--profile`, `--cdp-url` or `--cdp-port`, so a DevTools address, a kept profile or a headless Chrome goes through an SDK. Your own Chrome needs only the model key and the extension, and no browser credential.
 
@@ -50,7 +51,7 @@ Behind the skill, the agent calls the CLI or an MCP server. Either way the run r
 
 The skill does not authorize writes or actions that end a session. For a form, give the agent the URL and the values, and say whether to stop before submitting or to submit. Without that, an irreversible action stops at the confirmation step.
 
-The skill sets no spending limits. Pass limits yourself, or put a budget in the task. A cloud browser's charge is added when it stops, separately from any cap on model spend.
+The skill sets no spending limits. Pass limits yourself, or put a budget in the task. A dollar cap also holds a cloud browser's charges as the service meters them, and their final figure is added when the browser stops.
 
 [Use fastbrowse with your agent](/docs/skill/) is the install reference. [MCP browser server with spending limits](/blog/mcp-browser-tool/) covers the same tool with its limits fixed on a server.
 

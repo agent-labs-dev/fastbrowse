@@ -110,17 +110,20 @@ static REFUSE_COOKIES_JS: LazyLock<String> = LazyLock::new(|| {
 /// The isolated world the input watch runs in: the page's own scripts cannot see a global, a listener or a binding
 /// there, and a binding or listener in the page's world is a fingerprint any site can read.
 pub const INPUT_WORLD: &str = "fastbrowse-input";
-/// The binding the input watch calls, from its isolated world only, when the run's own input moved the page.
+/// The binding the input watch calls, from its isolated world only, when the run's own input moved the page. Its
+/// argument is the address without its fragment when the move is a download, else empty.
 pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
 /// The binding the input watch calls, from its isolated world only, for each trusted mouse release a page's
-/// document receives.
+/// document receives, and with `click` for each trusted click.
 pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// Whether the run's own input moved the page. A trusted input event's task, its promise reactions included, and
 /// the task after it are the run's: a form's submit() is planned as a task of its own, queued after the first
 /// timer. A navigation the Navigation API reports in that window, or one the user agent began for a link or form
 /// itself, to another document or on the same one, is reported through the binding, which outlives the document. A
 /// page that moves later, on a timer or after a fetch, is not: a script that set its location after a delay was once
-/// read as the move of whatever click came before it. DOM events and the navigate event reach an isolated world's
+/// read as the move of whatever click came before it. A move the page saves as a file (`downloadRequest`) reports its
+/// address, since Chrome starts that request only after the click returns and nothing else tells the session a
+/// download is on its way until its response pauses. DOM events and the navigate event reach an isolated world's
 /// listeners too. Code's own events are not trusted, so code opens the window around them, from this world only: a
 /// page that could open it could pass its own move off as the run's. A window left open closes itself.
 /// A click first dispatches a cancelable ping on the control's own window, and the watch cancels it only when it was
@@ -130,7 +133,10 @@ pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// The same watch reports each trusted mouse release to the press binding: it comes after the press and ahead of the
 /// click, in the task that runs the click handlers, so a report means the page has run the whole click. It is registered before any page
 /// script runs, so a page's capture handler that stops the event cannot hide it, and what the page does with a press
-/// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from.
+/// (or what an earlier press left set) cannot change the report: it is what a click's receipt is read from. Each
+/// trusted click is reported too: a release alone does not press the control, since a page that redraws it while it
+/// is held down (a text box's blur handler remounting the Post beside it) gets the press and the release, and Chrome
+/// then sends no click at all (#1723).
 pub const INPUT_HISTORY_JS: &str = concat!(
     "(() => { if (globalThis.__watching) return; globalThis.__watching = true; let input = 0; ",
     "addEventListener('fastbrowse-input-ping', ev => { if (globalThis.__listensSinceStart) ev.preventDefault(); }, ",
@@ -144,9 +150,14 @@ pub const INPUT_HISTORY_JS: &str = concat!(
     "addEventListener('mouseup', ev => { ",
     "const press = globalThis['__fastbrowseInputPress']; ",
     "if (ev.isTrusted && typeof press === 'function') press('1'); }, {capture: true, passive: true}); ",
+    "addEventListener('click', ev => { ",
+    "const press = globalThis['__fastbrowseInputPress']; ",
+    "if (ev.isTrusted && typeof press === 'function') press('click'); }, {capture: true, passive: true}); ",
     "if (globalThis.navigation) navigation.addEventListener('navigate', ev => { ",
     "if (!(ev.userInitiated || input > 0)) return; ",
-    "const report = globalThis['__fastbrowseInputNavigation']; if (typeof report === 'function') report('1'); }); ",
+    "const report = globalThis['__fastbrowseInputNavigation']; if (typeof report !== 'function') return; ",
+    "let saved = ''; if (ev.downloadRequest !== null) { const address = new URL(ev.destination.url); ",
+    "address.hash = ''; saved = address.href; } report(saved); }); ",
     "})()"
 );
 
@@ -416,6 +427,10 @@ pub(crate) struct State {
     /// (session, frame, address) of each response `handle_paused` read as a file. Chrome still announces a download of
     /// one that a `download` attribute made, and `on_download_begin` must not read it a second time.
     pub(crate) fetched_files: HashSet<(String, String, String)>,
+    /// (session, address) of each download the run's own input began and that has not settled, been announced or been
+    /// left by its tab's next document. Until Chrome pauses its response, `paused` is empty, and `download_settled`
+    /// read that as no capture coming and missed the file.
+    pub(crate) downloads_begun: HashSet<(String, String)>,
     pub(crate) background: Vec<JoinHandle<()>>,
     pub(crate) closing: bool,
     pub(crate) frame_tap: Option<FrameTap>,
@@ -443,6 +458,8 @@ pub(crate) struct Shared {
     pub(crate) dialog_opened: watch::Sender<u64>,
     /// Bumped for each trusted mouse release the input watch reports, on any page.
     pub(crate) input_presses: watch::Sender<u64>,
+    /// Bumped for each trusted click the input watch reports, on any page.
+    pub(crate) input_clicks: watch::Sender<u64>,
     /// File choosers opened whose input is not yet held by the page's registry.
     pub(crate) chooser_pins: watch::Sender<u32>,
     /// Bumped on every `Page.lifecycleEvent`: the page's own signal that it is still loading or has settled, so a
@@ -512,6 +529,7 @@ impl BrowserSession {
             state: Mutex::default(),
             dialog_opened: watch::channel(0).0,
             input_presses: watch::channel(0).0,
+            input_clicks: watch::channel(0).0,
             chooser_pins: watch::channel(0).0,
             lifecycle: watch::channel(0).0,
             snapshot,
@@ -990,13 +1008,17 @@ impl BrowserSession {
     /// Whether a download landed since `since`, waiting briefly for the intercept's own task.
     ///
     /// The capture runs off the request-paused event in its own task, so it can complete a moment after the
-    /// navigation it belongs to aborts. With no response paused, no capture is coming: that is not this kind of abort.
+    /// navigation it belongs to aborts. A download the run's input began is waited for from the click, before Chrome
+    /// pauses its response. With neither, no capture is coming: that is not this kind of abort.
     pub async fn download_settled(&self, since: u32, timeout_seconds: f64) -> bool {
         let deadline = Instant::now() + secs(timeout_seconds);
         while self.downloads_settled() <= since {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || self.0.state.lock().unwrap().paused.is_empty() {
-                return false;
+            {
+                let state = self.0.state.lock().unwrap();
+                if remaining.is_zero() || (state.paused.is_empty() && state.downloads_begun.is_empty()) {
+                    return false;
+                }
             }
             self.wait_for_lifecycle(self.lifecycle_mark(), remaining.as_secs_f64()).await;
         }
@@ -1106,6 +1128,11 @@ impl BrowserSession {
     /// Counts the trusted mouse releases the pages receive from now on; it changes when the next one arrives.
     pub fn watch_presses(&self) -> watch::Receiver<u64> {
         self.0.input_presses.subscribe()
+    }
+
+    /// Counts the trusted clicks the pages receive from now on; it changes when the next one arrives.
+    pub fn watch_clicks(&self) -> watch::Receiver<u64> {
+        self.0.input_clicks.subscribe()
     }
 
     /// How many navigations to another document the run's own input has begun, on any page, so far.
@@ -1803,6 +1830,9 @@ impl Shared {
                 {
                     let mut state = self.state.lock().unwrap();
                     *state.documents.entry(session.to_owned()).or_default() += 1;
+                    // A download saves no document, so a commit means one begun here and never started (a sandboxed
+                    // frame without `allow-downloads`) is not coming, and later waits must not count on it.
+                    state.downloads_begun.retain(|(sid, _)| sid != session);
                     // Chrome commits its own error page, at an address of its own, for a response it will not show,
                     // such as an error status with no body; the frame names the address that answered.
                     match params["frame"]["unreachableUrl"].as_str().filter(|url| !url.is_empty()) {
@@ -1927,6 +1957,7 @@ impl Shared {
                 state.navigating.retain(|(sid, _), _| *sid != child);
                 state.frames_loading.retain(|(sid, _), _| *sid != child);
                 state.clicked.remove(&child);
+                state.downloads_begun.retain(|(sid, _)| *sid != child);
             }
             "Target.targetInfoChanged" => {
                 let info = &params["targetInfo"];
@@ -1987,7 +2018,15 @@ impl Shared {
                 });
             }
             "Runtime.bindingCalled" if params["name"] == INPUT_NAVIGATION_BINDING => {
-                self.state.lock().unwrap().input_navigations += 1;
+                let mut state = self.state.lock().unwrap();
+                state.input_navigations += 1;
+                let saved = str_of(&params["payload"]);
+                if let Some(session) = session.filter(|_| !saved.is_empty()) {
+                    state.downloads_begun.insert((session.to_owned(), saved));
+                }
+            }
+            "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING && params["payload"] == "click" => {
+                self.input_clicks.send_modify(|n| *n += 1);
             }
             "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING => {
                 self.input_presses.send_modify(|n| *n += 1);
@@ -2200,6 +2239,7 @@ impl Shared {
         let url = str_of(&params["url"]);
         let frame = str_of(&params["frameId"]);
         let mut state = self.state.lock().unwrap();
+        state.downloads_begun.remove(&(session.to_owned(), url.clone()));
         if state.fetched_files.remove(&(session.to_owned(), frame.clone(), url.clone())) {
             return;
         }
@@ -2241,10 +2281,13 @@ impl Shared {
             && params.get("responseErrorReason").is_none()
         {
             let session = session.to_owned();
-            if !grant.allows(params["request"]["url"].as_str().unwrap_or_default()) {
+            let url = str_of(&params["request"]["url"]);
+            if !grant.allows(&url) {
                 // Counted here, not in the task, so a navigation that returns next sees it. ERR_ABORTED rather than a
-                // block page, which would commit a document that names the address it refused.
+                // block page, which would commit a document that names the address it refused. A download it refuses
+                // never starts.
                 state.denials += 1;
+                state.downloads_begun.remove(&(session.clone(), url));
                 self.spawn(&mut state, async move {
                     let params = json!({"requestId": request_id, "errorReason": "Aborted"});
                     let _ = shared.session().send("Fetch.failRequest", params, Some(&session)).await;
@@ -2613,9 +2656,10 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     // Chrome shows a PDF in its viewer, whose text never reaches the page's DOM: it is kept as a file is, so its text
     // reaches the run the way a downloaded file's does.
     let mut handled = false;
-    if is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf" {
+    let url = str_of(&event["request"]["url"]);
+    let read_as_file = is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf";
+    if read_as_file {
         let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
-        let url = str_of(&event["request"]["url"]);
         // Recorded before Chrome is answered, so the download it may announce after the answer finds it.
         let file = (session_id.clone(), str_of(&event["frameId"]), url.clone());
         shared.state.lock().unwrap().fetched_files.insert(file);
@@ -2648,7 +2692,15 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
         ("Fetch.continueRequest", json!({"requestId": request_id}))
     };
     let _ = shared.session().send(method, params, Some(&session_id)).await;
-    shared.state.lock().unwrap().paused.remove(&(request_id, session_id));
+    {
+        let mut state = shared.state.lock().unwrap();
+        // A download the input began is settled by the read above, and one whose request failed never starts. One
+        // whose response is a page stays begun until Chrome announces it and `on_download_begin` reads it back.
+        if read_as_file || event.get("responseErrorReason").is_some() {
+            state.downloads_begun.remove(&(session_id.clone(), url));
+        }
+        state.paused.remove(&(request_id, session_id));
+    }
     // Wakes `download_settled`.
     shared.lifecycle.send_modify(|generation| *generation += 1);
 }

@@ -1,5 +1,5 @@
 usage: fastbrowse [-h] [--version] [--start START] [--context CONTEXT]
-                  [--cloud | --local] [--headed]
+                  [--cloud | --local] [--hosted] [--headed]
                   [--profile PROFILE] [--cloud-profile ID] [--cdp-url URL]
                   [--cdp-port PORT] [--attach] [--target-match PATTERN]
                   [--foreground] [--proxy-country CC]
@@ -29,8 +29,12 @@ options:
                         an address the task writes, or the LLM opens a page
   --context CONTEXT     background the run may use but never treats as part of
                         the task, such as where the request came from
-  --cloud               use Browser Use Cloud instead of the extension
+  --cloud               run in a Browser Use Cloud browser instead of the
+                        extension (needs BROWSER_USE_API_KEY); this is not
+                        the hosted fastbrowse Cloud API
   --local               use your own Chrome through the extension (the default)
+  --hosted              run the whole task on the hosted fastbrowse API, its
+                        agent, models and browser (needs FASTBROWSE_API_KEY)
   --headed              unsupported: local CLI browsing requires the extension
   --profile PROFILE     unsupported: use a profile with the extension installed
   --cloud-profile ID    a Browser Use Cloud profile to run signed in as
@@ -65,8 +69,8 @@ options:
   --max-steps MAX_STEPS
                         step limit (default: 100)
   --max-dollars MAX_DOLLARS
-                        optional model-spend limit in USD, excluding browser
-                        charges
+                        optional spend limit in USD: model calls and a cloud
+                        browser's charges as its service meters them
   --max-seconds SECONDS
                         optional time limit; a run past it stops
                         budget_exceeded and keeps what it found
@@ -117,7 +121,9 @@ Refused together: --fetch starts no browser, so it refuses --browser, --cloud,
 --proxy-country, --viewport, --record, --downloads, --cursor, --open-chrome,
 --secret, --bitwarden, --input, --file and --authorize. --cloud refuses
 --headed, --profile, --cdp-url, --cdp-port, --extension, --extension-browser,
---attach, --target-match and --open-chrome.
+--attach, --target-match and --open-chrome. --hosted takes only the task,
+--start, --context, --authorize, --secret, --input, --max-steps,
+--max-seconds, --max-dollars, --output-schema, --allowed-origin and --json.
 
 Update: fastbrowse self-update names how this copy was installed and the
 command that upgrades it.
