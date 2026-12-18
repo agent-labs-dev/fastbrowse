@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use fastbrowse_core::decision::Edges;
+use fastbrowse_core::effects::Drawing;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{
     ImagesHeldReason, LLMPurpose, Operation, RunResult, Status, Steer, StepChoice, StepOutcome, UntilCheck,
@@ -1053,8 +1054,12 @@ impl Agent {
             }
             super::browsing_spend(state)?;
             let observation = self.observe().await?;
+            self.compare_drawing(state, &observation).await?;
+            // A drawing that changed, or was not compared, is not a step that changed nothing.
+            let drawing_still = state.drew.as_ref().is_none_or(|(_, drawing)| *drawing == Drawing::Unchanged);
             let quiet = state.chat.judging.take().filter(|_| {
-                state.history.last().is_some_and(|entry| !entry.page_changed)
+                drawing_still
+                    && state.history.last().is_some_and(|entry| !entry.page_changed)
                     && state.acted_from.as_ref().is_some_and(|before| {
                         let done = fastbrowse_core::effects::effect(before, &observation, None, false);
                         !done.changed && !done.set_something

@@ -249,6 +249,11 @@ pub(crate) struct RunState {
     pub(super) covered: Vec<super::covered::Covered>,
     /// The page the last action was taken on, until the next observation says what it did.
     pub acted_from: Option<Observation>,
+    /// The drawn control the last action was taken on, with the page it was on and the picture of its box taken
+    /// before it, or why none was: the after picture is compared with it once the page is observed again.
+    pub(super) drawn_from: Option<DrawnFrom>,
+    /// What that comparison found, for the step's effect and for whether the step changed nothing.
+    pub(super) drew: Option<(String, fastbrowse_core::effects::Drawing)>,
     /// The decision chose a pictured control, for its history entry.
     pub pictured: bool,
     /// The gate let the step go as a change the site keeps, such as a save, so the text the page adds in reply is what
@@ -505,6 +510,8 @@ impl RunState {
             fetched: self.read_urls.clone(),
             covered: Vec::new(),
             acted_from: None,
+            drawn_from: None,
+            drew: None,
             followed: None,
             changed_page: None,
             committing: false,
@@ -541,6 +548,8 @@ impl RunState {
             reached: HashSet::new(),
             covered: Vec::new(),
             acted_from: None,
+            drawn_from: None,
+            drew: None,
             keeping: false,
             pictured: false,
             sent_text: Vec::new(),
@@ -621,4 +630,13 @@ pub enum Edits {
     RequestedOnly,
     /// The task rules out every change, authorized or not (#838).
     Forbidden,
+}
+
+/// A drawn control a step acts on, as it was before the step.
+pub(super) struct DrawnFrom {
+    /// The page the step was taken on, to follow the control to the node that replaced it if the page rebuilt it.
+    pub page: Observation,
+    pub id: String,
+    pub name: String,
+    pub picture: Result<Vec<u8>, String>,
 }

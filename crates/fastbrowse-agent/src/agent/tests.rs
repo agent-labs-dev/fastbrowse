@@ -8267,6 +8267,9 @@ mod sent_notice_multiline_source;
 #[path = "tests/sent_notice_multiline_repeated_word.rs"]
 mod sent_notice_multiline_repeated_word;
 
+#[path = "tests/drawn_step_effect.rs"]
+mod drawn_step_effect;
+
 /// A secret one character long was blanked out of every character of the same kind in the driver's notices, so a
 /// refusal read `don[secret:pin] wa[secret:pin] r[secret:pin]fus[secret:pin]d` (#1623). Code's own words reach the model
 /// as written; what the page wrote into the notice, a label echoing the secret, is still masked.

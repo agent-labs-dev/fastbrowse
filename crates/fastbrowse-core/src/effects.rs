@@ -1,6 +1,6 @@
 //! What an action visibly did, told back to the policy so that a no-op cannot pass for progress.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use indexmap::IndexMap;
 use serde_json::json;
@@ -243,6 +243,33 @@ pub fn effect_of_commit(before: &Observation, after: &Observation, chosen: Optio
     told(before, after, chosen, waited, true)
 }
 
+/// The controls of `after` that replace one of `before` the page rebuilt, each as the id it had and the control now.
+///
+/// A page that rebuilds its nodes gives every control a new id, so ids alone report a re-rendered thread as both lost
+/// and shown again, and Jev was told a reply the page still showed had been removed. The capture's `retarget_key`
+/// hashes what a control is without its node id or mutable state, so a control whose id is gone still survived when a
+/// new control keeps its key. Twins pair off one for one in document order, so a real removal among them still counts.
+/// A new document starts its ids again and has no control of the last one.
+pub fn rebuilt<'a, 'b>(before: &'a Observation, after: &'b Observation) -> Vec<(&'a str, &'b Control)> {
+    if before.document_key != after.document_key {
+        return Vec::new();
+    }
+    let ids = |page: &Observation| page.controls.iter().map(|c| c.id.clone()).collect::<HashSet<_>>();
+    let (was, now) = (ids(before), ids(after));
+    let mut lost: IndexMap<&str, VecDeque<&str>> = IndexMap::new();
+    for c in before.controls.iter().filter(|c| !now.contains(&c.id)) {
+        if let Some(key) = c.retarget_key.as_deref().filter(|key| !key.is_empty()) {
+            lost.entry(key).or_default().push_back(&c.id);
+        }
+    }
+    after
+        .controls
+        .iter()
+        .filter(|c| !was.contains(&c.id))
+        .filter_map(|c| Some((c.retarget_key.as_deref().and_then(|key| lost.get_mut(key))?.pop_front()?, c)))
+        .collect()
+}
+
 fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, waited: bool, text_too: bool) -> Effect {
     let replaced = before.document_key != after.document_key;
     // Each document starts its control ids again. Matching those ids after navigation invents edits to controls
@@ -362,37 +389,15 @@ fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, wai
     if replaced && !navigated {
         parts.push("loaded a new document at this address".to_string());
     }
-    // A page that rebuilds its nodes gives every control a new id, so ids alone report a re-rendered thread as both
-    // lost and shown again, and Jev was told a reply the page still showed had been removed. The capture's
-    // `retarget_key` pairs replacement attributes and hashes what a control is without its node id or mutable state,
-    // so a control whose id is gone still survived when a new control keeps its key. Twins pair off one for one, so a
-    // real removal among them still counts.
-    let mut lost: IndexMap<&str, Vec<&str>> = IndexMap::new();
-    if !replaced {
-        for c in before.controls.iter().filter(|c| !new.contains_key(c.id.as_str())) {
-            if let Some(key) = c.retarget_key.as_deref().filter(|key| !key.is_empty()) {
-                lost.entry(key).or_default().push(&c.id);
-            }
-        }
-    }
-    let mut rebuilt: Vec<&str> = Vec::new();
+    let pairs = rebuilt(before, after);
+    let rebuilt: Vec<&str> = pairs.iter().map(|(was, _)| *was).collect();
     let shown: Vec<&Control> = if replaced {
         Vec::new()
     } else {
-        let mut shown = Vec::new();
-        for c in new.values().filter(|c| !old.contains_key(c.id.as_str())) {
-            let twin = c
-                .retarget_key
-                .as_deref()
-                .and_then(|key| lost.get_mut(key))
-                .filter(|twins| !twins.is_empty())
-                .map(|twins| twins.remove(0));
-            match twin {
-                Some(was) => rebuilt.push(was),
-                None => shown.push(*c),
-            }
-        }
-        shown
+        new.values()
+            .filter(|c| !old.contains_key(c.id.as_str()) && !pairs.iter().any(|(_, now)| now.id == c.id))
+            .copied()
+            .collect()
     };
     let hidden: Vec<&Control> = if replaced {
         Vec::new()
@@ -465,6 +470,37 @@ fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, wai
         shown: if navigated || replaced { Vec::new() } else { shown.iter().map(|c| c.id.clone()).collect() },
         put,
     }
+}
+
+/// What a step did to the pixels of the drawn control it acted on (`Control::drawn`), whose state lives in its drawing
+/// rather than in any control or text: a canvas switch that turned on changed neither, so its click was told "nothing
+/// visible changed", and the driver reloaded the page, losing the switch's state, and pressed it again (#1811).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drawing {
+    /// The picture of its box after the step differs from the one before.
+    Changed,
+    /// The two pictures are the same, byte for byte.
+    Unchanged,
+    /// No pair of pictures was taken, for the reason given.
+    Unknown(String),
+}
+
+/// `done` with what the step did to the drawing of `name`, the drawn control it acted on. Controls and text cannot see
+/// a repaint, so the summary says only what they measured and adds what the pictures did, or that they were not taken.
+pub fn drew(done: &mut Effect, name: &str, drawing: &Drawing) {
+    let name = short(&Shown::Text(name.to_string()));
+    let told = match drawing {
+        Drawing::Changed => format!("the drawing of {name:?} changed"),
+        Drawing::Unchanged => format!("the drawing of {name:?} did not change"),
+        Drawing::Unknown(why) => format!("whether the drawing of {name:?} changed is unknown: {why}"),
+    };
+    if done.summary == "nothing visible changed" {
+        done.summary = format!("no control or page text changed; {told}");
+    } else {
+        done.summary = format!("{}; {told}", done.summary);
+    }
+    // A repaint is something a person sees.
+    done.changed = done.changed || *drawing == Drawing::Changed;
 }
 
 #[cfg(test)]
@@ -985,5 +1021,41 @@ mod tests {
             effect(&unnamed(&later), &unnamed(&paused), None, false).summary,
             "changed audio paused: False -> True; audio elapsed: 15.5 s -> 15.6 s"
         );
+    }
+
+    /// Controls and text cannot see a repaint, so a step on a drawn control says what its pictures showed, or that
+    /// none were compared, and never "nothing visible changed" from controls and text alone (#1811).
+    #[test]
+    fn test_a_drawn_control_is_told_what_its_drawing_did() {
+        let page = observation(vec![control("c", "Email alerts", "canvas")]);
+        let told = |drawing: Drawing| {
+            let mut done = effect(&page, &page, None, false);
+            drew(&mut done, "canvas \"Email alerts\"", &drawing);
+            done
+        };
+        let changed = told(Drawing::Changed);
+        assert_eq!(
+            changed.summary,
+            r#"no control or page text changed; the drawing of "canvas \"Email alerts\"" changed"#
+        );
+        assert!(changed.changed);
+        let unchanged = told(Drawing::Unchanged);
+        assert_eq!(
+            unchanged.summary,
+            r#"no control or page text changed; the drawing of "canvas \"Email alerts\"" did not change"#
+        );
+        assert!(!unchanged.changed);
+        let unknown = told(Drawing::Unknown("no picture of the page is taken while it may show a secret".into()));
+        assert_eq!(
+            unknown.summary,
+            r#"no control or page text changed; whether the drawing of "canvas \"Email alerts\"" changed is unknown: no picture of the page is taken while it may show a secret"#
+        );
+        assert!(!unknown.changed);
+        // What controls and text did is kept, and the drawing is told after it.
+        let mut text = page.clone();
+        text.viewport_text = "Saved".into();
+        let mut done = effect(&page, &text, None, false);
+        drew(&mut done, "Board", &Drawing::Changed);
+        assert_eq!(done.summary, r#"only the page text changed; the drawing of "Board" changed"#);
     }
 }
