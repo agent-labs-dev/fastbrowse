@@ -1360,6 +1360,16 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
                 "{case}"
             );
             assert!(question.contains("one the agent passes through to reach it, fails nothing"), "{case}");
+            // A condition is not a check: told only the check's rule, Jev read a 404 at the address the task named as
+            // meeting "if a sign-in is required, stop" and refused reopening it (#1799).
+            assert!(question.contains("with a stop if it fails (a stop unless the page shows something)"), "{case}");
+            assert!(
+                question.contains(
+                    "A condition with a stop if the page shows something is met only by a page that shows it, never by \
+                     an error or any other page."
+                ),
+                "{case}"
+            );
             assert!(requests[2].0["page"].get("text").is_some(), "{case}: the page's content is asked about");
         }
         if let Some(question) = requests[1].1.get("forbidden") {
