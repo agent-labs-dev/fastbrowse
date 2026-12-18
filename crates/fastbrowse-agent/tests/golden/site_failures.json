@@ -314,7 +314,25 @@
     }
    ]
   },
-  "llm": {},
+  "llm": {
+   "AnswerDraft": [
+    {
+     "claims": [
+      {
+       "text": [
+        {
+         "prose": "The shop home page says Welcome."
+        }
+       ],
+       "across": false,
+       "evidence_ids": [
+        "e1"
+       ]
+      }
+     ]
+    }
+   ]
+  },
   "jev": {
    "noul": 0.1,
    "nouls": {
@@ -328,7 +346,8 @@
    "status": "budget_exceeded",
    "steps": [
     "navigate https://down.test/status"
-   ]
+   ],
+   "answer": "Welcome."
   },
   "chat": "navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status; navigate https://down.test/status"
  },
