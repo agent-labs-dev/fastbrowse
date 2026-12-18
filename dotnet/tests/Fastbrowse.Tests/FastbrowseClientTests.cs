@@ -372,29 +372,15 @@ public sealed class BinariesTests
     public void TheCallersPathComesFirstAndThenTheEnvironments()
     {
         var environment = new Dictionary<string, string> { ["FASTBROWSE_BINARY"] = "/env" };
-        Assert.Equal("/mine", Binaries.Resolve("/mine", environment, "/nowhere"));
-        Assert.Equal("/env", Binaries.Resolve(null, environment, "/nowhere"));
+        Assert.Equal("/mine", Binaries.Resolve("/mine", environment));
+        Assert.Equal("/env", Binaries.Resolve(null, environment));
     }
 
     [Fact]
-    public void ThePackagesBinaryIsFoundWhereTheBuildPutIt()
+    public void NoBinaryNamesBothWaysToGiveOne()
     {
-        string app = Directory.CreateTempSubdirectory().FullName;
-        string rid = Binaries.RuntimeIdentifier(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
-        string executable = OperatingSystem.IsWindows() ? "fastbrowse.exe" : "fastbrowse";
-        Assert.Throws<FastbrowseException>(() => Binaries.Resolve(null, new Dictionary<string, string>(), app));
-        // A portable app keeps it under runtimes/<rid>/native; one published for a runtime keeps it beside the app.
-        string beside = Path.Combine(app, executable);
-        File.WriteAllText(beside, "#!/bin/sh\n");
-        Assert.Equal(beside, Binaries.Resolve(null, new Dictionary<string, string>(), app));
-        string nested = Path.Combine(app, "runtimes", rid, "native", executable);
-        Directory.CreateDirectory(Path.GetDirectoryName(nested)!);
-        File.WriteAllText(nested, "#!/bin/sh\n");
-        Assert.Equal(nested, Binaries.Resolve(null, new Dictionary<string, string>(), app));
-        if (!OperatingSystem.IsWindows())
-        {
-            // NuGet dropped the execute bit; resolving puts it back.
-            Assert.NotEqual(UnixFileMode.None, File.GetUnixFileMode(nested) & UnixFileMode.UserExecute);
-        }
+        var error = Assert.Throws<FastbrowseException>(() => Binaries.Resolve(null, new Dictionary<string, string>()));
+        Assert.Contains("BinaryPath", error.Message);
+        Assert.Contains("FASTBROWSE_BINARY", error.Message);
     }
 }

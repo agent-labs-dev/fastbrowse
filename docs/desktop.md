@@ -2,7 +2,7 @@
 
 `apps/desktop` is an Electron app that runs a fastbrowse task in its own window. The page is on the left and the run
 is beside it: the step timeline, a card for each step the core holds, a box to steer the run, and how the run ended.
-Its design, and the costs accepted, are in [ADR 0006](adr/0006-desktop-app-on-electron-over-serve.md).
+Its design, and the costs accepted, are in [ADR 0006](adr/0006-desktop-app-on-electron-over-serve.md). The Chrome extension backend stays beside it ([ADR 0007](adr/0007-extension-backend-kept-beside-the-desktop-app.md)).
 
 ## Run it
 
