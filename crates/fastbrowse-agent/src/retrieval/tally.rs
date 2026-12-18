@@ -148,6 +148,9 @@ pub struct Worked {
     pub evidence_ids: Vec<String>,
     pub winner_ids: Option<Vec<String>>,
     pub winner_records: Vec<Vec<String>>,
+    /// For an extreme whose value is the record it names, the compared value at that record: a data field stating the
+    /// cheapest fare beside a claim naming the cheapest flight was refused, since only the name was a computed value.
+    pub compared: Option<String>,
     /// A fault in the draft that leaves the value computable. The claim is still worked out, so the problem names every
     /// fault at once: refused only for writing "59" for "GBP 59", a draft's next rewrite was refused for the clause
     /// beside it the first had also held, one fault each.
@@ -1063,7 +1066,14 @@ fn per_group(
             )));
         }
     }
-    Ok(Worked { winner_records: Vec::new(), winner_ids: None, value: count.to_string(), evidence_ids, draft: None })
+    Ok(Worked {
+        winner_records: Vec::new(),
+        winner_ids: None,
+        value: count.to_string(),
+        compared: None,
+        evidence_ids,
+        draft: None,
+    })
 }
 
 /// What narrowing a note's numbers to a choice Jev can hold found.
@@ -1963,6 +1973,7 @@ pub(super) async fn work_selected_with_slots(
                     winner_records: Vec::new(),
                     winner_ids: None,
                     value: records.len().to_string(),
+                    compared: None,
                     evidence_ids,
                     draft: None,
                 }),
@@ -2080,7 +2091,14 @@ pub(super) async fn work_selected_with_slots(
             Op::Sum => {
                 let all: Vec<&Amount> = amounts.iter().map(|(_, amount)| amount).collect();
                 let evidence_ids = kept.cited(amounts.iter().map(|(note, _)| *note), &found);
-                Worked { winner_records: Vec::new(), winner_ids: None, value: total(&all), evidence_ids, draft: None }
+                Worked {
+                    winner_records: Vec::new(),
+                    winner_ids: None,
+                    value: total(&all),
+                    compared: None,
+                    evidence_ids,
+                    draft: None,
+                }
             }
             Op::Min | Op::Max => {
                 // Places count distinct values, so two records tied at the lowest are both first, and the next value
@@ -2181,7 +2199,8 @@ pub(super) async fn work_selected_with_slots(
                 } else {
                     winner.written.clone()
                 };
-                Worked { winner_records, winner_ids: None, value, evidence_ids, draft: None }
+                let compared = tally.names_record().then(|| winner.written.clone());
+                Worked { winner_records, winner_ids: None, value, compared, evidence_ids, draft: None }
             }
             Op::Count => unreachable!("a count is worked out above"),
         };
@@ -2482,9 +2501,42 @@ pub(crate) async fn needs_tally(
         return Ok(Vec::new());
     }
     let tokens = jev.profile().fit(None).tokens;
+    // Every request resends its claims, and a batch splits only the questions, so the claims go in groups whose state
+    // fits Jev's limit beside their questions: one state holding every claim of a long answer left each question
+    // unsent and every claim unjudged. A claim too large alone stays unjudged and is named as such.
+    let fits = |group: &[(String, Vec<String>)]| {
+        let questions: Vec<String> =
+            (0..group.len()).flat_map(tally_need_questions).map(|(_, question)| question.dump_json()).collect();
+        text::len(&dumps(&tally_need_state(task, group))) as i64 <= tokens.input_chars(&questions)
+    };
+    let mut groups: Vec<&[(String, Vec<String>)]> = Vec::new();
+    let mut start = 0;
+    for end in 2..=claims.len() {
+        if !fits(&claims[start..end]) {
+            groups.push(&claims[start..end - 1]);
+            start = end - 1;
+        }
+    }
+    groups.push(&claims[start..]);
+    let asked: Vec<fastbrowse_core::BoxFuture<'_, Result<Vec<TallyNeed>>>> = groups
+        .into_iter()
+        .map(|group| Box::pin(needs_in(jev, task, group, &tokens, ledger)) as fastbrowse_core::BoxFuture<'_, _>)
+        .collect();
+    let needs = try_join_reserving(ledger, asked).await?;
+    Ok(needs.into_iter().flatten().collect())
+}
+
+/// Whether each of `claims` needs a tally, asked in one evaluation.
+async fn needs_in(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claims: &[(String, Vec<String>)],
+    tokens: &TokenBudget,
+    ledger: Option<&Ledger>,
+) -> Result<Vec<TallyNeed>> {
     let state = tally_need_state(task, claims);
     let questions: IndexMap<String, Question> = (0..claims.len()).flat_map(tally_need_questions).collect();
-    let answers = match evaluate_batches(JevPurpose::TallyNeed, jev, &state, &questions, &tokens, ledger, true).await {
+    let answers = match evaluate_batches(JevPurpose::TallyNeed, jev, &state, &questions, tokens, ledger, true).await {
         Ok(answered) => answered.map(|answered| answered.answers).unwrap_or_default(),
         Err(AgentError::Jev(_)) => IndexMap::new(),
         Err(error) => return Err(error),
@@ -3661,6 +3713,7 @@ mod tests {
             evidence_ids: ids.clone(),
             winner_ids: Some(vec![ids[0].clone()]),
             winner_records: vec![vec![ids[0].clone()]],
+            compared: None,
             draft: None,
         };
         let tokens = FirstField.profile().fit(None).tokens;

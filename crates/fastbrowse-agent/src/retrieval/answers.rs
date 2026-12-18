@@ -1571,7 +1571,8 @@ async fn worked_claims(
     // The values code worked out, each a data field stating one is checked against.
     let mut computed: Vec<String> = worked
         .values()
-        .filter_map(|worked| worked.as_ref().ok().map(|done| done.value.clone()))
+        .filter_map(|worked| worked.as_ref().ok())
+        .flat_map(|done| std::iter::once(done.value.clone()).chain(done.compared.clone()))
         .chain(projected.values().flat_map(|fields: &HashMap<String, String>| fields.values().cloned()))
         .collect();
     computed.sort();
@@ -2103,10 +2104,16 @@ mod tests {
                         Question::Noul(_) => Answer::Noul(NoulAnswer { kind: NoulTag, probability: 1.0 }),
                         Question::Choice(choice) => {
                             let summary = choice.instructions.contains("Lowest from");
+                            // A claim naming the winner names the record code selected.
+                            let named = choice.instructions.contains("The claim names its record by the text");
                             let picked = choice
                                 .criteria
                                 .iter()
-                                .find(|(key, _)| if summary { key.starts_with('s') } else { key.starts_with('n') })
+                                .find(|(key, _)| match (named, summary) {
+                                    (true, _) => key.as_str() != "none",
+                                    (_, true) => key.starts_with('s'),
+                                    _ => key.starts_with('n'),
+                                })
                                 .map_or(NO_RECORD_CHOICE, |(key, _)| key.as_str());
                             Answer::Choice(ChoiceAnswer {
                                 kind: ChoiceTag,
@@ -2264,8 +2271,8 @@ mod tests {
         assert!(COMPOSER.contains("Any other claim has tally null."));
     }
 
-    /// Jev that judges as `Reach` does and keeps each evaluation's state and question keys.
-    struct Asked(Reach, Mutex<Vec<(Value, Vec<String>)>>);
+    /// Jev that judges as `Reach` does and keeps each evaluation's state and question keys, at `profile`'s limits.
+    struct Asked(Reach, Mutex<Vec<(Value, Vec<String>)>>, fastbrowse_core::decision::DecisionProfile);
 
     impl DecisionClient for Asked {
         fn evaluate<'a>(
@@ -2280,7 +2287,7 @@ mod tests {
             self.0.evaluate(state, questions)
         }
         fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
-            fastbrowse_core::decision::DecisionProfile::jev()
+            self.2.clone()
         }
     }
 
@@ -2314,7 +2321,11 @@ mod tests {
             ("The cheapest is A at $1.".to_string(), vec!["A $1".to_string()]),
             ("B costs $2.".to_string(), vec!["B $2".to_string(), "B ships free".to_string()]),
         ];
-        let jev = Asked(Reach("The cheapest is A at $1.", ""), Mutex::new(Vec::new()));
+        let jev = Asked(
+            Reach("The cheapest is A at $1.", ""),
+            Mutex::new(Vec::new()),
+            fastbrowse_core::decision::DecisionProfile::jev(),
+        );
         let ledger = Ledger::new(Default::default());
         let needs = tally::needs_tally(&jev, "Which is cheapest?", &claims, Some(&ledger)).await.unwrap();
         assert_eq!(needs, [TallyNeed::Needs, TallyNeed::Free]);
@@ -2336,6 +2347,28 @@ mod tests {
             "Where does the number `claims.1.claim` gives for how many records there are, or for a total of their \
              values, come from? `claims.1.quotes` are the passages it quotes."
         ));
+    }
+
+    /// One state holding every claim of a long answer passed Jev's limit, so no question was sent and every claim was
+    /// held back unjudged: the claims go in groups that each fit, and only a claim too large alone stays unjudged.
+    #[tokio::test]
+    async fn test_claims_past_jevs_limit_together_are_asked_in_groups_that_fit() {
+        let passage = "a quoted passage ".repeat(150);
+        let mut claims: Vec<(String, Vec<String>)> =
+            (0..4).map(|index| (format!("The cheapest is R{index}."), vec![passage.clone()])).collect();
+        claims.push(("B costs $2.".to_string(), vec!["B $2 ".repeat(20_000)]));
+        let profile = fastbrowse_core::decision::DecisionProfile {
+            max_largest_tokens: 2_500,
+            max_total_tokens: 5_000,
+            ..fastbrowse_core::decision::DecisionProfile::jev()
+        };
+        let jev = Asked(Reach("The cheapest is R1.", ""), Mutex::new(Vec::new()), profile);
+        let needs = tally::needs_tally(&jev, "Which is cheapest?", &claims, None).await.unwrap();
+        assert_eq!(needs, [TallyNeed::Free, TallyNeed::Needs, TallyNeed::Free, TallyNeed::Free, TallyNeed::Unjudged]);
+        let asked = jev.1.lock().unwrap().clone();
+        assert!(asked.len() > 1, "{} evaluations", asked.len());
+        let sent: usize = asked.iter().map(|(state, _)| state["claims"].as_object().unwrap().len()).sum();
+        assert_eq!(sent, 4, "each claim that fits is sent once, the oversized one never");
     }
 
     /// Shipped as checked when Jev could not be asked, every cheapest went out unchecked during an outage: a claim Jev
@@ -2432,7 +2465,12 @@ mod tests {
             tally: Some(tally),
             within: None,
         };
-        for (held, problem) in [("$489", true), ("$476", false)] {
+        // A claim naming the cheapest flight, as SYSTEM asks, works out the price it compared too: a data field stating
+        // that price was refused when only the name counted as worked out.
+        let mut named = claim.clone();
+        named.text = "The cheapest flight is Flight A.".into();
+        named.tally.as_mut().unwrap().written = "Flight A".into();
+        for (claim, held, problem) in [(&claim, "$489", true), (&claim, "$476", false), (&named, "$476", false)] {
             let written = WrittenAnswer::new(vec![(claim.clone(), Vec::new())], false)
                 .unwrap()
                 .with_fields(vec![("price".into(), vec![held.into()])]);
