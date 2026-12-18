@@ -121,6 +121,15 @@ def test_a_static_site_task_records_its_intended_outcome_for_the_judge(task_id: 
     assert task_from_record("fastbrowse", record(spec_for(task_id))).data["intended_outcome"] == outcome
 
 
+def test_the_gallery_count_task_tells_its_judge_the_header_thumbnail_is_no_gallery_image() -> None:
+    """Shown an empty Gallery tab beside the header thumbnail every tab shows, the judge passed a count of 1 in 2 of
+    3 trials; told the thumbnail is not a gallery image, it failed all 3 and passed the same trials answering 0
+    (#1778)."""
+    outcome = str(record(spec_for("sweep-wago-listing")).data["intended_outcome"])
+    assert "thumbnail in the page header" in outcome
+    assert "holds 0" in outcome
+
+
 def test_the_heldout_suite_holds_tasks_no_other_suite_tunes_on() -> None:
     from fastbrowse_evals.catalog import SUITES
 

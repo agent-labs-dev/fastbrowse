@@ -322,6 +322,13 @@ An amount without a currency cannot be mixed with one that states a currency. No
 between a symbol and an ISO code is assumed.
 Packing continues only when fewer requests are needed or the rewritten claim text shrinks. Removing source-state
 metadata alone does not count as progress.
+Jev's answer that a note is a record is a leaning from the note's text, not proof, so the arithmetic is all a refused
+count, total or extreme proves. The refusal quotes the records code used and says so. For a total or an extreme, the
+driver writes code's value or narrows the tally's scope to the records the task names, and code refuses any other
+number however often it is written. For a count, the driver is told once which notes code counted. A count it writes
+again stands as its reading of the passages it quotes, and the answer says so beside code's count over every note
+read, so it is never shown as a count code checked. A count of 0 has no record to cite, so it cites the passage the
+driver quotes to show there are none, and is refused without one.
 A claim whose tally code cannot work out, such as one whose value is not written once in its text, one that names
 its record twice, or one whose records Jev left unjudged, is left out of the answer, and the driver is told
 the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer

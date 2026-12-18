@@ -289,9 +289,12 @@ impl Agent {
             // to 3 took in the records of page 1, read whole on the way.
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
             let steps = state.executed_steps();
+            let told = &state.chat.counts_told;
             let answer =
-                written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps);
-            Some(self.trace.phase("tally", answer).await?)
+                written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps, told);
+            let answer = self.trace.phase("tally", answer).await?;
+            state.chat.counts_told.extend(answer.told.iter().cloned());
+            Some(answer)
         } else if state.compose {
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
             let steps = state.executed_steps();
