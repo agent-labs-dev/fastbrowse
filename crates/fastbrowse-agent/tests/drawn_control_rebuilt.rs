@@ -1,4 +1,5 @@
-//! Rebuilding a drawn control does not prove that its drawing stayed the same.
+//! Rebuilding a drawn control does not prove that its drawing stayed the same, and a new document's control that
+//! reuses its id is not it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,10 +14,11 @@ use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Value, json};
 
 /// A canvas switch the page redraws on a new node when clicked. `pictured` is whether that new node's box can be
-/// pictured afterwards.
+/// pictured afterwards. `navigates` makes the click load a new document whose canvas reuses the old node's id.
 struct RebuiltCanvas {
     rebuilt: AtomicBool,
     pictured: bool,
+    navigates: bool,
 }
 
 impl Page for RebuiltCanvas {
@@ -26,15 +28,17 @@ impl Page for RebuiltCanvas {
 
     fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
         let rebuilt = self.rebuilt.load(Ordering::SeqCst);
+        let id = if rebuilt && !self.navigates { "new" } else { "old" };
+        let document = if rebuilt && self.navigates { "next-doc" } else { "doc" };
         let control = Control {
             drawn: Some(true),
             retarget_key: Some("alerts-canvas".into()),
-            ..Control::new(if rebuilt { "new" } else { "old" }, "canvas", "Alerts", [Operation::Click])
+            ..Control::new(id, "canvas", "Alerts", [Operation::Click])
         };
         Box::pin(async move {
             let mut page: Observation = serde_json::from_value(json!({
                 "url": "https://example.test/", "title": "Alerts", "page_key": if rebuilt { "new" } else { "old" },
-                "document_key": "doc", "captured_at": "2026-12-18T00:00:00Z",
+                "document_key": document, "captured_at": "2026-12-18T00:00:00Z",
                 "viewport_text": "Alerts", "controls": [], "tabs": []
             }))
             .unwrap();
@@ -121,13 +125,13 @@ impl LLMClient for RecordingDriver {
 }
 
 /// What the driver is told after clicking the canvas, from the request that follows the click.
-async fn told_after_click(pictured: bool) -> String {
+async fn told_after_click(pictured: bool, navigates: bool) -> String {
     let driver = Arc::new(RecordingDriver {
         driver: ScriptedDriver::new(steps("click Alerts").unwrap()),
         shown: Mutex::new(Vec::new()),
     });
     let agent = Agent::new(
-        Arc::new(RebuiltCanvas { rebuilt: AtomicBool::new(false), pictured }),
+        Arc::new(RebuiltCanvas { rebuilt: AtomicBool::new(false), pictured, navigates }),
         Arc::new(ScriptedJev::new(Vec::new())),
         driver.clone(),
     );
@@ -147,7 +151,7 @@ async fn told_after_click(pictured: bool) -> String {
 
 #[tokio::test]
 async fn a_rebuilt_canvas_compares_its_replacement() {
-    let after = told_after_click(true).await;
+    let after = told_after_click(true, false).await;
     assert!(
         after.contains("the drawing of") && after.contains("\" changed"),
         "The replacement keeps the retarget key, so its box is compared with the picture from before: {after}"
@@ -157,10 +161,20 @@ async fn a_rebuilt_canvas_compares_its_replacement() {
 
 #[tokio::test]
 async fn a_rebuilt_canvas_whose_replacement_cannot_be_pictured_is_told_unknown() {
-    let after = told_after_click(false).await;
+    let after = told_after_click(false, false).await;
     assert!(
         after.contains("whether the drawing of") && after.contains("is unknown: its box was out of view"),
         "A replacement with no picture is not a drawing that stayed the same: {after}"
     );
     assert!(!after.contains("nothing visible changed"), "{after}");
+}
+
+#[tokio::test]
+async fn a_new_document_reusing_the_canvas_id_is_not_compared() {
+    let after = told_after_click(true, true).await;
+    assert!(after.contains("loaded a new document"), "{after}");
+    assert!(
+        !after.contains("the drawing of"),
+        "The new document's canvas is not the clicked control; only the navigation is told: {after}"
+    );
 }

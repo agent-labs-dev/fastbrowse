@@ -952,9 +952,14 @@ impl Agent {
     /// Compares the drawn control the last step acted on with its picture from before the step, byte for byte, for
     /// the step's effect. A page that rebuilt the control gave it a new node, whose box is compared instead: told only
     /// "nothing visible changed", a driver whose canvas switch was redrawn on a new node could not know it turned on.
-    /// A control removed with no replacement has no drawing left to compare: its removal is told.
+    /// A control removed with no replacement has no drawing left to compare: its removal is told. A new document starts
+    /// its ids again, so a control there with the same id is another control: told its pixels as the clicked one's, the
+    /// driver read a navigation as the drawing it clicked changing. The navigation is told instead.
     pub(super) async fn compare_drawing(&self, state: &mut RunState, observation: &Observation) -> Step {
         let Some(DrawnFrom { page, id, name, picture }) = state.drawn_from.take() else { return Ok(()) };
+        if page.document_key != observation.document_key {
+            return Ok(());
+        }
         let now = if observation.controls.iter().any(|control| control.id == id) {
             id
         } else {
