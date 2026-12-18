@@ -39,7 +39,7 @@ def steps(task: str) -> tuple[Step, ...]:
 
 def quoting(text: str) -> Step:
     """The driver's done answering with `text`, which it quotes from the page: nothing reads the page in its place."""
-    claim = {"text": text, "across": False, "quotes": [text], "pages": [], "tally": None, "within": None}
+    claim = {"text": text, "quotes": [text], "pages": [], "tally": None, "within": None}
     return Step(operation=Operation.DONE, label="", pick=json.dumps([claim]))
 
 
@@ -102,7 +102,9 @@ class ScriptedJev:
             return "acts" if self._acts else "reads"
         if key == "pick" and self._acts:
             return "carried_out"
-        return None
+        # A script writes the tally each claim needs, so no claim is judged to need one it lacks.
+        # A tally-need question's key names the claim it asks about after a colon.
+        return {"place": "other", "count": "none"}.get(key.split(":")[0])
 
 
 _REPLIES: dict[LLMPurpose, JsonValue] = {

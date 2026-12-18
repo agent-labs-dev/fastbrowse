@@ -244,7 +244,13 @@ fn scripted_jev(script: &Value, questions: &Value, log: &[Value]) -> Value {
             continue;
         }
         let options: Vec<&String> = question["criteria"].as_object().unwrap().keys().collect();
-        let picked = nth(&script["pick"][key], answered(key)).and_then(Value::as_str);
+        // A case's claims carry the tally each needs, so none it leaves out names a place or count code works out.
+        let unscripted = match key.split(':').next().unwrap_or_default() {
+            "place" => Some("other"),
+            "count" => Some("none"),
+            _ => None,
+        };
+        let picked = nth(&script["pick"][key], answered(key)).and_then(Value::as_str).or(unscripted);
         let choice = picked.filter(|p| options.iter().any(|o| o == p)).map(String::from).unwrap_or(options[0].clone());
         let probabilities: serde_json::Map<String, Value> =
             options.iter().map(|o| ((*o).clone(), Value::from(if **o == choice { 1.0 } else { 0.0 }))).collect();
@@ -366,7 +372,7 @@ async fn a_date_the_task_names_reaches_the_driver_worked_out() {
     }]});
     // The step limit stops the run on the home page it was shown, which the stop composes a partial answer from.
     case["llm"]["AnswerDraft"] = serde_json::json!({"claims": [{
-        "text": [{"prose": "The home page says Search the catalogue."}], "across": false, "evidence_ids": ["e1"]
+        "text": [{"prose": "The home page says Search the catalogue."}], "evidence_ids": ["e1"]
     }]});
     let (outcome, log) = play(&case).await;
     assert_eq!(outcome["status"], "budget_exceeded");
@@ -451,7 +457,8 @@ fn status_case() -> Value {
         .into();
     case["start"] = "https://status.test/".into();
     // The driver writes both status lines as claims, each quoting the page it was shown before and after the wait.
-    let claim = |text: &str, quote: &str| serde_json::json!({"text": text, "quotes": [quote], "across": false, "tally": null, "within": null});
+    let claim =
+        |text: &str, quote: &str| serde_json::json!({"text": text, "quotes": [quote], "tally": null, "within": null});
     let answer = serde_json::json!([
         claim("First: live, updated 16:59:21", "live, updated 16:59:21"),
         claim("After waiting: live, updated 16:59:27", "live, updated 16:59:27"),

@@ -793,7 +793,8 @@
       "enum": [
         "action",
         "authorization",
-        "verify"
+        "verify",
+        "tally_need"
       ],
       "title": "JevPurpose",
       "type": "string"

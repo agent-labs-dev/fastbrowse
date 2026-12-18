@@ -255,6 +255,7 @@ class JevPurpose(StrEnum):
     ACTION = "action"
     AUTHORIZATION = "authorization"
     VERIFY = "verify"
+    TALLY_NEED = "tally_need"
 
 
 class CostLine(Frozen):

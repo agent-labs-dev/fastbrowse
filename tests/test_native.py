@@ -799,7 +799,6 @@ async def test_a_transient_model_failure_reaches_traced_on_its_clock(
         # The driver's turn calls the run done.
         claim = {
             "text": "Version 0.28.1 is out.",
-            "across": False,
             "quotes": ["Version 0.28.1 is out."],
             "pages": [],
             "tally": None,
