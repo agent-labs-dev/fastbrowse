@@ -145,19 +145,136 @@ async fn test_a_button_carries_the_form_it_submits() {
     h.close().await;
 }
 
+/// Sets the page body to `html` and observes it.
+async fn observe_body(h: &Harness, html: &str) -> fastbrowse_core::page::Observation {
+    form(h, "").await;
+    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
+    h.observe().await
+}
+
+/// Whether the field labelled `field` sits in the inferred group of the control labelled `control`.
+fn beside(observation: &fastbrowse_core::page::Observation, control: &str, field: &str) -> bool {
+    let group = find(observation, control).group_id.clone().expect("the control has a group");
+    find(observation, field).groups.contains(&group)
+}
+
+// A script-built form declares no form, so its fields are grouped by layout, but never into a form a button submits:
+// one container can hold independent forms.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_local_field_groups_do_not_include_a_sidebar_search() {
     let Some(h) = harness().await else { return };
-    form(&h, "").await;
-    let html = "<aside><label>Search<input type=search></label></aside>\
-                <main><div><label>Name<input></label><label>Email<input></label></div>\
-                <div><label>Other<input></label></div></main>";
-    eval_active(&h.page, &format!("document.body.innerHTML = {}", serde_json::to_string(html).unwrap())).await;
-    let before = h.observe().await;
-    assert_eq!(find(&before, "Name").form_id, find(&before, "Email").form_id);
-    assert!(find(&before, "Name").form_id.is_some());
-    assert_eq!(find(&before, "Search").form_id, None);
-    assert_eq!(find(&before, "Other").form_id, None);
+    let page = observe_body(
+        &h,
+        "<aside><label>Search<input type=search></label></aside>\
+         <main><div><label>Name<input></label><label>Email<input></label></div>\
+         <div><label>Other<input></label></div></main>",
+    )
+    .await;
+    assert_eq!(find(&page, "Name").group_id, find(&page, "Email").group_id);
+    assert!(find(&page, "Name").group_id.is_some());
+    assert_eq!(find(&page, "Search").group_id, None);
+    assert!(find(&page, "Search").groups.is_empty());
+    // Other joins the other fields only at main, the part of the page around it.
+    assert!(beside(&page, "Other", "Name") && !beside(&page, "Name", "Other"));
+    assert!(page.controls.iter().all(|c| c.form_id.is_none()));
+    h.close().await;
+}
+
+// A wizard step whose fields and Next sit directly in a <section> had no group, so Jev was never told what sat beside
+// Next (#1806). The mock-review-project page, as the bench serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_wizard_steps_button_is_grouped_with_the_fields_of_its_section() {
+    let Some(h) = harness().await else { return };
+    let page = observe_body(
+        &h,
+        "<h1>Create a project</h1><section id=details><h2>Project details</h2>\
+         <p><label for=name>Project name</label> <input id=name></p>\
+         <p><label for=summary>Summary</label> <input id=summary></p>\
+         <p><label for=logo>Logo</label> <input id=logo type=file accept='image/*'></p>\
+         <button type=button>Next</button></section>\
+         <section id=category><h2>Category</h2><p><label for=main>Main category</label> <select id=main>\
+         <option value=''>Choose one</option><option>Tools</option></select></p>\
+         <button type=button>Create Project</button></section>\
+         <div role=dialog aria-modal=true aria-label='Crop Image'><button type=button>Save As Logo</button></div>",
+    )
+    .await;
+    for field in ["Project name", "Summary"] {
+        assert!(beside(&page, "Next", field), "{field}");
+        assert!(!beside(&page, "Create Project", field), "{field}");
+    }
+    // A section with one field and its button: the field is what sits beside the button.
+    assert!(beside(&page, "Create Project", "Main category"));
+    assert!(!beside(&page, "Next", "Main category"));
+    assert_eq!(find(&page, "Main category").group_id, None);
+    // A modal's button never joins the page behind it.
+    assert_eq!(find(&page, "Save As Logo").group_id, None);
+    assert!(page.controls.iter().all(|c| c.form_id.is_none()));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_button_in_its_steps_footer_is_grouped_with_the_steps_fields() {
+    let Some(h) = harness().await else { return };
+    let page = observe_body(
+        &h,
+        "<section><p><label>Name<input></label></p><p><label>Summary<input></label></p>\
+         <footer><button type=button>Next</button></footer></section>",
+    )
+    .await;
+    assert!(beside(&page, "Next", "Name") && beside(&page, "Next", "Summary"));
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_page_header_groups_its_own_fields_and_no_others() {
+    let Some(h) = harness().await else { return };
+    let page = observe_body(
+        &h,
+        "<header><label>Search<input type=search></label>\
+         <label>Language<select><option>English</option></select></label><button type=button>Menu</button></header>\
+         <main><label>Name<input></label><label>Email<input></label><button type=button>Save</button></main>\
+         <aside><label>Find<input></label><label>Sort<select><option>New</option></select></label></aside>",
+    )
+    .await;
+    assert!(beside(&page, "Menu", "Search") && beside(&page, "Menu", "Language"));
+    assert!(!beside(&page, "Menu", "Name") && !beside(&page, "Save", "Search"));
+    assert!(beside(&page, "Save", "Name") && beside(&page, "Save", "Email"));
+    assert_eq!(find(&page, "Find").group_id, find(&page, "Sort").group_id);
+    assert!(!beside(&page, "Save", "Find") && !beside(&page, "Find", "Name"));
+    assert!(page.controls.iter().all(|c| c.form_id.is_none()));
+    h.close().await;
+}
+
+// A landmark nested in another is its own part: the search in an <aside> inside <main> is never beside main's Save,
+// even when main's own fields sit directly in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_nested_landmark_keeps_its_fields_out_of_the_outer_group() {
+    let Some(h) = harness().await else { return };
+    let page = observe_body(
+        &h,
+        "<main><aside><label>Search<input type=search></label></aside>\
+         <label>Name<input></label><button type=button>Save</button></main>",
+    )
+    .await;
+    assert!(beside(&page, "Save", "Name"));
+    assert!(!beside(&page, "Save", "Search"));
+    assert!(find(&page, "Search").group_id.is_none() && find(&page, "Search").groups.is_empty());
+    h.close().await;
+}
+
+// Two settings in one section, each with its own button: each button is beside its own field, not the other's.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_two_settings_in_one_section_each_keep_their_own_field() {
+    let Some(h) = harness().await else { return };
+    let page = observe_body(
+        &h,
+        "<section><div><label>Display name<input></label><button type=button>Save</button></div>\
+         <div><label>Email<input></label><button type=button>Change email</button></div></section>",
+    )
+    .await;
+    assert!(beside(&page, "Save", "Display name") && !beside(&page, "Save", "Email"));
+    assert!(beside(&page, "Change email", "Email") && !beside(&page, "Change email", "Display name"));
+    assert_ne!(find(&page, "Save").group_id, find(&page, "Change email").group_id);
     h.close().await;
 }
 

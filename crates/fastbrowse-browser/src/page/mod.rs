@@ -173,6 +173,10 @@ struct SnapshotControl {
     frame_origin: Option<String>,
     frame_document_key: Option<String>,
     form_id: Option<String>,
+    #[serde(default)]
+    group_id: Option<String>,
+    #[serde(default)]
+    groups: Vec<String>,
     role: String,
     label: String,
     context: Option<String>,
@@ -632,6 +636,8 @@ fn control_from_raw(
         frame_origin: c.frame_origin.clone(),
         // An iframe can navigate and reuse its local form ids while the top-level document stays put.
         form_id: c.form_id.as_ref().map(|id| format!("{document_key}:{id}")),
+        group_id: c.group_id.as_ref().map(|id| format!("{document_key}:{id}")),
+        groups: c.groups.iter().map(|id| format!("{document_key}:{id}")).collect(),
         retarget_key: retarget,
         role: c.role.clone(),
         label: c.label.clone(),

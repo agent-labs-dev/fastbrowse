@@ -213,14 +213,30 @@ fn describe_control(
         let held = held_facts(control, controls);
         if !held.is_empty() {
             instructions.push_rule("In the form, ");
-            for (at, fact) in held.iter().enumerate() {
-                if at > 0 {
-                    instructions.push_rule("; ");
-                }
-                instructions.push(fact);
-            }
+            push_facts(instructions, &held);
             instructions.push_rule(".\n");
         }
+    } else if presses(operation, control) {
+        // A wizard step's Next with its fields in a bare <section> was told only its label, and Jev, asked whether
+        // it keeps anything, scored it a coin toss (#1806). The fields beside it are what the page says of what it
+        // works on, stated as what they are: the page declares no form, so nothing says the click sends them. Told
+        // this, the recorded Next's `lasting` replayed at 0.33 to 0.44 and Create Project's beside a filled category
+        // at 0.61 to 0.69; told "In the form" instead, a button would be read as sending fields it may not.
+        let beside = beside_facts(control, controls);
+        if !beside.is_empty() {
+            instructions.push_rule("Beside it in the same part of the page, ");
+            push_facts(instructions, &beside);
+            instructions.push_rule("; the page declares no form holding them or it.\n");
+        }
+    }
+}
+
+fn push_facts(instructions: &mut Text, facts: &[Text]) {
+    for (at, fact) in facts.iter().enumerate() {
+        if at > 0 {
+            instructions.push_rule("; ");
+        }
+        instructions.push(fact);
     }
 }
 
@@ -234,10 +250,15 @@ fn marked(instructions: &mut Text, control: &Control, state: &'static str) {
 }
 
 /// Whether `operation` on `control` submits the form it is in. A key chord such as ctrl+Enter can, as Enter does.
+/// Only a form the page declares counts: an inferred group (`group_id`) can hold several independent forms.
 pub fn submits(operation: Operation, control: &Control) -> bool {
-    control.form_id.is_some()
-        && (matches!(operation, Operation::Enter | Operation::Press)
-            || (operation == Operation::Click && control.role == "button"))
+    control.form_id.is_some() && presses(operation, control)
+}
+
+/// Whether `operation` on `control` is what would submit a form it were in: a button click, Enter or a key chord.
+fn presses(operation: Operation, control: &Control) -> bool {
+    matches!(operation, Operation::Enter | Operation::Press)
+        || (operation == Operation::Click && control.role == "button")
 }
 
 /// What the other fields of `control`'s form hold among `controls`, each as "'label' holds 'value'", or "'label' is
@@ -248,10 +269,21 @@ pub fn form_held(control: &Control, controls: &[Control]) -> Vec<String> {
 
 /// `form_held`, each fact keeping which of its words code wrote.
 fn held_facts(control: &Control, controls: &[Control]) -> Vec<Text> {
+    field_facts(control, controls, |c| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id))
+}
+
+/// What the other fields in `control`'s inferred group hold, as `held_facts` words them; empty for a control in a
+/// declared form or in no group.
+fn beside_facts(control: &Control, controls: &[Control]) -> Vec<Text> {
+    let Some(group) = control.group_id.as_ref().filter(|_| control.form_id.is_none()) else { return Vec::new() };
+    field_facts(control, controls, |c| c.frame_id == control.frame_id && c.groups.contains(group))
+}
+
+fn field_facts(control: &Control, controls: &[Control], within: impl Fn(&Control) -> bool) -> Vec<Text> {
     controls
         .iter()
         .filter(|c| c.id != control.id && !c.sensitive)
-        .filter(|c| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id))
+        .filter(|c| within(c))
         .filter_map(|c| {
             if let Some(checked) = c.checked {
                 let state = if checked { "checked" } else { "unchecked" };
@@ -2894,6 +2926,41 @@ mod tests {
             assert_ne!(question.instructions, changed.instructions);
             message.value = Some("send this".into());
         }
+    }
+
+    /// A wizard's Next in a bare <section> was told only its label (#1806). An inferred group is said as what it is,
+    /// fields beside the control in a form the page does not declare, and no gate takes it as what the click submits.
+    #[test]
+    fn a_button_in_no_declared_form_is_told_the_fields_beside_it_and_submits_nothing() {
+        let mut next = button("Next");
+        next.group_id = Some("details".into());
+        let field = |id: &str, label: &str, value: &str, groups: &[&str]| Control {
+            value: Some(value.into()),
+            groups: groups.iter().map(|group| group.to_string()).collect(),
+            ..Control::new(id, "textbox", label, [Operation::Fill])
+        };
+        let name = field("n", "Project name", "Kettle Log", &["details"]);
+        let other = field("o", "Search", "kettles", &["header"]);
+        let mut secret = password("p", None, None);
+        (secret.value, secret.groups) = (Some("hunter2".into()), vec!["details".into()]);
+        let controls = [next.clone(), name, other, secret.clone()];
+        for question in [
+            irreversible_question(Operation::Click, &next, None, &controls),
+            lasting_question(Operation::Click, &next, None, &controls),
+        ] {
+            assert!(question.instructions.contains(
+                "Beside it in the same part of the page, 'Project name' holds 'Kettle Log'; the page declares no \
+                 form holding them or it.\n"
+            ));
+            assert!(!question.instructions.contains("In the form"));
+            assert!(!question.instructions.contains("kettles") && !question.instructions.contains("hunter2"));
+        }
+        assert!(!submits(Operation::Click, &next));
+        let mut change = button("Change password");
+        change.group_id = Some("details".into());
+        let mut second = password("p2", None, None);
+        second.groups = vec!["details".into()];
+        assert!(!changes_credentials(&[secret, second], &change, Operation::Click));
     }
 
     #[test]
