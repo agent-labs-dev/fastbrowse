@@ -921,7 +921,7 @@
     const choice =
       nativeChoice(e) &&
       styleProperty(e, 'pointerEvents') !== 'none' &&
-      ![...(e.labels || [])].some(l => visibilityOf(l, { checkOpacity: true, checkVisibilityCSS: true }));
+      ![...nativeLabels(e)].some(l => visibilityOf(l, { checkOpacity: true, checkVisibilityCSS: true }));
     if (
       e.closest('[aria-hidden="true"],[inert]') ||
       (!visibilityOf(e, { checkOpacity: !choice, checkVisibilityCSS: true }) && (choice || !fadingIn(e))) ||
@@ -1193,10 +1193,28 @@
     }
     return borrowedIndex.get(root);
   };
+  // A form-associated custom element is labelable, but its `labels` live on its ElementInternals, which only the page's
+  // world holds; a `labels` getter its class defines is the page's too, so this world reads none and named such a field
+  // by its role. Chrome's own `label.control` finds it, for a wrapping label and `label[for]` alike, so each tree's
+  // labels are indexed by the control they name, once, as the borrowed ones are.
+  const controlIndex = new WeakMap();
+  const nativeLabels = e => {
+    if ('labels' in e) return e.labels || [];
+    const root = e.getRootNode();
+    if (!controlIndex.has(root)) {
+      const byControl = new Map();
+      for (const label of root.querySelectorAll('label')) {
+        const control = label.control;
+        if (control && !('labels' in control)) byControl.set(control, [...(byControl.get(control) || []), label]);
+      }
+      controlIndex.set(root, byControl);
+    }
+    return controlIndex.get(root).get(e) || [];
+  };
   const wrapperLabels = e =>
-    e.labels?.length || !e.matches('input,select,textarea') ? [] : borrowedLabels(e.getRootNode()).get(e) || [];
+    nativeLabels(e).length || !e.matches('input,select,textarea') ? [] : borrowedLabels(e.getRootNode()).get(e) || [];
   const labelsFor = e => {
-    const labels = [...(e.labels || []), ...wrapperLabels(e)];
+    const labels = [...nativeLabels(e), ...wrapperLabels(e)];
     nameReads?.labels.set(e, labels);
     return labels;
   };

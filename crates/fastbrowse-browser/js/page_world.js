@@ -17,16 +17,17 @@
 // biome-ignore format: session.rs appends arguments to this parenthesized expression.
 ((mode, ask, reply, own) => {
   'use strict';
-  const { apply } = Reflect;
-  const { getOwnPropertyDescriptor, setPrototypeOf } = Object;
-  // The page's own property only: one it inherits, or an element whose id is the name, is not what was put there.
-  const ownValue = (object, name) => {
-    const found = getOwnPropertyDescriptor(object, name);
-    return found && setPrototypeOf(found, null).value;
-  };
+  // Every later mode runs after the page's scripts, so it calls only what installation kept on `own`: reading a
+  // built-in again then called the page's replacement of it, which threw and left the listeners unread.
   if (!own.installed) {
     own.installed = true;
-    const { set: assign, defineProperty, ownKeys } = Reflect;
+    const { apply, set: assign, defineProperty, ownKeys } = Reflect;
+    const { getOwnPropertyDescriptor, setPrototypeOf } = Object;
+    // The page's own property only: one it inherits, or an element whose id is the name, is not what was put there.
+    const ownValue = (object, name) => {
+      const found = getOwnPropertyDescriptor(object, name);
+      return found && setPrototypeOf(found, null).value;
+    };
     const { isExtensible, keys } = Object;
     // Shared with a later run in this document and with the autoconsent bundle.
     let registry = ownValue(window, '__fastbrowse');
@@ -423,6 +424,11 @@
       }
       if (!runs) apply(dispatch, document, [new NativeCustomEvent(`${reply}:silent`)]);
     };
+    own.readListeners = () => {
+      const read = ownValue(window, 'getEventListeners');
+      own.listeners = typeof read === 'function' ? read : null;
+      own.reportSilence();
+    };
   }
   own.listen();
   // Chrome's `getEventListeners` exists only in an evaluate with the command line API, so that evaluate (this mode,
@@ -431,10 +437,6 @@
   // the API is lent while it runs, and `queryObjects` finds every function of this world. Read from `window`, which a
   // page cannot redefine: Salesforce's sandbox points its frame's `globalThis` at the page's window, where the API is
   // not lent.
-  if (mode === 'listeners') {
-    const read = ownValue(window, 'getEventListeners');
-    own.listeners = typeof read === 'function' ? read : null;
-    own.reportSilence();
-  }
+  if (mode === 'listeners') own.readListeners();
   return 0;
 })
