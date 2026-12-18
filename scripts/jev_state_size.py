@@ -13,6 +13,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from fastbrowse.evals.replay import Cassette
+
 
 def characters(value: Any) -> int:
     """Characters in the JSON encoding used for model requests, including JSON punctuation and escaping."""
@@ -20,12 +22,11 @@ def characters(value: Any) -> int:
 
 
 def records(path: Path) -> Iterator[tuple[Any, Any]]:
-    """(request, response) for each exchange of a cassette directory or each `http` event of a trace."""
-    if path.is_dir():
-        # A cassette: its head lists the exchange files in recorded order, each holding the response as `body`.
-        for name in json.loads((path / "cassette.json").read_text(encoding="utf-8"))["exchanges"]:
-            exchange = json.loads((path / "exchanges" / f"{name}.json").read_text(encoding="utf-8"))
-            yield exchange.get("request"), exchange.get("body")
+    """(request, response) for each exchange of a bench cassette or each `http` event of a trace."""
+    if Cassette.is_cassette(path):
+        # Loaded rather than read line by line, so each request holds the images it sent, not the cassette's references.
+        for exchange in Cassette.load(path).exchanges:
+            yield exchange.request, exchange.body
         return
     with path.open(encoding="utf-8") as lines:
         for line in lines:
@@ -83,7 +84,7 @@ def profile(paths: list[Path]) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("paths", nargs="+", type=Path, help="run trace JSONL or bench cassette directory")
+    parser.add_argument("paths", nargs="+", type=Path, help="run trace JSONL or bench cassette JSONL")
     args = parser.parse_args()
     print(json.dumps(profile(args.paths), indent=2))
 

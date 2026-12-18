@@ -35,6 +35,7 @@ from fastbrowse.evals.replay import (
     describe_request,
     miss_diff,
     nearest_body,
+    prune_images,
     request_key,
     response_cost,
     translate_origin,
@@ -175,55 +176,36 @@ def test_nearest_body_is_the_most_similar() -> None:
     assert nearest_body(target, []) is None
 
 
-def _files(directory: Path) -> dict[str, bytes]:
-    files = (path for path in directory.rglob("*") if path.is_file())
-    return {path.relative_to(directory).as_posix(): path.read_bytes() for path in files}
-
-
 def test_cassette_round_trips_and_writes_the_same_bytes(tmp_path: Path) -> None:
     cassette = Cassette(task="t", meta={"recorded_at": "2026-10-23"})
     cassette.exchanges.append(_exchange(JEV, {"q": 1}, '{"usage": {"cost": 0.5}}', latency=1.25))
-    first, second = tmp_path / "a", tmp_path / "b"
+    first, second = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
     cassette.save(first)
     cassette.save(second)
-    assert _files(first) == _files(second)
+    assert first.read_bytes() == second.read_bytes()
     loaded = Cassette.load(first)
     assert loaded.task == "t" and loaded.meta == {"recorded_at": "2026-10-23"}
     assert loaded.exchanges[0].key == request_key(JEV, {"q": 1})
     assert loaded.exchanges[0].latency == 1.25
 
 
-def test_a_refill_writes_only_the_exchanges_it_added(tmp_path: Path) -> None:
-    """A cassette was one file, so a refill that added a few exchanges stored the whole file again (#1810)."""
+def test_a_cassette_is_plain_jsonl_a_reviewer_can_read_in_a_diff(tmp_path: Path) -> None:
     cassette = Cassette(task="t")
     cassette.exchanges += [_exchange(JEV, {"b": 1, "a": 2}, "{}"), _exchange(JEV, {"q": "later"}, "{}")]
-    path = tmp_path / "t"
+    path = tmp_path / "t.jsonl"
     cassette.save(path)
-    before = _files(path)
-    head = json.loads(before["cassette.json"])
-    assert head["task"] == "t" and Cassette.is_cassette(path)
-    first = before[f"exchanges/{head['exchanges'][0]}.json"].decode()
-    assert hashlib.sha256(first.encode()).hexdigest() == head["exchanges"][0]
+    head, first, second = path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(head)["task"] == "t" and Cassette.is_cassette(path)
     assert first.startswith('{"purpose":') and '"request": {"b": 1, "a": 2}' in first
+    assert json.loads(second)["request"] == {"q": "later"}
     assert '"key"' not in first and Cassette.load(path).exchanges[0].key == request_key(JEV, {"b": 1, "a": 2})
-
-    cassette.exchanges.append(_exchange(JEV, {"q": "refilled"}, "{}"))
-    cassette.save(path)
-    after = _files(path)
-    added = sorted(name for name in after if before.get(name) != after[name])
-    assert len(added) == 2 and "cassette.json" in added
-    assert [request["request"] for request in map(json.loads, (after[n] for n in added if n != "cassette.json"))] == [
-        {"q": "refilled"}
-    ]
-    del cassette.exchanges[0]
-    cassette.save(path)
-    assert f"exchanges/{head['exchanges'][0]}.json" not in _files(path)
     trace = tmp_path / "trace.jsonl"
     trace.write_text('{"event": "http"}\n')
     assert not Cassette.is_cassette(trace)
 
 
-def test_a_screenshot_is_stored_once_and_read_back_as_sent(tmp_path: Path) -> None:
+def test_a_screenshot_is_stored_once_beside_the_cassettes_and_read_back_as_sent(tmp_path: Path) -> None:
+    """An LLM request resends every earlier screenshot, so they were most of a cassette's bytes (#1810)."""
     pixels = base64.b64encode(b"\x89PNG pixels").decode()
     url = f"data:image/png;base64,{pixels}"
     asset = {"type": "image", "format": "png", "data_base64": pixels}
@@ -232,14 +214,19 @@ def test_a_screenshot_is_stored_once_and_read_back_as_sent(tmp_path: Path) -> No
         {"input": [{"content": [{"image_url": url}, {"text": "next"}]}], "assets": {"shot": asset}},
         {"assets": {"loose": {"type": "image", "data_base64": "not base64!"}}},
     ]
-    cassette = Cassette(task="t", exchanges=[_exchange(LLM, request, "{}") for request in requests])
-    cassette.save(tmp_path / "t")
-    images = list((tmp_path / "t" / "images").iterdir())
+    Cassette(task="t", exchanges=[_exchange(LLM, request, "{}") for request in requests]).save(tmp_path / "t.jsonl")
+    Cassette(task="u", exchanges=[_exchange(LLM, requests[0], "{}")]).save(tmp_path / "u.jsonl")
+    images = list((tmp_path / "images").iterdir())
     assert [image.read_bytes() for image in images] == [b"\x89PNG pixels"]
     assert images[0].name == f"{hashlib.sha256(b'\x89PNG pixels').hexdigest()}.png"
-    assert [exchange.request for exchange in Cassette.load(tmp_path / "t").exchanges] == requests
+    assert pixels not in (tmp_path / "t.jsonl").read_text()
+    assert [exchange.request for exchange in Cassette.load(tmp_path / "t.jsonl").exchanges] == requests
     with pytest.raises(ValueError, match="cassette_image"):
-        Cassette(task="t", exchanges=[_exchange(JEV, {"cassette_image": "x"}, "{}")]).save(tmp_path / "u")
+        Cassette(task="v", exchanges=[_exchange(JEV, {"cassette_image": "x"}, "{}")]).save(tmp_path / "v.jsonl")
+
+    (tmp_path / "images" / "unread.png").write_bytes(b"old")
+    prune_images(tmp_path)
+    assert list((tmp_path / "images").iterdir()) == images
 
 
 def test_loading_rekeys_from_the_request(tmp_path: Path) -> None:
@@ -247,8 +234,8 @@ def test_loading_rekeys_from_the_request(tmp_path: Path) -> None:
     stale = _exchange(JEV, {"q": 1}, "{}")
     stale.key = "stale"
     cassette.exchanges.append(stale)
-    cassette.save(tmp_path / "c")
-    assert Cassette.load(tmp_path / "c").exchanges[0].key == request_key(JEV, {"q": 1})
+    cassette.save(tmp_path / "c.jsonl")
+    assert Cassette.load(tmp_path / "c.jsonl").exchanges[0].key == request_key(JEV, {"q": 1})
 
 
 def _post(base: str, path: str, body: object, token: str = "one") -> httpx.Response:
@@ -308,9 +295,9 @@ def test_a_fill_pass_a_provider_refused_leaves_the_cassette_as_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass that met a 429 went on down a path the agent took because of it, so none of it is kept (#1198)."""
-    path = tmp_path / "mock-basket"
+    path = tmp_path / "mock-basket.jsonl"
     Cassette(task="mock-basket", exchanges=[_exchange(JEV, {"q": 0}, '{"n": 0}')]).save(path)
-    before = _files(path)
+    before = path.read_bytes()
     answers = iter(
         [
             (200, "application/json", json.dumps({"usage": {"cost": 0.1}})),
@@ -337,7 +324,7 @@ def test_a_fill_pass_a_provider_refused_leaves_the_cassette_as_it_was(
     monkeypatch.setattr(bench, "bench_task", run)
     out = tmp_path / "fill.json"
     assert bench.main(["fill", "--only", "mock-basket", "--cassettes", str(tmp_path), "--out", str(out)]) == 0
-    assert _files(path) == before
+    assert path.read_bytes() == before
     [entry] = json.loads(out.read_text())["tasks"]
     assert entry["upstream_errors"] == [429] and entry["upstream_messages"] == ["refused"] and entry["fill_passes"] == 1
     assert entry["recorded_cost_usd"] == 0 and entry["spent_usd"] == pytest.approx(0.1)
@@ -508,8 +495,8 @@ def test_recording_saves_actual_origin_and_replays_at_two_new_ports(tmp_path: Pa
     with recording as base:
         response = _post(base, JEV, {"q": 1})
     assert response.status_code == 201 and response.headers["content-type"] == "application/custom"
-    cassette.save(tmp_path / "cassette")
-    loaded = Cassette.load(tmp_path / "cassette")
+    cassette.save(tmp_path / "cassette.jsonl")
+    loaded = Cassette.load(tmp_path / "cassette.jsonl")
     assert loaded.meta == {"port": 39123}
 
     for port in (40234, 41234):
@@ -534,9 +521,9 @@ def test_fill_records_live_origin_per_exchange_before_replay_at_another_port(tmp
     filling.set_fixture_origin("http://127.0.0.1:39123")
     with filling as base:
         assert _post(base, JEV, {"q": "new"}).json()["url"].endswith(":39123/new")
-    cassette.save(tmp_path / "filled")
+    cassette.save(tmp_path / "filled.jsonl")
 
-    loaded = Cassette.load(tmp_path / "filled")
+    loaded = Cassette.load(tmp_path / "filled.jsonl")
     assert loaded.exchanges[-1].fixture_origin == "http://127.0.0.1:39123"
     replay = Proxy(loaded)
     replay.set_fixture_origin("http://127.0.0.1:41234")

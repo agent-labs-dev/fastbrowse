@@ -19,7 +19,7 @@ def test_profiles_count_unanswered_states_without_inventing_tokens(tmp_path: Pat
             ]
         )
     )
-    cassette = tmp_path / "cassette"
+    cassette = tmp_path / "cassette.jsonl"
     exchange = Exchange(
         key="",
         path="/jev/v1/decide",

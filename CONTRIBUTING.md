@@ -132,8 +132,8 @@ just evals-local --suite local mock --repeat 3
 ```
 
 The `replay` check replays every cassette in `bench/cassettes` with no model key and fails on any request a
-cassette did not record. A cassette is the recorded questions and answers of one bench task, one file per exchange in
-`bench/cassettes/<task>/exchanges/`, so a change to what the agent asks shows in the diff as the exchanges it adds.
+cassette did not record. A cassette is the recorded questions and answers of one bench task, one per line in
+`bench/cassettes/<task>.jsonl`, so a change to what the agent asks shows in the diff of the cassette it refreshes.
 
 When your change alters what the agent sends to Jev or the LLM, the check fails and names the tasks that missed.
 On a pull request from a branch in this repository, a second workflow, `Cassette refill`, then does the rest:

@@ -66,6 +66,7 @@ from fastbrowse.evals.replay import (
     Proxy,
     Spend,
     openrouter_forward,
+    prune_images,
     translate_origin,
     upstream_refusals,
 )
@@ -583,6 +584,10 @@ def _select(only: list[str]) -> list[BenchTask]:
     return [t for t in tasks if t.id in only]
 
 
+def _cassette_path(directory: Path, task: str) -> Path:
+    return directory / f"{task}.jsonl"
+
+
 async def run_suite(args: argparse.Namespace) -> int:
     """`record`, `fill` or `replay` every selected task, writing the run after each one."""
     mode: str = args.command
@@ -602,7 +607,7 @@ async def run_suite(args: argparse.Namespace) -> int:
         stale.unlink()
     spend = Spend(args.budget) if forward is not None else None
     for task in tasks:
-        path = args.cassettes / task.id
+        path = _cassette_path(args.cassettes, task.id)
         if spend is not None and spend.reached():
             print(f"budget: ${spend.spent:.4f} of ${spend.limit:.2f} spent; stopping before {task.id}", flush=True)
             break
@@ -614,7 +619,7 @@ async def run_suite(args: argparse.Namespace) -> int:
                     "agent_fastbrowse": version("fastbrowse"),
                 },
             )
-        elif Cassette.is_cassette(path):
+        elif path.exists():
             cassette = Cassette.load(path)
         else:
             raise SystemExit(f"{task.id}: no cassette at {path}; record it first")
@@ -667,6 +672,9 @@ async def run_suite(args: argparse.Namespace) -> int:
             if entry["budget_refusals"]:
                 extra += f", {entry['budget_refusals']} not sent for the budget, so this pass is not kept"
         _print_row(entry, extra=extra)
+    if mode == "record":
+        # Recording a task again replaces its exchanges, so images only its old ones named are left unread.
+        prune_images(args.cassettes)
     # The file is rewritten after every task, so a reader can tell a finished run from one still going.
     run["meta"]["finished"] = datetime.now(UTC).isoformat(timespec="seconds")
     _write(args.out, run)

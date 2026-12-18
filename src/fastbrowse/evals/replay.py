@@ -27,7 +27,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -317,7 +317,7 @@ class Exchange:
     fixture_origin: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        """The exchange as a cassette stores it: what a reviewer reads first (the question's purpose and model)
+        """The exchange as one line of a cassette: what a reviewer reads first (the question's purpose and model)
         comes first. The request keeps its keys as the agent wrote them: a request's key numbers its target ids by first
         appearance, so sorting them would rekey it."""
         return {
@@ -364,74 +364,63 @@ class Miss:
 
 @dataclass
 class Cassette:
-    """Every exchange of one task, in the order the responses arrived, stored as a directory so a refill writes only
-    what changed: a refill that appended a few exchanges to one multi-MB file stored that whole file again (#1810).
+    """Every exchange of one task, in the order the responses arrived.
 
-        <task>/cassette.json              the head: version, task, meta, and the exchange ids in recorded order
-        <task>/exchanges/<sha256>.json    one exchange, named by the sha256 of its own bytes
-        <task>/images/<sha256>.<ext>      a screenshot a request carried, named by the sha256 of its bytes
+    A cassette file is plain JSONL, so a diff shows which exchanges a change added or dropped, and a refill that appends
+    a few exchanges changes the end of one file, which git stores as a delta against its earlier version. The order is
+    kept, not sorted: the same request is served its responses in recorded order.
 
-    An LLM request resends the screenshots of every earlier turn, so each is stored once and the request names it
-    (`IMAGE_REF`). The order is kept, not sorted: the same request is served its responses in recorded order.
+    An LLM request resends the screenshot of every earlier turn, so screenshots were most of a cassette's bytes while
+    few were distinct (#1810). Each image a request carries is stored once, as `images/<sha256>.<ext>` beside the
+    cassettes and shared by all of them, and the request names it (`IMAGE_REF`); loading puts the same text back.
     """
 
     task: str
     exchanges: list[Exchange] = field(default_factory=list[Exchange])
     meta: dict[str, Any] = field(default_factory=dict[str, Any])
 
-    def save(self, directory: Path) -> None:
-        """Write the cassette, adding only the exchange and image files it lacks and removing the ones it no longer
-        lists, so an unchanged exchange keeps its file and git stores nothing new for it."""
-        (directory / EXCHANGES).mkdir(parents=True, exist_ok=True)
-        (directory / IMAGES).mkdir(exist_ok=True)
+    def save(self, path: Path) -> None:
+        """Write the cassette, and each image it names that the shared image directory lacks."""
         images: dict[str, bytes] = {}
-        ids: list[str] = []
+        lines = [json.dumps({"cassette": CASSETTE_VERSION, "task": self.task, **self.meta}, sort_keys=True)]
         for exchange in self.exchanges:
             data = exchange.to_json()
             data["request"] = store_images(data["request"], images)
-            raw = (json.dumps(data, ensure_ascii=False) + "\n").encode()
-            name = hashlib.sha256(raw).hexdigest()
-            ids.append(name)
-            path = directory / EXCHANGES / f"{name}.json"
-            if not path.exists():
-                path.write_bytes(raw)
+            lines.append(json.dumps(data, ensure_ascii=False))
+        stored = path.parent / IMAGES
+        stored.mkdir(parents=True, exist_ok=True)
         for name, raw in images.items():
-            path = directory / IMAGES / name
-            if not path.exists():
-                path.write_bytes(raw)
-        for stale in (directory / EXCHANGES).iterdir():
-            if stale.name.removesuffix(".json") not in ids:
-                stale.unlink()
-        for stale in (directory / IMAGES).iterdir():
-            if stale.name not in images:
-                stale.unlink()
-        head = {**self.meta, "cassette": CASSETTE_VERSION, "task": self.task, "exchanges": ids}
-        (directory / HEAD).write_text(json.dumps(head, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            if not (stored / name).exists():
+                (stored / name).write_bytes(raw)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     @staticmethod
     def is_cassette(path: Path) -> bool:
-        """Whether a path is a cassette directory, and not a run trace."""
-        return (path / HEAD).is_file()
+        """Whether a JSONL file is a cassette, which opens with a head line naming its version, and not a run trace."""
+        with path.open(encoding="utf-8") as lines:
+            head = json.loads(next(lines, "null"))
+        return isinstance(head, dict) and "cassette" in head
 
     @classmethod
-    def load(cls, directory: Path) -> Self:
-        head = json.loads((directory / HEAD).read_text(encoding="utf-8"))
-        if head.get("cassette") != CASSETTE_VERSION:
-            raise ValueError(f"{directory}: cassette version {head.get('cassette')!r}, expected {CASSETTE_VERSION}")
+    def load(cls, path: Path) -> Self:
         images: dict[str, str] = {}
-        exchanges = []
-        for name in head.pop("exchanges"):
-            data = json.loads((directory / EXCHANGES / f"{name}.json").read_text(encoding="utf-8"))
-            data["request"] = restore_images(data["request"], directory / IMAGES, images)
-            exchanges.append(Exchange.from_json(data))
+        with path.open(encoding="utf-8") as lines:
+            head = json.loads(next(lines))
+            if head.get("cassette") != CASSETTE_VERSION:
+                raise ValueError(f"{path}: cassette version {head.get('cassette')!r}, expected {CASSETTE_VERSION}")
+            exchanges = []
+            for line in lines:
+                if line.strip():
+                    data = json.loads(line)
+                    data["request"] = restore_images(data["request"], path.parent / IMAGES, images)
+                    exchanges.append(Exchange.from_json(data))
         task = head.pop("task")
         head.pop("cassette")
         return cls(task=task, exchanges=exchanges, meta=head)
 
 
-HEAD = "cassette.json"
-EXCHANGES = "exchanges"
 IMAGES = "images"
+"""The directory beside the cassettes that holds every image they name, each once."""
 
 IMAGE_REF = "cassette_image"
 """The member of the object that stands for a stored image in a request: `{"cassette_image": "<sha256>.<ext>",
@@ -486,6 +475,37 @@ def restore_images(value: Any, directory: Path, cache: dict[str, str]) -> Any:
             return value["prefix"] + cache[name]
         return {key: restore_images(item, directory, cache) for key, item in value.items()}
     return value
+
+
+def image_names(value: Any) -> Iterator[str]:
+    """The image file names a stored request refers to."""
+    if isinstance(value, list):
+        for item in value:
+            yield from image_names(item)
+    elif isinstance(value, dict):
+        if IMAGE_REF in value:
+            yield value[IMAGE_REF]
+        else:
+            for item in value.values():
+                yield from image_names(item)
+
+
+def prune_images(cassettes: Path) -> None:
+    """Remove each stored image no cassette in `cassettes` names. Images are shared, so a cassette that drops one
+    cannot tell on its own whether another still needs it; recording a task again is what drops them."""
+    stored = cassettes / IMAGES
+    if not stored.is_dir():
+        return
+    named: set[str] = set()
+    for path in cassettes.glob("*.jsonl"):
+        with path.open(encoding="utf-8") as lines:
+            next(lines, None)
+            for line in lines:
+                if line.strip():
+                    named.update(image_names(json.loads(line)["request"]))
+    for image in stored.iterdir():
+        if image.name not in named:
+            image.unlink()
 
 
 def response_cost(body: str) -> float | None:

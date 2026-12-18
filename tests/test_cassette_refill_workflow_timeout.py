@@ -48,9 +48,9 @@ def test_publish_can_wait_for_github_before_retrying_a_commit(
     monkeypatch.setattr(refill.subprocess, "run", run)
     monkeypatch.setattr(refill.time, "time", lambda: 1000.0)
     monkeypatch.setattr(refill.time, "sleep", sleep)
-    head = tmp_path / "cassette.json"
-    head.write_text("{}\n")
-    change = refill.TaskChange("task", {"cassette.json": head})
+    cassette = tmp_path / "task.jsonl"
+    cassette.write_text("{}\n")
+    change = refill.TaskChange("task", cassette, {})
     made = refill.commit_batch("owner/repo", "7", "branch", "a" * 40, "chore: refill", [change], "t", "c")
     assert made["oid"] == oid
     assert calls == 2

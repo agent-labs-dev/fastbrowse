@@ -41,7 +41,7 @@ STALE: dict[str, str] = {}
 def recorded_tasks() -> list[Any]:
     """The corpus task of every cassette; a cassette no task owns is an error, not a skip."""
     tasks = {task.id: task for task in corpus()}
-    ids = sorted(path.name for path in CASSETTES.iterdir() if Cassette.is_cassette(path))
+    ids = sorted(path.name.removesuffix(".jsonl") for path in CASSETTES.glob("*.jsonl"))
     orphans = [task_id for task_id in ids if task_id not in tasks]
     if orphans:
         raise LookupError(f"cassettes with no corpus task: {', '.join(orphans)}")
@@ -54,7 +54,7 @@ def recorded_tasks() -> list[Any]:
 
 
 async def replayed(task: BenchTask, logs: Path) -> dict[str, Any]:
-    proxy = Proxy(Cassette.load(CASSETTES / task.id), forward=None, replay=True, latency=Latency.ZERO)
+    proxy = Proxy(Cassette.load(CASSETTES / f"{task.id}.jsonl"), forward=None, replay=True, latency=Latency.ZERO)
     return await bench_task(task, agent_argv=[IN_PROCESS], proxy=proxy, logs=logs)
 
 
@@ -89,7 +89,7 @@ async def test_a_replay_does_not_need_the_port_it_was_recorded_on(tmp_path: Path
     held, and failed the job (#675, #1285). Note ids are numbered in the request key and swapped back into the
     response, so a task whose requests cite notes replays with that port taken."""
     task = next(task for task in corpus() if task.id == "mock-long-description")
-    cassette = Cassette.load(CASSETTES / task.id)
+    cassette = Cassette.load(CASSETTES / f"{task.id}.jsonl")
     origin = next(e.fixture_origin for e in reversed(cassette.exchanges) if e.fixture_origin)
     with socket.socket() as held:
         try:
