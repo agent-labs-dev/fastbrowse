@@ -103,7 +103,8 @@ class ScriptedJev:
         if key == "pick" and self._acts:
             return "carried_out"
         # A script writes the tally each claim needs, so no claim is judged to need one it lacks.
-        return {"place": "other", "count": "none"}.get(key)
+        # A tally-need question's key names the claim it asks about after a colon.
+        return {"place": "other", "count": "none"}.get(key.split(":")[0])
 
 
 _REPLIES: dict[LLMPurpose, JsonValue] = {

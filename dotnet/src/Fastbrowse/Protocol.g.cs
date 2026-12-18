@@ -476,6 +476,8 @@ public enum JevPurpose
     Authorization,
     [JsonStringEnumMemberName("verify")]
     Verify,
+    [JsonStringEnumMemberName("tally_need")]
+    TallyNeed,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<LLMPurpose>))]

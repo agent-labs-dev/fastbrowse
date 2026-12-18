@@ -245,7 +245,7 @@ fn scripted_jev(script: &Value, questions: &Value, log: &[Value]) -> Value {
         }
         let options: Vec<&String> = question["criteria"].as_object().unwrap().keys().collect();
         // A case's claims carry the tally each needs, so none it leaves out names a place or count code works out.
-        let unscripted = match key.as_str() {
+        let unscripted = match key.split(':').next().unwrap_or_default() {
             "place" => Some("other"),
             "count" => Some("none"),
             _ => None,

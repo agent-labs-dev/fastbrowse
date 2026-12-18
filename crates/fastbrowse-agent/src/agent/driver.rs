@@ -31,7 +31,7 @@ use super::state::{FailureCause, Flow, RunState, Step, Stop};
 use super::states_nothing;
 use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
-use crate::retrieval::{WrittenAnswer, WrittenClaim, needs_tally};
+use crate::retrieval::{PARTIAL, TallyNeed, WrittenAnswer, WrittenClaim, needs_tally};
 use fastbrowse_core::models::{BudgetResource, BudgetStop};
 use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::py::json::dumps;
@@ -1611,6 +1611,7 @@ impl Agent {
                 // evidence as a claim's quotes are: unchecked, a run ended complete on values no page showed.
                 state.chat.data = None;
                 let mut cited_quotes = Vec::new();
+                let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
                     let checked = match data {
@@ -1647,40 +1648,61 @@ impl Agent {
                             return Ok(None);
                         }
                     }
-                    // A field naming a place among records or a count across them, given with no claim, has no tally
-                    // for code to work it out by, so it would ship as the driver wrote it (#1789).
-                    let fields = state.chat.data.as_ref().and_then(Value::as_object).filter(|_| answer.is_empty());
-                    let asked: Vec<(String, (String, Vec<String>))> = cites
+                    // A field naming a place among records or a count across them states a value code works out
+                    // only through a claim's tally: given with no claim it shipped as the driver wrote it, and beside a
+                    // claim it could differ from the value that claim's tally worked out (#1789).
+                    let fields = state.chat.data.as_ref().and_then(Value::as_object);
+                    let asked: Vec<_> = cites
                         .iter()
                         .filter_map(|cite| {
                             let value = fields?.get(&cite.field).filter(|value| !states_nothing(value))?;
                             let said = dumps(&json!({cite.field.clone(): value}));
-                            Some((cite.field.clone(), (said, cite.quotes.clone())))
+                            Some((cite.field.clone(), scalars(value), (said, cite.quotes.clone())))
                         })
                         .collect();
-                    if !asked.is_empty() {
-                        let (names, claims): (Vec<String>, Vec<_>) = asked.into_iter().unzip();
-                        let needs =
-                            needs_tally(&*self.jev, &self.model_task(state), &claims, Some(&state.ledger)).await?;
-                        let unranked: Vec<String> = names
+                    let claims: Vec<(String, Vec<String>)> = asked.iter().map(|(_, _, claim)| claim.clone()).collect();
+                    let needs = needs_tally(&*self.jev, &self.model_task(state), &claims, Some(&state.ledger)).await?;
+                    let named = |need: TallyNeed| -> Vec<String> {
+                        asked
                             .iter()
-                            .zip(needs)
-                            .filter(|(_, needs)| *needs)
-                            .map(|(name, _)| format!("{name:?}"))
-                            .collect();
-                        if !unranked.is_empty() {
-                            state.chat.data = None;
-                            state.chat.queue.clear();
-                            state.chat.notices.push(
-                                Notice::new().rule("done was refused: data's ").quoted(self, &unranked.join(", ")).rule(
-                                    " names a record's place among records by a value it compares, or a count or total \
-                                     of several records, which code works out only from a claim's tally: write it as a \
-                                     claim with a tally too.",
-                                ),
-                            );
-                            return Ok(None);
-                        }
+                            .zip(&needs)
+                            .filter(|(_, judged)| **judged == need)
+                            .map(|((field, _, _), _)| format!("{field:?}"))
+                            .collect()
+                    };
+                    let (unranked, unasked) = (named(TallyNeed::Needs), named(TallyNeed::Unjudged));
+                    let tallied = answer.iter().any(WrittenClaim::ranges);
+                    let refusal = if !unasked.is_empty() {
+                        Some(Notice::new().rule("done was refused: Jev left unanswered whether data's ").quoted(
+                            self,
+                            &unasked.join(", "),
+                        ).rule(
+                            " names a record's place among records by a value, or a count or total of several records, \
+                             so it is not given as checked.",
+                        ))
+                    } else if !unranked.is_empty() && !tallied {
+                        Some(
+                            Notice::new()
+                                .rule("done was refused: data's ")
+                                .quoted(self, &unranked.join(", "))
+                                .rule(" names a record's place among records by a value it compares, or a count or total of several records, which code works out only from a claim's tally: write it as a claim with a tally too. ")
+                                .rule(PARTIAL),
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(refusal) = refusal {
+                        state.chat.data = None;
+                        state.chat.queue.clear();
+                        state.chat.notices.push(refusal);
+                        return Ok(None);
                     }
+                    tallied_fields = asked
+                        .into_iter()
+                        .zip(needs)
+                        .filter(|(_, need)| *need == TallyNeed::Needs)
+                        .map(|((field, values, _), _)| (field, values))
+                        .collect();
                 }
                 state.chat.answer = None;
                 if !answer.is_empty() || !cited_quotes.is_empty() {
@@ -1759,7 +1781,8 @@ impl Agent {
                     let written = if answer.is_empty() {
                         Ok(None)
                     } else {
-                        WrittenAnswer::new(claims.collect(), *numbered).map(Some)
+                        WrittenAnswer::new(claims.collect(), *numbered)
+                            .map(|written| Some(written.with_fields(std::mem::take(&mut tallied_fields))))
                     };
                     match written {
                         Ok(written) => state.chat.answer = written,
@@ -2107,6 +2130,18 @@ impl Agent {
             }
             Err(flow) => Err(flow),
         }
+    }
+}
+
+/// The scalar values `value` holds, each as written: a field holding a record, such as the cheapest flight's airline
+/// and price, states a worked-out value through one of them.
+fn scalars(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(fields) => fields.values().flat_map(scalars).collect(),
+        Value::Array(items) => items.iter().flat_map(scalars).collect(),
+        Value::String(text) => vec![text.clone()],
+        Value::Null => Vec::new(),
+        other => vec![other.to_string()],
     }
 }
 

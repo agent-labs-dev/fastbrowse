@@ -1471,6 +1471,22 @@ fn amount(written: &str) -> Option<Amount> {
     })
 }
 
+/// Whether `written` states the value `worked`: the same text, or the same amount of the same kind and unit. A data
+/// field holds a value as the driver wrote it, such as 476 for a price code worked out as "$476".
+pub(super) fn states_value(written: &str, worked: &str) -> bool {
+    if written.trim() == worked.trim() {
+        return true;
+    }
+    match (amount(written), amount(worked)) {
+        (Some(written), Some(worked)) => {
+            written.kind == worked.kind
+                && written.order(&worked) == std::cmp::Ordering::Equal
+                && (written.unit.is_none() || worked.unit.is_none() || written.unit == worked.unit)
+        }
+        _ => false,
+    }
+}
+
 /// The total after compatibility checks, retaining its currency unit and greatest decimal precision.
 fn total(amounts: &[&Amount]) -> String {
     let places = amounts.iter().map(|amount| amount.places).max().unwrap_or(0);
@@ -2379,28 +2395,35 @@ fn as_written(value: &str, written: &str) -> String {
     }
 }
 
-/// Whether each claim, written with no tally and resting on its quotes, names a record's place among records by a value
-/// compared, or a count or total of several records worked out across what was read: code works such a value out only
-/// through a tally. Left to a flag the driver set on its own claim, a Google Flights run named the cheapest nonstop at
-/// $489 with no tally while the page listed one at $472, writing "cheapest nonstop flight shown" with the flag false in
-/// 6 of 8 replays of that turn, though the page's "Cheapest from $472" and the rule were in front of it (#1789). Asked
-/// per claim, beside the task and its quotes, Jev judged 63 of 63 such claims (hedged, scoped to what was shown, an
-/// extreme dropped from the wording, counts and sums) as needing one, and 80 of 81 others, among them a page's own count,
-/// an award or version a page calls its latest, and a comment posted on the latest post, as not. Two questions, since
-/// one with every kind as an option missed 3 of 36 and wrongly gated 9 of 36. A claim Jev leaves unanswered is not held
-/// back, so a Jev outage refuses no answer.
-pub(crate) async fn needs_tally(
-    jev: &dyn DecisionClient,
-    task: &str,
-    claims: &[(String, Vec<String>)],
-    ledger: Option<&Ledger>,
-) -> Result<Vec<bool>> {
-    let tokens = jev.profile().fit(None).tokens;
-    let questions: IndexMap<String, Question> = IndexMap::from([
+/// What Jev judged of a claim written with no tally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TallyNeed {
+    /// It names a record's place among records by a value compared, or a count or total worked out across records.
+    Needs,
+    /// It states neither.
+    Free,
+    /// Jev left it unanswered, so it is not shipped as checked.
+    Unjudged,
+}
+
+/// The state `needs_tally` asks beside: the task, and each claim with the passages it quotes, keyed by its number.
+pub(crate) fn tally_need_state(task: &str, claims: &[(String, Vec<String>)]) -> serde_json::Value {
+    let claims: serde_json::Map<String, serde_json::Value> = claims
+        .iter()
+        .enumerate()
+        .map(|(index, (claim, quotes))| (index.to_string(), json!({"claim": claim, "quotes": quotes})))
+        .collect();
+    json!({"task": task, "claims": claims})
+}
+
+/// The two questions asked of claim `index` in `tally_need_state`, keyed `place:index` and `count:index`.
+pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
+    let claim = format!("`claims.{index}.claim`");
+    [
         (
-            "place".to_string(),
+            format!("place:{index}"),
             Question::Choice(ChoiceQuestion::written(
-                format!("{UNTRUSTED}\nWhat does `claim` tell, as part of its answer to `task`?"),
+                format!("{UNTRUSTED}\nWhat does {claim} tell, as part of its answer to `task`?"),
                 [
                     (
                         "place",
@@ -2419,36 +2442,62 @@ pub(crate) async fn needs_tally(
             )),
         ),
         (
-            "count".to_string(),
+            format!("count:{index}"),
             Question::Choice(ChoiceQuestion::written(
                 format!(
-                    "{UNTRUSTED}\nWhere does the number `claim` gives for how many records there are, or for a total of their values, come from? `quotes` are the passages it quotes."
+                    "{UNTRUSTED}\nWhere does the number {claim} gives for how many records there are, or for a total of their values, come from? `claims.{index}.quotes` are the passages it quotes."
                 ),
                 [
                     ("counted", "Counting the records, or adding up a value of each, across what was read"),
                     (
                         "stated",
-                        "One of `quotes` states the number itself, such as its own count of results, a stock level or a total it shows",
+                        "One of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
                     ),
                     ("none", "The claim gives no number of records and no total of their values"),
                 ],
             )),
         ),
-    ]);
-    let states: Vec<serde_json::Value> =
-        claims.iter().map(|(claim, quotes)| json!({"task": task, "claim": claim, "quotes": quotes})).collect();
-    let asked = states
-        .iter()
-        .map(|state| -> fastbrowse_core::BoxFuture<'_, Result<Option<IndexMap<String, Answer>>>> {
-            Box::pin(ask(jev, state, &questions, &tokens, ledger))
-        })
-        .collect();
-    let picked = |answers: &IndexMap<String, Answer>, key: &str, choice: &str| matches!(answers.get(key), Some(Answer::Choice(answer)) if answer.choice == choice);
-    Ok(try_join_reserving(ledger, asked)
-        .await?
-        .into_iter()
-        .map(|answers| {
-            answers.is_some_and(|answers| picked(&answers, "place", "place") || picked(&answers, "count", "counted"))
+    ]
+}
+
+/// Whether each claim, written with no tally and resting on its quotes, names a record's place among records by a value
+/// compared, or a count or total of several records worked out across what was read: code works such a value out only
+/// through a tally. Left to a flag the driver set on its own claim, a Google Flights run named the cheapest nonstop at
+/// $489 with no tally while the page listed one at $472, writing "cheapest nonstop flight shown" with the flag false in
+/// 6 of 8 replays of that turn, though the page's "Cheapest from $472" and the rule were in front of it (#1789). Asked
+/// per claim, beside the task and its quotes, Jev judged 63 of 63 such claims (hedged, scoped to what was shown, an
+/// extreme dropped from the wording, counts and sums) as needing one, and 80 of 81 others, among them a page's own count,
+/// an award or version a page calls its latest, and a comment posted on the latest post, as not. Two questions per
+/// claim, since one with every kind as an option missed 3 of 36 and wrongly gated 9 of 36. Every claim of a done is
+/// asked in one evaluation, its questions keyed by its number: a request per claim resent the task for each. A claim Jev
+/// leaves unanswered is `Unjudged`, and its caller holds it back as a tally it cannot work out is held back: shipped
+/// as checked, a Jev outage let every cheapest through unchecked.
+pub(crate) async fn needs_tally(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claims: &[(String, Vec<String>)],
+    ledger: Option<&Ledger>,
+) -> Result<Vec<TallyNeed>> {
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tokens = jev.profile().fit(None).tokens;
+    let state = tally_need_state(task, claims);
+    let questions: IndexMap<String, Question> = (0..claims.len()).flat_map(tally_need_questions).collect();
+    let answers = match evaluate_batches(JevPurpose::TallyNeed, jev, &state, &questions, &tokens, ledger, true).await {
+        Ok(answered) => answered.map(|answered| answered.answers).unwrap_or_default(),
+        Err(AgentError::Jev(_)) => IndexMap::new(),
+        Err(error) => return Err(error),
+    };
+    let chosen = |key: String| match answers.get(&key) {
+        Some(Answer::Choice(answer)) => Some(answer.choice.as_str()),
+        _ => None,
+    };
+    Ok((0..claims.len())
+        .map(|index| match (chosen(format!("place:{index}")), chosen(format!("count:{index}"))) {
+            (Some("place"), _) | (_, Some("counted")) => TallyNeed::Needs,
+            (Some(_), Some(_)) => TallyNeed::Free,
+            _ => TallyNeed::Unjudged,
         })
         .collect())
 }

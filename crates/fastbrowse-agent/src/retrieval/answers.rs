@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use fastbrowse_core::citations::{page_text, text_fragment};
 use fastbrowse_core::decision::DecisionClient;
-use fastbrowse_core::llm::{LLMClient, LLMError, Message, ResponseSchema, Typed, image_tokens};
+use fastbrowse_core::llm::{LLMClient, LLMError, Message, ResponseSchema, Role, Typed, image_tokens};
 use fastbrowse_core::models::{Citation, Evidence, LLMPurpose, Link, UNTRUSTED};
 use fastbrowse_core::page::{BlockKind, ItemPlace};
 use fastbrowse_core::py::json::dumps;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::reduction::Within;
-use super::tally::{self, Op, Tally, Unworked};
+use super::tally::{self, Op, Tally, TallyNeed, Unworked};
 use crate::error::{AgentError, Result};
 use crate::memory::{Fact, Notes, fact_id, unique};
 
@@ -386,6 +386,8 @@ struct BoundClaim {
     claim: Claim,
     composition: Option<Composition>,
     within: Option<Within>,
+    /// What Jev judged of a claim with no tally when its writer could still rewrite it; None when not yet asked.
+    need: Option<TallyNeed>,
 }
 
 impl std::ops::Deref for BoundClaim {
@@ -398,11 +400,19 @@ impl std::ops::Deref for BoundClaim {
 
 impl From<Claim> for BoundClaim {
     fn from(claim: Claim) -> Self {
-        Self { claim, composition: None, within: None }
+        Self { claim, composition: None, within: None, need: None }
     }
 }
 
 impl BoundClaim {
+    /// What the claim says, as Jev is asked about it: its text, or a table row's cells.
+    fn said(&self) -> String {
+        self.cells
+            .as_ref()
+            .filter(|_| self.text.is_empty())
+            .map_or_else(|| self.text.clone(), |cells| cells.join(" | "))
+    }
+
     /// The page text the claim copies through its source parts; a claim with no composition is all its own wording.
     fn copied(&self) -> Vec<&ComposeItem> {
         let Some(composition) = &self.composition else { return Vec::new() };
@@ -637,7 +647,7 @@ impl DraftClaim {
             .iter()
             .chain(composition.cells.iter().flatten().flatten())
             .any(|part| !matches!(part, BoundPart::Prose(_)));
-        Ok(BoundClaim { claim: rendered, composition: bound.then_some(composition), within: self.within })
+        Ok(BoundClaim { claim: rendered, composition: bound.then_some(composition), within: self.within, need: None })
     }
 }
 
@@ -801,6 +811,14 @@ const COMPOSITION: &str = "Write text as an array of parts, and each table cell 
 /// page states (#1584).
 const UNRANKED: &str = "A claim that names a record's place among records by a value it compares, such as the cheapest, or a count or total of several records, has a tally, which code works out from every record read and checks against an extreme a page states, even when the claim says it covers only what was shown; these have none";
 
+/// Told to the driver beside `UNRANKED`: a claim no tally can back is still the driver's to give, as what it is. Told
+/// only to add a tally, a driver whose pages list no records to work one out from had no way to finish but a done
+/// refused again.
+pub(crate) const PARTIAL: &str = "An answer you cannot back with a tally, since no page read lists the records it compares or counts, can be given as a partial answer: give_up with the status that names what keeps the task from finishing, saying in its reason what you read, and the run reports what it read as partial.";
+
+/// Said of claims Jev left unanswered whether they need a tally: they are held back as a tally code cannot work out is.
+const UNASKED: &str = "Jev left unanswered whether these claims name a record's place among records by a value, or a count or total of several records, so they are not given as checked";
+
 /// What a quote holding the run's own typing supports (#1398).
 pub(super) const TYPED: &str = " A quote with typed_by_step N holds text that step N of this run typed, read back from the page: it supports that the run typed it there, never that the source stated it on its own.";
 const SOURCE_STATE: &str = "A quote marked superseded was replaced by a later read of its source. It remains evidence about that earlier state, not the current value. Notes are in reading order and name the page each was read on: a later page reached by changing filters, sorting or inputs shows the state after that change. Judge which state the task requests; historical comparisons can use earlier states.";
@@ -924,29 +942,72 @@ fn pack_items(task: &str, items: &[ComposeItem], limit: usize) -> Result<Vec<Vec
     Ok(parts)
 }
 
+/// One request's claims. `task` is what Jev is asked each claim answers; `writing` is the task as the composer reads it.
+/// A claim with no tally is asked whether it needs one as it is written, and one Jev judges does goes back to the
+/// composer once with the rule, as a draft that breaks the schema does: asked only once the answer was finished, a
+/// composed cheapest with no tally was left out, and the refusal went to the driver, which had not written it (#1789).
 async fn compose_part(
+    jev: &dyn DecisionClient,
     llm: &dyn LLMClient,
     task: &str,
+    writing: &str,
     items: &[ComposeItem],
     ledger: Option<&Ledger>,
 ) -> Result<Drafted> {
     let written: Vec<String> = items.iter().map(ComposeItem::written).collect();
-    let messages = compose_messages(task, &written);
-    let draft = llm.generate_value(LLMPurpose::Compose, &messages, &ComposeSchema { items }, ledger).await?;
-    if let Some(ledger) = ledger {
-        ledger.record([draft.cost.clone()])?;
+    let mut messages = compose_messages(writing, &written).to_vec();
+    let mut repaired = false;
+    loop {
+        let draft = llm.generate_value(LLMPurpose::Compose, &messages, &ComposeSchema { items }, ledger).await?;
+        if let Some(ledger) = ledger {
+            ledger.record([draft.cost.clone()])?;
+        }
+        let drafted = dumps(&draft.data);
+        // A table with no columns holds no row, so `[]` is no table: read as one, it sent a cheapest claim to the plain
+        // support question instead of its tally's checks, and the answer was withheld.
+        let draft: AnswerDraft =
+            serde_json::from_value(draft.data).map_err(|error| LLMError::schema(error.to_string()))?;
+        let columns = draft.columns.filter(|columns| !columns.is_empty());
+        let mut claims: Vec<BoundClaim> = draft
+            .claims
+            .into_iter()
+            .map(|claim| claim.bind(items))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(LLMError::schema)?;
+        let open: Vec<usize> = (0..claims.len())
+            .filter(|&index| claims[index].tally.is_none() && claims[index].within.is_none())
+            .collect();
+        let asked: Vec<(String, Vec<String>)> = open
+            .iter()
+            .map(|&index| {
+                let claim = &claims[index];
+                let quotes = items
+                    .iter()
+                    .filter(|item| item.sources.iter().any(|source| claim.evidence_ids.contains(source)))
+                    .map(|item| item.text.clone())
+                    .collect();
+                (claim.said(), quotes)
+            })
+            .collect();
+        for (index, need) in open.into_iter().zip(tally::needs_tally(jev, task, &asked, ledger).await?) {
+            claims[index].need = Some(need);
+        }
+        let unranked: Vec<String> = claims
+            .iter()
+            .filter(|claim| claim.need == Some(TallyNeed::Needs))
+            .map(|claim| text::repr(&claim.text))
+            .collect();
+        if unranked.is_empty() || repaired {
+            return Ok((columns, draft.numbered, claims));
+        }
+        messages.push(Message::new(Role::Assistant, drafted));
+        messages.push(Message::user(format!(
+            "Correct the answer. {UNRANKED}: {}. Give each a tally, or leave it out when the notes hold no records to \
+             work one out from.",
+            unranked.join("; ")
+        )));
+        repaired = true;
     }
-    // A table with no columns holds no row, so `[]` is no table: read as one, it sent a cheapest claim to the plain
-    // support question instead of its tally's checks, and the answer was withheld.
-    let draft: AnswerDraft = serde_json::from_value(draft.data).map_err(|error| LLMError::schema(error.to_string()))?;
-    let columns = draft.columns.filter(|columns| !columns.is_empty());
-    let claims = draft
-        .claims
-        .into_iter()
-        .map(|claim| claim.bind(items))
-        .collect::<std::result::Result<_, _>>()
-        .map_err(LLMError::schema)?;
-    Ok((columns, draft.numbered, claims))
 }
 
 /// How much composing a packing still needs: its requests, then the bytes of the notes they carry. A round may shorten
@@ -1012,19 +1073,22 @@ fn pack_compositions(task: &str, claims: &[BoundClaim], limit: usize) -> Option<
 /// forever, so the rounds end. When a round's claims pack no smaller, they are returned as written with `false`, since
 /// no single request saw them all.
 async fn compose_packed(
+    jev: &dyn DecisionClient,
     llm: &dyn LLMClient,
     task: &str,
+    writing: &str,
     items: Vec<ComposeItem>,
     limit: usize,
     ledger: Option<&Ledger>,
 ) -> Result<(Drafted, bool)> {
-    let mut parts = pack_items(task, &items, limit)?;
+    let mut parts = pack_items(writing, &items, limit)?;
     loop {
         let mut claims = Vec::new();
         let mut columns = None;
         let mut numbered = false;
         for part in &parts {
-            let (part_columns, part_numbered, part_claims) = compose_part(llm, task, part, ledger).await?;
+            let (part_columns, part_numbered, part_claims) =
+                compose_part(jev, llm, task, writing, part, ledger).await?;
             columns = columns.or(part_columns);
             numbered |= part_numbered;
             claims.extend(part_claims);
@@ -1037,7 +1101,7 @@ async fn compose_packed(
         if claims.len() <= 1 {
             return Ok(((columns, numbered, claims), false));
         }
-        let Some(next) = pack_compositions(task, &claims, limit) else {
+        let Some(next) = pack_compositions(writing, &claims, limit) else {
             return Ok(((columns, numbered, claims), false));
         };
         if packed_size(&next) >= packed_size(&parts) {
@@ -1165,9 +1229,9 @@ pub(crate) async fn compose_answer(
     let messages = compose_messages(&writing_task, &written);
     let ((columns, numbers, claims), reduced) = match llm.context_tokens(LLMPurpose::Compose).await {
         Some(context) if estimated_context_bytes(&messages) > context_limit(context)? => {
-            compose_packed(llm, &writing_task, items, context_limit(context)?, ledger).await?
+            compose_packed(jev, llm, task, &writing_task, items, context_limit(context)?, ledger).await?
         }
-        _ => (compose_part(llm, &writing_task, &items, ledger).await?, true),
+        _ => (compose_part(jev, llm, task, &writing_task, &items, ledger).await?, true),
     };
     let answer = Composed { columns, numbered: numbers, claims: distinct_claims(claims), reduced };
     finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, None).await
@@ -1273,6 +1337,9 @@ impl WrittenClaim {
 pub(crate) struct WrittenAnswer {
     claims: Vec<DraftClaim>,
     numbered: bool,
+    /// Data fields Jev judged to name a place among records or a count across them, each with its value as written:
+    /// code checks each against the values the claims' tallies work out.
+    fields: Vec<(String, Vec<String>)>,
 }
 
 impl WrittenAnswer {
@@ -1286,7 +1353,16 @@ impl WrittenAnswer {
         if !errors.is_empty() {
             return Err(errors.into_iter().filter_map(std::result::Result::err).collect());
         }
-        Ok(Self { claims: drafts.into_iter().filter_map(std::result::Result::ok).collect(), numbered })
+        Ok(Self {
+            claims: drafts.into_iter().filter_map(std::result::Result::ok).collect(),
+            numbered,
+            fields: Vec::new(),
+        })
+    }
+
+    /// This answer with data `fields` that state a value only a tally works out, each with its value as written.
+    pub(crate) fn with_fields(self, fields: Vec<(String, Vec<String>)>) -> Self {
+        Self { fields, ..self }
     }
 }
 
@@ -1310,7 +1386,7 @@ pub(crate) async fn written_answer(
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(LLMError::schema)?;
     let answer = Composed { columns: None, numbered: written.numbered, claims: distinct_claims(claims), reduced: true };
-    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, Some(told)).await
+    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, Some((told, &written.fields))).await
 }
 
 /// Claims ready to finish: the table's columns, whether the list is numbered, and whether one request saw every note.
@@ -1322,7 +1398,8 @@ struct Composed {
 }
 
 /// The answer from `answer`'s claims, each tally worked out by code. `driver` is given when the driver wrote them,
-/// writing each tally's value as it worked it out.
+/// writing each tally's value as it worked it out: the counts it was already told the records of, and the data fields
+/// it gave a tally's value in; None for a composer's claims.
 #[allow(clippy::too_many_arguments)]
 async fn finished_answer(
     jev: &dyn DecisionClient,
@@ -1333,7 +1410,7 @@ async fn finished_answer(
     ledger: Option<&Ledger>,
     reports: bool,
     steps: &[Value],
-    driver: Option<&HashSet<String>>,
+    driver: Option<(&HashSet<String>, &[(String, Vec<String>)])>,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
     let (claims, problem, told) = worked_claims(jev, llm, task, claims, notes, ledger, steps, driver).await?;
@@ -1347,7 +1424,8 @@ async fn finished_answer(
 /// or that cites nothing, is left out, and the problem says why. A tally the driver wrote as a value other than the one
 /// code works out is also left out, with the value code found: the text the driver wrote around its value describes
 /// that value, so writing code's value into it could pair it with the wrong record. A count the driver was already
-/// told the records of, in `driver`, stands as its reading instead, and the third value is the counts told now.
+/// told the records of, in `driver`, stands as its reading instead, and the third value is the counts told now. Each of
+/// the driver's data fields that states a value only a tally works out must be one a claim's tally worked out.
 #[allow(clippy::too_many_arguments)]
 async fn worked_claims(
     jev: &dyn DecisionClient,
@@ -1357,8 +1435,9 @@ async fn worked_claims(
     notes: &Notes,
     ledger: Option<&Ledger>,
     steps: &[Value],
-    driver: Option<&HashSet<String>>,
+    driver: Option<(&HashSet<String>, &[(String, Vec<String>)])>,
 ) -> Result<(Vec<Claim>, Option<String>, Vec<String>)> {
+    let (driver, fields) = (driver.map(|(told, _)| told), driver.map_or(&[][..], |(_, fields)| fields));
     if claims.is_empty() {
         return Ok((Vec::new(), Some("The composer returned no claims.".into()), Vec::new()));
     }
@@ -1380,31 +1459,28 @@ async fn worked_claims(
         .collect();
     // A claim with no tally is asked whether it names a record's place among records by a value, or a count or total
     // across them: code works such a value out only through a tally, and the driver's own word that a claim needs none
-    // let a cheapest fare written as "the cheapest shown" ship unchecked (#1789).
+    // let a cheapest fare written as "the cheapest shown" ship unchecked (#1789). A composer's claims were asked as it
+    // wrote them, so it could rewrite them.
     let facts = notes.facts_by_id();
     let open: Vec<usize> = (0..claims.len())
         .filter(|index| {
             let claim = &claims[*index];
-            claim.tally.is_none() && claim.within.is_none() && !named_twice.contains_key(index)
+            claim.tally.is_none() && claim.within.is_none() && claim.need.is_none() && !named_twice.contains_key(index)
         })
         .collect();
     let asked: Vec<(String, Vec<String>)> = open
         .iter()
         .map(|&index| {
             let claim = &claims[index];
-            let said = claim
-                .cells
-                .as_ref()
-                .filter(|_| claim.text.is_empty())
-                .map_or_else(|| claim.text.clone(), |cells| cells.join(" | "));
-            (said, claim.evidence_ids.iter().filter_map(|id| facts.get(id)).map(|fact| fact.text.clone()).collect())
+            (
+                claim.said(),
+                claim.evidence_ids.iter().filter_map(|id| facts.get(id)).map(|fact| fact.text.clone()).collect(),
+            )
         })
         .collect();
-    let reaching: std::collections::HashSet<usize> = open
-        .into_iter()
-        .zip(tally::needs_tally(jev, task, &asked, ledger).await?)
-        .filter_map(|(index, needs)| needs.then_some(index))
-        .collect();
+    let mut needs: HashMap<usize, TallyNeed> =
+        claims.iter().enumerate().filter_map(|(index, claim)| Some((index, claim.need?))).collect();
+    needs.extend(open.into_iter().zip(tally::needs_tally(jev, task, &asked, ledger).await?));
     // A tally written into prose or a cell is worked out at its slot there, so the value lands where the text left it.
     let contexts: HashMap<usize, (String, std::ops::Range<usize>)> = claims
         .iter()
@@ -1486,7 +1562,20 @@ async fn worked_claims(
     let mut uncited = Vec::new();
     let mut unshown = Vec::new();
     let mut unranked = Vec::new();
+    let mut unasked = Vec::new();
     let (mut unjudged, mut oversized) = (false, false);
+    // A claim whose ids name no note and no step rests on nothing the run read, so it is not published as found.
+    let cites_nothing = |claim: &BoundClaim| {
+        !claim.evidence_ids.iter().any(|id| facts.contains_key(id) || step_cited(id, steps).is_some())
+    };
+    // The values code worked out, each a data field stating one is checked against.
+    let mut computed: Vec<String> = worked
+        .values()
+        .filter_map(|worked| worked.as_ref().ok().map(|done| done.value.clone()))
+        .chain(projected.values().flat_map(|fields: &HashMap<String, String>| fields.values().cloned()))
+        .collect();
+    computed.sort();
+    computed.dedup();
     // A reason about "this note" names no note the reader can find, so the notes it means are quoted beside it.
     let quoted = |ids: &[String]| -> String {
         ids.iter().filter_map(|id| facts.get(id)).map(|fact| text::repr(&fact.text)).collect::<Vec<_>>().join("; ")
@@ -1504,8 +1593,15 @@ async fn worked_claims(
         .into_iter()
         .enumerate()
         .filter_map(|(index, claim)| match (worked.get(&index), claim.tally.as_ref()) {
-            _ if reaching.contains(&index) => {
-                unranked.push(text::repr(&claim.text));
+            _ if needs.get(&index).is_some_and(|need| *need != TallyNeed::Free) => {
+                // Each reason it is left out is named, so one rewrite can fix both.
+                if cites_nothing(&claim) {
+                    uncited.push(text::repr(&claim.text));
+                }
+                match needs[&index] {
+                    TallyNeed::Needs => unranked.push(text::repr(&claim.text)),
+                    _ => unasked.push(text::repr(&claim.text)),
+                }
                 None
             }
             (Some(Ok(done)), Some(tally))
@@ -1584,8 +1680,7 @@ async fn worked_claims(
                 oversized = true;
                 None
             }
-            // A claim whose ids name no note and no step rests on nothing the run read, so it is not published as found.
-            (None, _) if !claim.evidence_ids.iter().any(cites) => {
+            (None, _) if cites_nothing(&claim) => {
                 uncited.push(text::repr(&claim.text));
                 None
             }
@@ -1636,7 +1731,37 @@ async fn worked_claims(
         problems.push(format!("Claims citing no note are left out: {}.", uncited.join("; ")));
     }
     if !unranked.is_empty() {
-        problems.push(format!("{UNRANKED}: {}.", unranked.join("; ")));
+        problems.push(format!("{UNRANKED}: {}. {PARTIAL}", unranked.join("; ")));
+    }
+    if !unasked.is_empty() {
+        problems.push(format!("{UNASKED}: {}.", unasked.join("; ")));
+    }
+    // A data field is the driver's word, so code compares it with what the tallies worked out: a cheapest fare checked
+    // at $476 in a claim shipped as $489 in data (#1789).
+    let untallied_fields: Vec<String> = fields
+        .iter()
+        .filter(|(_, values)| {
+            !values.iter().any(|value| computed.iter().any(|worked| tally::states_value(value, worked)))
+        })
+        .map(|(field, values)| {
+            let values: Vec<String> = values.iter().map(|value| text::repr(value)).collect();
+            format!("{} holds {}", text::repr(field), values.join(", "))
+        })
+        .collect();
+    if !untallied_fields.is_empty() {
+        let worked = if computed.is_empty() {
+            "no claim's tally works out such a value: write it as a claim with a tally too".to_string()
+        } else {
+            format!(
+                "code worked out {} from the claims' tallies: give data the value code worked out",
+                computed.iter().map(|value| text::repr(value)).collect::<Vec<_>>().join(", ")
+            )
+        };
+        problems.push(format!(
+            "data states a record's place among records by a value, or a count or total of several records, that code \
+             did not work out: {}, where {worked}.",
+            untallied_fields.join("; ")
+        ));
     }
     Ok((claims, (!problems.is_empty()).then(|| problems.join(" ")), told))
 }
@@ -2099,20 +2224,9 @@ mod tests {
             'a,
             std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
         > {
-            use fastbrowse_core::decision::{ChoiceAnswer, ChoiceTag};
-            assert_eq!(questions.keys().collect::<Vec<_>>(), ["place", "count"]);
-            let claim = state["claim"].as_str().unwrap();
-            let chosen = |choice: &str| {
-                Answer::Choice(ChoiceAnswer {
-                    kind: ChoiceTag,
-                    choice: choice.into(),
-                    probabilities: IndexMap::from([(choice.into(), 1.0)]),
-                    confidence: 1.0,
-                })
-            };
-            let place = if claim == self.0 { "place" } else { "own" };
-            let count = if claim == self.1 { "counted" } else { "none" };
-            let answers = IndexMap::from([("place".to_string(), chosen(place)), ("count".to_string(), chosen(count))]);
+            let answers = tally_needs(state, questions, |claim| {
+                (if claim == self.0 { "place" } else { "own" }, if claim == self.1 { "counted" } else { "none" })
+            });
             Box::pin(async move {
                 Ok(fastbrowse_core::decision::Evaluation {
                     model: "reach".into(),
@@ -2141,10 +2255,197 @@ mod tests {
         let task = "How many Mystery books cost under £20, and which is the cheapest?";
         let checked = tallied_claims(&Reach(cheapest, count), task, claims, &notes).await;
         assert_eq!(checked.claims.iter().map(|claim| claim.text.as_str()).collect::<Vec<_>>(), [own]);
-        assert_eq!(checked.problem, Some(format!("{UNRANKED}: {}; {}.", text::repr(count), text::repr(cheapest))));
+        assert_eq!(
+            checked.problem,
+            Some(format!("{UNRANKED}: {}; {}. {PARTIAL}", text::repr(count), text::repr(cheapest)))
+        );
         assert!(COMPOSER.contains("always has a tally, even when it cites only that one record"));
         assert!(COMPOSER.contains("an item's place in the order its list gives it"));
         assert!(COMPOSER.contains("Any other claim has tally null."));
+    }
+
+    /// Jev that judges as `Reach` does and keeps each evaluation's state and question keys.
+    struct Asked(Reach, Mutex<Vec<(Value, Vec<String>)>>);
+
+    impl DecisionClient for Asked {
+        fn evaluate<'a>(
+            &'a self,
+            state: &'a Value,
+            questions: &'a IndexMap<String, Question>,
+        ) -> BoxFuture<
+            'a,
+            std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
+        > {
+            self.1.lock().unwrap().push((state.clone(), questions.keys().cloned().collect()));
+            self.0.evaluate(state, questions)
+        }
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            fastbrowse_core::decision::DecisionProfile::jev()
+        }
+    }
+
+    /// Jev failing every call, as an outage does.
+    struct Down;
+
+    impl DecisionClient for Down {
+        fn evaluate<'a>(
+            &'a self,
+            _: &'a Value,
+            _: &'a IndexMap<String, Question>,
+        ) -> BoxFuture<
+            'a,
+            std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
+        > {
+            use fastbrowse_core::decision::{DecisionError, JevFault};
+            Box::pin(async {
+                Err(DecisionError::Failed(JevFault { message: "down".into(), cause: Default::default() }))
+            })
+        }
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            fastbrowse_core::decision::DecisionProfile::jev()
+        }
+    }
+
+    /// Asked one request per claim, a done with many claims resent the task with each, so every claim of a done is
+    /// asked in one evaluation beside the task and the passages it quotes, logged under its own purpose.
+    #[tokio::test]
+    async fn test_a_dones_claims_are_asked_whether_they_need_a_tally_in_one_evaluation() {
+        let claims = vec![
+            ("The cheapest is A at $1.".to_string(), vec!["A $1".to_string()]),
+            ("B costs $2.".to_string(), vec!["B $2".to_string(), "B ships free".to_string()]),
+        ];
+        let jev = Asked(Reach("The cheapest is A at $1.", ""), Mutex::new(Vec::new()));
+        let ledger = Ledger::new(Default::default());
+        let needs = tally::needs_tally(&jev, "Which is cheapest?", &claims, Some(&ledger)).await.unwrap();
+        assert_eq!(needs, [TallyNeed::Needs, TallyNeed::Free]);
+        let asked = jev.1.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "one evaluation for every claim of the done");
+        let (state, keys) = &asked[0];
+        assert_eq!(keys, &["place:0", "count:0", "place:1", "count:1"]);
+        assert_eq!(state["task"], "Which is cheapest?");
+        assert_eq!(state["claims"]["1"]["claim"], "B costs $2.");
+        assert_eq!(state["claims"]["1"]["quotes"], json!(["B $2", "B ships free"]));
+        let lines = ledger.state().lines.clone();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].decision_purpose, Some(fastbrowse_core::models::JevPurpose::TallyNeed));
+        let [(_, Question::Choice(place)), (_, Question::Choice(count))] = tally::tally_need_questions(1) else {
+            panic!("two choice questions")
+        };
+        assert!(place.instructions.ends_with("What does `claims.1.claim` tell, as part of its answer to `task`?"));
+        assert!(count.instructions.ends_with(
+            "Where does the number `claims.1.claim` gives for how many records there are, or for a total of their \
+             values, come from? `claims.1.quotes` are the passages it quotes."
+        ));
+    }
+
+    /// Shipped as checked when Jev could not be asked, every cheapest went out unchecked during an outage: a claim Jev
+    /// leaves unjudged is held back and named, as a tally it could not work out is.
+    #[tokio::test]
+    async fn test_a_claim_jev_could_not_judge_is_held_back_and_named() {
+        let notes = Notes::new([fact(0, "Hide Away £11.84".into())]);
+        let own = "Hide Away costs £11.84.";
+        let claims = vec![Claim::new(own, vec![fact_id(notes.facts()[0])])];
+        let checked = tallied_claims(&Down, "What does Hide Away cost?", claims, &notes).await;
+        assert!(checked.claims.is_empty());
+        assert_eq!(checked.problem, Some(format!("{UNASKED}: {}.", text::repr(own))));
+    }
+
+    /// Each reason a claim is left out is named, so one rewrite fixes both: a cheapest citing no note was named only as
+    /// uncited, and the rewrite that cited it came back for its tally.
+    #[tokio::test]
+    async fn test_an_uncited_claim_that_needs_a_tally_is_named_for_both() {
+        let notes = Notes::new([fact(0, "Hide Away £11.84".into())]);
+        let cheapest = "The cheapest is Hide Away at £11.84.";
+        let checked =
+            tallied_claims(&Reach(cheapest, ""), "Which is cheapest?", vec![Claim::new(cheapest, Vec::new())], &notes)
+                .await;
+        assert!(checked.claims.is_empty());
+        let problem = checked.problem.unwrap();
+        assert!(
+            problem.contains(&format!("Claims citing no note are left out: {}.", text::repr(cheapest))),
+            "{problem}"
+        );
+        assert!(problem.contains(&format!("{UNRANKED}: {}. {PARTIAL}", text::repr(cheapest))), "{problem}");
+    }
+
+    /// A composed cheapest with no tally was left out once the answer was finished, and the refusal went to the driver,
+    /// which had not written it (#1789): the composer that wrote it gets the rule and rewrites it once.
+    #[tokio::test]
+    async fn test_a_composed_claim_that_needs_a_tally_goes_back_to_the_composer_once() {
+        let notes = Notes::new([fact(0, "Hide Away £11.84".into())]);
+        let cheapest = "The cheapest is Hide Away at £11.84.";
+        let mut llm = RecordingLlm::new(None);
+        llm.claims = Some(vec![Claim::new(cheapest, vec![fact_id(notes.facts()[0])])]);
+        let items = initial_items(&notes, false);
+        let (_, _, claims) =
+            compose_part(&Reach(cheapest, ""), &llm, "Which is cheapest?", "Which is cheapest?", &items, None)
+                .await
+                .unwrap();
+        let calls = llm.calls();
+        assert_eq!(calls.len(), 2, "one rewrite, then the claim goes on held back");
+        let repair = &calls[1];
+        assert_eq!(repair[repair.len() - 2].role, Role::Assistant);
+        assert_eq!(
+            repair[repair.len() - 1].content.as_str(),
+            format!(
+                "Correct the answer. {UNRANKED}: {}. Give each a tally, or leave it out when the notes hold no records \
+                 to work one out from.",
+                text::repr(cheapest)
+            )
+        );
+        assert_eq!(claims[0].need, Some(TallyNeed::Needs));
+    }
+
+    /// A cheapest fare checked at $476 in a claim shipped as $489 in data (#1789): code compares the data field with
+    /// what the tallies worked out.
+    #[tokio::test]
+    async fn test_a_data_field_that_disagrees_with_its_tally_goes_back() {
+        let record = "Flight A costs $476";
+        let capture: fastbrowse_core::page::Capture = serde_json::from_value(json!({
+            "url": "https://flights.test/", "title": "Flights", "captured_at": "2026-11-22T00:00:00Z",
+            "sha256": "capture", "text": record, "blocks": [
+                {"source_id": "record", "kind": "record", "frame_id": null, "start": 0, "end": record.len(),
+                 "whole_record": true}
+            ]
+        }))
+        .unwrap();
+        let mut notes = Notes::new(
+            crate::retrieval::page_quotes(&capture)
+                .into_iter()
+                .map(|evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::Code)),
+        );
+        notes.remember_capture(&capture, 0);
+        let tally = Tally {
+            op: Op::Min,
+            of: "flight".into(),
+            scope: None,
+            field: Some("price".into()),
+            rank: None,
+            by: None,
+            group: None,
+            written: "$476".into(),
+        };
+        let claim = WrittenClaim {
+            text: "The cheapest flight costs $476.".into(),
+            quotes: Vec::new(),
+            pages: vec!["https://flights.test/".into()],
+            tally: Some(tally),
+            within: None,
+        };
+        for (held, problem) in [("$489", true), ("$476", false)] {
+            let written = WrittenAnswer::new(vec![(claim.clone(), Vec::new())], false)
+                .unwrap()
+                .with_fields(vec![("price".into(), vec![held.into()])]);
+            let answer =
+                written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
+                    .await
+                    .unwrap();
+            assert_eq!(answer.problem.is_some(), problem, "{held}: {:?}", answer.problem);
+            if let Some(problem) = answer.problem {
+                assert!(problem.contains("'price' holds '$489'"), "{problem}");
+                assert!(problem.contains("code worked out '$476'"), "{problem}");
+            }
+        }
     }
 
     /// One row of a table, as the composer writes it.
@@ -2432,6 +2733,37 @@ mod tests {
         }
     }
 
+    /// Answers one evaluation of `tally_need_questions`, every key `place:i` or `count:i` and nothing else, judging
+    /// claim `i` of `state` by its text with `judge`, which gives its place and count choices.
+    fn tally_needs<'a>(
+        state: &Value,
+        questions: &IndexMap<String, Question>,
+        judge: impl Fn(&str) -> (&'a str, &'a str),
+    ) -> IndexMap<String, Answer> {
+        use fastbrowse_core::decision::{ChoiceAnswer, ChoiceTag};
+        let chosen = |choice: &str| {
+            Answer::Choice(ChoiceAnswer {
+                kind: ChoiceTag,
+                choice: choice.into(),
+                probabilities: IndexMap::from([(choice.into(), 1.0)]),
+                confidence: 1.0,
+            })
+        };
+        questions
+            .keys()
+            .map(|key| {
+                let (kind, index) = key.split_once(':').expect("a tally-need key names its claim");
+                let (place, count) = judge(state["claims"][index]["claim"].as_str().unwrap());
+                let choice = match kind {
+                    "place" => place,
+                    "count" => count,
+                    other => panic!("a claim with no tally asks Jev only whether it needs one, not {other}"),
+                };
+                (key.clone(), chosen(choice))
+            })
+            .collect()
+    }
+
     /// Jev for a composition whose claims work nothing out: asked only whether each claim needs a tally, it judges that
     /// none does.
     struct Unasked;
@@ -2439,25 +2771,13 @@ mod tests {
     impl DecisionClient for Unasked {
         fn evaluate<'a>(
             &'a self,
-            _: &'a Value,
+            state: &'a Value,
             questions: &'a IndexMap<String, Question>,
         ) -> BoxFuture<
             'a,
             std::result::Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>,
         > {
-            use fastbrowse_core::decision::{ChoiceAnswer, ChoiceTag};
-            let keys: Vec<&String> = questions.keys().collect();
-            assert_eq!(keys, ["place", "count"], "a claim with no tally asks Jev only whether it needs one");
-            let chosen = |choice: &str| {
-                Answer::Choice(ChoiceAnswer {
-                    kind: ChoiceTag,
-                    choice: choice.into(),
-                    probabilities: IndexMap::from([(choice.into(), 1.0)]),
-                    confidence: 1.0,
-                })
-            };
-            let answers =
-                IndexMap::from([("place".to_string(), chosen("other")), ("count".to_string(), chosen("none"))]);
+            let answers = tally_needs(state, questions, |_| ("other", "none"));
             Box::pin(async move {
                 Ok(fastbrowse_core::decision::Evaluation {
                     model: "unasked".into(),
@@ -4151,7 +4471,8 @@ mod tests {
         let notes = Notes::new([fact(0, "Record B: 34".into())]);
         let mut llm = RecordingLlm::new(None);
         llm.columns = Some(vec![]);
-        let (columns, _, _) = compose_part(&llm, "Report B", &initial_items(&notes, false), None).await.unwrap();
+        let (columns, _, _) =
+            compose_part(&Unasked, &llm, "Report B", "Report B", &initial_items(&notes, false), None).await.unwrap();
         assert_eq!(columns, None);
     }
 

@@ -1286,8 +1286,10 @@ impl DecisionClient for Placing {
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         Box::pin(async move {
             let mut evaluation = self.0.evaluate(state, questions).await?;
-            if let Some(Answer::Choice(answer)) = evaluation.answers.get_mut("place") {
-                answer.choice = "place".into();
+            for (key, answer) in &mut evaluation.answers {
+                if let (true, Answer::Choice(answer)) = (key.starts_with("place:"), answer) {
+                    answer.choice = "place".into();
+                }
             }
             Ok(evaluation)
         })
@@ -1316,6 +1318,8 @@ async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is
             assert!(told.contains("done was refused"), "{told}");
             assert!(told.contains("even when the claim says it covers only what was shown; these have none"), "{told}");
             assert!(told.contains("'The earliest date shown is a date.'"), "{told}");
+            // With no page listing the records to tally, the driver can still end with what it read, marked partial.
+            assert!(told.contains("can be given as a partial answer: give_up with the status"), "{told}");
         } else {
             assert_eq!(result.status, Status::Complete, "{:?}", result.error);
         }
@@ -1348,6 +1352,7 @@ async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refu
     let told = driver.told(1);
     assert!(told.contains("done was refused: data's \"label\" names a record's place among records"), "{told}");
     assert!(told.contains("write it as a claim with a tally too"), "{told}");
+    assert!(told.contains("can be given as a partial answer: give_up with the status"), "{told}");
 }
 
 #[tokio::test]
