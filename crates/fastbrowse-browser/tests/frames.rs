@@ -453,8 +453,10 @@ async fn test_a_recording_whose_cast_sent_no_frame_ends_on_a_screenshot_unless_f
         let recording = Recording::start(session.clone(), &path).await.unwrap();
         tokio::time::sleep(Duration::from_secs_f64(0.2)).await;
         revoked.store(page == "after access is revoked", Ordering::SeqCst);
-        let outputs = recording.finish().await;
+        let footage = recording.stop().await;
+        // The browser is gone before the encode, as a run stops its browser first, so encoding needs none.
         session.close().await.unwrap();
+        let outputs = footage.encode().await;
         let script = fake.script();
         let cast = json!({"format": "jpeg", "quality": 95});
         assert!(script.requested("Page.startScreencast", &cast, Some("session")) >= 1, "{page}");
@@ -572,7 +574,7 @@ async fn test_a_recording_result_card_renders_through_runtime_evaluate_and_holds
         assert!(expression.contains("Quoted &lt;text&gt; &amp; more"), "{expression}");
         assert!(expression.contains("complete in "), "{expression}");
     }
-    let _ = recording.finish().await;
+    let _ = recording.stop().await.encode().await;
     session.close().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -635,7 +637,7 @@ async fn test_a_recording_result_card_failure_warns_without_page_text() {
                 assert!(began.elapsed() >= Duration::from_secs_f64(1.5), "{:?}", began.elapsed());
             }
         }
-        let _ = recording.finish().await;
+        let _ = recording.stop().await.encode().await;
         session.close().await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         return;

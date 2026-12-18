@@ -1139,6 +1139,15 @@ async fn metered<T>(run: impl Future<Output = T>, owned: Option<&Owned>, ledger:
     }
 }
 
+/// Stop what the run started, then run `after`. A recording is encoded in `after`: a cloud browser bills its time and
+/// proxy traffic until it stops, and encoding a long run's videos took minutes while it stayed up (#1804).
+async fn stop_then<T>(owned: Option<Owned>, cost: &mut Vec<CostLine>, after: impl Future<Output = T>) -> T {
+    if let Some(owned) = owned {
+        stop(owned, cost).await;
+    }
+    after.await
+}
+
 /// Stop what the run started, keeping the cloud browser's last reported cost.
 async fn stop(owned: Owned, cost: &mut Vec<CostLine>) {
     match owned {
@@ -1627,11 +1636,11 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     if let Some(remote) = starting.take() {
         browser_cost.extend(unfinished_start(remote, outcome.is_none()));
     }
-    // Read after the run either way: a failed result card still leaves the finished videos.
-    let filming = recording.lock().await.take();
-    let recordings = match filming {
-        Some(filming) => filming.finish().await,
-        None => Vec::new(),
+    // Read after the run either way: a failed result card still leaves the finished videos. Only the cast and its
+    // fallback still need the browser; the encode waits until the browser is stopped.
+    let footage = match recording.lock().await.take() {
+        Some(filming) => Some(filming.stop().await),
+        None => None,
     };
     if let Some(session) = &session {
         let _ = session.close().await;
@@ -1643,9 +1652,13 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
         task.finish().await;
     }
     let browser_used = owned.as_ref().map(|owned| browser_used(owned, &task, &chrome));
-    if let Some(owned) = owned.take() {
-        stop(owned, &mut browser_cost).await;
-    }
+    let encoding = async move {
+        match footage {
+            Some(footage) => footage.encode().await,
+            None => Vec::new(),
+        }
+    };
+    let recordings = stop_then(owned.take(), &mut browser_cost, encoding).await;
     let result = match outcome {
         None => {
             // In the order a finished run's lines are: the fetched read, the browser run, then the browser itself.
@@ -2327,6 +2340,36 @@ mod tests {
         let unlimited = Arc::new(Ledger::new(Limits::default()));
         metered(tokio::time::sleep(Duration::from_millis(50)), Some(&owned), &unlimited, &trace).await;
         assert_eq!(unlimited.state().browser_dollars, 0.0);
+    }
+
+    /// A recording is encoded only once the cloud browser is stopped: encoding while it ran billed its time and the
+    /// proxy traffic a page kept loading for as long as the encode took (#1804).
+    #[tokio::test]
+    async fn a_recording_is_encoded_after_the_cloud_browser_stops() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopping = stopped.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut asked = vec![0; 8192];
+                let read = socket.read(&mut asked).await.unwrap_or(0);
+                if asked[..read].starts_with(b"PATCH ") {
+                    stopping.store(true, Ordering::SeqCst);
+                }
+                let body = r#"{"id":"b1","cdpUrl":"ws://cdp.test","browserCost":"0.01"}"#;
+                let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let mut remote = cloud(&origin);
+        remote.start().await.unwrap();
+        let mut cost = Vec::new();
+        let encoding = async { stopped.load(Ordering::SeqCst) };
+        let stopped_first = stop_then(Some(Owned::Cloud(Box::new(remote))), &mut cost, encoding).await;
+        assert!(stopped_first, "the recording was encoded while the cloud browser still ran");
+        assert!(cost.iter().any(|line| line.component == CostComponent::Browser), "{cost:?}");
     }
 
     #[test]
