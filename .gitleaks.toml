@@ -27,8 +27,9 @@ description = "reasoning ciphertext the model provider returns, recorded in the 
 # A cassette records model traffic, which never holds a secret value, and the provider's encrypted reasoning is random
 # base64url: in mock-basket and mock-cheapest-product it happened to contain `ghp_` and 36 letters and digits, which the
 # github-pat rule reads as a token. Only that rule, only on cassette exchanges carrying such ciphertext, is let through.
+# The `.jsonl` path is the one-file cassettes the history still holds, which the scan of every commit reads.
 condition = "AND"
 targetRules = ["github-pat"]
-paths = ['''^bench/cassettes/[a-z0-9-]+/exchanges/[0-9a-f]{64}\.json$''']
+paths = ['''^bench/cassettes/[a-z0-9-]+(\.jsonl|/exchanges/[0-9a-f]{64}\.json)$''']
 regexTarget = "line"
 regexes = ['''\\"encrypted_content\\":\\"''']
