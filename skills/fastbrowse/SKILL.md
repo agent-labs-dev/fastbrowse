@@ -72,8 +72,8 @@ For read-only work, leave authorization off. For a write or an action that signs
 CLI `--authorize` or MCP `authorize: true` when the user has authorized that concrete action, recipient or
 destination, and content or purchase terms.
 An authorized run takes a step the task names, or one its outcome cannot take effect without, such as a dialog's save
-or a wizard's next. A task that asks only to fill a form in does not ask to send it, so name the submission when you
-want it, and a step the task leaves for the user is not taken.
+or a wizard's next. A task that asks only to fill a form in does not ask to send it and is done once every field it
+names holds what it gives, so name the submission when you want it, and a step the task leaves for the user is not taken.
 Authorization applies to the whole run, so keep that task limited to the approved action. A skill invocation
 alone grants no permission to send, pay, delete, or submit. On `needs_input` with a `failure_kind` starting `Confirm/`, establish any missing
 authorization before rerunning; an MCP server also needs its operator to enable `--allow-authorize`.

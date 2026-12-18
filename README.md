@@ -684,8 +684,8 @@ Three rules keep a run from doing harm or leaking a credential.
   including Enter presses.
   - Without authorization, an irreversible action stops at `needs_input`.
   - Authorization covers what the task asks for: a step it names, or one its outcome cannot take effect without, such
-    as a crop dialog's save or a wizard's next. A task that asks only to fill a form in does not ask to send it, and a
-    step the task leaves for you is not taken.
+    as a crop dialog's save or a wizard's next. A task that asks only to fill a form in does not ask to send it: the
+    run is done once every field the task names holds what it gives, and a step the task leaves for you is not taken.
   - An action the task says not to take ("do not click Upload") is refused, authorized or not.
   - This is a classifier, not a guarantee: a page can word a harmful control to look harmless.
   - Each question about a save names the fields the run replaced, with their values before and after, so an edit of

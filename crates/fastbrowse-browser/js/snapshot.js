@@ -1711,22 +1711,54 @@
   const controls = [];
   // Controls with no accessible name of their own, whose label is an icon's or only their role.
   const unnamed = new Set();
-  // A button is scoped too, so a submission can be told apart by the fields of the form it sends.
+  // The form the page declares a field or button part of: its form owner, or a form, fieldset or form landmark around
+  // it. Only this is what a button or Enter submits; a button is scoped too, so a submission can be told apart by the
+  // fields of the form it sends.
+  const declaredForm = e =>
+    (e.matches('input,textarea,select,button') && (e.form || e.closest('form,fieldset,[role="form"]'))) || null;
   const fieldScope = e => {
-    if (!e.matches('input,textarea,select,button')) return null;
-    const form = e.form || e.closest('form,fieldset,[role="form"]');
-    if (form) return String(identity(form));
-    // Script-built forms can use a local group of labelled fields without an HTML form owner.
-    // Stop at document sections so a sidebar search never joins the content's fields.
-    for (
-      let p = e.parentElement;
-      p && !p.matches('body,main,article,section,aside,nav,header,footer');
-      p = p.parentElement
-    ) {
-      if (descendants(p, 'input:not([type=hidden]),textarea,select').length > 1) return String(identity(p));
+    const form = declaredForm(e);
+    return form ? String(identity(form)) : null;
+  };
+  // The parts a page declares: landmarks and modals. A header or footer is one only at the page's own level, as ARIA
+  // maps it: inside a section or article it is that part's own header, and a wizard's Next in the footer of its step
+  // belongs with the step's fields.
+  const PARTS =
+    'main,[role="main"],nav,[role="navigation"],aside,[role="complementary"],section,[role="region"],article,' +
+    '[role="article"],[role="banner"],[role="contentinfo"],dialog,[role="dialog"],[role="alertdialog"]';
+  const isPart = p =>
+    p.matches(PARTS) || (p.matches('header,footer') && !p.parentElement?.closest('main,nav,aside,section,article'));
+  // A field holds a value; a button-like input does not.
+  const FIELDS = 'input:not([type=hidden],[type=submit],[type=button],[type=reset],[type=image]),textarea,select';
+  // A script-built form often declares nothing: no form owner, no form element. The fields beside such a control are
+  // then the best the page says of what it works on, so its group is the smallest container that joins it to one field
+  // other than itself, counting the declared part of the page around it and never going past it: a sidebar search
+  // never joins the content's fields, and a modal's button never joins the page behind it. The whole page is no group.
+  // An inferred group is not a form: one container can hold independent forms (two settings, each with its own Save,
+  // in one section), so nothing treats it as what a button submits, and Jev is told only what sits beside the control.
+  // Before this, a wizard step whose fields and Next sat directly in a <section> had no group at all, and Jev, asked
+  // whether Next keeps anything, was told only its label and scored it a coin toss (#1806).
+  const fieldGroup = e => {
+    if (!e.matches('input,textarea,select,button') || declaredForm(e)) return null;
+    const body = e.ownerDocument.body;
+    // Every container around e holds e: a field counts itself among the fields it finds.
+    const self = e.matches(FIELDS) ? 1 : 0;
+    for (let p = e.parentElement; p && p !== body; p = p.parentElement) {
+      if (Array.from(descendants(p, FIELDS)).filter(f => inPart(f, p)).length > self) return p;
+      if (isPart(p)) break;
     }
     return null;
   };
+  // Whether `f` sits in `container` with no declared part between them: an <aside> search inside a <main> is the
+  // aside's, so a Save beside the main's own fields is never told what the search holds.
+  const inPart = (f, container) => {
+    for (let q = f.parentElement; q && q !== container; q = q.parentElement) if (isPart(q)) return false;
+    return true;
+  };
+  // Each inferred group by container, and the source element of each control, so a field can name the groups it sits
+  // in once every control is read.
+  const groups = new Set();
+  const sources = new Map();
   for (const e of walk(document)) {
     if (!safe(e) || !visible(e) || e.closest('[inert]')) continue;
     const source = sourceOf(e);
@@ -1780,6 +1812,12 @@
       form_id: fieldScope(source),
       submit_semantics: submitSemantics(e),
     };
+    const group = fieldGroup(source);
+    if (group) {
+      groups.add(group);
+      base.group_id = String(identity(group));
+    }
+    sources.set(id, source);
     // An inlined iframe can reload while the document producing this snapshot stays put.
     if (base.form_id !== null && e.ownerDocument !== document) {
       base.frame_document_key = String(e.ownerDocument.defaultView.performance.timeOrigin);
@@ -2864,6 +2902,18 @@
     }
   };
   scrollAreas(document);
+
+  // The groups each control sits in, whichever control's group it is: a field in its own row is beside the Save of
+  // that row, though its own group is the section joining it to the other rows.
+  if (groups.size)
+    for (const c of controls) {
+      const within = [];
+      for (let p = sources.get(c.id)?.parentElement; p; p = p.parentElement) {
+        if (groups.has(p)) within.push(String(identity(p)));
+        if (isPart(p)) break;
+      }
+      if (within.length) c.groups = within;
+    }
 
   controls.sort((a, b) => a.distance - b.distance);
 

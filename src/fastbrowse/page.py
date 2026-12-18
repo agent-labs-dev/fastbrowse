@@ -19,7 +19,13 @@ class Control(Frozen):
     frame_origin: str | None = None
     frame_document_key: str | None = Field(default=None, exclude_if=lambda key: key is None)
     form_id: str | None = None
-    """Owner form or local field group, scoped to the frame and document that observed it."""
+    """The form the page declares this control part of (its form owner, or a form, fieldset or form landmark around
+    it), scoped to the frame and document that observed it. What a button click or Enter submits."""
+    group_id: str | None = Field(default=None, exclude_if=lambda group: group is None)
+    """With no declared form, the container joining this control to the fields nearest it, scoped as `form_id` is.
+    Inferred from the page's layout, so it says only which fields sit beside the control, never what it submits."""
+    groups: tuple[str, ...] = Field(default=(), exclude_if=lambda groups: not groups)
+    """The inferred groups (other controls' `group_id`) whose containers hold this control."""
     retarget_key: str | None = Field(default=None, exclude=True)
     """Browser guard without node ids, tying a replacement to the same semantics and receiving document."""
     role: str

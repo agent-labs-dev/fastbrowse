@@ -519,6 +519,8 @@ checking the browser. The next turn tells you whether it changed.
 - done(answer, numbered) ends the run once the task is carried out and the pages shown to you show the answer. \
 answer is the answer to what the task asks to be told, as claims in reading order, each {text, across, quotes, pages, \
 tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
+A task that asks for a form to be filled in and leaves sending, saving or creating what it holds to the person is \
+carried out once every field it names holds what it gives, with that control left unpressed. \
 text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
@@ -2426,6 +2428,17 @@ mod tests {
     fn the_system_prompt_explains_the_item_lines() {
         assert!(SYSTEM.contains("such as `(item 1 of 2, in item 3 of 20)` starts each list item"));
         assert!(SYSTEM.contains("`(end of list)` ends them; these lines are not the page's words"));
+    }
+
+    /// A run asked only to fill a wizard in filled every field, then gave up refused because the last step offered
+    /// only the create control the task left to the person and no other page (#1806). Replayed on that turn, the driver
+    /// gave up in 13 of 48 answers; told when a fill-only task is carried out, in 2 of 48.
+    #[test]
+    fn the_system_prompt_says_when_a_fill_only_task_is_carried_out() {
+        assert!(SYSTEM.contains(
+            "A task that asks for a form to be filled in and leaves sending, saving or creating what it holds to the \
+             person is carried out once every field it names holds what it gives, with that control left unpressed."
+        ));
     }
 
     /// The driver ended a flights search complete on Google's "Oops, something went wrong. Reload" panel, which it
