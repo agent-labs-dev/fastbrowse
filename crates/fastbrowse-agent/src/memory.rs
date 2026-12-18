@@ -696,6 +696,11 @@ impl Notes {
         self.retired.retain(|key| facts.contains_key(key));
     }
 
+    /// The id of the note a fact of id `id` was added as: its own, or the note it joined.
+    pub fn note_id(&self, id: &str) -> String {
+        self.resolve(id).to_string()
+    }
+
     /// The note `id` names: itself, or the note a fact of that id joined.
     fn resolve<'a>(&'a self, id: &'a str) -> &'a str {
         self.joined.get(id).map_or(id, String::as_str)

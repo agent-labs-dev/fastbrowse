@@ -354,7 +354,10 @@ impl RunState {
     pub fn record_read(&mut self, capture: &Capture, facts: Vec<Fact>, compose: bool) -> usize {
         let added = facts.len();
         let steps_taken = self.history.iter().filter(|entry| entry.changed_site()).count();
+        let ids: Vec<String> = facts.iter().map(crate::memory::fact_id).collect();
         self.notes.record(capture, steps_taken, facts);
+        let read = ids.iter().map(|id| self.notes.note_id(id)).collect();
+        self.chat.read_off(capture, read);
         // A fragment names a view of the same page: an earlier view kept whole would come back as current notes when
         // composing, beside the read that superseded it.
         let page = address(&capture.url);
@@ -374,10 +377,15 @@ impl RunState {
         }
         let steps_taken = self.history.iter().filter(|entry| entry.changed_site()).count();
         self.notes.remember_capture(capture, steps_taken);
+        let mut added = Vec::new();
         for quote in quotes {
             let text = quote.quote.clone();
-            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code));
+            let fact = Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code);
+            let id = crate::memory::fact_id(&fact);
+            self.notes.add(fact);
+            added.push(self.notes.note_id(&id));
         }
+        self.chat.sources.push(super::driver::Source::Added(added));
         true
     }
 

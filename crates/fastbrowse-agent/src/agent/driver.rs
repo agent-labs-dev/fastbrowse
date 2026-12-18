@@ -36,6 +36,23 @@ use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::schema::Schema;
 use fastbrowse_core::telemetry::BudgetExceeded;
 
+/// One entry of `Chat::sources`.
+#[derive(Debug, Clone)]
+pub(super) enum Source {
+    /// A page shown to the driver, or read without being shown, with the ids of the notes `Notes::record` read off it.
+    Page { capture: Box<fastbrowse_core::page::Capture>, shown: bool, read: Vec<String> },
+    /// Notes added beside any page read, superseding nothing: a sent commit's reply and a screenshot's reading.
+    Added(Vec<String>),
+}
+
+impl Source {
+    /// Whether this is the page `capture` is, one capture at one address.
+    fn is(&self, capture: &fastbrowse_core::page::Capture) -> bool {
+        matches!(self, Source::Page { capture: page, .. } if page.sha256 == capture.sha256
+            && crate::memory::address(&page.url) == crate::memory::address(&capture.url))
+    }
+}
+
 /// The conversation a run holds with the driver model.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chat {
@@ -89,6 +106,11 @@ pub(super) struct Chat {
     /// order's total on the page Finish replaces, was not on the page done is called on, and the run ended
     /// unverified with the total in its conversation (saucedemo-checkout).
     pub(super) shown: Vec<fastbrowse_core::page::Capture>,
+    /// Every page the run was shown or read notes off, and every note added beside a page read, in the order the run
+    /// met them, so a stop rebuilds its notes by replaying them (`Agent::replay_sources`). Recovered by matching notes
+    /// to pages afterwards, an older page read whole at a stop retired a newer fare a done had quoted, at the page's
+    /// address and then at a frame's.
+    pub(super) sources: Vec<Source>,
     /// The answer the latest done wrote, every quote of which a page held. What it names is the answer: a screenshot
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
@@ -196,7 +218,24 @@ impl Chat {
     pub(super) fn keep(&mut self, capture: fastbrowse_core::page::Capture) {
         let place = crate::memory::address(&capture.url);
         self.shown.retain(|shown| shown.sha256 != capture.sha256 || crate::memory::address(&shown.url) != place);
+        // A page shown again is met again: its notes are replayed after what was shown between.
+        let read = match self.sources.iter().position(|source| source.is(&capture)) {
+            Some(at) => match self.sources.remove(at) {
+                Source::Page { read, .. } => read,
+                Source::Added(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        self.sources.push(Source::Page { capture: Box::new(capture.clone()), shown: true, read });
         self.shown.push(capture);
+    }
+
+    /// Notes `read`, by id, as read off `capture`, kept in its place among the pages met, or met now if it was not shown.
+    pub(super) fn read_off(&mut self, capture: &fastbrowse_core::page::Capture, read: Vec<String>) {
+        match self.sources.iter_mut().find(|source| source.is(capture)) {
+            Some(Source::Page { read: held, .. }) => held.extend(read),
+            _ => self.sources.push(Source::Page { capture: Box::new(capture.clone()), shown: false, read }),
+        }
     }
 
     /// The number control `id` of `document` is shown as, given one the first time it is shown, kept for the run.
@@ -1954,6 +1993,11 @@ impl Agent {
             state.chat.redact_messages(&self.redactor());
             for shown in &mut state.chat.shown {
                 *shown = self.masked(shown);
+            }
+            for source in &mut state.chat.sources {
+                if let Source::Page { capture, .. } = source {
+                    **capture = self.masked(capture);
+                }
             }
             // Pixels cannot be checked for a value learnt after they were taken, so no screenshot from before goes on.
             for message in chat_images(&mut state.chat.messages) {

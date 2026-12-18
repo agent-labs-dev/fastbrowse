@@ -5,6 +5,7 @@ use fastbrowse_core::py::text;
 use serde_json::Map;
 
 use super::Agent;
+use super::driver::Source;
 use super::state::RunState;
 use fastbrowse_core::models::{Evidence, FactReader};
 
@@ -133,54 +134,53 @@ impl Agent {
         Ok(ids)
     }
 
-    /// Read every page the driver was shown that no note was read off into the notes whole, as a done naming it in
-    /// `pages` reads it, so a stopped run's composer writes the partial answer from them. Notes come only from a done's
-    /// quotes, so a driver that read a fare and gave up as site_failed before any done returned an empty answer (#1800).
-    /// Returns whether a page was read.
-    ///
-    /// A page is one capture at one address: the same text at another address is a source of its own, and a quote off
-    /// one left the other unread. Pages are read in the order they were shown, and a noted page shown after a page
-    /// read here at its address is read again with its current notes: read last, an older fare page retired the newer
-    /// fare a done had quoted, and the composer was told the older fare was current.
-    pub(super) fn read_shown(&self, state: &mut RunState) -> bool {
-        let shown = state.chat.shown.clone();
-        let current: Vec<Fact> = state
-            .notes
-            .facts_by_id()
-            .iter()
-            .filter(|(key, fact)| fact.evidence.is_some() && state.notes.current(key))
-            .map(|(_, fact)| fact.clone())
-            .collect();
-        let mut recovered: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for page in &shown {
-            let place = crate::memory::address(&page.url);
-            // A capture's quotes from a child frame carry the frame's address, not the page's.
-            let places: std::collections::HashSet<String> = std::iter::once(place.clone())
-                .chain(page.blocks.iter().filter_map(|block| block.source_url.as_deref()).map(crate::memory::address))
-                .collect();
-            let noted: Vec<Fact> = current
-                .iter()
-                .filter(|fact| {
-                    fact.evidence.as_ref().is_some_and(|evidence| {
-                        evidence.capture_sha256 == page.sha256
-                            && places.contains(&crate::memory::address(&evidence.url))
-                    })
-                })
-                .cloned()
-                .collect();
-            if noted.is_empty() {
-                let facts = crate::retrieval::whole_page_facts(page);
-                if !facts.is_empty() {
-                    self.seen().read_captures.entry(page.sha256.clone()).or_insert_with(|| page.text.clone());
+    /// Rebuild the notes a stopped run's composer is given by replaying every page the run met, in the order it met
+    /// them: each page's notes are recorded off it again, and a page the driver was shown that no note came from is read
+    /// whole, as a done naming it in `pages` reads it. Notes come only from a done's quotes, so a driver that read a fare
+    /// and gave up as site_failed before any done returned an empty answer (#1800). `Notes::record` supersedes as it did
+    /// live, at every address a page holds, its frames' included, so the newest page met stands. Only the notes standing
+    /// at the stop are recorded again: one a later read retired stays retired.
+    pub(super) fn replay_sources(&self, state: &mut RunState) {
+        let sources = state.chat.sources.clone();
+        let standing: std::collections::HashSet<String> =
+            state.notes.facts_by_id().keys().filter(|key| state.notes.current(key)).cloned().collect();
+        // A page a single picked fact kept whole for the composer stays kept whole when its notes are recorded again.
+        let whole = state.read_whole.clone();
+        let standing_facts = |state: &RunState, ids: &[String]| -> Vec<Fact> {
+            ids.iter()
+                .filter(|id| standing.contains(*id))
+                .filter_map(|id| state.notes.facts_by_id().get(id).cloned())
+                .collect()
+        };
+        for source in &sources {
+            match source {
+                Source::Page { capture, shown, read }
+                    if !read.iter().any(|id| state.notes.facts_by_id().contains_key(id)) =>
+                {
+                    if !shown {
+                        continue;
+                    }
+                    let facts = crate::retrieval::whole_page_facts(capture);
+                    if !facts.is_empty() {
+                        self.seen().read_captures.entry(capture.sha256.clone()).or_insert_with(|| capture.text.clone());
+                    }
+                    self.record_read(state, capture, facts, true);
+                    state.compose = true;
                 }
-                self.record_read(state, page, facts, true);
-                recovered.insert(place);
-            } else if recovered.contains(&place) {
-                self.record_read(state, page, noted, true);
+                Source::Page { capture, read, .. } => {
+                    let facts = standing_facts(state, read);
+                    let kept = whole.iter().any(|page| page.sha256 == capture.sha256 && page.url == capture.url);
+                    self.record_read(state, capture, facts, !kept);
+                }
+                // Added beside a page, such a note supersedes nothing; added again, it stands again if a page replayed
+                // before it retired it.
+                Source::Added(ids) => {
+                    for fact in standing_facts(state, ids) {
+                        state.notes.add(fact);
+                    }
+                }
             }
         }
-        state.compose |= !recovered.is_empty();
-        !recovered.is_empty()
     }
 
     /// Record the facts read off the page in front.
