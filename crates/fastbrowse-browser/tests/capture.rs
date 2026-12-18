@@ -749,6 +749,31 @@ async fn test_an_image_is_placed_between_the_blocks_around_it() {
     h.close().await;
 }
 
+/// An element is placed by the order the page renders, not the order of its DOM: a shadow root showing a slot, an
+/// image and a second slot over two light headings had the image placed after both headings, since by DOM order the
+/// image in the shadow tree follows neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_slotted_image_is_placed_between_the_blocks_rendered_around_it() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(&h.session, "<div id='host'><h2 slot='before'>Header</h2><h2 slot='after'>Gallery</h2></div>").await;
+    eval_active(
+        &h.session,
+        "document.querySelector('#host').attachShadow({mode:'open'}).innerHTML = \
+         \"<slot name=before></slot><img alt=Thumbnail src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>\
+         <slot name=after></slot>\"",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let named = |id: &Option<String>| {
+        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+    };
+    let image = capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
+    let between = image.between.as_ref().expect("an image is placed");
+    assert_eq!((named(&between.before), named(&between.after)), (Some("Header".into()), Some("Gallery".into())));
+    h.close().await;
+}
+
 /// A block holds one item's text: an inner list in an item, inline tabs that declare their own places, and a list inside
 /// a repeated card each give every quote the place of its own item, never another item's or none.
 #[tokio::test(flavor = "multi_thread")]

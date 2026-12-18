@@ -451,7 +451,7 @@
     const { text: shown, advice } = unmark(text);
     text = shown;
     const between = kind === 'observation' && at ? betweenOf(at) : null;
-    if (kind !== 'observation' && at) reading.push({ node: at, index: blocks.length });
+    if (kind !== 'observation') reading.push(blocks.length);
     blocks.push({
       kind, text, heading_path: [...path], frame_path: framePath, source_path: sourcePath,
       control_context: controlOf(nodes), ...itemPlace(at), ...itemPath(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
@@ -462,21 +462,18 @@
   };
   // An observation is written after the page's text, with no heading, so its element is placed between the blocks
   // read just before and after it: an addon page's header thumbnail read as a gallery's image, and nothing said it sat
-  // by the sign-up link rather than in the empty gallery (#1764). Blocks are indexes into `blocks`; the walk reads in
-  // tree order, so a binary search finds the first one after the element. A node in another tree (a shadow root the
-  // walk entered) does not compare as after it.
+  // by the sign-up link rather than in the empty gallery (#1764). Its place is where the walk reached it, or its nearest
+  // ancestor the walk reached, in the rendered tree (a slotted node's slot, a shadow root's host): DOM order put an image
+  // drawn between two slots after both of their headings.
+  const reached = new WeakMap();
+  const renderedParent = node => node.assignedSlot ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : node.parentNode);
   function betweenOf(at) {
-    let low = 0;
-    let high = reading.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      const position = at.compareDocumentPosition(reading[middle].node);
-      const after = position & Node.DOCUMENT_POSITION_FOLLOWING && !(position & Node.DOCUMENT_POSITION_DISCONNECTED);
-      if (after) high = middle;
-      else low = middle + 1;
-    }
-    const before = reading[low - 1]?.index ?? null;
-    const following = reading[low]?.index ?? null;
+    let node = at;
+    while (node && !reached.has(node)) node = renderedParent(node);
+    if (!node) return null;
+    const { read, count } = reached.get(node);
+    const before = read[count - 1] ?? null;
+    const following = read[count] ?? null;
     return before === null && following === null ? null : [before, following];
   }
 
@@ -796,6 +793,7 @@
         continue;
       }
       if (node.nodeType !== 1 || hidden(node) || node.hasAttribute('data-fastbrowse-cursor')) continue;
+      reached.set(node, { read: reading, count: reading.length });
       if (FRAMES.has(node.tagName)) {
         flushRun(false);
         enter(node, path);
