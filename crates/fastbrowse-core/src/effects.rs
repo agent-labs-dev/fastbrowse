@@ -1,6 +1,6 @@
 //! What an action visibly did, told back to the policy so that a no-op cannot pass for progress.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use indexmap::IndexMap;
 use serde_json::json;
@@ -243,6 +243,33 @@ pub fn effect_of_commit(before: &Observation, after: &Observation, chosen: Optio
     told(before, after, chosen, waited, true)
 }
 
+/// The controls of `after` that replace one of `before` the page rebuilt, each as the id it had and the control now.
+///
+/// A page that rebuilds its nodes gives every control a new id, so ids alone report a re-rendered thread as both lost
+/// and shown again, and Jev was told a reply the page still showed had been removed. The capture's `retarget_key`
+/// hashes what a control is without its node id or mutable state, so a control whose id is gone still survived when a
+/// new control keeps its key. Twins pair off one for one in document order, so a real removal among them still counts.
+/// A new document starts its ids again and has no control of the last one.
+pub fn rebuilt<'a, 'b>(before: &'a Observation, after: &'b Observation) -> Vec<(&'a str, &'b Control)> {
+    if before.document_key != after.document_key {
+        return Vec::new();
+    }
+    let ids = |page: &Observation| page.controls.iter().map(|c| c.id.clone()).collect::<HashSet<_>>();
+    let (was, now) = (ids(before), ids(after));
+    let mut lost: IndexMap<&str, VecDeque<&str>> = IndexMap::new();
+    for c in before.controls.iter().filter(|c| !now.contains(&c.id)) {
+        if let Some(key) = c.retarget_key.as_deref().filter(|key| !key.is_empty()) {
+            lost.entry(key).or_default().push_back(&c.id);
+        }
+    }
+    after
+        .controls
+        .iter()
+        .filter(|c| !was.contains(&c.id))
+        .filter_map(|c| Some((c.retarget_key.as_deref().and_then(|key| lost.get_mut(key))?.pop_front()?, c)))
+        .collect()
+}
+
 fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, waited: bool, text_too: bool) -> Effect {
     let replaced = before.document_key != after.document_key;
     // Each document starts its control ids again. Matching those ids after navigation invents edits to controls
@@ -362,37 +389,15 @@ fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, wai
     if replaced && !navigated {
         parts.push("loaded a new document at this address".to_string());
     }
-    // A page that rebuilds its nodes gives every control a new id, so ids alone report a re-rendered thread as both
-    // lost and shown again, and Jev was told a reply the page still showed had been removed. The capture's
-    // `retarget_key` pairs replacement attributes and hashes what a control is without its node id or mutable state,
-    // so a control whose id is gone still survived when a new control keeps its key. Twins pair off one for one, so a
-    // real removal among them still counts.
-    let mut lost: IndexMap<&str, Vec<&str>> = IndexMap::new();
-    if !replaced {
-        for c in before.controls.iter().filter(|c| !new.contains_key(c.id.as_str())) {
-            if let Some(key) = c.retarget_key.as_deref().filter(|key| !key.is_empty()) {
-                lost.entry(key).or_default().push(&c.id);
-            }
-        }
-    }
-    let mut rebuilt: Vec<&str> = Vec::new();
+    let pairs = rebuilt(before, after);
+    let rebuilt: Vec<&str> = pairs.iter().map(|(was, _)| *was).collect();
     let shown: Vec<&Control> = if replaced {
         Vec::new()
     } else {
-        let mut shown = Vec::new();
-        for c in new.values().filter(|c| !old.contains_key(c.id.as_str())) {
-            let twin = c
-                .retarget_key
-                .as_deref()
-                .and_then(|key| lost.get_mut(key))
-                .filter(|twins| !twins.is_empty())
-                .map(|twins| twins.remove(0));
-            match twin {
-                Some(was) => rebuilt.push(was),
-                None => shown.push(*c),
-            }
-        }
-        shown
+        new.values()
+            .filter(|c| !old.contains_key(c.id.as_str()) && !pairs.iter().any(|(_, now)| now.id == c.id))
+            .copied()
+            .collect()
     };
     let hidden: Vec<&Control> = if replaced {
         Vec::new()

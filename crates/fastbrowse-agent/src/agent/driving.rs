@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Instant;
 
 use fastbrowse_core::decision::{EVEN_ODDS, jev_takes_png};
-use fastbrowse_core::effects::{Drawing, Effect, SETTING_ROLES, Setting, drew, effect, state_key};
+use fastbrowse_core::effects::{Drawing, Effect, SETTING_ROLES, Setting, drew, effect, rebuilt, state_key};
 use fastbrowse_core::models::{
     Decider, Event, Image, ImagesHeldEvent, ImagesHeldReason, Operation, Refuser, StepChoice, StepEvent, StepFailure,
     StepOutcome, StepResult,
@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use super::covered::{Covered, uncover};
 use super::finishing::UNREPORTED;
 use super::helpers::{decision_label, describe};
-use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Unsure, read_key};
+use super::state::{DrawnFrom, FailureCause, Flow, RunState, SiteFailure, Step, Unsure, read_key};
 
 use super::{Agent, REDRAW_WATCH_SECONDS, browsing_deadline};
 use crate::policy::{Commit, Decision, FieldChange, Form, HistoryEntry, Submitted};
@@ -285,7 +285,8 @@ impl Agent {
             Some(target) => {
                 // Scrolled into view as the action would, so the picture before shows the box the action uses.
                 self.page.reveal(&target.id).await?;
-                Some((target.id.clone(), describe(target), self.drawing(&target.id).await?))
+                let picture = self.drawing(&target.id).await?;
+                Some(DrawnFrom { page: observation.clone(), id: target.id.clone(), name: describe(target), picture })
             }
             None => None,
         };
@@ -949,13 +950,20 @@ impl Agent {
     }
 
     /// Compares the drawn control the last step acted on with its picture from before the step, byte for byte, for
-    /// the step's effect. A control gone from `observation` has no drawing left to compare: its removal is told.
+    /// the step's effect. A page that rebuilt the control gave it a new node, whose box is compared instead: told only
+    /// "nothing visible changed", a driver whose canvas switch was redrawn on a new node could not know it turned on.
+    /// A control removed with no replacement has no drawing left to compare: its removal is told.
     pub(super) async fn compare_drawing(&self, state: &mut RunState, observation: &Observation) -> Step {
-        let Some((id, name, before)) = state.drawn_from.take() else { return Ok(()) };
-        if !observation.controls.iter().any(|control| control.id == id) {
-            return Ok(());
-        }
-        let drawing = match (before, self.drawing(&id).await?) {
+        let Some(DrawnFrom { page, id, name, picture }) = state.drawn_from.take() else { return Ok(()) };
+        let now = if observation.controls.iter().any(|control| control.id == id) {
+            id
+        } else {
+            match rebuilt(&page, observation).into_iter().find(|(was, _)| *was == id) {
+                Some((_, replacement)) => replacement.id.clone(),
+                None => return Ok(()),
+            }
+        };
+        let drawing = match (picture, self.drawing(&now).await?) {
             (Ok(before), Ok(after)) if before == after => Drawing::Unchanged,
             (Ok(_), Ok(_)) => Drawing::Changed,
             (Err(why), _) | (_, Err(why)) => Drawing::Unknown(why),
