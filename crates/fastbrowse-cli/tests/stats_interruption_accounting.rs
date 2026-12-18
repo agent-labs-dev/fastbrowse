@@ -24,6 +24,7 @@ async fn test_interrupted_stats_preserve_reported_steps() {
         streams: Streams { out: Arc::new(Mutex::new(std::io::sink())), err: Arc::new(Mutex::new(std::io::sink())) },
         build: Default::default(),
         kept_at: Default::default(),
+        holds: Default::default(),
     };
     // Dropping the CLI future is the interruption path used by entry::until_interrupted.
     assert!(

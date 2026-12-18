@@ -164,9 +164,25 @@ impl Jar {
     /// Keeps what a response to `url` set, as each `Set-Cookie` header says.
     pub fn store<'a>(&self, url: &str, headers: impl IntoIterator<Item = &'a str>) {
         let Ok(url) = Url::parse(url) else { return };
+        let https = url.scheme() == "https";
         let mut cookies = self.0.lock().unwrap();
         for header in headers {
             let Some(cookie) = parse(&url, header) else { continue };
+            // RFC 6265bis section 5.7 step 16, strict secure cookies: a response over plain HTTP neither replaces nor
+            // deletes a Secure cookie of the same name whose scope overlaps its own, since anyone on that network can
+            // write it, and a read that let it would hand an attacker's session to every later HTTPS request and to
+            // the browser the run escalates to.
+            if !https
+                && cookies.iter().any(|kept| {
+                    kept.secure
+                        && kept.name == cookie.name
+                        && (domain_matches(&kept.domain, &cookie.domain)
+                            || domain_matches(&cookie.domain, &kept.domain))
+                        && path_matches(&cookie.path, &kept.path)
+                })
+            {
+                continue;
+            }
             cookies
                 .retain(|kept| !(kept.name == cookie.name && kept.domain == cookie.domain && kept.path == cookie.path));
             if cookie.expires.is_none_or(|at| at > now()) {

@@ -13,7 +13,8 @@ The flags fall into six groups: the task, the browser, safety and sign-in, limit
 
 Steps go to stderr; the status, cost, step count, why a run stopped short, and the answer go to stdout. `--json`
 prints the full result: every step, the quotes behind the answer, and cost by component, with the total in `dollars`
-beside `status` and `cost_complete` false when a line reported no cost or has not settled. The plain line names
+beside `status` and `cost_complete` false when a line reported no cost or has not settled, and on a cloud browser the
+`live_url` printed as `watch live` when the run gave one. The plain line names
 those lines after the total, such as `no reported cost for llm:action` or `not yet settled: proxy`.
 
 This example passes a secret and authorizes irreversible actions:
@@ -42,7 +43,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--extension-browser LABEL` | with the extension connected in more than one browser, use the one its popup labels `LABEL` |
 | `--open-chrome` | with the extension, start Chrome (or the browser `FASTBROWSE_CHROME` names) when no browser has it connected, and wait up to a minute for it to connect; a shell with no display still ends `error` |
 | `--cloud` | run in a Browser Use Cloud browser instead, which needs `BROWSER_USE_API_KEY`. The run, its models and its billing stay on this machine; it does not call the hosted fastbrowse Cloud API |
-| `--hosted` | send the whole run to the hosted fastbrowse API, which runs the agent, its models and the browser and bills the account of the key in `FASTBROWSE_API_KEY` (`FASTBROWSE_BASE_URL` points it at another deployment). The task, `--start`, `--context`, `--authorize`, `--secret`, `--input`, `--max-steps`, `--max-seconds`, `--max-dollars`, `--output-schema`, `--allowed-origin` and `--json` go with it, and a secret's value is sent for the run, typed only on its origin. Ctrl-C cancels the run on the service. `--json` prints the run as the API returns it |
+| `--hosted` | send the whole run to the hosted fastbrowse API, which runs the agent, its models and the browser and bills the account of the key in `FASTBROWSE_API_KEY` (`FASTBROWSE_BASE_URL` points it at another deployment); both are read from the process environment, then from `.env` in the working directory. The task, `--start`, `--context`, `--authorize`, `--secret`, `--input`, `--max-steps`, `--max-seconds`, `--max-dollars`, `--output-schema`, `--allowed-origin` and `--json` go with it, and a secret's value is sent for the run, typed only on its origin. Ctrl-C cancels the run on the service, waiting up to a minute for a submission still in flight to name its run and up to a minute for the cancel to be answered. `--json` prints the run as the API returns it |
 | `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
 | `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
 | `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
@@ -64,7 +65,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 | Flag | Effect |
 |:--|:--|
-| `--max-steps N`, `--max-dollars N` | bound steps and model spend; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
+| `--max-steps N`, `--max-dollars N` | bound steps and spend: model calls and, on a cloud browser the run starts, its browser and proxy charges; steps default to 100, spend to unlimited; with no step limit and no other limit, nothing bounds a run |
 | `--max-seconds N` | bound elapsed time; step and dollar limits do not. Set one for a run nobody watches |
 | `--max-llm-calls N`, `--max-jev-calls N` | bound the driver LLM's and Jev's calls |
 | `--output-schema FILE` | a JSON Schema file; a `complete` run returns `data` that fills it, printed after the answer and in `--json` |
@@ -85,7 +86,7 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 
 Some flags are refused together, with exit status 1 before the run starts. `fastbrowse --help` ends with the same list.
 
-- `--fetch` starts no browser and its pages can only follow links, so it refuses every browser flag: `--browser`,
+- `--fetch` starts no browser and its pages can only follow links and scroll, so it refuses every browser flag: `--browser`,
   `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`,
   `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`,
   `--downloads`, `--cursor` and `--open-chrome`.
@@ -440,6 +441,17 @@ A run's `proxy` cost line on a Browser Use Cloud browser has the basis `unsettle
 about 30 seconds after a browser stops, and a run returns without waiting, so the figure can read low. An unsettled
 line makes the total incomplete, even when it carries a provisional dollar figure. The `browser_id` in the run's
 browser event reads the settled figure from `GET /browsers/{id}` once that time has passed.
+
+With `--max-dollars`, a run on a cloud browser it starts reads the browser's cost so far from the service every five
+seconds while it runs and holds it, with the model calls, against the limit, so a page that keeps loading video or
+animated images ends the run `budget_exceeded` with what it found. The reading is the service's own figure, not a count
+of ours, and the reading that reaches the limit ends the run at once, even during a long step. It trails the traffic:
+the service meters proxy data some seconds after it flows, in steps of about 10 MB on the media-heavy pages measured
+(about $0.05 at $5/GB), so a run can pass the limit by one such step plus what was still unmetered when it stopped. A
+reading that fails keeps the last one, logs a warning and is tried again, after the delay a throttled reply asks for
+but never past the run's `--max-seconds`. A browser handed to the run (`--cdp-url`, `--cdp-port`) is billed outside it and not read. Loading is not
+changed: a cloud run fetches every image and video a page asks for, as a person's browser would, so screenshots, the
+live view and recordings show the page as it is.
 
 ## Updating
 

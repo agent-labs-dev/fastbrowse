@@ -895,7 +895,9 @@ impl Agent {
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
         let mut stated = action.clone();
-        stated.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
+        let open = (observation.modal.as_deref().filter(|name| !name.is_empty()))
+            .map(|name| (name, observation.document_key.as_str()));
+        stated.push(&steps_taken(&state.history, open).map_plain(|quoted| self.redact(quoted)));
         let action = &stated;
         let mut questions = IndexMap::new();
         if let Some(irreversible) = irreversible {
@@ -1565,15 +1567,38 @@ impl Agent {
     ) -> Step<bool> {
         let questions = IndexMap::from([(key.to_string(), Question::Noul(question))]);
         let context = self.verdict_context(state);
-        // The whole page, not only what is in view: an error panel below the fold reports the failure as plainly as one
-        // at the top, and the check this replaced read both.
-        let page = Observation {
-            viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ..observation.clone()
+        // What the driver is shown of the page: its window, with what lies outside it named. This one question was sent
+        // the whole page text and every control, however long the page, on every check (#1770).
+        let window = super::driving::shown_capture(state, observation)
+            .and_then(|capture| Some((super::render::page_text(capture), super::render::window_of(capture)?)));
+        let page = match window {
+            Some((text, window)) => {
+                let lines: Vec<&str> = text.lines().collect();
+                let (controls, outside): (Vec<_>, Vec<_>) =
+                    observation.controls.iter().cloned().partition(super::render::in_window);
+                Observation {
+                    viewport_text: format!(
+                        "{}\n({}, and {} controls further than a screen from the viewport are not listed.)",
+                        window.shown(&lines),
+                        window.left_out(&lines),
+                        outside.len()
+                    ),
+                    offscreen_text: String::new(),
+                    controls,
+                    ..observation.clone()
+                }
+            }
+            // A page the driver was not shown as text (a screenshot-only finish), or one the browser could not place
+            // in a viewport, goes as the observation reads it: capturing it again for this one question cost a browser
+            // read the driver never made, and a window the browser did not place would be a guess.
+            None => Observation {
+                viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                ..observation.clone()
+            },
         };
         let state_json = page_verdict_state(
             &page,
@@ -1686,9 +1711,13 @@ fn unclicked_commit<'a>(
 /// The steps a run took, in order, as the facts a condition is judged against: a task says "then" of steps whose
 /// effect the page no longer shows. Empty when the run took none. A secret's value is never named.
 ///
+/// The step that opened `open`, the dialog open now on its document, says so: listed as a bare "upload 'Logo'", the
+/// step read as the attach the task asked for already done, and the crop dialog's Save As Logo it opened as an extra
+/// change, 0.17 to 0.23 requested; told the upload opened that dialog, 0.78 to 0.85 (#1779).
+///
 /// Each line's words are code's and what it quotes is the page's or the caller's, so a one-character secret blanks
 /// none of the words (#1631).
-pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
+pub(super) fn steps_taken(history: &[HistoryEntry], open: Option<(&str, &str)>) -> Text {
     let mut steps = Text::default();
     for entry in history.iter().filter(|entry| entry.outcome == StepOutcome::Executed) {
         // Back, Escape and a wait have no target, and are the steps the page shows no trace of.
@@ -1703,6 +1732,13 @@ pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
                 steps.push_rule(" with ");
                 steps.push_plain(&text::repr(text));
             }
+        }
+        if let Some((name, _)) =
+            entry.opened_modal.as_ref().filter(|(name, document)| open == Some((name.as_str(), document.as_str())))
+        {
+            steps.push_rule(", which opened the dialog ");
+            steps.push_plain(&text::repr(name));
+            steps.push_rule(", open now");
         }
         // Listed as a plain click, a press Chrome sent no click for read as the commit made, and the retry was judged
         // not asked for or the commit judged done on a page showing nothing posted (#1723).

@@ -1,0 +1,31 @@
+[
+ {
+  "event": "page",
+  "step": 0,
+  "url": "https://arxiv.org/",
+  "title": "arXiv.org e-Print archive",
+  "status": null,
+  "text": "arXiv is a free distribution service",
+  "controls": []
+ },
+ {
+  "event": "decision_context",
+  "step": 0,
+  "operation": "navigate",
+  "target_id": "https://arxiv.org/abs/1706.03762"
+ },
+ {
+  "event": "page",
+  "step": 1,
+  "url": "https://arxiv.org/abs/1706.03762",
+  "title": "[1706.03762] Attention Is All You Need",
+  "status": null,
+  "text": "Attention Is All You Need\nAshish Vaswani, Noam Shazeer, ...",
+  "controls": []
+ },
+ {
+  "event": "decision_context",
+  "step": 1,
+  "operation": "done"
+ }
+]

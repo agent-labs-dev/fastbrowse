@@ -5,7 +5,7 @@ to use it, read [How it works](how-it-works.md).
 
 fastbrowse splits a browser agent into four owners:
 
-- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. Reads change nothing, so reads planned together all run; an action planned behind a read waits and the model is told. A page too long for the model's context loses its earlier pages first, then the text outside the viewport.
+- **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told. Reads change nothing, so reads planned together all run; an action planned behind a read waits and the model is told. Each turn shows its own page, and an earlier page stays as a line naming its title and address and saying `read_text` with that address reads it without navigating, with what the driver read in that turn kept beside it; a request past the model's context loses its earlier screenshots first, then what earlier turns read, each named so it can be read again, then the text outside the viewport.
 - **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, and which notes are a tally's records and which number in each is its field. It never picks a step of the run;
 - **An LLM helps where nothing can be copied.** With no start page given, the driver is told no page is open and opens one with `goto`. It writes an answer that has to be composed from the notes.
 - **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
@@ -24,6 +24,8 @@ for it; otherwise the run stops at `needs_input` with `failure_kind` `Confirm/ir
 for: then the action is refused as a failed step and the driver is told why, so a run that posted what it was asked to
 is not reported as waiting for confirmation. The irreversibility and task-authorization questions receive the action's control context and drag destination, the non-sensitive value submitted with Enter, and non-sensitive values from the submitted form. Sensitive values are excluded.
 
+A form is what the page declares: a field's own form owner, a `<form>`, a `<fieldset>` or an element with role `form`. Only a declared form counts as submitted, as holding a password change, or as the form whose values reach Jev. A control the page puts in no declared form, such as a wizard step built by a script, is grouped with the smallest container that joins it to at least one other field, searched no further than the landmark that holds it (a `main`, `section`, `aside`, a dialog, or a page-level `header` or `footer`). For a button in such a group, Jev is told the non-sensitive values of the fields beside it and that the page declares no form holding them, never that they are a form. The group is a reading of the layout, not a fact the page states: with no form owner the DOM declares nothing better, and one container can hold independent settings, so a group is never treated as a form that a click submits.
+
 Ending the signed-in session, whether by clicking a sign-out or log-out control, opening its address or accepting a dialog that ends it, is judged irreversible as well: an unauthorized run stops before it, and an authorized run takes it only when the task asks for it.
 
 A submission of a form that holds more than one password field changes an account's credentials whatever
@@ -33,7 +35,7 @@ is recorded as a `refused` step with a reason, and `refused_by` says whether `co
 that every externally visible change is detected.
 
 These questions are asked with the task and the page's origin only, never the page's content, so a page
-cannot argue an action through. An authorized run also asks, in the same request, whether the task asks for
+cannot argue an action through. A step counts as asked for when the task names it or when what the task asks cannot take effect without it, such as the save or next control of a dialog or form a step the task asked for opened or filled. Saving, sending, submitting, creating or placing what a form holds counts only when the task asks for what that does, so a task that asks only to fill a form in never sends it, and a step the task leaves for the person is never taken for them; the steps the run took are listed with the dialog each one opened while it is still open. An authorized run also asks, in the same request, whether the task asks for
 the action only in some state of the page or site ("reply if nobody has answered yet"). When it does, or the run
 has already carried out a commit, and the action commits or leaves something the site keeps, a second Jev request
 asks, as a choice, whether in the state the page shows the task says to do it with these values, says not to, has
@@ -110,6 +112,10 @@ a container whose listener hears its children's clicks while one of them is pres
 counts as held, so a custom dropdown whose focus target has no box is still offered as the element around it. Listeners on the window, the
 document, the root element and the body hear the whole page, so they mark nothing.
 
+A listened SVG shape with no name, icon, description or class name to go by (a map's drawn polygon or circle) is
+labelled by what it is: its kind, read from its geometry (a triangle, a square, a circle a path draws as two arcs), and
+its fill and outline colours as the browser computes them, such as `triangle, filled #3388ff, outlined #3388ff`.
+
 The browser visits each changed frame, then transfers unchanged control rows by their existing node
 ids and sends only changed rows and guards. The receiver reconstructs the ordered controls against the exact
 document and previous read named by the delta. Each request names the receiver's baseline; a missing or mismatched
@@ -146,7 +152,7 @@ hover, scroll and guard passes read the same facts again when the walk no longer
 snapshots, without allocating new comparison arrays. Repeated heading and scope text reuses its normalized
 lines only when a fresh native read returns the exact same text.
 
-A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
+A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. It also carries `item_path`, every list item it sits inside, outermost first, lists of one included, each naming which item it is (a count of 0 is a size the page says it does not know); the driver's page text writes a line such as `(item 1 of 1, in item 3 of 20)` where an item starts and `(end of list)` where the items end, so a reply reads as part of the comment it answers. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
 The optional `invalid` flag reports `aria-invalid` or a failed native constraint on a field that participates
 in form validation. It describes the current field, without claiming that a submission occurred. A field
 that fails a native constraint also carries `validation_message`, the browser's own words for why, which
@@ -308,7 +314,7 @@ the grouping field, the inner field and its extreme. Group names must copy an ex
 or, for captured page text, its own captured heading path. Code selects each group's tied extremes before applying
 the outer comparison. The claim cites every qualifying record used in the selection. This selection survives packing without adding fields to delivered claims.
 An extreme can supply both its numeric result and requested fields from its winning records. If a draft uses a slot named for the compared field as its numeric result, that slot gives the shared value once, including when records tie. A prose claim or table cell uses one slot for the comparison. Separate cells can show the computed result and the value as each winner writes it. Other typed computed slots name the fields to copy from each winner. Code selects the rank and every tied winner first, then copies each requested field only from those records and their associated source notes. Literal-copy checks accept wording from a record's quote or captured heading, never its address or generated metadata. Field-support checks use those same sources and reject a missing, ambiguous or unrelated value. A name and price can therefore share a prose claim or occupy separate table cells without the composer choosing the winning record.
-A count, total, minimum or maximum, or a place after one such as the second cheapest, is never written or judged as a number. The response schema requires a field for sums, minima and maxima; only counts may omit it. Each claim the driver or composer writes also states `across`: whether it states a count or total of more than one record, or a record's place among them by a value, even when a page's order by that value or its summary shows it. An item's place in the order its page lists it is not across. A claim with `across` set and no tally is refused back to its writer, so a cheapest record named from its own quote is compared with every record read and with a lowest value the page states across them. A claim that repeats a count or total one page states as its own, such as a page's count of its results, is not across. The composer marks it as a tally with
+A count, total, minimum or maximum, or a place after one such as the second cheapest, is never written or judged as a number. The response schema requires a field for sums, minima and maxima; only counts may omit it. Each claim the driver or composer writes also states `across`: whether it states a count or total of more than one record, or a record's place among them by a value, even when a page's order by that value or its summary shows it. An item's place in the order its page lists it is not across. A claim with `across` set and no tally is refused back to its writer, so a cheapest record named from its own quote is compared with every record read and with a lowest value the page states across them, judged beside what the page's controls were set to when it was read, since a filter left off states a lowest over more records than the task asks about. A claim that repeats a count or total one page states as its own, such as a page's count of its results, is not across. The composer marks it as a tally with
 the kind of record, the scope the task gives those records in a field of its own (such as "by Albert Einstein" or
 "httpx or requests"), and the field, and Jev answers one question per note read: for a count, whether it holds exactly one
 such record, and for a total or extreme, whether it holds one with its field, then which number in it is the field. For a total or extreme, membership uses the task's scope as well as the draft's record kind, with the page's labels identifying the requested state. A date, ISO or a day, month name and year, is offered whole with its year beside it, and its day and month are not offered alone, since neither orders anything; code orders dates for an extreme and never adds them. A version of three or more dotted parts, such as 0.29.0, is offered whole as well, and code orders versions by their parts, so 0.10.0 is above 0.9.5, and never adds them. A
@@ -353,9 +359,20 @@ fields, partial field quotes and context fragments. Other source parts must stil
 oldest actions first and then has its long texts cut, each cut saying what it left out. Cut page text carries a marker
 when there is room for one; an excerpt too small to carry the marker is empty.
 
-The driver's conversation is kept within the context window its provider lists for the model. Earlier pages go first,
-each left as its title and address, since the model acts on the page in front of it; then the controls and text outside
-the viewport, which a scroll reaches, with a note saying they were left out.
+The driver's conversation shows each page whole in the turn it came in, and from the next turn on leaves it as its
+title and address in a line that says its text is no longer shown and that `read_text` with that address reads it
+without navigating, since the model acts on the page in front of it. What `read_text` and
+`read_controls` returned in that turn stays, since the driver asked for it. A long page is shown
+as its viewport and the screen above and below it, with the lines and controls left out named and readable with
+`read_text` and `read_controls`. A page fetched over HTTP has no layout, so its reading order is cut into screens of
+3,600 characters, about what the run's 1280 by 900 window shows of running text, and its first screen is its viewport.
+A scroll moves that viewport a screen down or up, with no browser. A line longer than a screen is shown as far as the
+window reaches into it, with the characters shown named.
+The conversation is kept within the context window its provider lists for the model, with each screenshot counted at
+the tokens its model's provider documents for its pixels, or at the dearest documented rule for a model none names:
+earlier screenshots go first, oldest first, then the controls and text
+outside the viewport, which a scroll reaches, with a note saying they were left out. Jev's site-failure and sign-in
+questions are sent the page as the driver was shown it, its window with what it leaves out named.
 
 A money, time or step limit keeps collected facts and their citations in a partial answer. The status stays
 `budget_exceeded`. A run whose answer must be composed can make reporting calls after its last browser step;
@@ -363,7 +380,16 @@ these calls share the run's receipts and still obey its dollar, time and model-c
 wraps browsing and partial composition, so a stalled reporting call is cancelled when time runs out. A composing run
 stops browsing a tenth of its time limit (at most 60 s) early to write that partial answer within the limit, and a tenth of its
 dollar limit early so the answer's request is not refused by the cap. Each turn the driver is told how much of the dollar and
-step limits it has used (no dollar share while a call's cost is unknown) and that reaching one ends the run. A time budget stops
+step limits it has used (no dollar share while a call's cost is unknown) and that reaching one ends the run. Under a
+dollar limit, a run on a Browser Use Cloud browser it started reads the browser's cost from `GET /browsers/{id}` every
+five seconds and holds the latest reading, browser and proxy together, against the limit beside the model calls. The
+reading that brings the spend to the limit ends the run at once, as the time limit does, naming the browser's share, so
+a long step or an approval held for a person does not let the browser bill on; the driver's budget line names that share
+too. The reading replaces the last and is no cost line: the lines read at the stop are the bill, and a reading taken
+while the browser runs is unsettled, so a stop that fails does not report it as the bill. A throttled reading waits as
+long as the service asks, but no longer than the run has left. It trails the traffic, since the service meters proxy
+data in steps after it flows, so a run can pass its limit by one step plus what was still unmetered when it stopped. Nothing a page loads
+is held back, so screenshots, recordings and the live view show what a person's browser would. A time budget stops
 active work; the return also waits for owned requests and browser cleanup. Injected clients must honor
 cancellation and finish their cleanup. Returning while a paid request still runs would lose its cost receipt.
 

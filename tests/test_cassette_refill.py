@@ -158,13 +158,41 @@ def test_a_task_that_fails_for_any_reason_rejects_the_fill_and_names_it(changes:
 
 
 def test_a_fill_over_budget_is_rejected_even_when_every_task_passed() -> None:
-    result = verdict(entry(recorded_cost_usd=1.5))
+    result = verdict(entry(recorded_cost_usd=1.5), entry("contact-form"), tasks=("mock-basket", "contact-form"))
     assert not result.accepted and result.tasks[0].passed and "over budget" in result.reasons[0]
 
 
+def test_each_shard_may_overshoot_its_share_by_its_last_task_and_still_commit() -> None:
+    # Two shards of a $1 refill: $0.5 each. Each paid $0.4 and then one request took it to $0.7.
+    shards = [["mock-basket", "mock-swatch"], ["contact-form", "mock-sign-in"]]
+    entries = [
+        entry(task, recorded_cost_usd=0.4 if index % 2 == 0 else 0.3)
+        for index, task in enumerate([t for shard in shards for t in shard])
+    ]
+    result = refill.fill_verdict({"tasks": entries}, [t for shard in shards for t in shard], 1.0, 0, shards)
+    assert result.spent > 1.0 and result.accepted and len(result.committable) == 4
+
+
+def test_the_last_task_of_a_shard_is_the_last_one_that_ran_not_the_last_one_planned() -> None:
+    # `bench fill` runs the corpus's order, so the planned last task can run first and the overshoot fall on another.
+    shard = ["mock-basket", "mock-swatch"]
+    ran = [entry("mock-swatch", recorded_cost_usd=0.4), entry("mock-basket", recorded_cost_usd=1.5)]
+    assert refill.fill_verdict({"tasks": ran}, shard, 1.0, 0, [shard]).accepted
+    assert "over budget" in refill.fill_verdict({"tasks": ran[::-1]}, shard, 1.0, 0, [shard]).reasons[0]
+
+
+def test_a_shard_over_its_share_before_its_last_task_is_over_budget() -> None:
+    shards = [["mock-basket", "mock-swatch"], ["contact-form"]]
+    entries = [entry("mock-basket", recorded_cost_usd=0.9), entry("mock-swatch"), entry("contact-form")]
+    result = refill.fill_verdict({"tasks": entries}, [t for shard in shards for t in shard], 1.0, 0, shards)
+    assert "over budget" in result.reasons[0] and result.committable == ()
+
+
 def test_a_fill_pass_that_was_paid_for_but_not_kept_counts_against_the_budget() -> None:
-    result = verdict(entry(recorded_cost_usd=0.25, spent_usd=1.5))
-    assert not result.accepted and result.spent == 1.5 and "over budget" in result.reasons[0]
+    result = verdict(
+        entry(recorded_cost_usd=0.25, spent_usd=1.5), entry("contact-form"), tasks=("mock-basket", "contact-form")
+    )
+    assert not result.accepted and result.spent == 1.75 and "over budget" in result.reasons[0]
 
 
 @pytest.mark.parametrize("spent", [float("nan"), float("inf"), -1.0, "0", True])
@@ -357,26 +385,79 @@ def test_the_refill_comment_is_found_past_the_first_page_of_comments(monkeypatch
     assert "--paginate" in seen[0] and "--slurp" in seen[0]
 
 
+class FakeBench:
+    """A `bench fill` that reports `steps` one task at a time, then exits with `code`."""
+
+    def __init__(self, command: list[str], steps: list[list[dict[str, Any]]], code: int, seen: list[Any]) -> None:
+        self.report = Path(command[command.index("--out") + 1])
+        self.steps, self.code, self.seen = steps, code, seen
+        self.command = command
+
+    def wait(self, timeout: float) -> int:
+        if not self.steps:
+            (self.report.with_suffix("") / "logs").mkdir(parents=True, exist_ok=True)  # as `bench` does beside --out
+            return self.code
+        self.report.write_text(json.dumps({"tasks": self.steps.pop(0)}))
+        self.seen.append(
+            json.loads((refill.OUT / "result.json").read_text()) if (refill.OUT / "result.json").exists() else None
+        )
+        raise subprocess.TimeoutExpired("bench", timeout)
+
+
+def run_fill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tasks: list[str], steps: list, code: int = 0
+) -> tuple[list[str], list[Any]]:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REFILL_TASKS", json.dumps(tasks))
+    monkeypatch.setenv("REFILL_BUDGET", "0.25")
+    cassettes = tmp_path / "bench/cassettes"
+    cassettes.mkdir(parents=True)
+    for task in tasks:
+        write_cassette(cassettes, task, 200)  # as the checkout has them: stale until the fill rewrites them
+    commands: list[list[str]] = []
+    seen: list[Any] = []
+
+    def popen(command: list[str]) -> FakeBench:
+        commands.append(command)
+        return FakeBench(command, steps, code, seen)
+
+    monkeypatch.setattr(refill.subprocess, "Popen", popen)
+    assert refill.fill() == 0
+    return commands[0], seen
+
+
 def test_what_bench_writes_beside_its_report_is_not_in_the_artifact_that_is_committed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("REFILL_TASKS", '["mock-basket"]')
-    monkeypatch.setenv("REFILL_BUDGET", "1")
-    cassettes = tmp_path / "bench/cassettes"
-    cassettes.mkdir(parents=True)
-    write_cassette(cassettes, "mock-basket", 200)
-
-    def bench(command: list[str], check: bool) -> Any:
-        report = Path(command[command.index("--out") + 1])
-        report.write_text(json.dumps({"tasks": [entry()]}))
-        (report.with_suffix("") / "logs").mkdir(parents=True)  # as `bench` does beside any --out
-        return type("Done", (), {"returncode": 0})()
-
-    monkeypatch.setattr(refill.subprocess, "run", bench)
-    assert refill.fill() == 0
+    command, _ = run_fill(tmp_path, monkeypatch, ["mock-basket"], [[entry()]])
+    assert command[command.index("--only") + 1 :] == ["mock-basket"]
+    assert float(command[command.index("--budget") + 1]) == 0.25
     assert [path.name for path in refill.validate_cassettes(refill.OUT, ["mock-basket"])] == ["mock-basket.jsonl"]
     assert json.loads((refill.OUT / "result.json").read_text())["report"]["tasks"][0]["task"] == "mock-basket"
+
+
+def test_the_cap_is_shared_between_the_shards_by_their_task_counts() -> None:
+    shards = [["mock-basket", "mock-swatch", "mock-sign-in"], ["login-wall"]]
+    assert refill.shard_budgets(shards, 1.0) == pytest.approx([0.75, 0.25])
+    assert refill.shard_budgets([], 1.0) == []
+
+
+def test_a_cassette_is_kept_as_its_task_finishes_and_one_never_reached_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job a timeout cancels has already uploaded-able files: result.json is rewritten with the report so far."""
+    _, seen = run_fill(tmp_path, monkeypatch, ["mock-basket", "mock-swatch"], [[entry()]], code=1)
+    assert seen == [None]  # nothing is written before a task finishes
+    result = json.loads((refill.OUT / "result.json").read_text())
+    assert result["exit_code"] == 1 and [e["task"] for e in result["report"]["tasks"]] == ["mock-basket"]
+    assert sorted(path.name for path in refill.OUT.iterdir()) == ["mock-basket.jsonl", "result.json"]
+
+
+def test_the_result_of_a_job_still_running_has_no_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, seen = run_fill(
+        tmp_path, monkeypatch, ["mock-basket", "mock-swatch"], [[entry()], [entry(), entry("mock-swatch")]]
+    )
+    assert seen[1]["exit_code"] is None and [e["task"] for e in seen[1]["report"]["tasks"]] == ["mock-basket"]
 
 
 def cassette_tree(route: str, filename: str, blob: str) -> dict[str, Any]:
@@ -447,6 +528,7 @@ def test_plan_uses_the_exact_refill_commit_and_ci_head(
         "MISSES_DIR": str(tmp_path),
         "COVERED_TASKS": "[]",
         "RUN_URL": "test-run",
+        "REFILL_BUDGET": "0.5",
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -471,7 +553,7 @@ def test_plan_uses_the_exact_refill_commit_and_ci_head(
 
     monkeypatch.setattr(refill, "read_commit", read_commit)
     assert refill.plan() == 0
-    assert outputs["run"] == str(runs).lower()
+    assert outputs["run"] == str(runs).lower() and json.loads(outputs["budgets"]) == [0.5]
     assert bool(claims) == runs
     if runs:
         assert refill.attempted_shas(claims[0]) == [source, head]
@@ -604,22 +686,30 @@ def publish_split(
     sleeps: list[float] | None = None,
     timeout_commit: int | None = None,
     mismatch: bool = False,
+    cut_short: bool = False,
 ) -> tuple[int, list, str]:
     """`publish` of three cassettes, one per commit, with GitHub refusing commit number `refuse_commit` and the
     gateway timing out on request number `timeout_commit` without applying it."""
     tasks = ["mock-basket", "mock-swatch", "mock-sign-in"]
     artifact, sha = tmp_path / "refill-result", "a" * 40
-    artifact.mkdir()
+    shard = artifact / "refill-result-0"
+    shard.mkdir(parents=True)
     for task in tasks:
-        write_cassette(artifact, task, 200)
+        write_cassette(shard, task, 200)
     report = {"tasks": [entry(task, recorded_cost_usd=0.1) for task in tasks]}
-    (artifact / "result.json").write_text(json.dumps({"report": report, "exit_code": 0}))
+    (shard / "result.json").write_text(json.dumps({"report": report, "exit_code": 0}))
     env = {"REPO": REPO, "PR": "7", "SHA": sha, "GH_TOKEN": "t", "COMMIT_TOKEN": "c", "REFILL_TASKS": json.dumps(tasks)}
+    if cut_short:
+        # The shard was cancelled after its three tasks: a fourth was asked for and never reached.
+        tasks = [*tasks, "mock-never"]
+        (shard / "result.json").write_text(json.dumps({"report": report, "exit_code": None}))
+    env["REFILL_TASKS"] = json.dumps(tasks)
+    env["REFILL_SHARDS"] = json.dumps([tasks])
     env |= {"REFILL_BUDGET": "1", "ARTIFACT_DIR": str(artifact), "RUN_URL": "u"}
     for name, value in (env | {"GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}).items():
         monkeypatch.setenv(name, value)
     # Room for the largest file's base64 alone, so each commit takes one file.
-    largest = max(4 * math.ceil((artifact / f"{task}.jsonl").stat().st_size / 3) for task in tasks)
+    largest = max(4 * math.ceil((shard / f"{task}.jsonl").stat().st_size / 3) for task in tasks[:3])
     monkeypatch.setattr(refill, "COMMIT_PAYLOAD_LIMIT", largest * (2 if unchanged else 1))
     commits: list[dict[str, Any]] = []
     posted: list[str] = []
@@ -977,3 +1067,204 @@ def test_a_cassette_over_the_request_limit_on_its_own_is_refused_by_name(tmp_pat
     path.write_bytes(b"x" * 300)
     with pytest.raises(ValueError, match=r"mock-basket\.jsonl"):
         refill.commit_batches([path], limit=100)
+
+
+# A refill that cannot finish in one job keeps what it filled (#1786)
+
+
+@pytest.mark.parametrize(
+    ("count", "sizes"),
+    [(0, []), (1, [1]), (8, [8]), (9, [4, 5]), (47, [7, 8, 8, 8, 8, 8]), (64, [8] * 8)],
+)
+def test_the_missed_tasks_are_split_into_the_fewest_even_shards(count: int, sizes: list[int]) -> None:
+    tasks = [f"task-{n:02}" for n in range(count)]
+    shards = refill.split_shards(tasks)
+    assert [len(shard) for shard in shards] == sizes
+    assert [task for shard in shards for task in shard] == tasks
+
+
+def test_a_shard_fits_the_fill_job_at_three_times_the_slowest_pace_seen() -> None:
+    """70 seconds a task is the pace of #1786's run; the shard size is what keeps a growing suite inside the job."""
+    timeout = workflow()["jobs"]["fill"]["timeout-minutes"] * 60
+    assert timeout > refill.SHARD_TASKS * 70 * 3
+
+
+def test_the_fill_job_is_a_matrix_over_the_plans_shards_that_keeps_the_others_when_one_fails() -> None:
+    jobs = workflow()["jobs"]
+    strategy = jobs["fill"]["strategy"]
+    assert strategy["fail-fast"] is False and "fromJSON(needs.plan.outputs.shard_ids)" in strategy["matrix"]["shard"]
+    # A head branched before the shards runs its own script, which reads its tasks and budget from these two alone.
+    run = next(step for step in jobs["fill"]["steps"] if "cassette_refill.py fill" in str(step.get("run", "")))
+    assert run["env"]["REFILL_TASKS"] == "${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard]) }}"
+    assert run["env"]["REFILL_BUDGET"] == "${{ fromJSON(needs.plan.outputs.budgets)[matrix.shard] }}"
+    upload = next(step for step in jobs["fill"]["steps"] if str(step.get("uses", "")).startswith("actions/upload"))
+    assert upload["with"]["name"] == "refill-result-${{ matrix.shard }}" and upload["if"] == "always()"
+    download = next(
+        step for step in jobs["publish"]["steps"] if str(step.get("uses", "")).startswith("actions/download")
+    )
+    assert download["with"]["pattern"] == "refill-result-*" and download["with"]["merge-multiple"] is True
+
+
+def test_a_task_that_passed_is_committable_when_another_was_rejected_or_never_reached() -> None:
+    result = verdict(
+        entry(),
+        entry("login-wall", misses=[{"purpose": "p"}]),
+        tasks=("mock-basket", "login-wall", "contact-form"),
+        code=1,
+    )
+    assert not result.accepted and result.committable == ("mock-basket",)
+    assert result.unreached == ("contact-form",)
+
+
+def test_nothing_is_committable_when_the_fill_is_wrong_as_a_whole() -> None:
+    over = verdict(entry(recorded_cost_usd=1.5), entry("contact-form"), tasks=("mock-basket", "contact-form"))
+    assert over.committable == ()
+
+
+def test_shards_merge_into_one_report_and_a_shard_with_no_result_makes_the_exit_nonzero(tmp_path: Path) -> None:
+    for index, task in enumerate(["mock-basket", "mock-swatch"]):
+        (tmp_path / f"refill-result-{index}").mkdir()
+        done = {"exit_code": 0, "report": {"tasks": [entry(task)]}}
+        (tmp_path / f"refill-result-{index}" / "result.json").write_text(json.dumps(done))
+    shards, tasks = [["mock-basket"], ["mock-swatch"], ["contact-form"]], ["mock-basket", "mock-swatch", "contact-form"]
+    report, code = refill.merge_shards(tmp_path, shards, tasks)
+    assert report is not None and [e["task"] for e in report["tasks"]] == ["mock-basket", "mock-swatch"]
+    assert code == 1
+    assert refill.merge_shards(tmp_path / "none", shards, tasks) == (None, 1)
+
+
+def test_a_shard_cannot_report_a_task_another_shard_was_given(tmp_path: Path) -> None:
+    (tmp_path / "refill-result-0").mkdir()
+    lie = {"exit_code": 0, "report": {"tasks": [entry("mock-basket"), entry("mock-swatch")]}}
+    (tmp_path / "refill-result-0" / "result.json").write_text(json.dumps(lie))
+    report, _ = refill.merge_shards(tmp_path, [["mock-basket"], ["mock-swatch"]], ["mock-basket", "mock-swatch"])
+    assert report is not None and [e["task"] for e in report["tasks"]] == ["mock-basket"]
+
+
+def test_a_fill_cut_short_commits_what_it_finished_and_leaves_the_head_for_the_next_refill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, commits, comment = publish_split(tmp_path, monkeypatch, cut_short=True)
+    assert code == 0
+    committed = [Path(f["path"]).stem for c in commits for f in c["fileChanges"]["additions"]]
+    assert sorted(committed) == ["mock-basket", "mock-sign-in", "mock-swatch"]
+    # No commit ends the refill, so the new head's CI refills `mock-never`.
+    assert not any(refill.refill_source(c["message"]["body"]) for c in commits)
+    assert "Left unfilled: mock-never" in comment and "never reached mock-never" in comment
+
+
+def test_a_fill_that_kept_nothing_does_not_mark_the_head_as_tried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 40
+    old = "b" * 40
+    shards = [["mock-basket"]]
+    env = {"REPO": REPO, "PR": "7", "SHA": sha, "GH_TOKEN": "t", "COMMIT_TOKEN": "c", "REFILL_BUDGET": "1"}
+    env |= {"REFILL_TASKS": json.dumps(shards[0]), "REFILL_SHARDS": json.dumps(shards), "RUN_URL": "u"}
+    env |= {"ARTIFACT_DIR": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    shard = tmp_path / "refill-result-0"
+    shard.mkdir()
+    (shard / "result.json").write_text(json.dumps({"exit_code": None, "report": {"tasks": []}}))
+    posted: list[str] = []
+    existing = {
+        "id": 1,
+        "body": f"{refill.MARKER}\n<!-- cassette-refill-attempted: {old},{sha} -->",
+        "user": {"login": refill.BOT},
+    }
+
+    def gh(*args: str, token: str, body: Any = None) -> Any:
+        if body is not None:
+            posted.append(body["body"])
+            return {}
+        return [[existing]]
+
+    monkeypatch.setattr(refill, "gh", gh)
+    assert refill.publish() == 1
+    assert refill.attempted_shas(posted[-1]) == [old]
+    assert "this head is not marked as tried" in posted[-1]
+
+
+def test_a_task_the_judge_rejected_still_marks_the_head_as_tried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 40
+    env = {"REPO": REPO, "PR": "7", "SHA": sha, "GH_TOKEN": "t", "COMMIT_TOKEN": "c", "REFILL_BUDGET": "1"}
+    env |= {"REFILL_TASKS": '["mock-basket"]', "REFILL_SHARDS": '[["mock-basket"]]', "RUN_URL": "u"}
+    env |= {"ARTIFACT_DIR": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    (tmp_path / "refill-result-0").mkdir()
+    failed = {"exit_code": 0, "report": {"tasks": [entry(misses=[{"purpose": "p"}])]}}
+    (tmp_path / "refill-result-0" / "result.json").write_text(json.dumps(failed))
+    posted: list[str] = []
+
+    def gh(*args: str, token: str, body: Any = None) -> Any:
+        if body is not None:
+            posted.append(body["body"])
+            return {}
+        return [[]]
+
+    monkeypatch.setattr(refill, "gh", gh)
+    assert refill.publish() == 1
+    assert refill.attempted_shas(posted[-1]) == [sha]
+
+
+def test_a_result_cancelled_mid_write_is_missing_and_the_healthy_shards_still_count(tmp_path: Path) -> None:
+    for index, text in enumerate(
+        [json.dumps({"exit_code": 0, "report": {"tasks": [entry("mock-basket")]}}), '{"exit_c']
+    ):
+        (tmp_path / f"refill-result-{index}").mkdir()
+        (tmp_path / f"refill-result-{index}" / "result.json").write_text(text)
+    report, code = refill.merge_shards(tmp_path, [["mock-basket"], ["mock-swatch"]], ["mock-basket", "mock-swatch"])
+    assert report is not None and [e["task"] for e in report["tasks"]] == ["mock-basket"] and code == 1
+
+
+def test_save_result_replaces_the_file_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(refill, "OUT", tmp_path / "out")
+    monkeypatch.setattr(refill, "WORK", tmp_path / "work")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "work").mkdir()
+    refill.save_result(None, {"tasks": []})
+    writes: list[str] = []
+    real = Path.write_text
+
+    def spy(self: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        writes.append(self.name)
+        return real(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", spy)
+    refill.save_result(0, {"tasks": []})
+    assert "result.json" not in writes
+    assert json.loads((tmp_path / "out" / "result.json").read_text())["exit_code"] == 0
+
+
+def test_a_fill_that_paid_but_reached_nothing_in_one_shard_still_marks_the_head_as_tried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 40
+    shards = [["mock-basket"], ["mock-swatch"]]
+    env = {"REPO": REPO, "PR": "7", "SHA": sha, "GH_TOKEN": "t", "REFILL_BUDGET": "1", "RUN_URL": "u"}
+    env |= {"REFILL_TASKS": json.dumps(["mock-basket", "mock-swatch"]), "REFILL_SHARDS": json.dumps(shards)}
+    env |= {"ARTIFACT_DIR": str(tmp_path), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    for index, result in enumerate(
+        [{"exit_code": 0, "report": {"tasks": [entry()]}}, {"exit_code": None, "report": None}]
+    ):
+        (tmp_path / f"refill-result-{index}").mkdir()
+        (tmp_path / f"refill-result-{index}" / "result.json").write_text(json.dumps(result))
+        if index == 0:
+            write_cassette(tmp_path / "refill-result-0", "mock-basket", 200)
+    posted: list[str] = []
+
+    def gh(*args: str, token: str, body: Any = None) -> Any:
+        if body is not None:
+            posted.append(body["body"])
+            return {}
+        return [[]]
+
+    monkeypatch.setattr(refill, "gh", gh)
+    refill.publish()  # no COMMIT_TOKEN: the commit stops, after money was spent
+    assert refill.attempted_shas(posted[-1]) == [sha]

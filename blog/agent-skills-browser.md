@@ -3,9 +3,9 @@ title: Add a browser skill to Claude Code and Codex
 description: Install the fastbrowse skill so Claude Code or Codex can browse a site and come back with an answer, its quotes and a run status.
 topic: Coding agents and MCP
 published: 2026-11-01
-updated: 2026-12-17
+updated: 2026-12-18
 verifiedAgainst: v0.13.0
-verifiedOn: 2026-12-17
+verifiedOn: 2026-12-18
 ---
 
 The fastbrowse skill lets a coding agent hand a browser task to fastbrowse and get back an answer, the quotes behind it and a run status it can branch on.
@@ -51,7 +51,7 @@ Behind the skill, the agent calls the CLI or an MCP server. Either way the run r
 
 The skill does not authorize writes or actions that end a session. For a form, give the agent the URL and the values, and say whether to stop before submitting or to submit. Without that, an irreversible action stops at the confirmation step.
 
-The skill sets no spending limits. Pass limits yourself, or put a budget in the task. A cloud browser's charge is added when it stops, separately from any cap on model spend.
+The skill sets no spending limits. Pass limits yourself, or put a budget in the task. A dollar cap also holds a cloud browser's charges as the service meters them, and their final figure is added when the browser stops.
 
 [Use fastbrowse with your agent](/docs/skill/) is the install reference. [MCP browser server with spending limits](/blog/mcp-browser-tool/) covers the same tool with its limits fixed on a server.
 

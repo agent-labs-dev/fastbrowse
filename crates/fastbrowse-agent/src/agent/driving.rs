@@ -855,8 +855,9 @@ impl Agent {
         Ok(masked)
     }
 
-    pub(super) async fn capture(&self) -> Step<Capture> {
-        let capture = self.trace.phase("capture", self.page.capture()).await?;
+    /// The page in front, read whole, with the controls of `observation`, taken of it before this capture.
+    pub(super) async fn capture(&self, observation: &Observation) -> Step<Capture> {
+        let capture = self.trace.phase("capture", self.page.capture()).await?.with_controls(observation);
         if let Ok(shown) = serde_json::to_value(&capture) {
             self.learn_credentials_shown(&shown);
         }
@@ -1142,4 +1143,11 @@ enum Shot {
     Model,
     /// For a caller: a step frame or the final frame.
     Frame,
+}
+
+/// The capture the driver was last shown, while the page is still as its plan found it.
+pub(super) fn shown_capture<'a>(state: &'a RunState, observation: &Observation) -> Option<&'a Capture> {
+    (state.chat.planned_on.as_ref() == Some(&super::driver::read_key(observation)))
+        .then(|| state.chat.shown.last().filter(|shown| shown.url == observation.url))
+        .flatten()
 }

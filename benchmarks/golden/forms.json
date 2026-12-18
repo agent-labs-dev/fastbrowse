@@ -172,9 +172,13 @@
    "autocomplete": null,
    "context": "Filter 0",
    "focused": false,
-   "form_id": "10",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "10",
+   "groups": [
+    "10"
+   ],
    "id": 9,
    "input_name": null,
    "input_type": "number",
@@ -196,9 +200,13 @@
    "autocomplete": null,
    "context": "Filter 0",
    "focused": false,
-   "form_id": "10",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "10",
+   "groups": [
+    "10"
+   ],
    "id": 11,
    "input_name": null,
    "input_type": "number",
@@ -223,6 +231,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "10"
+   ],
    "id": 12,
    "input_name": null,
    "input_type": null,
@@ -243,9 +254,13 @@
    "context": "Filter 0",
    "disabled": true,
    "focused": false,
-   "form_id": "10",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "10",
+   "groups": [
+    "10"
+   ],
    "id": 13,
    "input_name": null,
    "input_type": "button",
@@ -267,6 +282,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "10"
+   ],
    "id": 14,
    "input_name": null,
    "input_type": null,
@@ -452,9 +470,13 @@
    "autocomplete": null,
    "context": "Filter 1",
    "focused": false,
-   "form_id": "24",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "24",
+   "groups": [
+    "24"
+   ],
    "id": 23,
    "input_name": null,
    "input_type": "number",
@@ -476,9 +498,13 @@
    "autocomplete": null,
    "context": "Filter 1",
    "focused": false,
-   "form_id": "24",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "24",
+   "groups": [
+    "24"
+   ],
    "id": 25,
    "input_name": null,
    "input_type": "number",
@@ -503,6 +529,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "24"
+   ],
    "id": 26,
    "input_name": null,
    "input_type": null,
@@ -523,9 +552,13 @@
    "context": "Filter 1",
    "disabled": true,
    "focused": false,
-   "form_id": "24",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "24",
+   "groups": [
+    "24"
+   ],
    "id": 27,
    "input_name": null,
    "input_type": "button",
@@ -547,6 +580,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "24"
+   ],
    "id": 28,
    "input_name": null,
    "input_type": null,
@@ -732,9 +768,13 @@
    "autocomplete": null,
    "context": "Filter 2",
    "focused": false,
-   "form_id": "38",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "38",
+   "groups": [
+    "38"
+   ],
    "id": 37,
    "input_name": null,
    "input_type": "number",
@@ -756,9 +796,13 @@
    "autocomplete": null,
    "context": "Filter 2",
    "focused": false,
-   "form_id": "38",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "38",
+   "groups": [
+    "38"
+   ],
    "id": 39,
    "input_name": null,
    "input_type": "number",
@@ -783,6 +827,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "38"
+   ],
    "id": 40,
    "input_name": null,
    "input_type": null,
@@ -803,9 +850,13 @@
    "context": "Filter 2",
    "disabled": true,
    "focused": false,
-   "form_id": "38",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "38",
+   "groups": [
+    "38"
+   ],
    "id": 41,
    "input_name": null,
    "input_type": "button",
@@ -827,6 +878,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "38"
+   ],
    "id": 42,
    "input_name": null,
    "input_type": null,
@@ -1012,9 +1066,13 @@
    "autocomplete": null,
    "context": "Filter 3",
    "focused": false,
-   "form_id": "52",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "52",
+   "groups": [
+    "52"
+   ],
    "id": 51,
    "input_name": null,
    "input_type": "number",
@@ -1036,9 +1094,13 @@
    "autocomplete": null,
    "context": "Filter 3",
    "focused": false,
-   "form_id": "52",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "52",
+   "groups": [
+    "52"
+   ],
    "id": 53,
    "input_name": null,
    "input_type": "number",
@@ -1063,6 +1125,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "52"
+   ],
    "id": 54,
    "input_name": null,
    "input_type": null,
@@ -1083,9 +1148,13 @@
    "context": "Filter 3",
    "disabled": true,
    "focused": false,
-   "form_id": "52",
+   "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "group_id": "52",
+   "groups": [
+    "52"
+   ],
    "id": 55,
    "input_name": null,
    "input_type": "button",
@@ -1107,6 +1176,9 @@
    "form_id": null,
    "frame_origin": "http://fixture",
    "frame_path": null,
+   "groups": [
+    "52"
+   ],
    "id": 56,
    "input_name": null,
    "input_type": null,

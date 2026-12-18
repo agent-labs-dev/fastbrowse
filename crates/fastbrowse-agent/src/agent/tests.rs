@@ -285,12 +285,31 @@ fn test_the_steps_taken_keep_their_words_under_a_one_character_secret() {
     let mut redactor = fastbrowse_core::safety::Redactor::new();
     redactor.register("pin", "e", None);
     let history = [executed(Some(Operation::Click), Some("Delete"), true)];
-    let steps = super::acting::steps_taken(&history).map_plain(|quoted| redactor.redact(quoted));
+    let steps = super::acting::steps_taken(&history, None).map_plain(|quoted| redactor.redact(quoted));
     let masked = redactor.mask_text(&steps);
     assert_eq!(
         masked,
         "The steps this run has already taken, in order:\n- click 'D[secret:pin]l[secret:pin]t[secret:pin]'\n"
     );
+}
+
+/// The step that opened the dialog open now says so: a bare "upload 'Logo'" read as the requested attach already done,
+/// and the crop dialog's Save As Logo it opened as an extra change (#1779). A dialog that is not the one open now, or one
+/// on another document, is not claimed.
+#[test]
+fn test_the_steps_taken_name_the_dialog_a_step_opened_while_it_is_open() {
+    let mut upload = executed(Some(Operation::Upload), Some("Logo"), false);
+    upload.opened_modal = Some(("Crop Image".into(), "d".into()));
+    let history = [executed(Some(Operation::Fill), Some("Name"), false), upload];
+    let steps = super::acting::steps_taken(&history, Some(("Crop Image", "d")));
+    assert_eq!(
+        steps.as_str(),
+        "The steps this run has already taken, in order:\n- fill 'Name'\n- upload 'Logo', which opened the dialog 'Crop \
+         Image', open now\n"
+    );
+    for open in [None, Some(("Settings", "d")), Some(("Crop Image", "other"))] {
+        assert!(!super::acting::steps_taken(&history, open).as_str().contains("opened"), "{open:?}");
+    }
 }
 
 /// A reply posted on a page the site redraws only on a load left the sent text absent, and Jev, told only what changed,
@@ -2843,8 +2862,12 @@ async fn a_read_of_a_page_showing_a_secret_rebuilds_from_its_trace_event() {
         .with_trace(trace.clone());
     agent.redactor().register("password", "hunter2", None);
     let mut state = run_state();
-    let masked = agent.capture().await.expect("capture");
+    let mut filter = button("Remove hunter2");
+    filter.value = Some("hunter2".to_owned());
+    let masked = agent.capture(&observation(&[filter])).await.expect("capture");
     assert!(!masked.text.contains("hunter2"));
+    assert_eq!(masked.controls.len(), 1);
+    assert!(!serde_json::to_string(&masked.controls).unwrap().contains("hunter2"));
     quote_read(&agent, &mut state, masked.clone(), &observation(&[]), &[field]);
 
     let events = trace.events();
@@ -4449,11 +4472,13 @@ impl LLMClient for StalledCompose {
     }
 }
 
-#[tokio::test]
+/// The clock is tokio's paused one: the stalled compose call leaves the runtime idle, so the clock jumps to the run
+/// deadline with no wall time spent, and a loaded machine cannot let the deadline pass before the compose call reserves.
+#[tokio::test(start_paused = true)]
 async fn test_partial_composition_obeys_the_run_deadline() {
     let agent =
         Agent::new(Arc::new(FinishPage(observation(&[]))), Arc::new(ComposeSupport(true)), Arc::new(StalledCompose));
-    let ledger = Arc::new(Ledger::new(Limits { max_steps: Some(1), max_seconds: Some(0.05), ..Limits::default() }));
+    let ledger = Arc::new(Ledger::new(Limits { max_steps: Some(1), max_seconds: Some(600.0), ..Limits::default() }));
     ledger.state().steps = 1;
     let mut state = run_state();
     state.compose = true;
@@ -4464,7 +4489,7 @@ async fn test_partial_composition_obeys_the_run_deadline() {
         resume: Some(super::Resume { state: Box::new(state), url: Some("https://example.test/".into()) }),
         ..Default::default()
     };
-    let result = tokio::time::timeout(std::time::Duration::from_secs(1), agent.run("Read the record", options))
+    let result = tokio::time::timeout(std::time::Duration::from_secs(3600), agent.run("Read the record", options))
         .await
         .expect("partial composition must stop at the run deadline")
         .unwrap();
@@ -7748,7 +7773,7 @@ async fn test_a_buffered_step_frame_is_dropped_after_capture_learns_a_credential
     let agent = sent.agent(Arc::new(Captured(page)));
     assert!(!agent.images_withheld());
     let frame = Some(png(10, 10));
-    agent.capture().await.unwrap();
+    agent.capture(&observation(&[])).await.unwrap();
     assert!(agent.images_withheld());
     let step = StepResult {
         index: 0,
@@ -7970,6 +7995,40 @@ async fn the_site_failure_check_is_told_the_task_and_the_steps_taken() {
     assert!(sent["recent_actions"].as_array().is_some_and(|steps| steps.len() == 1), "{sent}");
 }
 
+/// Records `capture` as the page the driver was last shown, as a turn does, for a check that reads what it saw.
+fn shown(state: &mut RunState, page: &Observation, capture: Capture) {
+    state.chat.planned_on = Some(super::driver::read_key(page));
+    state.chat.shown.push(Capture { url: page.url.clone(), ..capture });
+}
+
+#[tokio::test]
+async fn the_site_failure_check_reads_the_window_the_driver_was_shown() {
+    let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, "done"));
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    let lines: Vec<String> = (0..20).map(|n| format!("comment {n}")).collect();
+    let mut capture = crate::retrieval::testing::capture(
+        &lines.iter().map(|line| (BlockKind::Paragraph, line.as_str())).collect::<Vec<_>>(),
+    );
+    capture.blocks[8].in_viewport = true;
+    let far = Control { offscreen: true, screen: 2, ..button("Far") };
+    let page = observation(&[button("Near"), far]);
+    shown(&mut state, &page, capture);
+    agent.site_failed(&mut state, &page).await.unwrap();
+    let sent = jev.3.lock().unwrap();
+    let sent = sent.last().expect("one request");
+    let text = sent["page"]["text"].as_str().unwrap();
+    assert!(text.contains("comment 8") && !text.contains("comment 7") && !text.contains("comment 9"), "{text}");
+    assert!(
+        text.ends_with(
+            "(The first 15 lines and the last 21 are not shown, and 1 controls further than a screen from the viewport are not listed.)"
+        ),
+        "{text}"
+    );
+    let controls = sent["controls"].to_string();
+    assert!(controls.contains("Near") && !controls.contains("Far"), "{controls}");
+}
+
 /// The page of a run that reads over HTTP and then moves to a browser: the same document, which only the browser can
 /// act on.
 struct Switching {
@@ -8092,13 +8151,23 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
     let turns = llm.1.lock().unwrap().clone();
     let fetched = &turns[0];
     let resumed = &turns[1];
-    // The fetch run's turn and the reply it got are the start of the browser's first conversation, unchanged, so
-    // the provider's cached prefix holds.
+    // The fetch run's turn and the reply it got are the start of the browser's first conversation, so the provider's
+    // cached prefix holds up to the page it was shown, which is cut to its title and address once the run moves on.
     let kept = fetched.len() + 1;
     assert!(resumed.len() > kept, "the browser turn adds the switch and its page");
-    for (before, after) in fetched.iter().zip(resumed) {
+    let (page, before) = fetched.split_last().unwrap();
+    for (before, after) in before.iter().zip(resumed) {
         assert_eq!((&before.role, &before.content), (&after.role, &after.content));
     }
+    let cut = resumed[fetched.len() - 1].content.to_string();
+    let title = page.content.to_string();
+    let title = &title[..title.find("\nControls:").unwrap()];
+    let (head, named) = title.split_once("Page: ").unwrap();
+    let (name, address) = named.rsplit_once(' ').unwrap();
+    let line = format!(
+        "{head}(earlier page {name} at {address}: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
+    );
+    assert!(cut.starts_with(&line), "{cut}");
     assert!(
         resumed[kept - 1].content.contains(r#""tool":"click""#),
         "the fetch run's own reply: {:?}",

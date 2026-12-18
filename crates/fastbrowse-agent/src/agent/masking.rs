@@ -8,7 +8,7 @@
 //! and masking a short secret inside `e12` would point an action at no control.
 
 use fastbrowse_core::models::{Held, Link, SourceControl};
-use fastbrowse_core::page::{Block, Capture, Control, Dialog, Media, Observation, SourceField, Tab};
+use fastbrowse_core::page::{Block, Capture, Control, ControlState, Dialog, Media, Observation, SourceField, Tab};
 use fastbrowse_core::py::sha256_hex;
 use fastbrowse_core::safety::Redactor;
 
@@ -20,10 +20,11 @@ pub(super) fn keep_code_made(redactor: &mut Redactor, observation: &Observation)
     for control in &observation.controls {
         kept.push(&control.id);
         kept.extend(
-            [&control.frame_id, &control.frame_document_key, &control.form_id, &control.input_type]
+            [&control.frame_id, &control.frame_document_key, &control.form_id, &control.group_id, &control.input_type]
                 .into_iter()
                 .flatten(),
         );
+        kept.extend(&control.groups);
     }
     for tab in &observation.tabs {
         kept.push(&tab.id);
@@ -104,6 +105,8 @@ fn control(redactor: &Redactor, control: &Control) -> Control {
         frame_origin,
         frame_document_key,
         form_id,
+        group_id,
+        groups,
         retarget_key,
         role,
         label,
@@ -148,6 +151,8 @@ fn control(redactor: &Redactor, control: &Control) -> Control {
         // A document key, as code's own, so an action still matches it after a reload.
         frame_document_key: frame_document_key.clone(),
         form_id: form_id.clone(),
+        group_id: group_id.clone(),
+        groups: groups.clone(),
         // Never written out, so no model or trace reads it, and acting matches it against the live page.
         retarget_key: retarget_key.clone(),
         // Hover controls can carry a page-defined role that echoes a credential.
@@ -225,7 +230,19 @@ fn dialog(redactor: &Redactor, dialog: &Dialog) -> Dialog {
 
 /// The capture's text masked, with its masked spans counted in the raw text and its digest taken over what is shown.
 pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
-    let Capture { url, title, captured_at, sha256: _, text, blocks, inaccessible_frames, masked: _, advice } = capture;
+    let Capture {
+        url,
+        title,
+        captured_at,
+        sha256: _,
+        text,
+        blocks,
+        inaccessible_frames,
+        masked: _,
+        advice,
+        viewport,
+        controls,
+    } = capture;
     let shown = redactor.mask(text);
     Capture {
         url: redactor.mask(url),
@@ -236,8 +253,20 @@ pub(super) fn capture(redactor: &Redactor, capture: &Capture) -> Capture {
         blocks: blocks.iter().map(|item| block(redactor, item)).collect(),
         inaccessible_frames: *inaccessible_frames,
         masked: redactor.masked_spans(text),
-        // A mask keeps every code point in place, so the advice stays where it was.
+        // A mask keeps every code point in place, so the advice and the viewport stay where they were.
         advice: advice.clone(),
+        viewport: *viewport,
+        controls: controls
+            .iter()
+            .map(|ControlState { role, label, context, value, checked, selected }| ControlState {
+                role: redactor.mask(role),
+                label: redactor.mask(label),
+                context: context.as_deref().map(|context| redactor.mask(context)),
+                value: value.as_deref().map(|value| redactor.mask(value)),
+                checked: *checked,
+                selected: *selected,
+            })
+            .collect(),
     }
 }
 
@@ -257,6 +286,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
         links,
         whole_record,
         item_place,
+        item_path,
         in_viewport,
         fields,
     } = block;
@@ -293,6 +323,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
             .collect(),
         whole_record: *whole_record,
         item_place: *item_place,
+        item_path: item_path.clone(),
         in_viewport: *in_viewport,
         fields: fields
             .iter()
@@ -338,12 +369,27 @@ mod tests {
         value
     }
 
+    /// A capture's controls travel with its notes into the questions about a stated extreme, so a credential a page
+    /// echoes in any of their words is masked there as in the observation.
+    #[test]
+    fn every_string_of_a_captures_controls_is_masked() {
+        let mut redactor = Redactor::new();
+        redactor.register_address(&format!("https://ops:{CANARY}@shop.test/"));
+        let controls = json!([{"role": format!("r {CANARY}"), "label": format!("l {CANARY}"),
+            "context": format!("c {CANARY}"), "value": format!("v {CANARY}"), "checked": true, "selected": false}]);
+        let read = json!({"url": "https://shop.test/", "title": "t", "captured_at": "2026-01-01T00:00:00Z",
+            "sha256": "", "text": "", "blocks": [], "controls": controls});
+        let read = serde_json::from_value::<Capture>(read).expect("the sample is a capture");
+        let shown = serde_json::to_string(&super::capture(&redactor, &read).controls).unwrap();
+        assert!(!shown.contains(CANARY), "{shown}");
+    }
+
     /// Each string field of an observation, written with a registered credential, reaches a model masked unless the
     /// browser layer makes it: the history entry, media titles and a validation message went out unmasked (#1381).
     #[test]
     fn test_every_string_an_observation_shows_a_model_is_masked_but_its_code_made_keys() {
         let control = json!({"id": "e1", "frame_id": "f", "frame_origin": "https://shop.test", "form_id": "g",
-                "role": "textbox", "label": "l", "context": "c", "operations": ["fill"], "value": "v",
+                "group_id": "s", "groups": ["s"], "role": "textbox", "label": "l", "context": "c", "operations": ["fill"], "value": "v",
                 "focused": false, "href": "https://shop.test/a", "options": ["o"], "input_type": "text",
                 "input_name": "n", "max_length": 9, "autocomplete": "a", "submit_semantics": "s", "checked": false,
                 "selected": false, "expanded": false, "sensitive": false, "offscreen": false, "required": false,
@@ -386,6 +432,8 @@ mod tests {
             ".controls[0].id",
             ".controls[0].frame_id",
             ".controls[0].form_id",
+            ".controls[0].group_id",
+            ".controls[0].groups[0]",
             ".controls[0].input_type",
         ];
         assert_eq!(kept, code_made);

@@ -19,7 +19,13 @@ class Control(Frozen):
     frame_origin: str | None = None
     frame_document_key: str | None = Field(default=None, exclude_if=lambda key: key is None)
     form_id: str | None = None
-    """Owner form or local field group, scoped to the frame and document that observed it."""
+    """The form the page declares this control part of (its form owner, or a form, fieldset or form landmark around
+    it), scoped to the frame and document that observed it. What a button click or Enter submits."""
+    group_id: str | None = Field(default=None, exclude_if=lambda group: group is None)
+    """With no declared form, the container joining this control to the fields nearest it, scoped as `form_id` is.
+    Inferred from the page's layout, so it says only which fields sit beside the control, never what it submits."""
+    groups: tuple[str, ...] = Field(default=(), exclude_if=lambda groups: not groups)
+    """The inferred groups (other controls' `group_id`) whose containers hold this control."""
     retarget_key: str | None = Field(default=None, exclude=True)
     """Browser guard without node ids, tying a replacement to the same semantics and receiving document."""
     role: str
@@ -195,6 +201,14 @@ class ItemPlace(Frozen):
     count: int = Field(ge=0)
 
 
+class PathItem(Frozen):
+    """One list item a block sits inside: which item it is within the capture, and its place in its list."""
+
+    item: str
+    position: int = Field(ge=0)
+    count: int = Field(ge=0)
+
+
 class Block(Frozen):
     source_id: str
     source_url: str | None = None
@@ -217,6 +231,9 @@ class Block(Frozen):
     so its kind does not say this."""
     item_place: ItemPlace | None = Field(default=None, exclude_if=lambda place: place is None)
     """The place of the list item this block is, or sits inside: a label does not say it is the third of the list."""
+    item_path: tuple[PathItem, ...] = Field(default=(), exclude_if=lambda path: not path)
+    """Every list item this block sits inside, outermost first, its own included, with lists of one: where one item
+    ends and a nested one starts. A count of 0 is a size the page says it does not know."""
     in_viewport: bool = Field(default=False, exclude_if=lambda shown: not shown)
     """Some of this block is drawn inside the viewport when the page is captured."""
     fields: tuple[SourceField, ...] = Field(default=(), exclude_if=lambda fields: not fields)
@@ -235,6 +252,9 @@ class Capture(Frozen):
     advice: tuple[tuple[int, int], ...] = Field(default=(), exclude_if=lambda advice: not advice)
     """Where code wrote its own advice into `text`, such as a link's title beside its label, as code point ranges with
     the space before each: words code added, not page text."""
+    viewport: tuple[int, int] | None = Field(default=None, exclude_if=lambda viewport: viewport is None)
+    """The code points of `text` the viewport shows, on a page read without a browser; it can end past the text. A page
+    a browser draws says which blocks it shows instead, by `Block.in_viewport`."""
 
 
 class DragPoint(Frozen):

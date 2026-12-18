@@ -476,7 +476,13 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
         if let Some(url) = &task.cdp_url
             && !(url.starts_with("ws://") || url.starts_with("wss://"))
         {
-            return refuse(format!("{} expects a ws:// or wss:// URL, got {}", names(Field::CdpUrl), repr(url)));
+            // A DevTools address carries its access token (Browser Use's `?token=`), and a caller logs the refusal
+            // it is handed, so the refusal names only the scheme it got.
+            let got = match url.split_once("://") {
+                Some((scheme, _)) => format!("a {scheme}:// URL"),
+                None => "an address with no scheme".to_owned(),
+            };
+            return refuse(format!("{} expects a ws:// or wss:// URL, got {got}", names(Field::CdpUrl)));
         }
         if task.cdp_port == Some(0) {
             return refuse(format!("{} expects a port from 1 to 65535, got 0", names(Field::CdpPort)));
@@ -1084,25 +1090,16 @@ async fn release_start(
 
 /// What a cloud browser whose start never finished is known to have cost. A start that failed stopped its browser
 /// and read the final figure. A cancelled one leaves the browser to be stopped behind the run, so its reading is the
-/// service's figure so far, and with no reading at all a browser may still have been created and billed: unknown.
+/// service's figure so far, which the adapter labels unsettled, and with no reading at all a browser may still have been
+/// created and billed: unknown.
 fn unfinished_start(remote: BrowserUseCloudBrowser, cancelled: bool) -> Vec<CostLine> {
     let lines = remote.cost();
     // Dropped here, as the start's own future would have dropped it: that is what stops a browser left running.
     drop(remote);
-    if !cancelled {
-        return lines;
-    }
-    if lines.is_empty() {
+    if cancelled && lines.is_empty() {
         return vec![CostLine::new(CostComponent::Browser, CostBasis::Unknown, None)];
     }
-    lines.into_iter().map(read_too_early).collect()
-}
-
-/// `line` as a reading taken before the service finished metering: a priced line can only grow, and an unpriced
-/// one stays unknown.
-fn read_too_early(line: CostLine) -> CostLine {
-    let basis = if line.dollars.is_some() { CostBasis::Unsettled } else { CostBasis::Unknown };
-    CostLine { basis, ..line }
+    lines
 }
 
 /// The browser a run drove, for its result.
@@ -1118,6 +1115,28 @@ fn browser_used(owned: &Owned, task: &RunTask, chrome: &LocalChrome) -> BrowserU
         ),
     };
     BrowserUsed { via, profile, browser }
+}
+
+/// Drives `run` to its end, holding what its cloud browser costs against the ledger's dollar limit as the service meters
+/// it. The bill used to be read only after the stop, so a page that loads video for as long as it is open spent $1.40 of
+/// proxy traffic under a $0.05 limit (#1797). With no dollar limit, or a browser the run did not start, there is nothing
+/// to hold or no bill to read.
+async fn metered<T>(run: impl Future<Output = T>, owned: Option<&Owned>, ledger: &Arc<Ledger>, trace: &Trace) -> T {
+    let Some(Owned::Cloud(remote)) = owned.filter(|_| ledger.limits.max_dollars.is_some()) else { return run.await };
+    let (held, trace) = (ledger.clone(), trace.clone());
+    // A throttled reading waits no longer than the run has left.
+    let remaining = ledger
+        .limits
+        .max_seconds
+        .map(|limit| limit - ledger.started().map_or(0.0, |started| started.elapsed().as_secs_f64()));
+    let metering = remote.metering(remaining, move |dollars| {
+        held.meter_browser(dollars);
+        trace.event("browser_metered", || Map::from_iter([("dollars".into(), Value::from(dollars))]));
+    });
+    tokio::select! {
+        result = run => result,
+        never = metering => match never {},
+    }
 }
 
 /// Stop what the run started, keeping the cloud browser's last reported cost.
@@ -1585,7 +1604,8 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             until: host.until.clone(),
             resume: resume.take(),
         };
-        let result = agent.run(&task.task, run).await.map_err(|error| Refused {
+        let running = metered(agent.run(&task.task, run), owned.as_ref(), &ledger, &http.trace);
+        let result = running.await.map_err(|error| Refused {
             kind: Some(error.failure_kind()),
             message: error.to_string(),
             unavailable: false,
@@ -1834,17 +1854,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_refusal_names_each_option_as_its_caller_does_and_leaves_what_it_quotes() {
+    fn test_a_refusal_names_each_option_as_its_caller_does_and_never_repeats_the_address() {
         let task = RunTask {
             task: "Read it".into(),
-            cdp_url: Some("http://site.test/record/fetch/local?start=1".into()),
+            cdp_url: Some("https://browser.test/devtools?token=secret".into()),
             ..RunTask::default()
         };
         let sdk = check(&task, false).unwrap_err().to_string();
-        assert_eq!(sdk, "cdp_url expects a ws:// or wss:// URL, got 'http://site.test/record/fetch/local?start=1'");
+        assert_eq!(sdk, "cdp_url expects a ws:// or wss:// URL, got a https:// URL");
         let flags = |field: Field| format!("--{}", field.sdk_name().replace(['_', '.'], "-"));
         let named = check_named(&task, false, &flags).unwrap_err().to_string();
-        assert_eq!(named, "--cdp-url expects a ws:// or wss:// URL, got 'http://site.test/record/fetch/local?start=1'");
+        assert_eq!(named, "--cdp-url expects a ws:// or wss:// URL, got a https:// URL");
     }
 
     /// Sets the flag when dropped, as a cloud browser's start is stopped when its future is.
@@ -2264,11 +2284,53 @@ mod tests {
         drop(listener);
     }
 
+    /// A stand-in Browser Use Cloud whose browser starts at once and costs one cent more at each reading.
+    async fn a_cloud_that_bills_a_cent_a_reading() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut cents = 0;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut asked = vec![0; 8192];
+                let read = socket.read(&mut asked).await.unwrap_or(0);
+                if asked[..read].starts_with(b"GET ") {
+                    cents += 1;
+                }
+                let body = format!(
+                    r#"{{"id":"b1","cdpUrl":"ws://cdp.test","browserCost":"0","proxyCost":"{}"}}"#,
+                    f64::from(cents) / 100.0
+                );
+                let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        origin
+    }
+
+    #[tokio::test]
+    async fn a_cloud_browsers_bill_reaches_the_dollar_limit_while_the_run_goes_on() {
+        let mut remote = cloud(&a_cloud_that_bills_a_cent_a_reading().await);
+        remote.start().await.unwrap();
+        let owned = Owned::Cloud(Box::new(remote));
+        let trace = Trace::default();
+        let ledger = Arc::new(Ledger::new(Limits { max_dollars: Some(0.05), ..Limits::default() }));
+        // Stands in for an agent stuck in one long step, which never reaches a check between actions: the reading that
+        // reaches the limit is what ends it.
+        let running = metered(ledger.browser_reached(), Some(&owned), &ledger, &trace);
+        let stop = tokio::time::timeout(Duration::from_secs(10), running).await.expect("the limit ends the run");
+        assert_eq!(stop.budget, BudgetStop { resource: BudgetResource::Dollars, limit: 0.05 });
+        // The bill the stop reports is the browser's only cost line.
+        assert!(ledger.breakdown().lines.is_empty());
+
+        // With no dollar limit nothing is read.
+        let unlimited = Arc::new(Ledger::new(Limits::default()));
+        metered(tokio::time::sleep(Duration::from_millis(50)), Some(&owned), &unlimited, &trace).await;
+        assert_eq!(unlimited.state().browser_dollars, 0.0);
+    }
+
     #[test]
-    fn a_figure_read_too_early_can_only_grow_and_a_start_never_made_has_no_line() {
-        let metered = CostLine::new(CostComponent::Browser, CostBasis::Metered, Some(0.02));
-        assert_eq!(read_too_early(metered.clone()).basis, CostBasis::Unsettled);
-        assert_eq!(read_too_early(CostLine::new(CostComponent::Proxy, CostBasis::Unknown, None)).dollars, None);
+    fn a_start_never_made_has_no_line() {
         // A start that never reached the service billed nothing that can be known, and is not a line at all.
         let never_sent = cloud("http://127.0.0.1:9");
         assert!(unfinished_start(never_sent, false).is_empty());
@@ -2285,6 +2347,7 @@ mod tests {
             // A call the attempt cancelled as it ended is counted with no line of its own.
             jev_calls: 2,
             llm_calls: 2,
+            browser_dollars: 0.0,
         };
         let unpriced =
             LedgerState { lines: vec![CostLine::new(CostComponent::Jev, CostBasis::Unknown, None)], ..priced.clone() };

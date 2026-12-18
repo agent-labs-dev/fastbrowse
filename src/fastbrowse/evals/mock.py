@@ -478,6 +478,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/download/report.csv": self._report,
             "/board": self._board,
             "/upload": self._upload_page,
+            "/project/new": self._project_new,
             "/news": self._news,
             "/news/extra": self._news_extra,
             "/booking": self._booking_form,
@@ -518,6 +519,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/upload":
             self._upload_post(fields, files)
             return
+        if path == "/project/logo":
+            self._logo_post(files)
+            return
         route = {
             "/login": self._login_post,
             "/login/code": self._code_post,
@@ -536,6 +540,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/promo/claim": self._claim_post,
             "/list/delete": self._list_delete,
             "/project/edit": self._saved,
+            "/project/new": self._saved,
+            "/project/draft": self._saved,
             "/ticket": self._saved,
             "/profile": self._saved,
             "/profile/draft": self._saved,
@@ -1069,6 +1075,69 @@ class _Handler(BaseHTTPRequestHandler):
         name, content = found
         self.site.record_upload("doc", name, content)
         self._html("Document received", f"<p>Received {name} ({len(content)} bytes).</p>")
+
+    def _project_new(self, _: dict[str, str]) -> None:
+        """A project wizard built the way an author portal builds one: choosing a logo opens a Crop Image dialog
+        whose Save As Logo uploads the image, and Next leads to a second step only once a logo is saved. The task
+        names the logo file and the project, never the dialog's button or Next, which are the steps its outcome
+        needs (#1779). Create Project posts what the wizard holds, so the site keeps exactly what the run made. The
+        second step saves what it holds as a draft, which shows what a run that stops before Create filled in."""
+        body = (
+            "<h1>Create a project</h1>"
+            "<section id='details'><h2>Project details</h2>"
+            "<p><label for='name'>Project name</label> <input id='name' name='name'></p>"
+            "<p><label for='summary'>Summary</label> <input id='summary' name='summary'></p>"
+            "<p><label for='logo'>Logo</label> <input id='logo' type='file' accept='image/*' onchange='crop()'></p>"
+            "<p id='logo-status' role='status'></p>"
+            "<button type='button' onclick='next()'>Next</button>"
+            "</section>"
+            "<section id='category' hidden><h2>Category</h2>"
+            "<p><label for='main'>Main category</label> <select id='main' onchange='draft()'>"
+            "<option value=''>Choose one</option><option>Tools</option><option>Recipes</option>"
+            "<option>Gadgets</option></select></p>"
+            "<button type='button' onclick='create()'>Create Project</button>"
+            "</section>"
+            "<p id='status' role='status'></p>"
+            "<div id='cropper' role='dialog' aria-modal='true' aria-labelledby='crop-title' hidden "
+            "style='position:fixed;inset:20% 25%;background:#fff;border:1px solid #333;padding:16px'>"
+            "<h2 id='crop-title'>Crop Image</h2>"
+            "<p>Drag the frame to choose the square part of the image to keep.</p>"
+            "<div style='width:200px;height:200px;border:2px dashed #333'></div>"
+            "<button type='button' onclick='closeCrop()'>Cancel</button> "
+            "<button type='button' onclick='saveLogo()'>Save As Logo</button>"
+            "</div>"
+            "<script>"
+            "let logo = '';"
+            "const say = (id, text) => { document.getElementById(id).textContent = text; };"
+            "function crop(){ if (document.getElementById('logo').files.length)"
+            " document.getElementById('cropper').hidden = false; }"
+            "function closeCrop(){ document.getElementById('cropper').hidden = true; }"
+            "async function saveLogo(){ const data = new FormData();"
+            " data.append('logo', document.getElementById('logo').files[0]);"
+            " const sent = await fetch('/project/logo', {method: 'POST', body: data});"
+            " logo = await sent.text(); closeCrop(); say('logo-status', 'Logo saved.'); }"
+            "function next(){ if (!document.getElementById('name').value) { say('status', 'Enter a project name.');"
+            " return; } if (!logo) { say('status', 'Add a logo to continue.'); return; }"
+            " say('status', ''); document.getElementById('details').hidden = true;"
+            " document.getElementById('category').hidden = false; }"
+            "const fields = () => new URLSearchParams({"
+            " name: document.getElementById('name').value, summary: document.getElementById('summary').value,"
+            " category: document.getElementById('main').value, logo});"
+            "function draft(){ fetch('/project/draft', {method: 'POST', body: fields()}); }"
+            "async function create(){ await fetch('/project/new', {method: 'POST', body: fields()});"
+            " document.getElementById('category').hidden = true; say('status', 'Project created.'); }"
+            "</script>"
+        )
+        self._html("Create a project", body)
+
+    def _logo_post(self, files: dict[str, tuple[str, bytes]]) -> None:
+        found = files.get("logo")
+        if found is None:
+            self._send(HTTPStatus.BAD_REQUEST, b"no logo", "text/plain")
+            return
+        name, content = found
+        self.site.record_upload("logo", name, content)
+        self._send(HTTPStatus.OK, hashlib.sha256(content).hexdigest()[:12].encode(), "text/plain")
 
     def _news(self, _: dict[str, str]) -> None:
         self._html(

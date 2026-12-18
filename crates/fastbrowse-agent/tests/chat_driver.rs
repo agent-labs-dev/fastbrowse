@@ -44,6 +44,8 @@ struct DatePage {
     relabeled: std::sync::atomic::AtomicBool,
     /// A real PNG for a screenshot, in place of none.
     png: bool,
+    /// A screenshot of random pixels this wide and high, in place of `png`'s small blank one.
+    noise: Option<(u32, u32)>,
     /// Each control sits in the screenshot's lower right quarter, as `edges` measures it, in place of nowhere.
     boxed: bool,
     /// Each measure finds every control a little lower than the one before, as a layout that shifts under the picture.
@@ -192,7 +194,16 @@ impl Page for DatePage {
 
     fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
         let mut png = std::io::Cursor::new(Vec::new());
-        if self.png {
+        if let Some((width, height)) = self.noise {
+            // Noise does not compress, so the PNG is as long as a busy page's screenshot of that size.
+            let mut seed = 1u32;
+            let pixels = image::RgbImage::from_fn(width, height, |_, _| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let [r, g, b, _] = seed.to_le_bytes();
+                image::Rgb([r, g, b])
+            });
+            pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        } else if self.png {
             image::DynamicImage::new_rgba8(200, 100).write_to(&mut png, image::ImageFormat::Png).unwrap();
         }
         Box::pin(async move { Ok(png.into_inner()) })
@@ -998,6 +1009,41 @@ async fn first_request_bytes(page: DatePage) -> i64 {
     serde_json::to_vec(&driver.sent.lock().unwrap()[0]).unwrap().len() as i64
 }
 
+/// A screenshot counted at its base64 length weighed millions of tokens, so one ended a run with a 1.05M-token context
+/// `budget_exceeded` (#1767): it is counted at what the provider bills for its pixels.
+#[tokio::test]
+async fn test_a_screenshot_is_counted_at_the_tokens_its_pixels_cost() {
+    let page = Arc::new(DatePage { noise: Some((1568, 922)), ..DatePage::default() });
+    let turns = [json!({"next": "", "actions": [{"tool": "screenshot"}]}), give_up()];
+    let driver = Arc::new(Driver { context: Some(200_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
+    let sent = driver.sent.lock().unwrap();
+    let image = sent[1].iter().find_map(|message| message.images.first()).expect("the screenshot is attached");
+    assert!(image.0.len() > 4_000_000, "the screenshot is as long as a busy page's: {}", image.0.len());
+}
+
+/// Each earlier screenshot stayed in the request for the rest of the run, so one more turn past the context could only
+/// end it (#1767): the oldest goes first, and the turn it was in says so.
+#[tokio::test]
+async fn test_an_earlier_screenshot_leaves_the_request_when_the_next_does_not_fit() {
+    let page = Arc::new(DatePage { noise: Some((2800, 2800)), ..DatePage::default() });
+    let turns = [
+        json!({"next": "", "actions": [{"tool": "screenshot"}]}),
+        json!({"next": "", "actions": [{"tool": "screenshot"}]}),
+        give_up(),
+    ];
+    // Each screenshot costs 25,501 tokens or more and the rest of the request about 19,000: one fits, two do not.
+    let driver = Arc::new(Driver { context: Some(60_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let result = run(page, driver.clone()).await;
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
+    let sent = driver.sent.lock().unwrap();
+    let with_images: Vec<_> = sent[2].iter().filter(|message| !message.images.is_empty()).collect();
+    assert_eq!(with_images.len(), 1, "only the latest screenshot is sent");
+    assert!(sent[2].last().unwrap().images.len() == 1, "the latest is the turn's own");
+    assert!(sent[2].iter().any(|message| message.content.contains("(the screenshot sent with this turn was removed)")));
+}
+
 #[tokio::test]
 async fn test_a_screenshot_kept_in_the_conversation_is_counted_against_the_models_context() {
     let page = Arc::new(DatePage { png: true, ..DatePage::default() });
@@ -1046,20 +1092,26 @@ async fn test_a_screenshot_draws_no_number_where_the_layout_moved_under_it() {
     assert!(!png.pixels().any(|pixel| *pixel == image::Rgba([255, 0, 255, 255])));
 }
 
+/// Every earlier page stayed in each request until the model's context was full, so a run of long pages sent each of
+/// them again every turn (#1769): the request for a turn holds its own page whole and earlier pages as their title and
+/// address, read again by `read_text`.
 #[tokio::test]
-async fn test_a_conversation_past_the_models_context_drops_the_pages_it_moved_on_from() {
+async fn test_a_turn_sends_its_own_page_whole_and_earlier_pages_by_address() {
     let offscreen = "comment ".repeat(4000);
-    let first =
-        first_request_bytes(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() }).await;
     let page = Arc::new(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() });
     let turns = [json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}), give_up()];
-    let driver = Arc::new(Driver { context: Some(first + 12_000), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let driver = Driver::new(turns);
     run(page, driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
-    assert!(sent[0][1].content.contains(&offscreen), "the first page fits in full");
+    assert!(sent[0][1].content.contains(&offscreen), "the first page goes whole in its own turn");
     let earlier = sent[1][1].content.as_str();
-    assert!(!earlier.contains("comment comment") && earlier.contains("is no longer shown"), "{earlier}");
-    assert!(earlier.contains(r#"Page: "Pick a date" https://example.test/"#), "{earlier}");
+    assert!(
+        !earlier.contains("comment comment")
+            && earlier.ends_with(
+                "(earlier page \"Pick a date\" at https://example.test/: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
+            ),
+        "{earlier}"
+    );
     assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
 }
 
@@ -1371,10 +1423,12 @@ async fn test_an_action_planned_with_the_secret_value_is_not_taken() {
 
 #[tokio::test]
 async fn test_a_value_shown_before_its_secret_resolved_is_not_sent_again() {
-    // Turns are sent whole each time, so a page that showed the value before the run typed it carried it on.
+    // Turns are sent whole each time, so a reply that repeated the value before the run typed it carried it on.
     let page = Arc::new(DatePage { offscreen: "Demo password: hunter2".into(), unplaced: true, ..Default::default() });
-    let driver =
-        Driver::new([json!({"next": "", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}), give_up()]);
+    let driver = Driver::new([
+        json!({"next": "The page shows hunter2", "actions": [{"tool": "type_secret", "id": "1", "name": "pw"}]}),
+        give_up(),
+    ]);
     Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver.clone())
         .with_secrets(Some(Arc::new(Secret)))
         .run(
@@ -1643,10 +1697,13 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     assert!(
         told.contains(
             "done was refused: A claim's count, total or extreme is not the one code works out from every \
-             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3'"
+             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3' from these \
+             3 records read: 'Quote 1a by Ann"
         ),
         "{told}"
     );
+    // The driver is told which notes code counted, and how to say when one is not a record the claim counts (#1764).
+    assert!(told.contains("set its tally.scope to the records the task names"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
@@ -1753,6 +1810,88 @@ async fn test_a_long_page_goes_as_its_window_with_the_rest_named_and_readable() 
     assert!(second.contains("read_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"), "{second}");
     let third = driver.told(2);
     assert!(third.contains("read_controls shows controls 1 to 1 of 1") && third.contains("link \"Terms\""), "{third}");
+}
+
+/// A read stays in the turn it was read in after the page beside it is cut: cut with the page, the driver was shown
+/// none of the About text it had read, read it again, and went back and forth until its steps ran out (#1796).
+#[tokio::test]
+async fn test_what_the_driver_read_stays_in_later_turns() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 40, "lines": 2}]}),
+        json!({"next": "", "actions": [{"tool": "scroll", "id": null, "down": true}]}),
+        give_up(),
+    ]);
+    run_quotes(QuotesPage::new(200), driver.clone(), "Read the quotes.").await;
+    let sent = driver.sent.lock().unwrap();
+    let earlier = sent[2].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(
+        earlier.contains(" its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)\nread_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
+        "{earlier}"
+    );
+    assert!(!earlier.contains("Page text, lines 1 to 6 of 203"), "the page beside it is cut: {earlier}");
+}
+
+/// The line naming a cut page says read_text with its address reads it again without navigating, and so it does: a
+/// driver told less went back to a page it had seen to quote it, and switched between two pages (#1796).
+#[tokio::test]
+async fn test_an_earlier_page_is_named_and_read_by_its_address_without_navigating() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        json!({"next": "", "actions": [{"tool": "read_text", "page": "https://quotes.test/page/1/", "from": 1, "lines": 2}]}),
+        give_up(),
+    ]);
+    let page = QuotesPage::new(0);
+    run_quotes(page.clone(), driver.clone(), "Read the quotes.").await;
+    let sent = driver.sent.lock().unwrap();
+    let earlier = sent[1].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(
+        earlier.contains(
+            "(earlier page \"Quotes\" at https://quotes.test/page/1/: its text is no longer shown here. \
+             read_text with that address reads it again without navigating, whatever page is in front of you)"
+        ) && !earlier.contains("Quote 1a by Ann"),
+        "{earlier}"
+    );
+    let read = sent[2].last().unwrap().content.as_str();
+    assert!(read.contains("of https://quotes.test/page/1/:\nQuote 1a by Ann\nQuote 1b by Bob"), "{read}");
+    assert_eq!(page.page(), 2, "the page in front stays page 2");
+}
+
+/// Kept reads leave the request, oldest first, when the next turn would not fit: each is named so it can be read again,
+/// a newer read stays whole, and the page in front of the model keeps its window.
+#[tokio::test]
+async fn test_an_earlier_read_that_no_longer_fits_is_named_and_a_newer_one_stays() {
+    let turns = || {
+        [
+            json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 1, "lines": 2000}]}),
+            json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 2001, "lines": 2000}]}),
+            json!({"next": "", "actions": [{"tool": "scroll", "id": null, "down": true}]}),
+            give_up(),
+        ]
+    };
+    // The first read fits its own turn; with the second beside it, the next turn would not.
+    let first = {
+        let driver = Driver::new(turns());
+        run_quotes(QuotesPage::new(4500), driver.clone(), "Read the quotes.").await;
+        serde_json::to_vec(&driver.sent.lock().unwrap()[1]).unwrap().len() as i64
+    };
+    let driver = Arc::new(Driver { context: Some(first + 25_000), ..Arc::into_inner(Driver::new(turns())).unwrap() });
+    run_quotes(QuotesPage::new(4500), driver.clone(), "Read the quotes.").await;
+    let sent = driver.sent.lock().unwrap();
+    let named = "(read_text showed lines 1 to 2000 of 4503 of https://quotes.test/page/1/ here; they are left out to \
+                 fit your context: read_text reads them again)";
+    let second = sent[2].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(second.contains(named) && !second.contains("Filler line 100 of page 1"), "{second}");
+    let current = sent[2].last().unwrap().content.as_str();
+    assert!(
+        current.contains("read_text shows lines 2001 to 4000 of 4503") && !current.contains("does not fit"),
+        "{current}"
+    );
+    assert!(current.contains("Page text, lines 1 to 6 of 4503"), "the page keeps its window: {current}");
+    let third = sent[3].iter().rev().nth(2).unwrap().content.as_str();
+    assert!(
+        third.contains("read_text shows lines 2001 to 4000 of 4503") && third.contains("Filler line 3000 of page 1"),
+        "{third}"
+    );
 }
 
 #[tokio::test]

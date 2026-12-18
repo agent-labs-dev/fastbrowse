@@ -76,6 +76,35 @@ pub struct Context {
     pub build: Build,
     /// Where the running run keeps its trace, read by the interrupt handler, which drops the run before it can say.
     pub kept_at: crate::kept_trace::KeptAt,
+    /// Work the interrupt handler waits out past its usual settle, read after it drops the run.
+    pub holds: Holds,
+}
+
+/// Work an interrupted command sees through, each piece until its own deadline, beyond the usual settle the stops a
+/// dropped run spawns get. A hosted submission can wait a whole request deadline for the response that names its run,
+/// and the cancel of that run another: cut off at the settle, the run kept browsing and billing on the service.
+#[derive(Clone, Default)]
+pub struct Holds(Arc<Mutex<Vec<Held>>>);
+
+/// One piece of held work: alive while its token is, waited for until its deadline.
+type Held = (std::sync::Weak<()>, std::time::Instant);
+
+impl Holds {
+    /// Hold the command open until `deadline`, or until every clone of the returned token is dropped.
+    pub fn hold(&self, deadline: std::time::Instant) -> Arc<()> {
+        let token = Arc::new(());
+        let mut holds = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        holds.retain(|(held, _)| held.strong_count() > 0);
+        holds.push((Arc::downgrade(&token), deadline));
+        token
+    }
+
+    /// Whether held work is still going and its deadline not yet past.
+    pub fn held(&self) -> bool {
+        let now = std::time::Instant::now();
+        let holds = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        holds.iter().any(|(held, deadline)| held.strong_count() > 0 && *deadline > now)
+    }
 }
 
 /// Which commit is running, as `fastbrowse.build.identity()` works it out: the Python command passes it in, and the
@@ -479,15 +508,24 @@ fn limits(args: &Args) -> Result<Limits, ConfigurationError> {
     })
 }
 
-fn progress(streams: Streams, steps: Arc<std::sync::atomic::AtomicUsize>) -> fastbrowse_core::models::EventHandler {
+/// Prints each step and the live view to stderr as the run goes, keeping the live view for `--json` too: printed only
+/// to stderr, a caller reading the result on stdout never had it.
+fn progress(
+    streams: Streams,
+    steps: Arc<std::sync::atomic::AtomicUsize>,
+    live: Arc<std::sync::Mutex<Option<String>>>,
+) -> fastbrowse_core::models::EventHandler {
     Arc::new(move |event: Event| {
         let streams = streams.clone();
         let steps = steps.clone();
+        let live = live.clone();
         Box::pin(async move {
             match event {
                 Event::Browser(browser) => {
+                    // The run withholds a view it may not give, so an event with one may show it.
                     if let Some(live_url) = browser.live_url.filter(|url| !url.is_empty()) {
                         streams.eprint(&format!("  watch live: {live_url}"));
+                        *live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(live_url);
                     }
                 }
                 Event::Step(event) => {
@@ -609,11 +647,12 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         *context.kept_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kept.path().to_owned());
     }
     let mut pending = crate::stats::Pending::start(&context.environ);
+    let live_url: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
     let host = Host {
         browser_api_key,
         settings: Some(settings),
         secrets: secrets.map(|secrets| Arc::new(secrets) as _),
-        on_event: Some(progress(context.streams.clone(), pending.steps())),
+        on_event: Some(progress(context.streams.clone(), pending.steps(), live_url.clone())),
         http: kept.as_ref().map(|kept| fastbrowse_clients::http::Http::hyper().with_trace(kept.trace())),
         ..Host::default()
     };
@@ -653,8 +692,9 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
     }
     let streams = &context.streams;
     if args.json {
-        streams
-            .print(&json::write(&json_result(&result, trace.as_deref(), &context.build), Style::PYDANTIC.indented(2)));
+        let live_url = live_url.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let dumped = json_result(&result, live_url.as_deref(), trace.as_deref(), &context.build);
+        streams.print(&json::write(&dumped, Style::PYDANTIC.indented(2)));
     } else {
         // A local LLM endpoint reports no price, and printing only the priced lines would read as the whole bill. Each
         // line left out is named by what it is: a cloud proxy settles after the run returns, and calling it "calls with
@@ -714,7 +754,8 @@ pub struct Invocation(Arc<Mutex<fastbrowse_core::safety::Redactor>>);
 
 impl Invocation {
     pub fn learn(argv: &[String], environ: &HashMap<String, String>) -> Invocation {
-        let dotenv = std::fs::read_to_string(".env").map(|text| fastbrowse_clients::environment::parse_dotenv(&text));
+        let dotenv =
+            fastbrowse_clients::environment::dotenv().map(|text| fastbrowse_clients::environment::parse_dotenv(&text));
         let dotenv: Vec<String> = dotenv.unwrap_or_default().into_iter().map(|(_, value)| value).collect();
         let environment: Vec<&String> = environ.values().collect();
         let learnt =
@@ -764,7 +805,7 @@ pub async fn main(argv: &[String], context: &Context) -> i32 {
 fn fail(args: &Args, context: &Context, message: &str, trace: Option<&Path>) -> i32 {
     if args.json {
         context.streams.print(&json::write(
-            &json_result(&options::error_result("Configuration", message), trace, &context.build),
+            &json_result(&options::error_result("Configuration", message), None, trace, &context.build),
             Style::PYDANTIC.indented(2),
         ));
     }
@@ -776,10 +817,11 @@ fn fail(args: &Args, context: &Context, message: &str, trace: Option<&Path>) -> 
 }
 
 /// The result `--json` prints: its total cost beside its status, as the plain output and the MCP result give it, since
-/// a caller otherwise summed the cost lines itself (#1342), and the build that produced it, so a result file names
-/// its commit.
+/// a caller otherwise summed the cost lines itself (#1342), the cloud browser's live view when the run gave one, and the
+/// build that produced it, so a result file names its commit.
 fn json_result(
     result: &fastbrowse_core::models::RunResult,
+    live_url: Option<&str>,
     trace: Option<&std::path::Path>,
     build: &Build,
 ) -> serde_json::Value {
@@ -792,6 +834,9 @@ fn json_result(
             fields.insert("dollars".into(), fastbrowse_core::py::round(result.cost.known_dollars(), 6).into());
             fields.insert("cost_complete".into(), (!result.cost.has_unknown()).into());
         }
+    }
+    if let Some(live_url) = live_url {
+        fields.insert("live_url".into(), live_url.into());
     }
     if let Some(trace) = trace {
         fields.insert("trace".into(), trace.display().to_string().into());
