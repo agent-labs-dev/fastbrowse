@@ -20,7 +20,6 @@ become code.
 import base64
 import contextlib
 import hashlib
-import io
 import json
 import math
 import os
@@ -38,9 +37,19 @@ TASK_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 """What a task id looks like. A misses file comes from the code of the pull request under test, so its names are
 checked before they reach a path or a command line."""
 
-CASSETTE_VERSION = 1
+CASSETTE_VERSION = 2
 """The cassette format `fastbrowse.evals.replay` reads. The jobs that judge a fill do not build the package, so they
 keep their own copy, which a test holds equal to the package's."""
+
+CASSETTE_HEAD = "cassette.json"
+CASSETTE_PATH = re.compile(
+    r"cassette\.json|exchanges/(?P<exchange>[0-9a-f]{64})\.json|images/(?P<image>[0-9a-f]{64})\.[a-z0-9.+-]+"
+)
+"""Every file a cassette directory may hold, relative to it: the head, and exchanges and images named by the sha256 of
+their bytes. The image suffix is the data URL subtype `fastbrowse.evals.replay` names it by."""
+
+IMAGE_REF = "cassette_image"
+"""The member that stands for a stored image in a recorded request, as `fastbrowse.evals.replay` writes it."""
 
 EXCHANGE_FIELDS: Mapping[str, type | tuple[type, ...]] = {
     "path": str,
@@ -322,43 +331,106 @@ def fill_verdict(
 
 
 def validate_cassettes(directory: Path, tasks: Sequence[str]) -> list[Path]:
-    """The cassette files to commit, or an error. Only `<task>.jsonl` of a requested task is taken, each must open
-    with the head line of this cassette version for its task, every exchange must carry the fields replay reads, and
-    none may hold an exchange the provider refused. The files come from a job that ran the pull request's code, so the
-    committing job checks them itself."""
-    found = sorted(path for path in directory.iterdir() if path.name != "result.json") if directory.is_dir() else []
-    if any(path.is_symlink() or not path.is_file() for path in found):
-        raise ValueError("a cassette to commit is not a regular file")
-    wanted = {f"{task}.jsonl" for task in tasks}
-    if {path.name for path in found} != wanted:
-        raise ValueError(f"expected exactly {sorted(wanted)}, found {sorted(path.name for path in found)}")
+    """The cassette directories to commit, or an error. Only the directory of a requested task is taken, and each must
+    be a whole cassette of this version for its task (`validate_cassette`). The files come from a job that ran the
+    pull request's code, so the committing job checks them itself."""
+    found = sorted(directory.iterdir()) if directory.is_dir() else []
+    if any(path.is_symlink() or not path.is_dir() for path in found):
+        raise ValueError("a cassette to commit is not a directory")
+    if {path.name for path in found} != set(tasks):
+        raise ValueError(f"expected exactly {sorted(tasks)}, found {sorted(path.name for path in found)}")
     for path in found:
-        with path.open(encoding="utf-8") as lines:
-            validate_cassette(lines, path.stem)
+        validate_cassette(path, path.name)
     return found
 
 
-def validate_cassette(lines: Iterator[str], task: str) -> None:
-    name = f"{task}.jsonl"
-    head = json.loads(next(lines, "null"))
-    if not isinstance(head, dict) or head.get("cassette") != CASSETTE_VERSION or head.get("task") != task:
-        raise ValueError(f"{name}: no version {CASSETTE_VERSION} cassette head line for its task")
-    for number, line in enumerate(lines, 2):
-        if not line.strip():
+def validate_cassette(directory: Path, task: str) -> None:
+    """A cassette directory holds only regular files, each a head, exchange or image file whose name matches its bytes,
+    and nothing dangles: the head lists every exchange and each listed one is there, and the exchanges name every
+    image and each named one is there."""
+    files: dict[str, bytes] = {}
+    for path in sorted(directory.rglob("*")):
+        name = path.relative_to(directory).as_posix()
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError(f"{task}/{name}: not a regular file")
+        if path.is_dir():
+            if name not in {"exchanges", "images"}:
+                raise ValueError(f"{task}/{name}: not a cassette directory")
             continue
-        exchange = json.loads(line)
-        if not isinstance(exchange, dict) or "request" not in exchange:
-            raise ValueError(f"{name}:{number}: not an exchange")
-        wrong = sorted(
-            name
-            for name, kind in EXCHANGE_FIELDS.items()
-            if not isinstance(exchange.get(name), kind) or isinstance(exchange.get(name), bool)
-        )
-        if wrong:
-            raise ValueError(f"{name}:{number}: an exchange without a valid {', '.join(wrong)}")
-        status = exchange["status"]
-        if not 200 <= status < 300:
-            raise ValueError(f"{name}:{number}: a recorded status of {status!r} is not an answer")
+        files[name] = path.read_bytes()
+    if CASSETTE_HEAD not in files:
+        raise ValueError(f"{task}: no {CASSETTE_HEAD}")
+    named: set[str] = set()
+    for name, data in files.items():
+        named |= check_cassette_file(task, name, data)
+    for kind in ("exchanges", "images"):
+        present = {name for name in files if name.startswith(f"{kind}/")}
+        wanted = {name for name in named if name.startswith(f"{kind}/")}
+        if wanted - present:
+            raise ValueError(f"{task}: names {kind} it lacks: {', '.join(sorted(wanted - present))}")
+        if present - wanted:
+            raise ValueError(f"{task}: holds {kind} nothing names: {', '.join(sorted(present - wanted))}")
+
+
+def check_cassette_file(task: str, name: str, data: bytes) -> set[str]:
+    """Check one file of a task's cassette on its own, and return the files it names: the head names its exchanges, an
+    exchange the images its request carried. A commit's changed files are checked with this alone, so verifying a
+    refill reads only what it changed."""
+    shown = f"{task}/{name}"
+    match = CASSETTE_PATH.fullmatch(name)
+    if match is None:
+        raise ValueError(f"{shown}: not a cassette file")
+    digest = match["exchange"] or match["image"]
+    if digest and hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"{shown}: not named by the sha256 of its bytes")
+    if match["image"]:
+        return set()
+    if not digest:
+        head = json.loads(data)
+        ids = head.get("exchanges") if isinstance(head, dict) else None
+        if (
+            not isinstance(head, dict)
+            or head.get("cassette") != CASSETTE_VERSION
+            or head.get("task") != task
+            or not isinstance(ids, list)
+            or not all(isinstance(id_, str) and re.fullmatch(r"[0-9a-f]{64}", id_) for id_ in ids)
+        ):
+            raise ValueError(f"{shown}: no version {CASSETTE_VERSION} cassette head for its task")
+        return {f"exchanges/{id_}.json" for id_ in ids}
+    exchange = json.loads(data)
+    if not isinstance(exchange, dict) or "request" not in exchange:
+        raise ValueError(f"{shown}: not an exchange")
+    wrong = sorted(
+        field
+        for field, kind in EXCHANGE_FIELDS.items()
+        if not isinstance(exchange.get(field), kind) or isinstance(exchange.get(field), bool)
+    )
+    if wrong:
+        raise ValueError(f"{shown}: an exchange without a valid {', '.join(wrong)}")
+    status = exchange["status"]
+    if not 200 <= status < 300:
+        raise ValueError(f"{shown}: a recorded status of {status!r} is not an answer")
+    images = set()
+    for ref in image_refs(exchange["request"]):
+        image = f"images/{ref}" if isinstance(ref, str) else ""
+        found = CASSETTE_PATH.fullmatch(image)
+        if found is None or not found["image"]:
+            raise ValueError(f"{shown}: an image reference that is not an image file name")
+        images.add(image)
+    return images
+
+
+def image_refs(value: Any) -> Iterator[Any]:
+    """The image file names a recorded request refers to."""
+    if isinstance(value, list):
+        for item in value:
+            yield from image_refs(item)
+    elif isinstance(value, dict):
+        if IMAGE_REF in value:
+            yield value[IMAGE_REF]
+        else:
+            for item in value.values():
+                yield from image_refs(item)
 
 
 # What the pull request is told
@@ -433,19 +505,51 @@ def commit_response(result: Any) -> dict[str, str]:
     raise RuntimeError("GitHub returned no usable commit response")
 
 
-def commit_batches(files: Sequence[Path], limit: int) -> list[list[Path]]:
-    """`files` split, in order, into commits whose base64-encoded contents fit under `limit` bytes together."""
-    batches: list[list[Path]] = []
-    size = 0
-    for path in files:
-        encoded = 4 * math.ceil(path.stat().st_size / 3)
+@dataclass(frozen=True)
+class TaskChange:
+    """What a refill changes in one task's cassette: each file under `bench/cassettes/<task>/` that is new or changed,
+    with the filled file that replaces it, and None for each one the fill no longer has."""
+
+    task: str
+    files: Mapping[str, Path | None]
+
+    def encoded_size(self) -> int:
+        return sum(4 * math.ceil(path.stat().st_size / 3) for path in self.files.values() if path is not None)
+
+    def blob_oids(self) -> dict[str, str | None]:
+        return {name: None if path is None else git_blob_oid(path.read_bytes()) for name, path in self.files.items()}
+
+
+def task_change(directory: Path, head: Mapping[str, str]) -> TaskChange:
+    """The change that turns the cassette at the head, its files by blob id, into the filled `directory`: a refill
+    adds a few exchanges, so only those, the head and any new image are sent, not the whole cassette again (#1810)."""
+    filled = {path.relative_to(directory).as_posix(): path for path in sorted(directory.rglob("*")) if path.is_file()}
+    files: dict[str, Path | None] = {
+        name: path for name, path in filled.items() if head.get(name) != git_blob_oid(path.read_bytes())
+    }
+    files |= {name: None for name in sorted(head) if name not in filled}
+    return TaskChange(directory.name, files)
+
+
+def commit_batches(changes: Sequence[TaskChange], limit: int) -> list[list[TaskChange]]:
+    """`changes` split, in order, into commits whose encoded additions fit under `limit` bytes together and whose
+    changed files stay under the diff file limit. A task is never split across commits: the lineage checks read each
+    refill commit as whole tasks, and one task's change is its new exchanges and images, far under either limit, so a
+    task over one alone is refused by name."""
+    batches: list[list[TaskChange]] = []
+    size = count = 0
+    for change in changes:
+        encoded = change.encoded_size()
         if encoded > limit:
-            raise ValueError(f"{path.name} alone is over GitHub's request limit")
-        if not batches or size + encoded > limit or len(batches[-1]) + 1 >= COMMIT_DIFF_FILE_LIMIT:
+            raise ValueError(f"{change.task} alone is over GitHub's request limit")
+        if len(change.files) >= COMMIT_DIFF_FILE_LIMIT:
+            raise ValueError(f"{change.task} alone changes more files than GitHub's commit diff lists")
+        if not batches or size + encoded > limit or count + len(change.files) >= COMMIT_DIFF_FILE_LIMIT:
             batches.append([])
-            size = 0
-        batches[-1].append(path)
+            size = count = 0
+        batches[-1].append(change)
         size += encoded
+        count += len(change.files)
     return batches
 
 
@@ -638,15 +742,40 @@ def read_commit(repo: str, sha: str, token: str) -> dict[str, Any]:
     return {**pages[0], "files": files}
 
 
-def tree_entries(repo: str, sha: str, token: str) -> dict[str, dict[str, str]]:
-    tree = gh(f"repos/{repo}/git/trees/{sha}", token=token)
+def tree_entries(repo: str, sha: str, token: str, *, recursive: bool = False) -> dict[str, dict[str, str]]:
+    tree = gh(f"repos/{repo}/git/trees/{sha}" + ("?recursive=1" if recursive else ""), token=token)
     if tree["truncated"]:
         raise ValueError("GitHub returned an incomplete cassette tree")
     return {entry["path"]: entry for entry in tree["tree"]}
 
 
-def refill_commit_tasks(repo: str, commit: Mapping[str, Any], token: str) -> dict[str, str]:
-    """Identify a GitHub-signed refill by its single parent, subject and cassette-only file changes."""
+def head_cassettes(repo: str, sha: str, tasks: Sequence[str], token: str) -> dict[str, dict[str, str]]:
+    """Each task's cassette files at commit `sha`, by blob id, relative to its directory; none for a new task.
+
+    Read through the trees API rather than a blobless fetch: the publishing job already reads GitHub through `gh` with
+    its token, while a fetch would add a network step to a checkout made with no credentials, and the walk reads only
+    the path down to each task, so it costs a few requests and no cassette bytes."""
+    tree = gh(f"repos/{repo}/git/commits/{sha}", token=token)["tree"]["sha"]
+    for directory in ("bench", "cassettes"):
+        entry = tree_entries(repo, tree, token).get(directory)
+        if entry is None or entry["type"] != "tree":
+            raise ValueError(f"the head has no bench/cassettes directory at {directory}")
+        tree = entry["sha"]
+    cassettes = tree_entries(repo, tree, token)
+    heads: dict[str, dict[str, str]] = {}
+    for task in tasks:
+        entry = cassettes.get(task)
+        if entry is not None and entry["type"] != "tree":
+            raise ValueError(f"bench/cassettes/{task} at the head is not a cassette directory")
+        files = tree_entries(repo, entry["sha"], token, recursive=True) if entry else {}
+        heads[task] = {path: found["sha"] for path, found in files.items() if found["type"] != "tree"}
+    return heads
+
+
+def refill_commit_tasks(commit: Mapping[str, Any]) -> dict[str, dict[str, str | None]]:
+    """Identify a GitHub-signed refill by its single parent, subject and changed files, and return each task's changed
+    files, relative to its cassette directory, by blob id, or None for a removed one. Every changed file must be a
+    cassette file under `bench/cassettes/<task>/` of a task the subject names, and every named task must change."""
     subject = commit["commit"]["message"].split("\n", 1)[0]
     if (
         len(commit["parents"]) != 1
@@ -656,35 +785,31 @@ def refill_commit_tasks(repo: str, commit: Mapping[str, Any], token: str) -> dic
     ):
         return {}
     tasks = subject.removeprefix(REFILL_SUBJECT).split(", ")
-    if not all(TASK_ID.fullmatch(task) for task in tasks):
+    if not all(TASK_ID.fullmatch(task) for task in tasks) or len(set(tasks)) != len(tasks):
         return {}
-    files = commit["files"]
-    expected = {f"bench/cassettes/{task}.jsonl" for task in tasks}
-    changed = {file["filename"]: file for file in files}
-    if (
-        len(tasks) != len(expected)
-        or len(files) != len(changed)
-        or not changed.keys() <= expected
-        or any(file["status"] not in {"added", "modified"} for file in files)
-    ):
-        return {}
-    blobs = {Path(path).stem: file["sha"] for path, file in changed.items()}
-    missing = set(tasks) - blobs.keys()
-    if missing:
-        # An unchanged addition is absent from the diff, so verify it in the exact commit tree.
-        tree = commit["commit"]["tree"]["sha"]
-        for directory in ("bench", "cassettes"):
-            entry = tree_entries(repo, tree, token).get(directory)
-            if entry is None or entry["type"] != "tree":
-                return {}
-            tree = entry["sha"]
-        cassettes = tree_entries(repo, tree, token)
-        for task in missing:
-            entry = cassettes.get(f"{task}.jsonl")
-            if entry is None or entry["mode"] not in {"100644", "100755"} or entry["type"] != "blob":
-                return {}
-            blobs[task] = entry["sha"]
-    return blobs
+    changes: dict[str, dict[str, str | None]] = {task: {} for task in tasks}
+
+    def place(path: str, file: Mapping[str, Any], *, removed: bool) -> bool:
+        task, _, name = path.removeprefix("bench/cassettes/").partition("/")
+        if not path.startswith("bench/cassettes/") or task not in changes or name in changes[task]:
+            return False
+        if CASSETTE_PATH.fullmatch(name) is None:
+            return False
+        changes[task][name] = None if removed else file["sha"]
+        return True
+
+    for file in commit["files"]:
+        status, path = file["status"], file["filename"]
+        if status in {"added", "modified", "removed"}:
+            placed = place(path, file, removed=status == "removed")
+        elif status == "renamed":
+            # GitHub's diff pairs a removed exchange with a similar new one as a rename.
+            placed = place(path, file, removed=False) and place(file["previous_filename"], file, removed=True)
+        else:
+            placed = False
+        if not placed:
+            return {}
+    return changes if all(changes.values()) else {}
 
 
 def published_refill(repo: str, facts: PullFacts, comment: str, token: str) -> bool:
@@ -706,7 +831,7 @@ def published_refill(repo: str, facts: PullFacts, comment: str, token: str) -> b
         commit = read_commit(repo, sha, token)
         if sha != facts.head_sha and refill_source(commit["commit"]["message"]) is not None:
             return False
-        tasks = refill_commit_tasks(repo, commit, token)
+        tasks = refill_commit_tasks(commit)
         if not tasks or tasks.keys() & covered:
             return False
         covered.update(tasks)
@@ -719,15 +844,20 @@ def git_blob_oid(data: bytes) -> str:
     return hashlib.sha1(blob, usedforsecurity=False).hexdigest()
 
 
-def verify_refill_blobs(repo: str, tasks: Mapping[str, str], token: str) -> None:
-    for task, sha in tasks.items():
-        blob = gh(f"repos/{repo}/git/blobs/{sha}", token=token)
-        if blob["encoding"] != "base64":
-            raise ValueError(f"{task}.jsonl: GitHub returned a blob without base64 content")
-        data = base64.b64decode("".join(blob["content"].splitlines()), validate=True)
-        if git_blob_oid(data) != sha:
-            raise ValueError(f"{task}.jsonl: the downloaded blob does not match the commit")
-        validate_cassette(io.StringIO(data.decode("utf-8"), newline=None), task)
+def verify_refill_blobs(repo: str, tasks: Mapping[str, Mapping[str, str | None]], token: str) -> None:
+    """Download only the files the refill commits changed, check each is the blob the commit names, and check it as the
+    cassette file its name says it is."""
+    for task, files in tasks.items():
+        for name, sha in files.items():
+            if sha is None:
+                continue
+            blob = gh(f"repos/{repo}/git/blobs/{sha}", token=token)
+            if blob["encoding"] != "base64":
+                raise ValueError(f"{task}/{name}: GitHub returned a blob without base64 content")
+            data = base64.b64decode("".join(blob["content"].splitlines()), validate=True)
+            if git_blob_oid(data) != sha:
+                raise ValueError(f"{task}/{name}: the downloaded blob does not match the commit")
+            check_cassette_file(task, name, data)
 
 
 def retry_from_partial(repo: str, number: str, head: str, token: str) -> tuple[str | None, set[str]]:
@@ -740,10 +870,10 @@ def retry_from_partial(repo: str, number: str, head: str, token: str) -> tuple[s
     comment = find_comment(repo, number, token)
     attempted = set(attempted_shas(comment["body"])) if comment else set()
     sha = head
-    covered: dict[str, str] = {}
+    covered: dict[str, dict[str, str | None]] = {}
     while attempted:
         commit = read_commit(repo, sha, token)
-        tasks = refill_commit_tasks(repo, commit, token)
+        tasks = refill_commit_tasks(commit)
         if not tasks or tasks.keys() & covered.keys():
             break
         covered.update(tasks)
@@ -880,9 +1010,10 @@ def fill() -> int:
         report = read_report(report_path)
         for entry in (report or {}).get("tasks", []):
             if entry["task"] in tasks and entry["task"] not in kept:
-                cassette = Path("bench/cassettes") / f"{entry['task']}.jsonl"
-                if cassette.exists():
-                    shutil.copy(cassette, OUT / cassette.name)
+                cassette = Path("bench/cassettes") / entry["task"]
+                if cassette.is_dir():
+                    # Links are copied as links, so the publishing job refuses them instead of committing their target.
+                    shutil.copytree(cassette, OUT / cassette.name, symlinks=True)
                 kept.add(entry["task"])
         return report
 
@@ -903,7 +1034,7 @@ def recover_commit(
     branch: str,
     parent: str,
     message: str,
-    additions: Sequence[Mapping[str, str]],
+    expected: Mapping[str, Mapping[str, str | None]],
     token: str,
     *,
     wait_for_head: bool,
@@ -926,22 +1057,33 @@ def recover_commit(
         "\n"
     ) != message.rstrip("\n"):
         return None
-    expected = {}
-    for addition in additions:
-        data = base64.b64decode(addition["contents"])
-        expected[Path(addition["path"]).stem] = git_blob_oid(data)
-    if refill_commit_tasks(repo, commit, token) != expected:
+    if refill_commit_tasks(commit) != expected:
         return None
     return {"oid": facts.head_sha, "url": commit["html_url"]}
 
 
 def commit_batch(
-    repo: str, number: str, branch: str, parent: str, message: str, batch: Sequence[Path], token: str, commit_token: str
+    repo: str,
+    number: str,
+    branch: str,
+    parent: str,
+    message: str,
+    batch: Sequence[TaskChange],
+    token: str,
+    commit_token: str,
 ) -> dict[str, str]:
     headline, _, body = message.partition("\n\n")
     additions = [
-        {"path": f"bench/cassettes/{path.name}", "contents": base64.b64encode(path.read_bytes()).decode()}
-        for path in batch
+        {"path": f"bench/cassettes/{change.task}/{name}", "contents": base64.b64encode(path.read_bytes()).decode()}
+        for change in batch
+        for name, path in change.files.items()
+        if path is not None
+    ]
+    deletions = [
+        {"path": f"bench/cassettes/{change.task}/{name}"}
+        for change in batch
+        for name, path in change.files.items()
+        if path is None
     ]
     request = {
         "query": COMMIT,
@@ -950,7 +1092,7 @@ def commit_batch(
                 "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
                 "message": {"headline": headline, "body": body},
                 "expectedHeadOid": parent,
-                "fileChanges": {"additions": additions},
+                "fileChanges": {"additions": additions, "deletions": deletions},
             },
         },
     }
@@ -974,7 +1116,7 @@ def commit_batch(
                 branch,
                 parent,
                 message,
-                additions,
+                {change.task: change.blob_oids() for change in batch},
                 token,
                 wait_for_head=isinstance(error, GitHubGatewayTimeout),
             )
@@ -1005,7 +1147,7 @@ def commit_split(
     number: str,
     branch: str,
     parent: str,
-    batch: Sequence[Path],
+    batch: Sequence[TaskChange],
     sha: str,
     verdict: FillVerdict,
     token: str,
@@ -1015,7 +1157,7 @@ def commit_split(
 ) -> Iterator[dict[str, str]]:
     """Yield the commits that publish a batch, each built on the one before it. Only the final one carries the
     terminal trailer when `last`, so a split batch still ends in exactly one."""
-    tasks = [path.name.removesuffix(".jsonl") for path in batch]
+    tasks = [change.task for change in batch]
     try:
         yield commit_batch(
             repo, number, branch, parent, commit_message(tasks, sha, verdict, last=last), batch, token, commit_token
@@ -1024,7 +1166,7 @@ def commit_split(
     except BatchTimedOut:
         # 40 MiB mutations fit GitHub's size cap but 504 at its gateway, so a batch that never landed is halved.
         if len(batch) == 1:
-            raise
+            raise  # a task is never split, so its change goes in one commit or not at all
     middle = len(batch) // 2
     for half, is_last in ((batch[:middle], False), (batch[middle:], last)):
         for commit in commit_split(repo, number, branch, parent, half, sha, verdict, token, commit_token, last=is_last):
@@ -1068,11 +1210,12 @@ def gather_cassettes(root: Path, shards: Sequence[Sequence[str]], committable: S
     merged.mkdir()
     for index, shard in enumerate(shards):
         for task in shard:
-            source = root / f"refill-result-{index}" / f"{task}.jsonl"
+            source = root / f"refill-result-{index}" / task
             if task in committable:
-                if source.is_symlink() or not source.is_file():
-                    raise ValueError("a cassette to commit is not a regular file")
-                shutil.copy(source, merged / source.name)
+                if source.is_symlink() or not source.is_dir():
+                    raise ValueError("a cassette to commit is not a directory")
+                # Links stay links, for `validate_cassette` to refuse rather than to read what they point at.
+                shutil.copytree(source, merged / task, symlinks=True)
     return merged
 
 
@@ -1108,7 +1251,9 @@ def publish() -> int:
         outcome = "Nothing was committed: the fill was rejected."
     else:
         try:
-            files = validate_cassettes(gather_cassettes(artifact, shards, verdict.committable), verdict.committable)
+            directories = validate_cassettes(
+                gather_cassettes(artifact, shards, verdict.committable), verdict.committable
+            )
             facts, branch = pull_facts(repo, number, token)
             if not facts.open or facts.head_sha != sha or facts.head_repo != facts.base_repo:
                 raise ValueError(f"the branch moved to {facts.head_sha[:12]} while the fill ran")
@@ -1118,8 +1263,12 @@ def publish() -> int:
             # starts no refill, since the refill only runs for the current head. The trailer that stops the next
             # refill goes on the last commit only when no task was left for it: tasks the fill never reached are
             # refilled by the CI run of the new head.
+            heads = head_cassettes(repo, sha, verdict.committable, token)
+            changes = [change for path in directories if (change := task_change(path, heads[path.name])).files]
+            if not changes:
+                raise ValueError("the filled cassettes are the ones the branch has already")
             head = sha
-            batches = commit_batches(files, COMMIT_PAYLOAD_LIMIT)
+            batches = commit_batches(changes, COMMIT_PAYLOAD_LIMIT)
             for position, batch in enumerate(batches, 1):
                 for commit in commit_split(
                     repo,

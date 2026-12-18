@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import math
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -226,9 +225,14 @@ def test_a_budget_is_finite_and_positive(value: str) -> None:
 # What is committed
 
 
-def write_cassette(directory: Path, task: str, *statuses: int) -> None:
-    """A cassette as `bench` saves it, so the check is held to what replay itself writes and reads."""
-    request = {"model": "m", "messages": []}
+def write_cassette(directory: Path, task: str, *statuses: int, image: bytes | None = None) -> Path:
+    """A cassette as `bench` saves it, so the check is held to what replay itself writes and reads. With `image`, each
+    request carries it as a screenshot, which the cassette stores once under `images/`."""
+    content: Any = "hi"
+    if image is not None:
+        url = f"data:image/png;base64,{base64.b64encode(image).decode()}"
+        content = [{"type": "image_url", "image_url": {"url": url}}]
+    request = {"model": "m", "messages": [{"role": "user", "content": content}]}
     exchanges = [
         Exchange(
             key=request_key("/chat/completions", request),
@@ -238,41 +242,51 @@ def write_cassette(directory: Path, task: str, *statuses: int) -> None:
             request=request,
             status=status,
             content_type="application/json",
-            body="{}",
+            body=f'{{"turn": {turn}}}',
             latency=0.1,
         )
-        for status in statuses
+        for turn, status in enumerate(statuses)
     ]
-    Cassette(task=task, exchanges=exchanges).save(directory / f"{task}.jsonl")
+    Cassette(task=task, exchanges=exchanges).save(directory / task)
+    return directory / task
+
+
+def rewrite_exchange(cassette: Path, change: Any) -> None:
+    """Replace the cassette's first exchange with `change` of it, renamed by its new bytes and listed in the head, so
+    only what `change` did is wrong."""
+    head = json.loads((cassette / "cassette.json").read_text())
+    old = cassette / "exchanges" / f"{head['exchanges'][0]}.json"
+    raw = (json.dumps(change(json.loads(old.read_text()))) + "\n").encode()
+    old.unlink()
+    name = hashlib.sha256(raw).hexdigest()
+    (cassette / "exchanges" / f"{name}.json").write_bytes(raw)
+    head["exchanges"][0] = name
+    (cassette / "cassette.json").write_text(json.dumps(head))
 
 
 def test_the_committing_job_reads_the_cassette_version_replay_reads() -> None:
     assert refill.CASSETTE_VERSION == CASSETTE_VERSION
 
 
+def test_a_whole_cassette_with_images_is_committed(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200, 200, image=b"png")
+    assert len(list((cassette / "images").iterdir())) == 1
+    assert refill.validate_cassettes(tmp_path, ["mock-basket"]) == [cassette]
+
+
 def test_a_cassette_of_another_version_is_never_committed(tmp_path: Path) -> None:
-    write_cassette(tmp_path, "mock-basket", 200)
-    path = tmp_path / "mock-basket.jsonl"
-    head, _, rest = path.read_text().partition("\n")
-    path.write_text(json.dumps({**json.loads(head), "cassette": CASSETTE_VERSION + 1}) + "\n" + rest)
-    with pytest.raises(ValueError, match="head line"):
+    head = write_cassette(tmp_path, "mock-basket", 200) / "cassette.json"
+    head.write_text(json.dumps({**json.loads(head.read_text()), "cassette": CASSETTE_VERSION + 1}))
+    with pytest.raises(ValueError, match="cassette head"):
         refill.validate_cassettes(tmp_path, ["mock-basket"])
 
 
 @pytest.mark.parametrize("field", ["path", "purpose", "status", "content_type", "body", "latency", "request"])
 def test_a_cassette_with_an_exchange_replay_cannot_read_is_never_committed(tmp_path: Path, field: str) -> None:
-    write_cassette(tmp_path, "mock-basket", 200)
-    path = tmp_path / "mock-basket.jsonl"
-    head, exchange = path.read_text().splitlines()
-    path.write_text(head + "\n" + json.dumps({k: v for k, v in json.loads(exchange).items() if k != field}) + "\n")
+    cassette = write_cassette(tmp_path, "mock-basket", 200)
+    rewrite_exchange(cassette, lambda exchange: {k: v for k, v in exchange.items() if k != field})
     with pytest.raises(ValueError, match="exchange"):
         refill.validate_cassettes(tmp_path, ["mock-basket"])
-
-
-def test_only_the_requested_cassettes_are_committed(tmp_path: Path) -> None:
-    write_cassette(tmp_path, "mock-basket", 200, 200)
-    (tmp_path / "result.json").write_text("{}")
-    assert [path.name for path in refill.validate_cassettes(tmp_path, ["mock-basket"])] == ["mock-basket.jsonl"]
 
 
 def test_a_cassette_holding_an_upstream_error_is_never_committed(tmp_path: Path) -> None:
@@ -281,18 +295,78 @@ def test_a_cassette_holding_an_upstream_error_is_never_committed(tmp_path: Path)
         refill.validate_cassettes(tmp_path, ["mock-basket"])
 
 
-@pytest.mark.parametrize("extra", ["workflow.yml", "other.jsonl"])
-def test_a_file_that_was_not_asked_for_is_never_committed(tmp_path: Path, extra: str) -> None:
+@pytest.mark.parametrize("extra", ["workflow.yml", "other"])
+def test_a_cassette_that_was_not_asked_for_is_never_committed(tmp_path: Path, extra: str) -> None:
     write_cassette(tmp_path, "mock-basket", 200)
-    (tmp_path / extra).write_text("x")
+    write_cassette(tmp_path, extra, 200)
     with pytest.raises(ValueError, match="expected exactly"):
         refill.validate_cassettes(tmp_path, ["mock-basket"])
 
 
 def test_a_cassette_for_another_task_than_its_name_is_refused(tmp_path: Path) -> None:
-    write_cassette(tmp_path, "mock-basket", 200)
-    (tmp_path / "mock-basket.jsonl").write_text(json.dumps({"cassette": 1, "task": "contact-form"}) + "\n")
-    with pytest.raises(ValueError, match="head line"):
+    head = write_cassette(tmp_path, "mock-basket", 200) / "cassette.json"
+    head.write_text(json.dumps({**json.loads(head.read_text()), "task": "contact-form"}))
+    with pytest.raises(ValueError, match="cassette head"):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+def test_an_exchange_not_named_by_its_bytes_is_refused(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200)
+    exchange = next((cassette / "exchanges").iterdir())
+    exchange.write_bytes(exchange.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="sha256"):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+def test_an_image_not_named_by_its_bytes_is_refused(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200, image=b"png")
+    next((cassette / "images").iterdir()).write_bytes(b"other")
+    with pytest.raises(ValueError, match="sha256"):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "error"),
+    [
+        ("notes.txt", b"x", "not a cassette file"),
+        ("images/" + "0" * 64 + ".png", b"", "sha256"),
+        ("images/" + hashlib.sha256(b"x").hexdigest() + ".png", b"x", "images nothing names"),
+        ("exchanges/" + hashlib.sha256(b"{}").hexdigest() + ".json", b"{}", "not an exchange"),
+    ],
+)
+def test_a_file_the_cassette_does_not_list_is_refused(tmp_path: Path, name: str, data: bytes, error: str) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200)
+    (cassette / name).write_bytes(data)
+    with pytest.raises(ValueError, match=error):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+def test_an_exchange_the_head_does_not_list_is_refused(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200, 200)
+    head = json.loads((cassette / "cassette.json").read_text())
+    (cassette / "cassette.json").write_text(json.dumps({**head, "exchanges": head["exchanges"][:1]}))
+    with pytest.raises(ValueError, match="exchanges nothing names"):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+def test_a_head_that_lists_a_missing_exchange_is_refused(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200)
+    next((cassette / "exchanges").iterdir()).unlink()
+    with pytest.raises(ValueError, match="names exchanges it lacks"):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+def test_an_image_reference_with_no_image_is_refused(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200, image=b"png")
+    next((cassette / "images").iterdir()).unlink()
+    with pytest.raises(ValueError, match="names images it lacks"):
+        refill.validate_cassettes(tmp_path, ["mock-basket"])
+
+
+def test_an_image_reference_that_is_not_an_image_name_is_refused(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path, "mock-basket", 200)
+    rewrite_exchange(cassette, lambda exchange: {**exchange, "request": {"cassette_image": "../../secret"}})
+    with pytest.raises(ValueError, match="image reference"):
         refill.validate_cassettes(tmp_path, ["mock-basket"])
 
 
@@ -315,10 +389,21 @@ def test_the_comment_names_each_task_its_cost_and_why_it_failed() -> None:
 
 
 def test_a_cassette_that_is_a_link_is_never_committed(tmp_path: Path) -> None:
-    (tmp_path / "secret").write_text("x")
-    (tmp_path / "mock-basket.jsonl").symlink_to(tmp_path / "secret")
+    cassette = write_cassette(tmp_path / "real", "mock-basket", 200)
+    (tmp_path / "fill").mkdir()
+    (tmp_path / "fill" / "mock-basket").symlink_to(cassette)
+    with pytest.raises(ValueError, match="not a directory"):
+        refill.validate_cassettes(tmp_path / "fill", ["mock-basket"])
+
+
+def test_a_cassette_file_that_is_a_link_is_never_committed(tmp_path: Path) -> None:
+    cassette = write_cassette(tmp_path / "fill", "mock-basket", 200)
+    exchange = next((cassette / "exchanges").iterdir())
+    (tmp_path / "secret").write_bytes(exchange.read_bytes())
+    exchange.unlink()
+    exchange.symlink_to(tmp_path / "secret")
     with pytest.raises(ValueError, match="regular file"):
-        refill.validate_cassettes(tmp_path, ["mock-basket"])
+        refill.validate_cassettes(tmp_path / "fill", ["mock-basket"])
 
 
 # The workflow keeps its trust model
@@ -432,7 +517,8 @@ def test_what_bench_writes_beside_its_report_is_not_in_the_artifact_that_is_comm
     command, _ = run_fill(tmp_path, monkeypatch, ["mock-basket"], [[entry()]])
     assert command[command.index("--only") + 1 :] == ["mock-basket"]
     assert float(command[command.index("--budget") + 1]) == 0.25
-    assert [path.name for path in refill.validate_cassettes(refill.OUT, ["mock-basket"])] == ["mock-basket.jsonl"]
+    assert sorted(path.name for path in refill.OUT.iterdir()) == ["mock-basket", "result.json"]
+    refill.validate_cassette(refill.OUT / "mock-basket", "mock-basket")
     assert json.loads((refill.OUT / "result.json").read_text())["report"]["tasks"][0]["task"] == "mock-basket"
 
 
@@ -450,7 +536,7 @@ def test_a_cassette_is_kept_as_its_task_finishes_and_one_never_reached_is_not(
     assert seen == [None]  # nothing is written before a task finishes
     result = json.loads((refill.OUT / "result.json").read_text())
     assert result["exit_code"] == 1 and [e["task"] for e in result["report"]["tasks"]] == ["mock-basket"]
-    assert sorted(path.name for path in refill.OUT.iterdir()) == ["mock-basket.jsonl", "result.json"]
+    assert sorted(path.name for path in refill.OUT.iterdir()) == ["mock-basket", "result.json"]
 
 
 def test_the_result_of_a_job_still_running_has_no_exit_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -460,13 +546,31 @@ def test_the_result_of_a_job_still_running_has_no_exit_code(tmp_path: Path, monk
     assert seen[1]["exit_code"] is None and [e["task"] for e in seen[1]["report"]["tasks"]] == ["mock-basket"]
 
 
-def cassette_tree(route: str, filename: str, blob: str) -> dict[str, Any]:
-    entries = {
-        "root": {"path": "bench", "type": "tree", "sha": "bench"},
-        "bench": {"path": "cassettes", "type": "tree", "sha": "cassettes"},
-        "cassettes": {"path": filename, "type": "blob", "mode": "100644", "sha": blob},
+def blob_oid(data: bytes) -> str:
+    return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+
+
+def cassette_files(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes() for path in directory.rglob("*") if path.is_file()
     }
-    return {"truncated": False, "tree": [entries[route.rsplit("/", 1)[1]]]}
+
+
+def head_tree(route: str, heads: dict[str, dict[str, bytes]]) -> dict[str, Any]:
+    """GitHub's trees API over a head whose `bench/cassettes` holds `heads`, each task's files by relative path."""
+    name = route.rsplit("/", 1)[1]
+    if name == "root":
+        entries = [{"path": "bench", "type": "tree", "sha": "bench"}]
+    elif name == "bench":
+        entries = [{"path": "cassettes", "type": "tree", "sha": "cassettes"}]
+    elif name == "cassettes":
+        entries = [{"path": task, "type": "tree", "sha": f"task-{task}"} for task in heads]
+    else:
+        assert route.endswith("?recursive=1"), route
+        files = heads[name.removeprefix("task-").removesuffix("?recursive=1")]
+        entries = [{"path": "exchanges", "type": "tree", "sha": "t"}]
+        entries += [{"path": path, "type": "blob", "sha": blob_oid(data)} for path, data in files.items()]
+    return {"truncated": False, "tree": entries}
 
 
 @pytest.mark.parametrize("empty_directory", [False, True])
@@ -548,7 +652,7 @@ def test_plan_uses_the_exact_refill_commit_and_ci_head(
             "commit": {"message": message, "verification": {"verified": True}},
             "committer": {"login": "web-flow"},
             "parents": [{"sha": parent}],
-            "files": [{"filename": f"bench/cassettes/{task}.jsonl", "status": "modified", "sha": "e" * 40}],
+            "files": [{"filename": f"bench/cassettes/{task}/cassette.json", "status": "modified", "sha": "e" * 40}],
         }
 
     monkeypatch.setattr(refill, "read_commit", read_commit)
@@ -660,8 +764,8 @@ def test_commit_batch_waits_out_a_rate_limit_and_sends_the_same_commit_again(mon
 
     monkeypatch.setattr(refill, "gh", gh)
     monkeypatch.setattr("time.sleep", sleeps.append)
-    path = Path(__file__)
-    made = refill.commit_batch(REPO, "7", "b", "a" * 40, "feat: x\n\nbody", [path], "t", "c")
+    change = refill.TaskChange("mock-basket", {"cassette.json": Path(__file__)})
+    made = refill.commit_batch(REPO, "7", "b", "a" * 40, "feat: x\n\nbody", [change], "t", "c")
     assert made == {"oid": "c" * 40, "url": "u"}
     assert sleeps == [31] and sent[0] == sent[1]
 
@@ -681,21 +785,25 @@ def publish_split(
     lose_response: int | None = None,
     wrong_blob: bool = False,
     lose_body: bool = False,
-    unchanged: bool = False,
+    pairs: bool = False,
+    drop_file: bool = False,
     delayed_reads: int = 0,
     sleeps: list[float] | None = None,
     timeout_commit: int | None = None,
     mismatch: bool = False,
     cut_short: bool = False,
 ) -> tuple[int, list, str]:
-    """`publish` of three cassettes, one per commit, with GitHub refusing commit number `refuse_commit` and the
-    gateway timing out on request number `timeout_commit` without applying it."""
+    """`publish` of three cassettes, one task per commit (two with `pairs`), with GitHub refusing commit number
+    `refuse_commit` and the gateway timing out on request number `timeout_commit` without applying it. The head has
+    each cassette's first exchange, which the fill keeps, and a second the fill replaced."""
     tasks = ["mock-basket", "mock-swatch", "mock-sign-in"]
     artifact, sha = tmp_path / "refill-result", "a" * 40
     shard = artifact / "refill-result-0"
     shard.mkdir(parents=True)
+    heads = {}
     for task in tasks:
-        write_cassette(shard, task, 200)
+        write_cassette(shard, task, 200, 200, 200)
+        heads[task] = cassette_files(write_cassette(tmp_path / "head", task, 200, 201))
     report = {"tasks": [entry(task, recorded_cost_usd=0.1) for task in tasks]}
     (shard / "result.json").write_text(json.dumps({"report": report, "exit_code": 0}))
     env = {"REPO": REPO, "PR": "7", "SHA": sha, "GH_TOKEN": "t", "COMMIT_TOKEN": "c", "REFILL_TASKS": json.dumps(tasks)}
@@ -708,13 +816,15 @@ def publish_split(
     env |= {"REFILL_BUDGET": "1", "ARTIFACT_DIR": str(artifact), "RUN_URL": "u"}
     for name, value in (env | {"GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}).items():
         monkeypatch.setenv(name, value)
-    # Room for the largest file's base64 alone, so each commit takes one file.
-    largest = max(4 * math.ceil((shard / f"{task}.jsonl").stat().st_size / 3) for task in tasks[:3])
-    monkeypatch.setattr(refill, "COMMIT_PAYLOAD_LIMIT", largest * (2 if unchanged else 1))
+    # Room for the largest task's change alone, so each commit takes one task.
+    largest = max(
+        refill.task_change(shard / task, {k: blob_oid(v) for k, v in heads[task].items()}).encoded_size()
+        for task in tasks[:3]
+    )
+    monkeypatch.setattr(refill, "COMMIT_PAYLOAD_LIMIT", largest * (2 if pairs else 1))
     commits: list[dict[str, Any]] = []
     posted: list[str] = []
     head = sha
-    omitted: dict[str, str] = {}
     if sleeps is not None:
         monkeypatch.setattr("time.sleep", sleeps.append)
 
@@ -745,36 +855,33 @@ def publish_split(
             # The pull request API lags the branch ref, so it keeps naming the commit the last batch was built on.
             visible = commits[-1]["expectedHeadOid"] if commits else head
             return {"state": "open", "head": {"sha": visible, "repo": repo, "ref": "b"}, "base": {"repo": repo}}
+        if args[0] == f"repos/{REPO}/git/commits/{sha}":
+            return {"tree": {"sha": "root"}}
         if "/git/trees/" in args[0]:
-            filename, oid = next(iter(omitted.items()))
-            return cassette_tree(args[0], filename, "0" * 40 if wrong_blob else oid)
+            return head_tree(args[0], heads)
         if args[0].endswith(f"/commits/{head}?per_page=100"):
             sent = commits[-1]
-            files = []
-            for item in sent["fileChanges"]["additions"]:
-                data = base64.b64decode(item["contents"])
-                oid = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
-                name = Path(item["path"]).name
-                if unchanged and name == "mock-basket.jsonl":
-                    omitted[name] = oid
-                    continue
-                files.append(
-                    {
-                        "filename": item["path"],
-                        "sha": "0" * 40 if wrong_blob and not unchanged else oid,
-                        "status": "modified",
-                    }
-                )
+            files = [
+                {
+                    "filename": item["path"],
+                    "sha": "0" * 40 if wrong_blob else blob_oid(base64.b64decode(item["contents"])),
+                    "status": "modified",
+                }
+                for item in sent["fileChanges"]["additions"]
+            ]
+            files += [
+                {"filename": item["path"], "sha": "0" * 40, "status": "removed"}
+                for item in sent["fileChanges"]["deletions"]
+            ]
             return [
                 {
                     "commit": {
                         "message": sent["message"]["headline"] + "\n\n" + sent["message"]["body"],
                         "verification": {"verified": True},
-                        "tree": {"sha": "root"},
                     },
                     "committer": {"login": "web-flow"},
                     "parents": [{"sha": sent["expectedHeadOid"]}],
-                    "files": files,
+                    "files": files[:-1] if drop_file else files,
                     "html_url": f"c/{head}",
                 }
             ]
@@ -789,17 +896,53 @@ def publish_split(
     return refill.publish(), commits, posted[-1]
 
 
+def committed_tasks(commit: dict[str, Any]) -> list[str]:
+    changes = commit["fileChanges"]
+    return sorted(
+        {
+            Path(f["path"]).relative_to("bench/cassettes").parts[0]
+            for f in [*changes["additions"], *changes["deletions"]]
+        }
+    )
+
+
+def test_a_refill_commits_only_the_files_that_differ_from_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, commits, _ = publish_split(tmp_path, monkeypatch, pairs=True)
+    assert code == 0
+    filled = cassette_files(tmp_path / "refill-result" / "refill-result-0" / "mock-basket")
+    head = cassette_files(tmp_path / "head" / "mock-basket")
+    prefix = "bench/cassettes/mock-basket/"
+    changes = commits[0]["fileChanges"]
+    added = {f["path"].removeprefix(prefix): base64.b64decode(f["contents"]) for f in changes["additions"]}
+    deleted = {f["path"].removeprefix(prefix) for f in changes["deletions"]}
+    # The fill kept the head's first exchange, so it is not sent again; its new head and two new exchanges are, and
+    # the exchange it replaced is deleted.
+    assert {name: data for name, data in added.items() if not name.startswith("bench/")} == {
+        name: data for name, data in filled.items() if head.get(name) != data
+    }
+    assert len([name for name in added if not name.startswith("bench/")]) == 3
+    assert {name for name in deleted if not name.startswith("bench/")} == head.keys() - filled.keys()
+    assert len(head.keys() - filled.keys()) == 1
+
+
+def test_a_task_change_reuses_an_image_the_head_already_has(tmp_path: Path) -> None:
+    head = cassette_files(write_cassette(tmp_path / "head", "mock-basket", 200, image=b"png"))
+    filled = write_cassette(tmp_path / "fill", "mock-basket", 200, 200, image=b"png")
+    change = refill.task_change(filled, {name: blob_oid(data) for name, data in head.items()})
+    assert not any(name.startswith("images/") for name in change.files)
+    assert sorted(name.partition("/")[0] for name in change.files) == ["cassette.json", "exchanges"]
+    assert all(path is not None for path in change.files.values())
+
+
 def test_a_refill_over_one_request_is_committed_as_a_chain_with_the_trailer_on_its_last_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     code, commits, comment = publish_split(tmp_path, monkeypatch, refuse_commit=None)
     assert code == 0
     assert [c["expectedHeadOid"] for c in commits] == ["a" * 40, "1" * 40, "2" * 40]
-    assert [[f["path"] for f in c["fileChanges"]["additions"]] for c in commits] == [
-        ["bench/cassettes/mock-basket.jsonl"],
-        ["bench/cassettes/mock-sign-in.jsonl"],
-        ["bench/cassettes/mock-swatch.jsonl"],
-    ]
+    assert [committed_tasks(c) for c in commits] == [["mock-basket"], ["mock-sign-in"], ["mock-swatch"]]
     trailers = [refill.refill_source(c["message"]["body"]) is not None for c in commits]
     assert trailers == [False, False, True]
     assert f"{refill.TRAILER}: {'a' * 40}" in commits[-1]["message"]["body"]
@@ -822,15 +965,15 @@ def test_a_batch_that_times_out_unapplied_is_split_with_the_trailer_on_the_final
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sleeps: list[float] = []
-    code, commits, comment = publish_split(tmp_path, monkeypatch, unchanged=True, timeout_commit=1, sleeps=sleeps)
+    code, commits, comment = publish_split(tmp_path, monkeypatch, pairs=True, timeout_commit=1, sleeps=sleeps)
     assert code == 0
     assert [c["expectedHeadOid"] for c in commits] == ["a" * 40, "a" * 40, "2" * 40, "3" * 40]
-    assert [len(c["fileChanges"]["additions"]) for c in commits] == [2, 1, 1, 1]
+    assert [len(committed_tasks(c)) for c in commits] == [2, 1, 1, 1]
     assert [refill.refill_source(c["message"]["body"]) is not None for c in commits] == [False, False, False, True]
     assert all(oid[:12] in comment for oid in ("2" * 40, "3" * 40, "4" * 40))
 
 
-def test_a_single_file_that_times_out_unapplied_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_single_task_that_times_out_unapplied_still_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code, commits, comment = publish_split(tmp_path, monkeypatch, timeout_commit=1, sleeps=[])
     assert code == 1
     assert len(commits) == 1
@@ -875,22 +1018,13 @@ def test_a_gateway_timeout_waits_for_the_commit_to_become_visible(
         assert "No batch was confirmed" in comment
 
 
-@pytest.mark.parametrize("wrong_blob", [False, True])
-def test_a_lost_response_checks_an_unchanged_cassette_in_the_commit_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong_blob: bool
+def test_a_lost_response_is_not_recovered_from_a_commit_missing_a_file_of_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    code, commits, comment = publish_split(
-        tmp_path, monkeypatch, lose_response=1, unchanged=True, wrong_blob=wrong_blob
-    )
-    assert len(commits[0]["fileChanges"]["additions"]) == 2
-    if wrong_blob:
-        assert code == 1
-        assert len(commits) == 1
-        assert "GitHub's commit result could not be verified" in comment
-    else:
-        assert code == 0
-        assert commits[1]["expectedHeadOid"] == "1" * 40
-        assert all(oid[:12] in comment for oid in ("1" * 40, "2" * 40))
+    code, commits, comment = publish_split(tmp_path, monkeypatch, lose_response=1, drop_file=True)
+    assert code == 1
+    assert len(commits) == 1
+    assert "GitHub's commit result could not be verified" in comment
 
 
 def test_a_moved_branch_with_another_blob_is_not_treated_as_the_expected_batch(
@@ -925,8 +1059,8 @@ def test_manual_retry_only_reuses_ci_after_verified_cassette_commits(
     monkeypatch.setenv("INPUT_PR", "7")
     monkeypatch.setenv("RETRY", str(retry).lower())
     outputs = {}
-    data = b'{"cassette":1,"task":"mock-basket"}\n'
-    blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+    data = json.dumps({"cassette": CASSETTE_VERSION, "task": "mock-basket", "exchanges": []}).encode()
+    blob = blob_oid(data)
 
     def gh(*args: str, token: str, body: Any = None) -> Any:
         route = args[0]
@@ -947,20 +1081,14 @@ def test_manual_retry_only_reuses_ci_after_verified_cassette_commits(
             return {"artifacts": [{"name": "replay-misses", "expired": False}]}
         if route.endswith(f"/git/blobs/{blob}"):
             return {"encoding": "base64", "content": base64.encodebytes(data).decode()}
-        if "/git/trees/" in route:
-            return cassette_tree(route, "mock-basket.jsonl", blob)
-        commit = {
-            "message": f"{refill.REFILL_SUBJECT}mock-basket",
-            "verification": {"verified": True},
-            "tree": {"sha": "root"},
-        }
+        commit = {"message": f"{refill.REFILL_SUBJECT}mock-basket", "verification": {"verified": True}}
         if route.endswith(f"/commits/{head}"):
             return {"commit": commit}
         if route.endswith(f"/commits/{head}?per_page=100"):
             files = (
                 []
                 if unchanged
-                else [{"filename": "bench/cassettes/mock-basket.jsonl", "status": "modified", "sha": blob}]
+                else [{"filename": "bench/cassettes/mock-basket/cassette.json", "status": "modified", "sha": blob}]
             )
             if unrelated:
                 files.append({"filename": "unrelated.py", "status": "modified"})
@@ -980,7 +1108,8 @@ def test_manual_retry_only_reuses_ci_after_verified_cassette_commits(
 
     monkeypatch.setattr(refill, "gh", gh)
     monkeypatch.setattr(refill, "output", output)
-    if not retry or unrelated:
+    if not retry or unrelated or unchanged:
+        # A refill commit changes every task it names, so one that changed nothing is no refill.
         with pytest.raises(SystemExit, match="no finished CI"):
             refill.resolve()
     else:
@@ -1007,7 +1136,7 @@ def test_a_partial_retry_stops_at_an_ancestor_with_a_passing_replay(
             "commit": {"message": f"{refill.REFILL_SUBJECT}{task}", "verification": {"verified": True}},
             "committer": {"login": "web-flow"},
             "parents": [{"sha": parent}],
-            "files": [{"filename": f"bench/cassettes/{task}.jsonl", "status": "modified", "sha": "d" * 40}],
+            "files": [{"filename": f"bench/cassettes/{task}/cassette.json", "status": "modified", "sha": "d" * 40}],
         }
 
     def replay_ci(repo: str, sha: str, token: str) -> str | None:
@@ -1028,17 +1157,65 @@ def test_a_partial_retry_stops_at_an_ancestor_with_a_passing_replay(
         assert checked == [middle]
 
 
-def test_covered_task_blob_must_contain_a_valid_cassette(monkeypatch: pytest.MonkeyPatch) -> None:
-    data = b'{"cassette":1,"task":"another-task"}\n'
-    sha = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+@pytest.mark.parametrize(
+    ("name", "data", "error"),
+    [
+        ("cassette.json", json.dumps({"cassette": CASSETTE_VERSION, "task": "another-task", "exchanges": []}), "head"),
+        (f"exchanges/{'0' * 64}.json", "{}", "sha256"),
+        (f"images/{'0' * 64}.png", "png", "sha256"),
+        ("notes.txt", "x", "not a cassette file"),
+    ],
+)
+def test_each_changed_file_of_a_covered_task_is_checked_as_its_kind(
+    monkeypatch: pytest.MonkeyPatch, name: str, data: str, error: str
+) -> None:
+    sha = blob_oid(data.encode())
+    seen = []
 
     def gh(*args: str, token: str, body: Any = None) -> Any:
-        assert args == (f"repos/{REPO}/git/blobs/{sha}",)
-        return {"encoding": "base64", "content": base64.encodebytes(data).decode()}
+        seen.append(args)
+        return {"encoding": "base64", "content": base64.encodebytes(data.encode()).decode()}
 
     monkeypatch.setattr(refill, "gh", gh)
-    with pytest.raises(ValueError, match="no version 1 cassette head line"):
-        refill.verify_refill_blobs(REPO, {"mock-basket": sha}, "t")
+    with pytest.raises(ValueError, match=error):
+        refill.verify_refill_blobs(REPO, {"mock-basket": {name: sha, "exchanges/gone.json": None}}, "t")
+    assert seen == [(f"repos/{REPO}/git/blobs/{sha}",)]  # only the changed file, and nothing for a removed one
+
+
+def test_a_covered_task_file_that_is_not_the_blob_the_commit_names_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    content = base64.encodebytes(b"png").decode()
+    monkeypatch.setattr(refill, "gh", lambda *args, **kwargs: {"encoding": "base64", "content": content})
+    with pytest.raises(ValueError, match="does not match the commit"):
+        refill.verify_refill_blobs(REPO, {"mock-basket": {"images/x.png": "0" * 40}}, "t")
+
+
+def test_a_refill_commit_names_each_task_by_its_changed_files() -> None:
+    commit = {
+        "commit": {"message": f"{refill.REFILL_SUBJECT}mock-basket", "verification": {"verified": True}},
+        "committer": {"login": "web-flow"},
+        "parents": [{"sha": SHA}],
+        "files": [
+            {"filename": "bench/cassettes/mock-basket/cassette.json", "status": "modified", "sha": "1" * 40},
+            {"filename": f"bench/cassettes/mock-basket/images/{'b' * 64}.png", "status": "removed", "sha": "2" * 40},
+            {
+                "filename": f"bench/cassettes/mock-basket/exchanges/{'c' * 64}.json",
+                "previous_filename": f"bench/cassettes/mock-basket/exchanges/{'d' * 64}.json",
+                "status": "renamed",
+                "sha": "3" * 40,
+            },
+        ],
+    }
+    assert refill.refill_commit_tasks(commit) == {
+        "mock-basket": {
+            "cassette.json": "1" * 40,
+            f"images/{'b' * 64}.png": None,
+            f"exchanges/{'c' * 64}.json": "3" * 40,
+            f"exchanges/{'d' * 64}.json": None,
+        }
+    }
+    for outside in ("bench/cassettes/mock-swatch/cassette.json", "bench/cassettes/mock-basket/notes.txt"):
+        stray = {"filename": outside, "status": "added", "sha": "4" * 40}
+        assert refill.refill_commit_tasks({**commit, "files": [*commit["files"], stray]}) == {}
 
 
 def test_missing_branch_facts_report_a_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1054,19 +1231,27 @@ def test_a_commit_file_list_at_the_rest_limit_cannot_verify_lineage(monkeypatch:
         refill.read_commit(REPO, SHA, "t")
 
 
-def test_batches_stay_below_the_commit_diff_file_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(refill, "COMMIT_DIFF_FILE_LIMIT", 3, raising=False)
-    paths = [tmp_path / f"cassette-{n}.jsonl" for n in range(3)]
-    for path in paths:
-        path.write_bytes(b"x")
-    assert refill.commit_batches(paths, 100) == [paths[:2], paths[2:]]
+def test_batches_keep_each_task_whole_and_below_the_commit_diff_file_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(refill, "COMMIT_DIFF_FILE_LIMIT", 4)
+    (tmp_path / "x").write_bytes(b"x")
+    changes = [
+        refill.TaskChange("mock-basket", {"cassette.json": tmp_path / "x", "images/a.png": None}),
+        refill.TaskChange("mock-swatch", {"cassette.json": tmp_path / "x"}),
+        refill.TaskChange("mock-sign-in", {"cassette.json": tmp_path / "x"}),
+    ]
+    assert refill.commit_batches(changes, 100) == [changes[:2], changes[2:]]
 
 
-def test_a_cassette_over_the_request_limit_on_its_own_is_refused_by_name(tmp_path: Path) -> None:
-    path = tmp_path / "mock-basket.jsonl"
-    path.write_bytes(b"x" * 300)
-    with pytest.raises(ValueError, match=r"mock-basket\.jsonl"):
-        refill.commit_batches([path], limit=100)
+def test_a_task_over_a_limit_on_its_own_is_refused_by_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "x").write_bytes(b"x" * 300)
+    with pytest.raises(ValueError, match="mock-basket alone is over GitHub's request limit"):
+        refill.commit_batches([refill.TaskChange("mock-basket", {"cassette.json": tmp_path / "x"})], limit=1000 // 10)
+    monkeypatch.setattr(refill, "COMMIT_DIFF_FILE_LIMIT", 2)
+    deletions = refill.TaskChange("mock-basket", {"images/a.png": None, "images/b.png": None})
+    with pytest.raises(ValueError, match="mock-basket alone changes more files"):
+        refill.commit_batches([deletions], limit=100)
 
 
 # A refill that cannot finish in one job keeps what it filled (#1786)
@@ -1146,8 +1331,11 @@ def test_a_fill_cut_short_commits_what_it_finished_and_leaves_the_head_for_the_n
 ) -> None:
     code, commits, comment = publish_split(tmp_path, monkeypatch, cut_short=True)
     assert code == 0
-    committed = [Path(f["path"]).stem for c in commits for f in c["fileChanges"]["additions"]]
-    assert sorted(committed) == ["mock-basket", "mock-sign-in", "mock-swatch"]
+    assert sorted(task for c in commits for task in committed_tasks(c)) == [
+        "mock-basket",
+        "mock-sign-in",
+        "mock-swatch",
+    ]
     # No commit ends the refill, so the new head's CI refills `mock-never`.
     assert not any(refill.refill_source(c["message"]["body"]) for c in commits)
     assert "Left unfilled: mock-never" in comment and "never reached mock-never" in comment

@@ -14,15 +14,19 @@ name: Cassette refill
 #   - the code that decides, comments and commits is this repository's default branch, checked out by the trusted jobs;
 #     the pull request's code runs only in `fill`, which holds the model key, `contents: read` and no write token.
 #   - the commit token is held by `publish` alone, which reads the fill's artifacts as data: it judges the fill reports
-#     itself and takes only `bench/cassettes/<requested task>.jsonl` files that parse as cassettes with no error response.
-#     It commits every task that passed, so a fill cut short keeps what it finished, and names the rest.
+#     itself and takes only `bench/cassettes/<requested task>/` directories of regular files that form a whole
+#     cassette: each exchange and image named by the sha256 of its bytes, nothing unlisted or dangling, and no error
+#     response. It commits only the files that differ from the head, for every task that passed, so a fill cut short
+#     keeps what it finished, and names the rest.
 #   - at most one refill per head commit (claimed in a pull request comment before any spend), none for a refill commit,
 #     and none for a head the check was not run on. A commit that changes the head starts a new check and a new refill.
 #   - the spend is capped by the repository variable CASSETTE_REFILL_BUDGET (default 1 dollar), checked before each
 #     model request is sent. Paid requests go one at a time, since a price is known only from its response, so only
 #     the last one can pass the cap; a response with no price stops the spending.
 #
-# A manual retry can also use CI on a verified partial refill's ancestor when its head has no replay result.
+# A manual retry can also use CI on a verified partial refill's ancestor when its head has no replay result: each
+# refill commit after it must change only cassette files under `bench/cassettes/<task>/` of the tasks its subject
+# names, and each changed file is downloaded and checked as the cassette file its name says it is.
 # Repository configuration: secrets OPENROUTER_API_KEY and AUR_SYNC_TOKEN (a token with contents and pull request
 # write access to this repository; a push made with the run's own token starts no checks). Without the token the fill
 # still runs and the pull request is told why nothing was committed.
