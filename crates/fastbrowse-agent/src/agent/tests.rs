@@ -4084,21 +4084,25 @@ impl DecisionClient for JudgesCarried {
 
 /// A run that read a list and then went back and forth between its pages stopped short of done (#1619). Only the
 /// driver's passing done completes a run: a stop keeps the status it declared, and what was read comes back as a
-/// partial answer.
+/// partial answer. A run the driver ended on a site error answered only with the fields it changed, though it had read
+/// the fare the task asked for (#1800), so every status a stop can carry answers, from the pages the driver was shown
+/// though no done quoted them.
 #[tokio::test]
 async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Record B: 34")));
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.compose = true;
-    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
-    let ledger = state.ledger.clone();
-    let stop = Flow::Stop(super::state::Stop::new(Status::BudgetExceeded, "Budget/steps", "step limit 3 reached"));
-    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
-    assert_eq!(stopped.status, Status::BudgetExceeded);
-    let answer = stopped.answer.unwrap_or_default();
-    assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{answer}");
+    for &status in Status::ALL.iter().filter(|status| **status != Status::Complete) {
+        let mut state = run_state();
+        state.output_intent = super::state::OutputIntent::Text;
+        state.chat.keep(capture(&[(BlockKind::Paragraph, "Record B: 34")]));
+        let ledger = state.ledger.clone();
+        let stop = Flow::Stop(super::state::Stop::new(status, "Chat/give-up", "the site stopped working"));
+        let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+        assert_eq!(stopped.status, status);
+        assert_eq!(stopped.error.as_deref(), Some("the site stopped working"));
+        let answer = stopped.answer.unwrap_or_default();
+        assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{status}: {answer}");
+        assert!(!stopped.evidence.is_empty(), "{status}: the partial answer cites what it read");
+    }
 }
 
 /// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:
@@ -8503,3 +8507,12 @@ async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
 
 #[path = "tests/unclicked_retry.rs"]
 mod unclicked_retry;
+
+#[path = "tests/stopped_chronology.rs"]
+mod stopped_chronology;
+
+#[path = "tests/stopped_revisit.rs"]
+mod stopped_revisit;
+
+#[path = "tests/stopped_frame_context.rs"]
+mod stopped_frame_context;

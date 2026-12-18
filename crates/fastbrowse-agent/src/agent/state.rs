@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use fastbrowse_core::decision::{Answer, DecisionError};
 use fastbrowse_core::llm::LLMError;
-use fastbrowse_core::models::{
-    Attachment, Authorization, Evidence, Operation, Status, StepChoice, StepResult, WallKind,
-};
+use fastbrowse_core::models::{Attachment, Authorization, Operation, Status, StepChoice, StepResult, WallKind};
 use fastbrowse_core::page::{BrowserError, Capture, Observation};
 use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
 use indexmap::IndexMap;
@@ -43,7 +41,6 @@ pub(crate) struct Stop {
     /// at all, so none of them could be told apart in the logs (#1372).
     pub rule: String,
     pub error: Option<String>,
-    pub evidence: Vec<Evidence>,
     /// The wall this stop names when the page alone cannot say: a bot check reads like any other page.
     pub wall: Option<WallKind>,
     /// The stop is an outage that can clear by itself, so the same run later may pass if this one changed nothing.
@@ -52,14 +49,7 @@ pub(crate) struct Stop {
 
 impl Stop {
     pub fn new(status: Status, rule: impl Into<String>, error: impl Into<String>) -> Stop {
-        Stop {
-            status,
-            rule: rule.into(),
-            error: Some(error.into()),
-            evidence: Vec::new(),
-            wall: None,
-            retryable: false,
-        }
+        Stop { status, rule: rule.into(), error: Some(error.into()), wall: None, retryable: false }
     }
 }
 
@@ -364,7 +354,10 @@ impl RunState {
     pub fn record_read(&mut self, capture: &Capture, facts: Vec<Fact>, compose: bool) -> usize {
         let added = facts.len();
         let steps_taken = self.history.iter().filter(|entry| entry.changed_site()).count();
+        let ids: Vec<String> = facts.iter().map(crate::memory::fact_id).collect();
         self.notes.record(capture, steps_taken, facts);
+        let read = ids.iter().map(|id| self.notes.note_id(id)).collect();
+        self.chat.read_off(capture, read);
         // A fragment names a view of the same page: an earlier view kept whole would come back as current notes when
         // composing, beside the read that superseded it.
         let page = address(&capture.url);
@@ -384,10 +377,15 @@ impl RunState {
         }
         let steps_taken = self.history.iter().filter(|entry| entry.changed_site()).count();
         self.notes.remember_capture(capture, steps_taken);
+        let mut added = Vec::new();
         for quote in quotes {
             let text = quote.quote.clone();
-            self.notes.add(Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code));
+            let fact = Fact::read(&text, quote, fastbrowse_core::models::FactReader::Code);
+            let id = crate::memory::fact_id(&fact);
+            self.notes.add(fact);
+            added.push(self.notes.note_id(&id));
         }
+        self.chat.sources.push(super::driver::Source::Added(added));
         true
     }
 

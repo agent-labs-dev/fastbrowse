@@ -255,7 +255,9 @@ impl Agent {
                     ("facts".into(), serde_json::to_value([&fact]).unwrap_or_default()),
                 ])
             });
+            let id = crate::memory::fact_id(&fact);
             state.notes.add(fact);
+            state.chat.sources.push(super::driver::Source::Added(vec![state.notes.note_id(&id)]));
             state.compose = true;
         } else {
             state.unanswered_images.insert(image);

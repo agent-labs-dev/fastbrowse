@@ -36,6 +36,23 @@ use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::schema::Schema;
 use fastbrowse_core::telemetry::BudgetExceeded;
 
+/// One entry of `Chat::sources`.
+#[derive(Debug, Clone)]
+pub(super) enum Source {
+    /// A page shown to the driver, or read without being shown, with the ids of the notes `Notes::record` read off it.
+    Page { capture: Box<fastbrowse_core::page::Capture>, shown: bool, read: Vec<String> },
+    /// Notes added beside any page read, superseding nothing: a sent commit's reply and a screenshot's reading.
+    Added(Vec<String>),
+}
+
+impl Source {
+    /// Whether this is the page `capture` is, one capture at one address.
+    fn is(&self, capture: &fastbrowse_core::page::Capture) -> bool {
+        matches!(self, Source::Page { capture: page, .. } if page.sha256 == capture.sha256
+            && crate::memory::address(&page.url) == crate::memory::address(&capture.url))
+    }
+}
+
 /// The conversation a run holds with the driver model.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chat {
@@ -89,6 +106,11 @@ pub(super) struct Chat {
     /// order's total on the page Finish replaces, was not on the page done is called on, and the run ended
     /// unverified with the total in its conversation (saucedemo-checkout).
     pub(super) shown: Vec<fastbrowse_core::page::Capture>,
+    /// Every page the run was shown or read notes off, and every note added beside a page read, in the order the run
+    /// met them, so a stop rebuilds its notes by replaying them (`Agent::replay_sources`). Recovered by matching notes
+    /// to pages afterwards, an older page read whole at a stop retired a newer fare a done had quoted, at the page's
+    /// address and then at a frame's.
+    pub(super) sources: Vec<Source>,
     /// The answer the latest done wrote, every quote of which a page held. What it names is the answer: a screenshot
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
@@ -199,7 +221,24 @@ impl Chat {
     pub(super) fn keep(&mut self, capture: fastbrowse_core::page::Capture) {
         let place = crate::memory::address(&capture.url);
         self.shown.retain(|shown| shown.sha256 != capture.sha256 || crate::memory::address(&shown.url) != place);
+        // A page shown again is met again: its notes are replayed after what was shown between.
+        let read = match self.sources.iter().position(|source| source.is(&capture)) {
+            Some(at) => match self.sources.remove(at) {
+                Source::Page { read, .. } => read,
+                Source::Added(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        self.sources.push(Source::Page { capture: Box::new(capture.clone()), shown: true, read });
         self.shown.push(capture);
+    }
+
+    /// Notes `read`, by id, as read off `capture`, kept in its place among the pages met, or met now if it was not shown.
+    pub(super) fn read_off(&mut self, capture: &fastbrowse_core::page::Capture, read: Vec<String>) {
+        match self.sources.iter_mut().find(|source| source.is(capture)) {
+            Some(Source::Page { read: held, .. }) => held.extend(read),
+            _ => self.sources.push(Source::Page { capture: Box::new(capture.clone()), shown: false, read }),
+        }
     }
 
     /// The number control `id` of `document` is shown as, given one the first time it is shown, kept for the run.
@@ -566,7 +605,8 @@ your count stands as your reading of its quotes, and the answer says it is not a
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
 task needs, or what the task names does not exist), site_failed (the site failed and retrying has not cleared it, \
-or it failed on a send whose result is nowhere to see). The status names what keeps the task from finishing: a \
+or it failed on a send whose result is nowhere to see). What the run read comes back with every give_up, cited and \
+marked partial, so giving up loses nothing read. The status names what keeps the task from finishing: a \
 sign-in or check met only on a way the task does not need, such as looking for the record of a send that failed, is not \
 it. When the task asks across every page or each page of a list, \
 read the pages in order through the page's own next-page control and do not give up while any page is unread; give \
@@ -1960,6 +2000,11 @@ impl Agent {
             for shown in &mut state.chat.shown {
                 *shown = self.masked(shown);
             }
+            for source in &mut state.chat.sources {
+                if let Source::Page { capture, .. } = source {
+                    **capture = self.masked(capture);
+                }
+            }
             // Pixels cannot be checked for a value learnt after they were taken, so no screenshot from before goes on.
             for message in chat_images(&mut state.chat.messages) {
                 message.images.clear();
@@ -2454,6 +2499,8 @@ mod tests {
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        // A run that gave up on a site error after reading its fare returned only the fields it changed (#1800).
+        assert!(SYSTEM.contains("What the run read comes back with every give_up, cited and marked partial"));
         assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("A claim with across true always has a tally"));
