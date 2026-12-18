@@ -8,8 +8,8 @@ import java.util.Map;
 /**
  * How to start the fastbrowse process, and the browser every run uses unless the run names another.
  *
- * @param binaryPath the fastbrowse executable to run; without it, {@code FASTBROWSE_BINARY} names one, and without
- *     that it is the binary in the {@code natives-<platform>} jar on the classpath
+ * @param binaryPath the fastbrowse executable to run; without it, {@code FASTBROWSE_BINARY} names one, and a start
+ *     with neither fails
  * @param env environment variables for the fastbrowse process on top of this one's; model and browser keys are read
  *     from that environment
  * @param stderr where the process's log goes; null is this process's stderr

@@ -32,8 +32,6 @@
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <!-- Where the release stages each platform's binary, one directory per `natives-<target>` jar. -->
-    <natives>${project.build.directory}/natives</natives>
   </properties>
 
   <dependencies>
@@ -51,13 +49,6 @@
   </dependencies>
 
   <build>
-    <resources>
-      <!-- version.properties carries the project version, which keys the cache a bundled binary is unpacked into. -->
-      <resource>
-        <directory>src/main/resources</directory>
-        <filtering>true</filtering>
-      </resource>
-    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -72,88 +63,6 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.6.1</version>
       </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-jar-plugin</artifactId>
-        <version>3.5.1</version>
-      </plugin>
     </plugins>
   </build>
-
-  <profiles>
-    <!--
-      The release: sources, javadoc, one `natives-<target>` jar per platform from the binaries staged under ${natives},
-      all signed for Maven Central. No workflow runs it: the release does not publish the Java client.
-    -->
-    <profile>
-      <id>release</id>
-      <build>
-        <plugins>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-source-plugin</artifactId>
-            <version>3.4.0</version>
-            <executions>
-              <execution><id>sources</id><goals><goal>jar-no-fork</goal></goals></execution>
-            </executions>
-          </plugin>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-javadoc-plugin</artifactId>
-            <version>3.12.0</version>
-            <configuration><doclint>none</doclint></configuration>
-            <executions>
-              <execution><id>javadoc</id><goals><goal>jar</goal></goals></execution>
-            </executions>
-          </plugin>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-jar-plugin</artifactId>
-            <executions>
-              <execution>
-                <id>natives-darwin-arm64</id><phase>package</phase><goals><goal>jar</goal></goals>
-                <configuration><classifier>natives-darwin-arm64</classifier><classesDirectory>${natives}/darwin-arm64</classesDirectory></configuration>
-              </execution>
-              <execution>
-                <id>natives-darwin-x64</id><phase>package</phase><goals><goal>jar</goal></goals>
-                <configuration><classifier>natives-darwin-x64</classifier><classesDirectory>${natives}/darwin-x64</classesDirectory></configuration>
-              </execution>
-              <execution>
-                <id>natives-linux-arm64</id><phase>package</phase><goals><goal>jar</goal></goals>
-                <configuration><classifier>natives-linux-arm64</classifier><classesDirectory>${natives}/linux-arm64</classesDirectory></configuration>
-              </execution>
-              <execution>
-                <id>natives-linux-x64</id><phase>package</phase><goals><goal>jar</goal></goals>
-                <configuration><classifier>natives-linux-x64</classifier><classesDirectory>${natives}/linux-x64</classesDirectory></configuration>
-              </execution>
-              <execution>
-                <id>natives-win32-x64</id><phase>package</phase><goals><goal>jar</goal></goals>
-                <configuration><classifier>natives-win32-x64</classifier><classesDirectory>${natives}/win32-x64</classesDirectory></configuration>
-              </execution>
-            </executions>
-          </plugin>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-gpg-plugin</artifactId>
-            <version>3.2.8</version>
-            <configuration><bestPractices>true</bestPractices></configuration>
-            <executions>
-              <execution><id>sign</id><phase>verify</phase><goals><goal>sign</goal></goals></execution>
-            </executions>
-          </plugin>
-          <plugin>
-            <groupId>org.sonatype.central</groupId>
-            <artifactId>central-publishing-maven-plugin</artifactId>
-            <version>0.12.0</version>
-            <extensions>true</extensions>
-            <configuration>
-              <publishingServerId>central</publishingServerId>
-              <autoPublish>true</autoPublish>
-              <waitUntil>published</waitUntil>
-            </configuration>
-          </plugin>
-        </plugins>
-      </build>
-    </profile>
-  </profiles>
 </project>
