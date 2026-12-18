@@ -686,9 +686,10 @@ impl Agent {
                     limit: ledger.stated().max_seconds.unwrap_or_default(),
                 })
             });
-            if matches!(stop.status, Status::BudgetExceeded | Status::NeedsLogin) && !state.notes.evidence().is_empty()
-            {
-                // What was read is still cited evidence; a caller told only "budget_exceeded" has to browse again for it.
+            // Every stop answers with what it read, whatever its status: a run the driver ended on a site error
+            // returned only the fields it changed, though it had read the fare the task asked for (#1800).
+            if !state.notes.evidence().is_empty() {
+                // What was read is still cited evidence; a caller told only its status has to browse again for it.
                 let notes = if state.compose { state.notes_to_compose() } else { state.notes.clone() };
                 if let Some(partial) = self.composed_partial(state, &notes, ledger).await {
                     let mut result = self.answered(&partial, &notes, Some(state), ledger, stop.status, error, budget);
@@ -708,7 +709,7 @@ impl Agent {
                 return result;
             }
             let wall = self.wall(stop);
-            let outcome = Outcome { error, evidence: stop.evidence.clone(), wall, budget, ..Outcome::default() };
+            let outcome = Outcome { error, wall, budget, ..Outcome::default() };
             return self.result(Some(state), ledger, stop.status, outcome);
         }
         let state = state.map(|state| &*state);
@@ -721,7 +722,7 @@ impl Agent {
                     state,
                     ledger,
                     stop.status,
-                    Outcome { error, evidence: stop.evidence, wall, budget: exhausted, ..Outcome::default() },
+                    Outcome { error, wall, budget: exhausted, ..Outcome::default() },
                 )
             }
             // A decision request's documented input limit is a budget like steps and dollars: what was read so far still

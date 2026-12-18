@@ -1304,6 +1304,11 @@ impl WrittenAnswer {
         }
         Ok(Self { claims: drafts.into_iter().filter_map(std::result::Result::ok).collect(), numbered })
     }
+
+    /// Whether any claim is worked out by code across records, so what it states is compared with every record read.
+    pub(crate) fn ranges(&self) -> bool {
+        self.claims.iter().any(|claim| claim.tally.is_some() || claim.within.is_some())
+    }
 }
 
 /// The answer the driver wrote, with each tally worked out by code.

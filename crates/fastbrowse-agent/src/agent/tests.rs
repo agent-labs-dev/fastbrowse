@@ -4084,21 +4084,26 @@ impl DecisionClient for JudgesCarried {
 
 /// A run that read a list and then went back and forth between its pages stopped short of done (#1619). Only the
 /// driver's passing done completes a run: a stop keeps the status it declared, and what was read comes back as a
-/// partial answer.
+/// partial answer. A run the driver ended on a site error answered only with the fields it changed, though it had read
+/// the fare the task asked for (#1800), so every status a stop can carry answers.
 #[tokio::test]
 async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Record B: 34")));
-    let mut state = run_state();
-    state.output_intent = super::state::OutputIntent::Text;
-    state.compose = true;
-    let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-    state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
-    let ledger = state.ledger.clone();
-    let stop = Flow::Stop(super::state::Stop::new(Status::BudgetExceeded, "Budget/steps", "step limit 3 reached"));
-    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
-    assert_eq!(stopped.status, Status::BudgetExceeded);
-    let answer = stopped.answer.unwrap_or_default();
-    assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{answer}");
+    for status in [Status::BudgetExceeded, Status::Error, Status::Blocked, Status::NeedsInput, Status::NeedsLogin] {
+        let mut state = run_state();
+        state.output_intent = super::state::OutputIntent::Text;
+        state.compose = true;
+        let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
+        state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
+        let ledger = state.ledger.clone();
+        let stop = Flow::Stop(super::state::Stop::new(status, "Chat/give-up", "the site stopped working"));
+        let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+        assert_eq!(stopped.status, status);
+        assert_eq!(stopped.error.as_deref(), Some("the site stopped working"));
+        let answer = stopped.answer.unwrap_or_default();
+        assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{status}: {answer}");
+        assert!(!stopped.evidence.is_empty(), "{status}: the partial answer cites what it read");
+    }
 }
 
 /// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:
@@ -8503,3 +8508,39 @@ async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
 
 #[path = "tests/unclicked_retry.rs"]
 mod unclicked_retry;
+
+/// A task asking for the cheapest record is answered by a claim code checks against every record read: a done naming
+/// the cheapest fare as one record's own value answered from a list sorted by something else (#1789).
+#[tokio::test]
+async fn test_a_task_asking_for_a_place_is_not_done_without_a_tally() {
+    let agent =
+        Agent::new(Arc::new(Screenshots::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.raw_task = "Find the cheapest flight and tell me its price.".into();
+    state.output_intent = super::state::OutputIntent::Text;
+    state.asks_place = true;
+    let fares = capture(&[(BlockKind::Paragraph, "Flight A: $1,087")]);
+    let evidence = block_evidence(&fares, "s0");
+    state.notes.add(Fact::read(&evidence.quote.clone(), evidence, FactReader::LlmQuote).answering());
+    state.chat.answer = Some(crate::retrieval::WrittenAnswer::new(Vec::new(), false).unwrap());
+    let refused = refused_done(&agent, &mut state, &observation(&[])).await;
+    assert_eq!(refused, format!("done was refused: {}", super::finishing::UNRANKED));
+}
+
+/// Whether the task asks for a place among records is asked with the output, of the task alone, and only that pick
+/// gates the done: a scripted Jev picking each question's first criterion leaves it unasked for.
+#[tokio::test]
+async fn test_the_place_a_task_asks_for_is_judged_with_its_output() {
+    let questions =
+        Agent::new(Arc::new(NoPage), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM)).output_questions();
+    let Question::Choice(compares) = &questions["compares"] else { panic!("compares is a choice") };
+    assert_eq!(compares.criteria.keys().last().map(String::as_str), Some("place"));
+    for (pick, asks_place) in [("place", true), ("page_text", false)] {
+        let jev = IntentJev { evidence: pick, ..IntentJev::new("text") };
+        let agent = Agent::new(Arc::new(NoPage), Arc::new(jev), Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        state.raw_task = "Find the cheapest flight and tell me its price.".into();
+        agent.output_intent(&mut state).await.expect("the intent is judged");
+        assert_eq!(state.asks_place, asks_place, "{pick}");
+    }
+}

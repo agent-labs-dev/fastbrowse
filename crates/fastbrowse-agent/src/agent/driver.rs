@@ -552,7 +552,8 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. A claim \
 with across false has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
+tally, a claim with across true has no tally, the task asks which record holds a place among records by a value \
+and no claim has a tally, a tally's value is not the one code works out from every record read, \
 or a minimum or maximum names a record other than the one code finds at that value. A refused tally quotes the records \
 code counted: when one is not a record the claim counts, set tally.scope to the records the task names rather than \
 copying code's value.
@@ -560,7 +561,8 @@ copying code's value.
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
 task needs, or what the task names does not exist), site_failed (the site failed and retrying has not cleared it, \
-or it failed on a send whose result is nowhere to see). The status names what keeps the task from finishing: a \
+or it failed on a send whose result is nowhere to see). What the run read comes back with every give_up, cited and \
+marked partial, so giving up loses nothing read. The status names what keeps the task from finishing: a \
 sign-in or check met only on a way the task does not need, such as looking for the record of a send that failed, is not \
 it. When the task asks across every page or each page of a list, \
 read the pages in order through the page's own next-page control and do not give up while any page is unread; give \
@@ -2448,6 +2450,13 @@ mod tests {
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        // A done on a cheapest fare with no tally was taken from a list sorted by something else (#1789); a run that
+        // cannot rank the records gives up knowing what it read still comes back.
+        assert!(
+            SYSTEM
+                .contains("the task asks which record holds a place among records by a value and no claim has a tally")
+        );
+        assert!(SYSTEM.contains("What the run read comes back with every give_up, cited and marked partial"));
         assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("A claim with across true always has a tally"));

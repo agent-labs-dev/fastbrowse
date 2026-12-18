@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use fastbrowse_core::decision::{Answer, DecisionError};
 use fastbrowse_core::llm::LLMError;
-use fastbrowse_core::models::{
-    Attachment, Authorization, Evidence, Operation, Status, StepChoice, StepResult, WallKind,
-};
+use fastbrowse_core::models::{Attachment, Authorization, Operation, Status, StepChoice, StepResult, WallKind};
 use fastbrowse_core::page::{BrowserError, Capture, Observation};
 use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
 use indexmap::IndexMap;
@@ -43,7 +41,6 @@ pub(crate) struct Stop {
     /// at all, so none of them could be told apart in the logs (#1372).
     pub rule: String,
     pub error: Option<String>,
-    pub evidence: Vec<Evidence>,
     /// The wall this stop names when the page alone cannot say: a bot check reads like any other page.
     pub wall: Option<WallKind>,
     /// The stop is an outage that can clear by itself, so the same run later may pass if this one changed nothing.
@@ -52,14 +49,7 @@ pub(crate) struct Stop {
 
 impl Stop {
     pub fn new(status: Status, rule: impl Into<String>, error: impl Into<String>) -> Stop {
-        Stop {
-            status,
-            rule: rule.into(),
-            error: Some(error.into()),
-            evidence: Vec::new(),
-            wall: None,
-            retryable: false,
-        }
+        Stop { status, rule: rule.into(), error: Some(error.into()), wall: None, retryable: false }
     }
 }
 
@@ -288,6 +278,8 @@ pub(crate) struct RunState {
     pub read_whole: Vec<Capture>,
     /// The task asks for a step besides opening and reading pages, whatever it wants reported.
     pub asks_steps: bool,
+    /// The task asks which record holds a place among others by a value compared across them, such as the cheapest.
+    pub asks_place: bool,
     pub output_intent: OutputIntent,
     /// Startup judgments are applied when first needed. Kept behind a pointer because growing the run state
     /// overflowed a debug worker stack during a fill.
@@ -555,6 +547,7 @@ impl RunState {
             compose: false,
             read_whole: Vec::new(),
             asks_steps: false,
+            asks_place: false,
             output_intent: OutputIntent::Unknown,
             output_answers: None,
             dates: Vec::new(),

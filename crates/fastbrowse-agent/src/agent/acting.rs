@@ -1465,6 +1465,30 @@ impl Agent {
             ),
         ]);
         asked.push(("steps", "What does `task` ask to be done on a page?".into(), steps));
+        // Also asked of the task alone: whether it asks for a record's place among others by a compared value. Only a
+        // tallied claim is compared with every record read, and a done that named the cheapest fare with no tally
+        // answered from a list sorted by something else (#1789). The place criterion comes last, so a scripted Jev that
+        // picks the first criterion does not gate every run on it.
+        let compares = IndexMap::from([
+            (
+                "own".to_string(),
+                JsonValue::from(
+                    "A value, version, label or award one record or page gives as its own, even one the page calls its latest or top",
+                ),
+            ),
+            (
+                "position".to_string(),
+                JsonValue::from("Where an item comes in the order a page lists its items, such as the first result"),
+            ),
+            ("other".to_string(), JsonValue::from("A count or total, or something else, or nothing")),
+            (
+                "place".to_string(),
+                JsonValue::from(
+                    "Which of several records holds a place among them when a value of each is compared, such as the cheapest, the latest or the second highest, or which of two is cheaper",
+                ),
+            ),
+        ]);
+        asked.push(("compares", "What does `task` ask to be told?".into(), compares));
         asked
             .into_iter()
             .map(|(key, question, criteria)| {
@@ -1493,6 +1517,7 @@ impl Agent {
         };
         let picks = choice_picks(&questions, &answers)?;
         state.asks_steps = picks.get("steps").is_some_and(|steps| steps == "acts");
+        state.asks_place = picks.get("compares").is_some_and(|compares| compares == "place");
         state.appearance = picks["evidence"] == "appearance";
         let intent = match picks["pick"].as_str() {
             "text" => OutputIntent::Text,
