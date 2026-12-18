@@ -278,8 +278,6 @@ pub(crate) struct RunState {
     pub read_whole: Vec<Capture>,
     /// The task asks for a step besides opening and reading pages, whatever it wants reported.
     pub asks_steps: bool,
-    /// The task asks which record holds a place among others by a value compared across them, such as the cheapest.
-    pub asks_place: bool,
     pub output_intent: OutputIntent,
     /// Startup judgments are applied when first needed. Kept behind a pointer because growing the run state
     /// overflowed a debug worker stack during a fill.
@@ -547,7 +545,6 @@ impl RunState {
             compose: false,
             read_whole: Vec::new(),
             asks_steps: false,
-            asks_place: false,
             output_intent: OutputIntent::Unknown,
             output_answers: None,
             dates: Vec::new(),

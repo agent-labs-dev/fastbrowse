@@ -282,14 +282,6 @@ impl Agent {
             // page 1 to 4.5 seconds of composing (#910).
             draft_answer(&outcome_notes(state))
         } else if let Some(written) = state.chat.answer.clone() {
-            // Only a tallied claim is compared with every record read and every extreme a page states: a done that
-            // named the cheapest fare as one record's own value, or said the cheapest could not be told, answered from
-            // a list sorted by something else (#1789).
-            if state.asks_place && !written.ranges() {
-                self.stop_at_wall(state, observation).await?;
-                self.refuse(state, Notice::new().rule(UNRANKED));
-                return Ok(None);
-            }
             // The driver wrote the answer from the pages it walked, so it stands as written, with no composer. Its
             // tallies are worked out against every note a composer is given: against every note, a count over pages 2
             // to 3 took in the records of page 1, read whole on the way.
@@ -357,11 +349,6 @@ impl Agent {
 
 pub(super) const UNANSWERED: &str =
     "Nothing quoted so far answers the task, so it is not done: done's answer quotes the page text that answers it.";
-
-pub(super) const UNRANKED: &str = "The task asks which record holds a place among others by a value compared \
-across them, such as the cheapest, and no claim works it out: the claim that answers it sets across true with a tally, \
-which code checks against every record read and every extreme a page states. When the pages cannot show it, give_up \
-with the status that names what stops it; what the run read comes back with it, cited and marked partial.";
 
 /// Said before the fields a run that ended without finishing changed, each with what it left there.
 pub(super) const CHANGED: &str =
