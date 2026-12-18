@@ -775,6 +775,29 @@ async fn test_a_slotted_image_is_placed_between_the_blocks_rendered_around_it() 
     h.close().await;
 }
 
+/// An element after inline text is placed after that text's block: the text is read into a block only when its run
+/// ends, so an image after an inline "Sign up" was placed before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_image_after_inline_text_is_placed_after_that_text() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<h1>Header</h1><span>Sign up</span><img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' \
+         width=20 height=20><h2>Gallery</h2>",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let named = |id: &Option<String>| {
+        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+    };
+    let image =
+        capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
+    let between = image.between.as_ref().expect("an image is placed");
+    assert_eq!((named(&between.before), named(&between.after)), (Some("Sign up".into()), Some("Gallery".into())));
+    h.close().await;
+}
+
 /// An element in a table row takes that row's place: the table is read as one block per row, each anchored on the
 /// table, so an image in the second row was placed before the table's first row.
 #[tokio::test(flavor = "multi_thread")]

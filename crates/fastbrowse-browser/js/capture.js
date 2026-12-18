@@ -784,8 +784,15 @@
     const generated = el.nodeType === 1 ? generatedOf(el) : el.host ? generatedOf(el.host) : ['', ''];
     let before = generated[0];
     // Descending preserves child blocks, but the owner's generated text still surrounds those blocks.
+    // Text before an element is read into a block only when its run ends, so an element reached after it waits for
+    // that block: placed when reached, an image after an inline "Sign up" sat before it. A run that has read no text
+    // yet places nothing, as the block it ends in holds only text from after the element.
+    const waiting = [];
     const flushRun = last => {
+      const read = reading.length;
       flush(run, before, last ? generated[1] : '', el);
+      if (reading.length > read) for (const place of waiting) place.count = read + 1;
+      waiting.length = 0;
       before = '';
     };
     const assigned = el.localName === 'slot' ? el.assignedNodes({ flatten: true }) : [];
@@ -795,7 +802,9 @@
         continue;
       }
       if (node.nodeType !== 1 || hidden(node) || node.hasAttribute('data-fastbrowse-cursor')) continue;
-      reached.set(node, { read: reading, count: reading.length });
+      const place = { read: reading, count: reading.length };
+      reached.set(node, place);
+      if (run.some(n => n.textContent.trim())) waiting.push(place);
       if (FRAMES.has(node.tagName)) {
         flushRun(false);
         enter(node, path);
