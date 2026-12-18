@@ -2480,8 +2480,7 @@ mod tests {
             let written = WrittenAnswer::new(vec![(claim.clone(), Vec::new())], false)
                 .unwrap()
                 .with_fields(vec![("price".into(), held.into())]);
-            let answer =
-                written_answer(
+            let answer = written_answer(
                 &StatedLowest,
                 &READS,
                 "Find the cheapest flight",
@@ -2493,7 +2492,7 @@ mod tests {
                 &HashSet::new(),
             )
             .await
-                    .unwrap();
+            .unwrap();
             assert_eq!(answer.problem.is_some(), problem, "{held}: {:?}", answer.problem);
             if let Some(problem) = answer.problem {
                 assert!(problem.contains("'price' holds '$489'"), "{problem}");
@@ -3957,7 +3956,7 @@ mod tests {
         assert!(claims.is_empty() && counted.is_empty());
         assert!(problem.unwrap().contains("A claim's total or extreme is not the one code works out"));
         told.insert(sum().tally.unwrap().counted().unwrap_or_default());
-        let (claims, _, _) = run(vec![sum()], told).await;
+        let (claims, _, _, _) = run(vec![sum()], told).await;
         assert!(claims.is_empty(), "a total written again is still refused");
     }
 

@@ -6,7 +6,7 @@ use fastbrowse_agent::agent::{Agent, RunOptions};
 use fastbrowse_agent::scripted::{ScriptedJev, ScriptedLLM};
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
-use fastbrowse_core::models::{Artifact, CostBasis, CostComponent, CostLine, LLMPurpose, Status};
+use fastbrowse_core::models::{Artifact, CostBasis, CostComponent, CostLine, JevPurpose, LLMPurpose, Status};
 use fastbrowse_core::page::{ActResult, Action, Capture, Observation, Page, PageResult};
 use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ impl LLMClient for GivesUpAfterReading {
                 json!({"next": "I read the fare, but the booking details failed after retries.",
                     "actions": [{"tool": "give_up", "status": "site_failed", "reason": "Details unavailable"}]})
             } else {
-                json!({"claims": [{"text": [{"prose": FARE}], "across": false, "evidence_ids": ["e0"]}]})
+                json!({"claims": [{"text": [{"prose": FARE}], "evidence_ids": ["e0"]}]})
             };
             let data = schema.validate_json(&reply.to_string()).map_err(LLMError::schema)?;
             Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
@@ -125,8 +125,10 @@ async fn test_a_site_failed_give_up_returns_the_fare_the_driver_read_before_any_
     assert!(answer.contains("Partial evidence only."), "{answer}");
     assert!(result.evidence.iter().any(|evidence| evidence.quote.contains(FARE)));
     // The stop's cost: one compose request over the page read whole, beside the driver's turn and the Jev question on
-    // its action. Before, the stop made no compose call and returned no answer.
+    // its action, and one Jev question on whether the composed claim needs a tally. Before, the stop made no compose
+    // call and returned no answer.
     assert_eq!(*llm.0.lock().unwrap(), [LLMPurpose::Action, LLMPurpose::Compose]);
-    let questions = result.cost.lines.iter().filter(|line| line.decision_purpose.is_some()).count();
-    assert_eq!(questions, 1, "the stop asks Jev nothing");
+    let purposes: Vec<_> = result.cost.lines.iter().filter_map(|line| line.decision_purpose).collect();
+    assert_eq!(purposes.len(), 2, "the stop asks Jev only whether its claim needs a tally: {purposes:?}");
+    assert_eq!(purposes.iter().filter(|purpose| **purpose == JevPurpose::TallyNeed).count(), 1, "{purposes:?}");
 }

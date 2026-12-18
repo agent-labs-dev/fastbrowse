@@ -372,7 +372,7 @@ async fn a_date_the_task_names_reaches_the_driver_worked_out() {
     }]});
     // The step limit stops the run on the home page it was shown, which the stop composes a partial answer from.
     case["llm"]["AnswerDraft"] = serde_json::json!({"claims": [{
-        "text": [{"prose": "The home page says Search the catalogue."}], "across": false, "evidence_ids": ["e1"]
+        "text": [{"prose": "The home page says Search the catalogue."}], "evidence_ids": ["e1"]
     }]});
     let (outcome, log) = play(&case).await;
     assert_eq!(outcome["status"], "budget_exceeded");

@@ -121,7 +121,7 @@ impl LLMClient for Driver {
         let mut turns = self.turns.lock().unwrap();
         let reply = match *turns {
             0 => json!({"next": "", "actions": [{"tool": "done", "answer": [
-                {"text": FARE, "quotes": [FARE], "across": false}
+                {"text": FARE, "quotes": [FARE]}
             ]}]}),
             1 => json!({"next": "", "actions": [{"tool": "goto", "url": SECOND_URL}]}),
             2 => {
