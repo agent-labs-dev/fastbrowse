@@ -1696,16 +1696,53 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
     let told = driver.told(3);
     assert!(
         told.contains(
-            "done was refused: A claim's count, total or extreme is not the one code works out from every \
-             note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3' from these \
+            "done was refused: A claim's count is not the one code works out from every note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3' from these \
              3 records read: 'Quote 1a by Ann"
         ),
         "{told}"
     );
-    // The driver is told which notes code counted, and how to say when one is not a record the claim counts (#1764).
-    assert!(told.contains("set its tally.scope to the records the task names"), "{told}");
+    // The driver is told which notes code counted, and what to write when one is not a record the claim counts (#1764).
+    assert!(told.contains("When each is a record the claim counts, write the count code found."), "{told}");
+    assert!(told.contains("write the count you read again, with the quotes it rests on"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+}
+
+/// Jev's leaning that a note is a record is not proof of it: on an addon page with an empty gallery it took the header's
+/// thumbnail for a gallery image however the question was put, and the driver's right answer of 0 could not end the run
+/// (#1764). Told once which notes code counted, the driver's count written again stands as its reading of the passages
+/// it quotes, and the answer says it is no count code checked. A count of 0 has no record to cite, so it quotes what
+/// shows there are none.
+#[tokio::test]
+async fn test_a_count_the_driver_writes_again_stands_as_its_reading() {
+    let page = "https://quotes.test/page/1/";
+    let none = |quotes: &[&str]| {
+        let mut done = count_as(&[page], "0");
+        done["actions"][0]["answer"][0]["quotes"] = json!(quotes);
+        done
+    };
+    let driver = Driver::new([count_as(&[page], "0"), none(&[]), none(&["Quote 1b by Bob"]), give_up()]);
+    let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes by Zed are there?").await;
+    let first = driver.told(1);
+    assert!(
+        first.contains("writes '0' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"),
+        "{first}"
+    );
+    assert!(first.contains("you are told this once"), "{first}");
+    // Written again with nothing quoted, the count rests on nothing.
+    let second = driver.told(2);
+    assert!(second.contains("A count has no quote to rest on"), "{second}");
+    assert!(second.contains("the passage that shows there are none"), "{second}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    let answer = result.answer.unwrap_or_default();
+    assert!(answer.contains("There are 0 quotes"), "{answer}");
+    assert!(
+        answer.contains(
+            "the agent's count of the passages quoted, not a checked count: counting every note read gave '1'"
+        ),
+        "{answer}"
+    );
+    assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);
 }
 
 /// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong

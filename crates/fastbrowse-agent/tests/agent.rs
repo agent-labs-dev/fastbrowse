@@ -364,7 +364,16 @@ async fn a_date_the_task_names_reaches_the_driver_worked_out() {
         "text": "the first Friday of December", "year": null, "month": 12, "day": null, "weekday": "friday",
         "nth": 1, "days_from_today": null, "months_from_now": null
     }]});
-    let (_, log) = play(&case).await;
+    // The step limit stops the run on the home page it was shown, which the stop composes a partial answer from.
+    case["llm"]["AnswerDraft"] = serde_json::json!({"claims": [{
+        "text": [{"prose": "The home page says Search the catalogue."}], "across": false, "evidence_ids": ["e1"]
+    }]});
+    let (outcome, log) = play(&case).await;
+    assert_eq!(outcome["status"], "budget_exceeded");
+    assert!(outcome["answer"].as_str().unwrap_or_default().contains("Search the catalogue."), "{}", outcome["answer"]);
+    let quotes: Vec<&str> =
+        outcome["evidence"].as_array().unwrap().iter().filter_map(|e| e["quote"].as_str()).collect();
+    assert_eq!(quotes, ["Search the catalogue."], "the claim cites the page it was read off");
     let extraction = log.iter().find(|call| call["llm"]["schema_name"] == "TaskDates").unwrap();
     let prompt = extraction["llm"]["messages"].as_str().unwrap();
     assert!(prompt.contains("Use month only for a named or numbered calendar month."), "{prompt}");
@@ -422,6 +431,12 @@ async fn transient_site_failures_are_retried_and_never_answer() {
             && !outcome["error"].as_str().unwrap_or_default().contains(words)
         {
             failures.push(format!("{ran}: error lacks {words:?}"));
+        }
+        // A stop answers with what the pages the driver was shown said, whatever its status.
+        if let Some(words) = expect["answer"].as_str()
+            && !outcome["answer"].as_str().unwrap_or_default().contains(words)
+        {
+            failures.push(format!("{ran}: answer {} lacks {words:?}", outcome["answer"]));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");

@@ -232,7 +232,10 @@ pub(super) fn render_view(
         }
     }
     if observation.inaccessible_frames > 0 {
-        out += &format!("\n{} frames could not be read.", observation.inaccessible_frames);
+        out += &format!(
+            "\n(not the page's text: frames of this page whose content was not read, so is not shown: {})",
+            observation.inaccessible_frames
+        );
     }
     out
 }
@@ -438,6 +441,24 @@ mod tests {
         let date =
             Control { input_type: Some("date".into()), ..Control::new("7", "textbox", "Start", [Operation::Fill]) };
         assert_eq!(line(&date, false), r#"[7] textbox "Start" (takes YYYY-MM-DD, such as 2026-11-16) can fill"#);
+    }
+
+    /// Written as a last line of the page's text, the count of unread frames was taken for the page's own words: a run
+    /// asked how many images a gallery holds answered 22 from "22 frames could not be read." (#1764).
+    #[test]
+    fn the_unread_frames_are_told_apart_from_the_pages_text() {
+        let observation: Observation = serde_json::from_value(serde_json::json!({
+            "url": "https://example.test/", "title": "t", "page_key": "k", "document_key": "d",
+            "controls": [], "captured_at": "2026-12-17T00:00:00Z", "viewport_text": "", "inaccessible_frames": 22, "tabs": []
+        }))
+        .unwrap();
+        let shown = render(&observation, &HashSet::new(), Some("Gallery"));
+        assert!(
+            shown.ends_with(
+                "Gallery\n(not the page's text: frames of this page whose content was not read, so is not shown: 22)"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]

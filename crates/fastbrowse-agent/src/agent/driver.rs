@@ -36,6 +36,23 @@ use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::schema::Schema;
 use fastbrowse_core::telemetry::BudgetExceeded;
 
+/// One entry of `Chat::sources`.
+#[derive(Debug, Clone)]
+pub(super) enum Source {
+    /// A page shown to the driver, or read without being shown, with the ids of the notes `Notes::record` read off it.
+    Page { capture: Box<fastbrowse_core::page::Capture>, shown: bool, read: Vec<String> },
+    /// Notes added beside any page read, superseding nothing: a sent commit's reply and a screenshot's reading.
+    Added(Vec<String>),
+}
+
+impl Source {
+    /// Whether this is the page `capture` is, one capture at one address.
+    fn is(&self, capture: &fastbrowse_core::page::Capture) -> bool {
+        matches!(self, Source::Page { capture: page, .. } if page.sha256 == capture.sha256
+            && crate::memory::address(&page.url) == crate::memory::address(&capture.url))
+    }
+}
+
 /// The conversation a run holds with the driver model.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chat {
@@ -89,10 +106,18 @@ pub(super) struct Chat {
     /// order's total on the page Finish replaces, was not on the page done is called on, and the run ended
     /// unverified with the total in its conversation (saucedemo-checkout).
     pub(super) shown: Vec<fastbrowse_core::page::Capture>,
+    /// Every page the run was shown or read notes off, and every note added beside a page read, in the order the run
+    /// met them, so a stop rebuilds its notes by replaying them (`Agent::replay_sources`). Recovered by matching notes
+    /// to pages afterwards, an older page read whole at a stop retired a newer fare a done had quoted, at the page's
+    /// address and then at a frame's.
+    pub(super) sources: Vec<Source>,
     /// The answer the latest done wrote, every quote of which a page held. What it names is the answer: a screenshot
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
+    /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
+    /// again stands as its reading.
+    pub(super) counts_told: HashSet<String>,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
     pub(super) record: Option<OutputModel>,
     /// The latest accepted done's `data`, as the caller's schema validated it.
@@ -196,7 +221,24 @@ impl Chat {
     pub(super) fn keep(&mut self, capture: fastbrowse_core::page::Capture) {
         let place = crate::memory::address(&capture.url);
         self.shown.retain(|shown| shown.sha256 != capture.sha256 || crate::memory::address(&shown.url) != place);
+        // A page shown again is met again: its notes are replayed after what was shown between.
+        let read = match self.sources.iter().position(|source| source.is(&capture)) {
+            Some(at) => match self.sources.remove(at) {
+                Source::Page { read, .. } => read,
+                Source::Added(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        self.sources.push(Source::Page { capture: Box::new(capture.clone()), shown: true, read });
         self.shown.push(capture);
+    }
+
+    /// Notes `read`, by id, as read off `capture`, kept in its place among the pages met, or met now if it was not shown.
+    pub(super) fn read_off(&mut self, capture: &fastbrowse_core::page::Capture, read: Vec<String>) {
+        match self.sources.iter_mut().find(|source| source.is(capture)) {
+            Some(Source::Page { read: held, .. }) => held.extend(read),
+            _ => self.sources.push(Source::Page { capture: Box::new(capture.clone()), shown: false, read }),
+        }
     }
 
     /// The number control `id` of `document` is shown as, given one the first time it is shown, kept for the run.
@@ -541,7 +583,7 @@ has a tally: code checks its value against every record read and against an extr
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
 pages to the address of every page shown to you that its records are on, including the page of each record a comparison rules out, since code compares only the records of the pages named, and quote no record: its quotes hold only \
-what else the claim states, or are empty. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
+what else the claim states, or are empty. A count of 0 has no record to cite, so it quotes what shows there are none, such as the empty list's heading or its message. Any other claim has pages empty. Set tally to {op (count, sum, min or max), of (the kind of one record, in the singular, such as \"quote\"), scope (which \
 of them the task lets count, such as \"by Albert Einstein\", or null for all; never a selection by value; scope holds every qualifier the task puts on the records, such as a category, rating, price limit or state, including one a pronoun such as \"them\" or \"those\" refers back to, and is null only when the task puts no qualifier), field (the \
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
@@ -553,14 +595,18 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 with across false has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim with across true has no tally, a tally's value is not the one code works out from every record read, \
-or a minimum or maximum names a record other than the one code finds at that value. A refused tally quotes the records \
-code counted: when one is not a record the claim counts, set tally.scope to the records the task names rather than \
-copying code's value.
+a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
+refused tally quotes the records code counted, each judged a record from its text, which does not prove it is one. \
+When each is a record the claim counts, write code's value. When one is not, do not copy code's value: for a total or \
+an extreme, set tally.scope to the records the task names and write the value of the records left; for a count, \
+write the count you read again, with the quotes it rests on. Code tells you a count's records once: written again, \
+your count stands as your reading of its quotes, and the answer says it is not a count code checked.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
 task needs, or what the task names does not exist), site_failed (the site failed and retrying has not cleared it, \
-or it failed on a send whose result is nowhere to see). The status names what keeps the task from finishing: a \
+or it failed on a send whose result is nowhere to see). What the run read comes back with every give_up, cited and \
+marked partial, so giving up loses nothing read. The status names what keeps the task from finishing: a \
 sign-in or check met only on a way the task does not need, such as looking for the record of a send that failed, is not \
 it. When the task asks across every page or each page of a list, \
 read the pages in order through the page's own next-page control and do not give up while any page is unread; give \
@@ -1954,6 +2000,11 @@ impl Agent {
             for shown in &mut state.chat.shown {
                 *shown = self.masked(shown);
             }
+            for source in &mut state.chat.sources {
+                if let Source::Page { capture, .. } = source {
+                    **capture = self.masked(capture);
+                }
+            }
             // Pixels cannot be checked for a value learnt after they were taken, so no screenshot from before goes on.
             for message in chat_images(&mut state.chat.messages) {
                 message.images.clear();
@@ -2448,6 +2499,8 @@ mod tests {
         assert!(SYSTEM.contains("even when a page's order by that value or its own summary of the list"));
         assert!(SYSTEM.contains("place in the order the page lists it, such as the first result"));
         assert!(SYSTEM.contains("sets across true even when it quotes only that one record"));
+        // A run that gave up on a site error after reading its fare returned only the fields it changed (#1800).
+        assert!(SYSTEM.contains("What the run read comes back with every give_up, cited and marked partial"));
         assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("A claim with across true always has a tally"));
@@ -2460,9 +2513,12 @@ mod tests {
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
         // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
-        assert!(
-            SYSTEM.contains("when one is not a record the claim counts, set tally.scope to the records the task names")
-        );
+        assert!(SYSTEM.contains("each judged a record from its text, which does not prove it is one"));
+        assert!(SYSTEM.contains("for a total or an extreme, set tally.scope to the records the task names"));
+        // Jev took the header's thumbnail for a gallery image however asked, so a right count of 0 never stood (#1764).
+        assert!(SYSTEM.contains("for a count, write the count you read again, with the quotes it rests on"));
+        assert!(SYSTEM.contains("your count stands as your reading of its quotes"));
+        assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
         assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));

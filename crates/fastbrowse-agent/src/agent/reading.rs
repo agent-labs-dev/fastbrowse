@@ -5,6 +5,7 @@ use fastbrowse_core::py::text;
 use serde_json::Map;
 
 use super::Agent;
+use super::driver::Source;
 use super::state::RunState;
 use fastbrowse_core::models::{Evidence, FactReader};
 
@@ -131,6 +132,62 @@ impl Agent {
         self.end_read(state, capture, current, compose);
         state.compose |= compose;
         Ok(ids)
+    }
+
+    /// Rebuild the notes a stopped run's composer is given by replaying every page the run met, in the order it met
+    /// them: each page's notes are recorded off it again, and a page the driver was shown that no note came from, or one a
+    /// single picked note kept whole for the composer, is read whole there, as a done naming it in `pages` reads it. Notes come only from a done's quotes, so a driver that read a fare
+    /// and gave up as site_failed before any done returned an empty answer (#1800). `Notes::record` supersedes as it did
+    /// live, at every address a page holds, its frames' included, so the newest page met stands. Every note read off a
+    /// page is recorded again, retired or not, since the replay works out what supersedes what itself: kept to the notes
+    /// standing at the stop, a fare shown again after a later one retired it stayed retired, though it was shown last.
+    pub(super) fn replay_sources(&self, state: &mut RunState) {
+        let sources = state.chat.sources.clone();
+        let notes = |state: &RunState, ids: &[String]| -> Vec<Fact> {
+            ids.iter().filter_map(|id| state.notes.facts_by_id().get(id).cloned()).collect()
+        };
+        let unread =
+            |state: &RunState, read: &[String]| !read.iter().any(|id| state.notes.facts_by_id().contains_key(id));
+        // A page a single picked fact kept whole for the composer is read whole where it was met when the stop composes:
+        // kept aside and added at composing, its facts superseded nothing, so a frame fare it showed unquoted left the
+        // older fare it replaced standing beside it. A stop that does not compose answers from the notes alone, as a
+        // done does, and a composer it never needed was asked to write the answer.
+        let composing = state.compose
+            || sources
+                .iter()
+                .any(|source| matches!(source, Source::Page { shown: true, read, .. } if unread(state, read)));
+        let whole = state.read_whole.clone();
+        for source in &sources {
+            match source {
+                Source::Page { capture, shown, read } => {
+                    let unread = unread(state, read);
+                    if unread && !shown {
+                        continue;
+                    }
+                    let kept = whole.iter().any(|page| page.sha256 == capture.sha256 && page.url == capture.url);
+                    let mut facts = notes(state, read);
+                    let read_whole = unread || (kept && composing);
+                    if read_whole {
+                        facts.extend(crate::retrieval::whole_page_facts(capture));
+                        if !facts.is_empty() {
+                            self.seen()
+                                .read_captures
+                                .entry(capture.sha256.clone())
+                                .or_insert_with(|| capture.text.clone());
+                        }
+                        state.compose = true;
+                    }
+                    self.record_read(state, capture, facts, read_whole || !kept);
+                }
+                // Added beside a page, such a note supersedes nothing; added again, it stands again if a page replayed
+                // before it retired it.
+                Source::Added(ids) => {
+                    for fact in notes(state, ids) {
+                        state.notes.add(fact);
+                    }
+                }
+            }
+        }
     }
 
     /// Record the facts read off the page in front.

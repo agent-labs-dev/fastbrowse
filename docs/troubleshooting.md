@@ -20,10 +20,9 @@ The CLI prints the status, cost and step count, then the error and anything the 
 
 **Partial results.**
 
-- A run that stops `budget_exceeded` or `error` after reading something still returns those cited quotes, so check
-  `evidence` before you browse again.
-- Other stops can retain an already checked partial answer while its source evidence remains unchanged, including a
-  sign-in wall or pending authorization.
+- Every stop, whatever its status, returns a partial answer written from the pages the run read, each claim citing
+  quotes cut from those pages, so check `answer` and `evidence` before you browse again. This includes a run that
+  gave up before it answered, such as one that read a fare and then met a site error.
 - Treat any returned answer as partial. Some start with `Partial evidence only.`; use the status to determine whether
   the task completed.
 
