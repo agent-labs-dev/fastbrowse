@@ -895,7 +895,9 @@ impl Agent {
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
         let mut stated = action.clone();
-        stated.push(&steps_taken(&state.history).map_plain(|quoted| self.redact(quoted)));
+        let open = (observation.modal.as_deref().filter(|name| !name.is_empty()))
+            .map(|name| (name, observation.document_key.as_str()));
+        stated.push(&steps_taken(&state.history, open).map_plain(|quoted| self.redact(quoted)));
         let action = &stated;
         let mut questions = IndexMap::new();
         if let Some(irreversible) = irreversible {
@@ -1709,9 +1711,13 @@ fn unclicked_commit<'a>(
 /// The steps a run took, in order, as the facts a condition is judged against: a task says "then" of steps whose
 /// effect the page no longer shows. Empty when the run took none. A secret's value is never named.
 ///
+/// The step that opened `open`, the dialog open now on its document, says so: listed as a bare "upload 'Logo'", the
+/// step read as the attach the task asked for already done, and the crop dialog's Save As Logo it opened as an extra
+/// change, 0.17 to 0.23 requested; told the upload opened that dialog, 0.78 to 0.85 (#1779).
+///
 /// Each line's words are code's and what it quotes is the page's or the caller's, so a one-character secret blanks
 /// none of the words (#1631).
-pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
+pub(super) fn steps_taken(history: &[HistoryEntry], open: Option<(&str, &str)>) -> Text {
     let mut steps = Text::default();
     for entry in history.iter().filter(|entry| entry.outcome == StepOutcome::Executed) {
         // Back, Escape and a wait have no target, and are the steps the page shows no trace of.
@@ -1726,6 +1732,13 @@ pub(super) fn steps_taken(history: &[HistoryEntry]) -> Text {
                 steps.push_rule(" with ");
                 steps.push_plain(&text::repr(text));
             }
+        }
+        if let Some((name, _)) =
+            entry.opened_modal.as_ref().filter(|(name, document)| open == Some((name.as_str(), document.as_str())))
+        {
+            steps.push_rule(", which opened the dialog ");
+            steps.push_plain(&text::repr(name));
+            steps.push_rule(", open now");
         }
         // Listed as a plain click, a press Chrome sent no click for read as the commit made, and the retry was judged
         // not asked for or the commit judged done on a page showing nothing posted (#1723).
