@@ -583,10 +583,6 @@ def _select(only: list[str]) -> list[BenchTask]:
     return [t for t in tasks if t.id in only]
 
 
-def _cassette_path(directory: Path, task: str) -> Path:
-    return directory / f"{task}.jsonl"
-
-
 async def run_suite(args: argparse.Namespace) -> int:
     """`record`, `fill` or `replay` every selected task, writing the run after each one."""
     mode: str = args.command
@@ -606,7 +602,7 @@ async def run_suite(args: argparse.Namespace) -> int:
         stale.unlink()
     spend = Spend(args.budget) if forward is not None else None
     for task in tasks:
-        path = _cassette_path(args.cassettes, task.id)
+        path = args.cassettes / task.id
         if spend is not None and spend.reached():
             print(f"budget: ${spend.spent:.4f} of ${spend.limit:.2f} spent; stopping before {task.id}", flush=True)
             break
@@ -618,7 +614,7 @@ async def run_suite(args: argparse.Namespace) -> int:
                     "agent_fastbrowse": version("fastbrowse"),
                 },
             )
-        elif path.exists():
+        elif Cassette.is_cassette(path):
             cassette = Cassette.load(path)
         else:
             raise SystemExit(f"{task.id}: no cassette at {path}; record it first")

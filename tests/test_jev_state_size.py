@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from fastbrowse.evals.replay import Cassette, Exchange
 from scripts.jev_state_size import characters, profile
 
 
@@ -18,13 +19,19 @@ def test_profiles_count_unanswered_states_without_inventing_tokens(tmp_path: Pat
             ]
         )
     )
-    cassette = tmp_path / "cassette.jsonl"
-    cassette.write_text(
-        json.dumps({"cassette": 1, "task": "t"})
-        + "\n"
-        + json.dumps({"request": request, "body": '{"usage":{"input_tokens":60}}'})
-        + "\n"
+    cassette = tmp_path / "cassette"
+    exchange = Exchange(
+        key="",
+        path="/jev/v1/decide",
+        purpose="jev:carried",
+        model=None,
+        request=request,
+        status=200,
+        content_type="application/json",
+        body='{"usage":{"input_tokens":60}}',
+        latency=0.0,
     )
+    Cassette(task="t", exchanges=[exchange]).save(cassette)
     measured = profile([trace, cassette])["kinds"]["carried"]
     assert measured["requests"] == 3
     assert measured["metered_requests"] == 2

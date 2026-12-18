@@ -116,8 +116,7 @@ Timings come from a shared laptop and vary run to run. Compare medians from runs
 - `<out>/logs/<task>.requests.jsonl`, written by every run: each request the agent sent, with the response it got,
   as trace lines for `scripts/jev_state_size.py`. A fill writes its last pass only, since each pass runs the task
   again from the start and summing them would count one run's requests once per pass.
-- `cassettes/<task>.jsonl`: one plain JSONL file per task, so a diff shows which requests a change added. The first
-  line holds the recording date, version and models; every other line is one request and its response, in the order
-  they arrived. When selected exchanges are
-  recorded again, `rerecorded_exchanges` names their request keys, models and request timestamps. Their response
-  bodies, usage costs and latency come from those new requests; unchanged exchanges retain their original recording.
+- `cassettes/<task>/`: one directory per task, so a refill adds only the requests it recorded and a diff shows
+  which ones a change added. `cassette.json` holds the recording date, version and models, and lists the exchanges
+  in the order they arrived; `exchanges/<sha256>.json` is one request and its response, named by the digest of its
+  own bytes; `images/<sha256>.<ext>` is a screenshot a request carried, stored once however many requests resend it.

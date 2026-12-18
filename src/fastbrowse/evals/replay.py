@@ -17,6 +17,7 @@ A miss is the signal that two runs asked different questions. Each is logged wit
 unified diff against the nearest body recorded on the same path.
 """
 
+import base64
 import contextlib
 import difflib
 import hashlib
@@ -35,7 +36,7 @@ from typing import Any, Self
 
 import httpx
 
-CASSETTE_VERSION = 1
+CASSETTE_VERSION = 2
 
 JEV_MOUNT = "/jev"
 LLM_MOUNT = "/llm"
@@ -316,7 +317,7 @@ class Exchange:
     fixture_origin: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        """The exchange as one line of a cassette: what a reviewer reads first (the question's purpose and model)
+        """The exchange as a cassette stores it: what a reviewer reads first (the question's purpose and model)
         comes first. The request keeps its keys as the agent wrote them: a request's key numbers its target ids by first
         appearance, so sorting them would rekey it."""
         return {
@@ -363,40 +364,128 @@ class Miss:
 
 @dataclass
 class Cassette:
-    """Every exchange of one task, in the order the responses arrived.
+    """Every exchange of one task, in the order the responses arrived, stored as a directory so a refill writes only
+    what changed: a refill that appended a few exchanges to one multi-MB file stored that whole file again (#1810).
 
-    A cassette file is plain JSONL, so a diff shows which exchanges a change added or dropped. The order is kept, not
-    sorted: the same request is served its responses in recorded order.
+        <task>/cassette.json              the head: version, task, meta, and the exchange ids in recorded order
+        <task>/exchanges/<sha256>.json    one exchange, named by the sha256 of its own bytes
+        <task>/images/<sha256>.<ext>      a screenshot a request carried, named by the sha256 of its bytes
+
+    An LLM request resends the screenshots of every earlier turn, so each is stored once and the request names it
+    (`IMAGE_REF`). The order is kept, not sorted: the same request is served its responses in recorded order.
     """
 
     task: str
     exchanges: list[Exchange] = field(default_factory=list[Exchange])
     meta: dict[str, Any] = field(default_factory=dict[str, Any])
 
-    def save(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        head = {"cassette": CASSETTE_VERSION, "task": self.task, **self.meta}
-        lines = [json.dumps(head, sort_keys=True)]
-        lines.extend(json.dumps(exchange.to_json(), ensure_ascii=False) for exchange in self.exchanges)
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    def save(self, directory: Path) -> None:
+        """Write the cassette, adding only the exchange and image files it lacks and removing the ones it no longer
+        lists, so an unchanged exchange keeps its file and git stores nothing new for it."""
+        (directory / EXCHANGES).mkdir(parents=True, exist_ok=True)
+        (directory / IMAGES).mkdir(exist_ok=True)
+        images: dict[str, bytes] = {}
+        ids: list[str] = []
+        for exchange in self.exchanges:
+            data = exchange.to_json()
+            data["request"] = store_images(data["request"], images)
+            raw = (json.dumps(data, ensure_ascii=False) + "\n").encode()
+            name = hashlib.sha256(raw).hexdigest()
+            ids.append(name)
+            path = directory / EXCHANGES / f"{name}.json"
+            if not path.exists():
+                path.write_bytes(raw)
+        for name, raw in images.items():
+            path = directory / IMAGES / name
+            if not path.exists():
+                path.write_bytes(raw)
+        for stale in (directory / EXCHANGES).iterdir():
+            if stale.name.removesuffix(".json") not in ids:
+                stale.unlink()
+        for stale in (directory / IMAGES).iterdir():
+            if stale.name not in images:
+                stale.unlink()
+        head = {**self.meta, "cassette": CASSETTE_VERSION, "task": self.task, "exchanges": ids}
+        (directory / HEAD).write_text(json.dumps(head, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
     @staticmethod
     def is_cassette(path: Path) -> bool:
-        """Whether a JSONL file is a cassette, which opens with a head line naming its version, and not a run trace."""
-        with path.open(encoding="utf-8") as lines:
-            head = json.loads(next(lines, "null"))
-        return isinstance(head, dict) and "cassette" in head
+        """Whether a path is a cassette directory, and not a run trace."""
+        return (path / HEAD).is_file()
 
     @classmethod
-    def load(cls, path: Path) -> Self:
-        with path.open(encoding="utf-8") as lines:
-            head = json.loads(next(lines))
-            if head.get("cassette") != CASSETTE_VERSION:
-                raise ValueError(f"{path}: cassette version {head.get('cassette')!r}, expected {CASSETTE_VERSION}")
-            exchanges = [Exchange.from_json(json.loads(line)) for line in lines if line.strip()]
+    def load(cls, directory: Path) -> Self:
+        head = json.loads((directory / HEAD).read_text(encoding="utf-8"))
+        if head.get("cassette") != CASSETTE_VERSION:
+            raise ValueError(f"{directory}: cassette version {head.get('cassette')!r}, expected {CASSETTE_VERSION}")
+        images: dict[str, str] = {}
+        exchanges = []
+        for name in head.pop("exchanges"):
+            data = json.loads((directory / EXCHANGES / f"{name}.json").read_text(encoding="utf-8"))
+            data["request"] = restore_images(data["request"], directory / IMAGES, images)
+            exchanges.append(Exchange.from_json(data))
         task = head.pop("task")
         head.pop("cassette")
         return cls(task=task, exchanges=exchanges, meta=head)
+
+
+HEAD = "cassette.json"
+EXCHANGES = "exchanges"
+IMAGES = "images"
+
+IMAGE_REF = "cassette_image"
+"""The member of the object that stands for a stored image in a request: `{"cassette_image": "<sha256>.<ext>",
+"prefix": "data:image/png;base64,"}`, read back as the prefix and the image's base64. The prefix is empty for a Jev
+asset's bare `data_base64`."""
+
+_DATA_URL = re.compile(r"(data:image/([a-z0-9.+-]+);base64,)(.+)", re.DOTALL)
+
+
+def _image_ref(prefix: str, ext: str, payload: str, images: dict[str, bytes]) -> dict[str, str] | None:
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError:
+        return None
+    if base64.b64encode(raw).decode() != payload:
+        return None  # read back it would not be the same text, so it stays inline
+    name = f"{hashlib.sha256(raw).hexdigest()}.{ext}"
+    images[name] = raw
+    return {IMAGE_REF: name, "prefix": prefix}
+
+
+def store_images(value: Any, images: dict[str, bytes]) -> Any:
+    """A request with each image it carries, in the two forms `canonical_value` keys as one image, replaced by a
+    reference, and the image's bytes added to `images` by file name."""
+    if isinstance(value, str):
+        match = _DATA_URL.fullmatch(value)
+        return (_image_ref(match[1], match[2], match[3], images) if match else None) or value
+    if isinstance(value, list):
+        return [store_images(item, images) for item in value]
+    if isinstance(value, dict):
+        if IMAGE_REF in value:
+            raise ValueError(f"a request holds a `{IMAGE_REF}` member, which a cassette could not tell from an image")
+        stored = {key: store_images(item, images) for key, item in value.items()}
+        if value.get("type") == "image" and isinstance(value.get("data_base64"), str):
+            ext = value.get("format") if isinstance(value.get("format"), str) else ""
+            ref = _image_ref("", ext if re.fullmatch(r"[a-z0-9]+", ext) else "bin", value["data_base64"], images)
+            if ref is not None:
+                stored["data_base64"] = ref
+        return stored
+    return value
+
+
+def restore_images(value: Any, directory: Path, cache: dict[str, str]) -> Any:
+    """A stored request with each image reference read back into the text the agent sent."""
+    if isinstance(value, list):
+        return [restore_images(item, directory, cache) for item in value]
+    if isinstance(value, dict):
+        if IMAGE_REF in value:
+            name = value[IMAGE_REF]
+            if name not in cache:
+                cache[name] = base64.b64encode((directory / name).read_bytes()).decode()
+            return value["prefix"] + cache[name]
+        return {key: restore_images(item, directory, cache) for key, item in value.items()}
+    return value
 
 
 def response_cost(body: str) -> float | None:
