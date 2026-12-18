@@ -162,9 +162,9 @@ jobs:
           # the job is given this shard's and no shard number.
           REFILL_TASKS: ${{ toJSON(fromJSON(needs.plan.outputs.shards)[matrix.shard]) }}
           REFILL_BUDGET: ${{ fromJSON(needs.plan.outputs.budgets)[matrix.shard] }}
-      # download-artifact extracts a lone matched artifact straight into `path` and several into one directory
-      # each, so a shard's files carry their own `refill-result-<n>/` directory inside the artifact: publish then
-      # finds that directory whether one shard ran or many.
+      # Publish downloads with merge-multiple, so every artifact extracts straight into one directory and a shard's
+      # files carry their own `refill-result-<n>/` directory inside the artifact: publish finds each shard's
+      # directory whether one shard ran or many.
       - name: Put the shard's files in its own directory
         if: always()
         run: |
@@ -199,8 +199,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          # Each artifact holds its own `refill-result-<n>/` directory, so one shard extracts like many.
+          # merge-multiple extracts every matched artifact straight into `path` (a lone one always does), and each
+          # holds its own `refill-result-<n>/` directory, so one shard lays out like many.
           pattern: refill-result-*
+          merge-multiple: true
           path: refill-result
       - name: Judge the fill, commit the cassettes if accepted, and tell the pull request
         run: python3 scripts/cassette_refill.py publish
