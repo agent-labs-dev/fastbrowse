@@ -245,6 +245,23 @@ async fn test_a_page_header_groups_its_own_fields_and_no_others() {
     h.close().await;
 }
 
+// A landmark nested in another is its own part: the search in an <aside> inside <main> is never beside main's Save,
+// even when main's own fields sit directly in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_nested_landmark_keeps_its_fields_out_of_the_outer_group() {
+    let Some(h) = harness().await else { return };
+    let page = observe_body(
+        &h,
+        "<main><aside><label>Search<input type=search></label></aside>\
+         <label>Name<input></label><button type=button>Save</button></main>",
+    )
+    .await;
+    assert!(beside(&page, "Save", "Name"));
+    assert!(!beside(&page, "Save", "Search"));
+    assert!(find(&page, "Search").group_id.is_none() && find(&page, "Search").groups.is_empty());
+    h.close().await;
+}
+
 // Two settings in one section, each with its own button: each button is beside its own field, not the other's.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_two_settings_in_one_section_each_keep_their_own_field() {

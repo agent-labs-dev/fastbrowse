@@ -1744,10 +1744,16 @@
     // Every container around e holds e: a field counts itself among the fields it finds.
     const self = e.matches(FIELDS) ? 1 : 0;
     for (let p = e.parentElement; p && p !== body; p = p.parentElement) {
-      if (descendants(p, FIELDS).length > self) return p;
+      if (Array.from(descendants(p, FIELDS)).filter(f => inPart(f, p)).length > self) return p;
       if (isPart(p)) break;
     }
     return null;
+  };
+  // Whether `f` sits in `container` with no declared part between them: an <aside> search inside a <main> is the
+  // aside's, so a Save beside the main's own fields is never told what the search holds.
+  const inPart = (f, container) => {
+    for (let q = f.parentElement; q && q !== container; q = q.parentElement) if (isPart(q)) return false;
+    return true;
   };
   // Each inferred group by container, and the source element of each control, so a field can name the groups it sits
   // in once every control is read.
@@ -2902,8 +2908,10 @@
   if (groups.size)
     for (const c of controls) {
       const within = [];
-      for (let p = sources.get(c.id)?.parentElement; p; p = p.parentElement)
+      for (let p = sources.get(c.id)?.parentElement; p; p = p.parentElement) {
         if (groups.has(p)) within.push(String(identity(p)));
+        if (isPart(p)) break;
+      }
       if (within.length) c.groups = within;
     }
 
