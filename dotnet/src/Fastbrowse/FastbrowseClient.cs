@@ -76,7 +76,7 @@ public sealed class FastbrowseClient : IAsyncDisposable
         {
             environment[name] = value;
         }
-        string binary = Binaries.Resolve(options.BinaryPath, environment, AppContext.BaseDirectory);
+        string binary = Binaries.Resolve(options.BinaryPath, environment);
         var start = new ProcessStartInfo(binary)
         {
             ArgumentList = { "serve", "--stdio" },

@@ -26,11 +26,5 @@
 
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
-    <!--
-      Each platform's binary, which the release stages under runtimes/<rid>/native before it packs. A consuming app
-      gets them in its output's runtimes/<rid>/native, or the one for its own runtime beside it when it publishes for
-      one runtime.
-    -->
-    <None Include="../../runtimes/**/*" Pack="true" PackagePath="runtimes/" />
   </ItemGroup>
 </Project>

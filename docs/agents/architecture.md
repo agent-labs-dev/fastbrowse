@@ -30,10 +30,10 @@ The run loop is [crates/fastbrowse-agent/src/agent](../../crates/fastbrowse-agen
   they share, so a flag means the same thing in all of them. `serve` is `fastbrowse serve --stdio`: it calls
   `run_task` for another process over JSON-RPC, one run at a time, and adds no agent logic. Its messages are the
   types in [protocol.rs](../../crates/fastbrowse-core/src/protocol.rs), written as JSON Schema to [protocol/schema.json](../../protocol/schema.json); [output_schema.rs](../../crates/fastbrowse-core/src/output_schema.rs) turns a caller's JSON Schema into an `output_schema`.
-- **[go](../../go)**, **[java](../../java)** and **[dotnet](../../dotnet)** are the Go, Java (`dev.agentlabs:fastbrowse`, built from a checkout and not published) and .NET
-  (`Fastbrowse`) clients. Each starts `serve` as the SDK does, with types generated from `protocol/schema.json`
+- **[go](../../go)**, **[java](../../java)** and **[dotnet](../../dotnet)** are the Go, Java (`dev.agentlabs:fastbrowse`) and .NET
+  (`Fastbrowse`) clients, built from a checkout and not published. Each starts `serve` as the SDK does, with types generated from `protocol/schema.json`
   (`go generate`, [java_types.py](../../scripts/java_types.py), [dotnet_types.py](../../scripts/dotnet_types.py)). The release pins
-  the Go module's binary archives by SHA-256 ([go_binaries.py](../../scripts/go_binaries.py)), and packs .NET's under `runtimes/<rid>/native`.
+  the Go module's binary archives by SHA-256 ([go_binaries.py](../../scripts/go_binaries.py)).
 - **[apps/desktop](../../apps/desktop)** is the Electron desktop app: a serve client through the TypeScript SDK that also plays the extension's side of the relay over `webContents.debugger`, and answers `run/authorize` and `run/steer` for the person. It carries no agent logic ([ADR 0006](../adr/0006-desktop-app-on-electron-over-serve.md)), and the extension backend stays beside it ([ADR 0007](../adr/0007-extension-backend-kept-beside-the-desktop-app.md)).
 - **[packages/sdk](../../packages/sdk)** is the TypeScript SDK, `fastbrowse` on npm. It starts `serve` and knows the agent by
   the protocol alone; [its types](../../packages/sdk/src/protocol.ts) are generated from `protocol/schema.json` (`npm run generate:sdk`).

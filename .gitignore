@@ -20,7 +20,6 @@ node_modules/
 # Cargo output and the locally built Node addon.
 /target/
 /java/target/
-/dotnet/runtimes/
 /dotnet/**/bin/
 /dotnet/**/obj/
 crates/fastbrowse-node/*.node
