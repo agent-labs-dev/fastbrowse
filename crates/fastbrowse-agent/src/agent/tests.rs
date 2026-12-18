@@ -8513,3 +8513,6 @@ mod stopped_chronology;
 
 #[path = "tests/stopped_revisit.rs"]
 mod stopped_revisit;
+
+#[path = "tests/stopped_frame_context.rs"]
+mod stopped_frame_context;

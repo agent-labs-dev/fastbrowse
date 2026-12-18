@@ -135,38 +135,41 @@ impl Agent {
     }
 
     /// Rebuild the notes a stopped run's composer is given by replaying every page the run met, in the order it met
-    /// them: each page's notes are recorded off it again, and a page the driver was shown that no note came from is read
-    /// whole, as a done naming it in `pages` reads it. Notes come only from a done's quotes, so a driver that read a fare
+    /// them: each page's notes are recorded off it again, and a page the driver was shown that no note came from, or one a
+    /// single picked note kept whole for the composer, is read whole there, as a done naming it in `pages` reads it. Notes come only from a done's quotes, so a driver that read a fare
     /// and gave up as site_failed before any done returned an empty answer (#1800). `Notes::record` supersedes as it did
     /// live, at every address a page holds, its frames' included, so the newest page met stands. Every note read off a
     /// page is recorded again, retired or not, since the replay works out what supersedes what itself: kept to the notes
     /// standing at the stop, a fare shown again after a later one retired it stayed retired, though it was shown last.
     pub(super) fn replay_sources(&self, state: &mut RunState) {
         let sources = state.chat.sources.clone();
-        // A page a single picked fact kept whole for the composer stays kept whole when its notes are recorded again.
+        // A page a single picked fact kept whole for the composer is read whole where it was met: kept aside and added
+        // at composing, its facts superseded nothing, so a frame fare it showed unquoted left the older fare it replaced
+        // standing beside it.
         let whole = state.read_whole.clone();
         let notes = |state: &RunState, ids: &[String]| -> Vec<Fact> {
             ids.iter().filter_map(|id| state.notes.facts_by_id().get(id).cloned()).collect()
         };
         for source in &sources {
             match source {
-                Source::Page { capture, shown, read }
-                    if !read.iter().any(|id| state.notes.facts_by_id().contains_key(id)) =>
-                {
-                    if !shown {
+                Source::Page { capture, shown, read } => {
+                    let mut facts = notes(state, read);
+                    let unread = facts.is_empty();
+                    if unread && !shown {
                         continue;
                     }
-                    let facts = crate::retrieval::whole_page_facts(capture);
-                    if !facts.is_empty() {
-                        self.seen().read_captures.entry(capture.sha256.clone()).or_insert_with(|| capture.text.clone());
+                    let kept = whole.iter().any(|page| page.sha256 == capture.sha256 && page.url == capture.url);
+                    if unread || kept {
+                        facts.extend(crate::retrieval::whole_page_facts(capture));
+                        if !facts.is_empty() {
+                            self.seen()
+                                .read_captures
+                                .entry(capture.sha256.clone())
+                                .or_insert_with(|| capture.text.clone());
+                        }
+                        state.compose = true;
                     }
                     self.record_read(state, capture, facts, true);
-                    state.compose = true;
-                }
-                Source::Page { capture, read, .. } => {
-                    let facts = notes(state, read);
-                    let kept = whole.iter().any(|page| page.sha256 == capture.sha256 && page.url == capture.url);
-                    self.record_read(state, capture, facts, !kept);
                 }
                 // Added beside a page, such a note supersedes nothing; added again, it stands again if a page replayed
                 // before it retired it.
