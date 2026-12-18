@@ -192,6 +192,10 @@ impl Schema for AnswerDraft {
 /// page 1 of 3 partial in 1 of 3 runs that Jev's coverage passed at 0.96, and the run ended unverified (#1194).
 type Drafted = (Option<Vec<String>>, bool, Vec<BoundClaim>);
 
+/// What the driver wrote its claims with: the counts it was already told the records of, and the data fields it gave
+/// a tally's value in.
+type DriverWrote<'a> = (&'a HashSet<String>, &'a [(String, String)]);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourcePart {
@@ -1416,7 +1420,7 @@ async fn finished_answer(
     ledger: Option<&Ledger>,
     reports: bool,
     steps: &[Value],
-    driver: Option<(&HashSet<String>, &[(String, String)])>,
+    driver: Option<DriverWrote<'_>>,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
     let (claims, problem, told, data_problem) =
@@ -1446,7 +1450,7 @@ async fn worked_claims(
     notes: &Notes,
     ledger: Option<&Ledger>,
     steps: &[Value],
-    driver: Option<(&HashSet<String>, &[(String, String)])>,
+    driver: Option<DriverWrote<'_>>,
 ) -> Result<(Vec<Claim>, Option<String>, Vec<String>, Option<String>)> {
     let (driver, fields) = (driver.map(|(told, _)| told), driver.map_or(&[][..], |(_, fields)| fields));
     if claims.is_empty() {
