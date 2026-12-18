@@ -1102,7 +1102,7 @@ def test_the_fill_job_is_a_matrix_over_the_plans_shards_that_keeps_the_others_wh
     download = next(
         step for step in jobs["publish"]["steps"] if str(step.get("uses", "")).startswith("actions/download")
     )
-    assert download["with"]["pattern"] == "refill-result-*" and "merge-multiple" not in download["with"]
+    assert download["with"]["pattern"] == "refill-result-*" and download["with"]["merge-multiple"] is True
 
 
 def test_a_task_that_passed_is_committable_when_another_was_rejected_or_never_reached() -> None:
