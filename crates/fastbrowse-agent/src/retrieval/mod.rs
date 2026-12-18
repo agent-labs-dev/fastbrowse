@@ -12,6 +12,8 @@ mod iso4217;
 mod reduction;
 mod screenshot;
 mod tally;
+pub(crate) use answers::PARTIAL;
+pub(crate) use tally::{TallyNeed, needs_tally};
 pub(crate) mod text;
 
 pub use answers::{Claim, ComposedAnswer, assemble_answer, compose, draft_answer, marked_partial, partial_answer};

@@ -22,7 +22,7 @@ use fastbrowse_core::schema::{Field, ModelTy, Schema, Ty};
 use fastbrowse_core::telemetry::Ledger;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::answers::{TYPED, context_limit, request_bytes};
 use super::reduction::{GroupReads, Within, group_text, select_extremes};
@@ -148,6 +148,9 @@ pub struct Worked {
     pub evidence_ids: Vec<String>,
     pub winner_ids: Option<Vec<String>>,
     pub winner_records: Vec<Vec<String>>,
+    /// For an extreme whose value is the record it names, the compared value at that record: a data field stating the
+    /// cheapest fare beside a claim naming the cheapest flight was refused, since only the name was a computed value.
+    pub compared: Option<String>,
     /// A fault in the draft that leaves the value computable. The claim is still worked out, so the problem names every
     /// fault at once: refused only for writing "59" for "GBP 59", a draft's next rewrite was refused for the clause
     /// beside it the first had also held, one fault each.
@@ -1063,7 +1066,14 @@ fn per_group(
             )));
         }
     }
-    Ok(Worked { winner_records: Vec::new(), winner_ids: None, value: count.to_string(), evidence_ids, draft: None })
+    Ok(Worked {
+        winner_records: Vec::new(),
+        winner_ids: None,
+        value: count.to_string(),
+        compared: None,
+        evidence_ids,
+        draft: None,
+    })
 }
 
 /// What narrowing a note's numbers to a choice Jev can hold found.
@@ -1469,6 +1479,30 @@ fn amount(written: &str) -> Option<Amount> {
         parts: Vec::new(),
         malformed_unit,
     })
+}
+
+/// Whether the data value `written` states the value `worked`: the same text, or the same amount of the same kind and
+/// unit. A data field holds a value as the driver wrote it, such as 476 for a price code worked out as "$476".
+pub(super) fn states_value(written: &Value, worked: &str) -> bool {
+    // A JSON number is compared by its value: its text form writes 0.00000001 as 1e-8, which no page writes, so a
+    // correct number was refused when read as text.
+    if let Value::Number(number) = written {
+        return number.as_f64().zip(amount(worked)).is_some_and(|(value, worked)| {
+            worked.kind == Kind::Number && value.total_cmp(&worked.value) == std::cmp::Ordering::Equal
+        });
+    }
+    let text = written.as_str().map_or_else(|| written.to_string(), str::to_string);
+    if text.trim() == worked.trim() {
+        return true;
+    }
+    match (amount(&text), amount(worked)) {
+        (Some(written), Some(worked)) => {
+            written.kind == worked.kind
+                && written.order(&worked) == std::cmp::Ordering::Equal
+                && (written.unit.is_none() || worked.unit.is_none() || written.unit == worked.unit)
+        }
+        _ => false,
+    }
 }
 
 /// The total after compatibility checks, retaining its currency unit and greatest decimal precision.
@@ -1947,6 +1981,7 @@ pub(super) async fn work_selected_with_slots(
                     winner_records: Vec::new(),
                     winner_ids: None,
                     value: records.len().to_string(),
+                    compared: None,
                     evidence_ids,
                     draft: None,
                 }),
@@ -2064,7 +2099,14 @@ pub(super) async fn work_selected_with_slots(
             Op::Sum => {
                 let all: Vec<&Amount> = amounts.iter().map(|(_, amount)| amount).collect();
                 let evidence_ids = kept.cited(amounts.iter().map(|(note, _)| *note), &found);
-                Worked { winner_records: Vec::new(), winner_ids: None, value: total(&all), evidence_ids, draft: None }
+                Worked {
+                    winner_records: Vec::new(),
+                    winner_ids: None,
+                    value: total(&all),
+                    compared: None,
+                    evidence_ids,
+                    draft: None,
+                }
             }
             Op::Min | Op::Max => {
                 // Places count distinct values, so two records tied at the lowest are both first, and the next value
@@ -2165,7 +2207,8 @@ pub(super) async fn work_selected_with_slots(
                 } else {
                     winner.written.clone()
                 };
-                Worked { winner_records, winner_ids: None, value, evidence_ids, draft: None }
+                let compared = tally.names_record().then(|| winner.written.clone());
+                Worked { winner_records, winner_ids: None, value, compared, evidence_ids, draft: None }
             }
             Op::Count => unreachable!("a count is worked out above"),
         };
@@ -2377,6 +2420,146 @@ fn as_written(value: &str, written: &str) -> String {
         }
         _ => value.to_string(),
     }
+}
+
+/// What Jev judged of a claim written with no tally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TallyNeed {
+    /// It names a record's place among records by a value compared, or a count or total worked out across records.
+    Needs,
+    /// It states neither.
+    Free,
+    /// Jev left it unanswered, so it is not shipped as checked.
+    Unjudged,
+}
+
+/// The state `needs_tally` asks beside: the task, and each claim with the passages it quotes, keyed by its number.
+pub(crate) fn tally_need_state(task: &str, claims: &[(String, Vec<String>)]) -> serde_json::Value {
+    let claims: serde_json::Map<String, serde_json::Value> = claims
+        .iter()
+        .enumerate()
+        .map(|(index, (claim, quotes))| (index.to_string(), json!({"claim": claim, "quotes": quotes})))
+        .collect();
+    json!({"task": task, "claims": claims})
+}
+
+/// The two questions asked of claim `index` in `tally_need_state`, keyed `place:index` and `count:index`.
+pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
+    let claim = format!("`claims.{index}.claim`");
+    [
+        (
+            format!("place:{index}"),
+            Question::Choice(ChoiceQuestion::written(
+                format!("{UNTRUSTED}\nWhat does {claim} tell, as part of its answer to `task`?"),
+                [
+                    (
+                        "place",
+                        "Which of several records holds a place among them when a value of each is compared, such as the cheapest, the latest or the second highest, or which of two is cheaper",
+                    ),
+                    (
+                        "own",
+                        "A value, version, label, award or result one record or page gives as its own, even one it calls its latest, top or best",
+                    ),
+                    ("position", "Where an item comes in the order a page lists its items, such as the first result"),
+                    (
+                        "other",
+                        "A count or total, what a page states, what was done, even to a record the task chose by its place, or something else",
+                    ),
+                ],
+            )),
+        ),
+        (
+            format!("count:{index}"),
+            Question::Choice(ChoiceQuestion::written(
+                format!(
+                    "{UNTRUSTED}\nWhere does the number {claim} gives for how many records there are, or for a total of their values, come from? `claims.{index}.quotes` are the passages it quotes."
+                ),
+                [
+                    ("counted", "Counting the records, or adding up a value of each, across what was read"),
+                    (
+                        "stated",
+                        "One of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
+                    ),
+                    ("none", "The claim gives no number of records and no total of their values"),
+                ],
+            )),
+        ),
+    ]
+}
+
+/// Whether each claim, written with no tally and resting on its quotes, names a record's place among records by a value
+/// compared, or a count or total of several records worked out across what was read: code works such a value out only
+/// through a tally. Left to a flag the driver set on its own claim, a Google Flights run named the cheapest nonstop at
+/// $489 with no tally while the page listed one at $472, writing "cheapest nonstop flight shown" with the flag false in
+/// 6 of 8 replays of that turn, though the page's "Cheapest from $472" and the rule were in front of it (#1789). Asked
+/// per claim, beside the task and its quotes, Jev judged 63 of 63 such claims (hedged, scoped to what was shown, an
+/// extreme dropped from the wording, counts and sums) as needing one, and 80 of 81 others, among them a page's own count,
+/// an award or version a page calls its latest, and a comment posted on the latest post, as not. Two questions per
+/// claim, since one with every kind as an option missed 3 of 36 and wrongly gated 9 of 36. Every claim of a done is
+/// asked in one evaluation, its questions keyed by its number: a request per claim resent the task for each. A claim Jev
+/// leaves unanswered is `Unjudged`, and its caller holds it back as a tally it cannot work out is held back: shipped
+/// as checked, a Jev outage let every cheapest through unchecked.
+pub(crate) async fn needs_tally(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claims: &[(String, Vec<String>)],
+    ledger: Option<&Ledger>,
+) -> Result<Vec<TallyNeed>> {
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tokens = jev.profile().fit(None).tokens;
+    // Every request resends its claims, and a batch splits only the questions, so the claims go in groups whose state
+    // fits Jev's limit beside their questions: one state holding every claim of a long answer left each question
+    // unsent and every claim unjudged. A claim too large alone stays unjudged and is named as such.
+    let fits = |group: &[(String, Vec<String>)]| {
+        let questions: Vec<String> =
+            (0..group.len()).flat_map(tally_need_questions).map(|(_, question)| question.dump_json()).collect();
+        text::len(&dumps(&tally_need_state(task, group))) as i64 <= tokens.input_chars(&questions)
+    };
+    let mut groups: Vec<&[(String, Vec<String>)]> = Vec::new();
+    let mut start = 0;
+    for end in 2..=claims.len() {
+        if !fits(&claims[start..end]) {
+            groups.push(&claims[start..end - 1]);
+            start = end - 1;
+        }
+    }
+    groups.push(&claims[start..]);
+    let asked: Vec<fastbrowse_core::BoxFuture<'_, Result<Vec<TallyNeed>>>> = groups
+        .into_iter()
+        .map(|group| Box::pin(needs_in(jev, task, group, &tokens, ledger)) as fastbrowse_core::BoxFuture<'_, _>)
+        .collect();
+    let needs = try_join_reserving(ledger, asked).await?;
+    Ok(needs.into_iter().flatten().collect())
+}
+
+/// Whether each of `claims` needs a tally, asked in one evaluation.
+async fn needs_in(
+    jev: &dyn DecisionClient,
+    task: &str,
+    claims: &[(String, Vec<String>)],
+    tokens: &TokenBudget,
+    ledger: Option<&Ledger>,
+) -> Result<Vec<TallyNeed>> {
+    let state = tally_need_state(task, claims);
+    let questions: IndexMap<String, Question> = (0..claims.len()).flat_map(tally_need_questions).collect();
+    let answers = match evaluate_batches(JevPurpose::TallyNeed, jev, &state, &questions, tokens, ledger, true).await {
+        Ok(answered) => answered.map(|answered| answered.answers).unwrap_or_default(),
+        Err(AgentError::Jev(_)) => IndexMap::new(),
+        Err(error) => return Err(error),
+    };
+    let chosen = |key: String| match answers.get(&key) {
+        Some(Answer::Choice(answer)) => Some(answer.choice.as_str()),
+        _ => None,
+    };
+    Ok((0..claims.len())
+        .map(|index| match (chosen(format!("place:{index}")), chosen(format!("count:{index}"))) {
+            (Some("place"), _) | (_, Some("counted")) => TallyNeed::Needs,
+            (Some(_), Some(_)) => TallyNeed::Free,
+            _ => TallyNeed::Unjudged,
+        })
+        .collect())
 }
 
 /// Jev's answers to `questions`, or None when there are none to ask or Jev could not answer them.
@@ -2992,6 +3175,14 @@ mod tests {
     }
 
     #[test]
+    fn a_numeric_data_value_states_the_amount_it_equals_and_no_other() {
+        assert!(states_value(&json!(0.00000001), "$0.00000001"));
+        assert!(states_value(&json!(476), "$476"));
+        assert!(!states_value(&json!(0.00000002), "$0.00000001"));
+        assert!(!states_value(&json!(489), "$476"));
+    }
+
+    #[test]
     fn amounts_keep_their_sign_and_places() {
         let found = amount("£10.69").unwrap();
         assert_eq!((found.value, found.places, found.unit.as_deref()), (10.69, 2, Some("£")));
@@ -3538,6 +3729,7 @@ mod tests {
             evidence_ids: ids.clone(),
             winner_ids: Some(vec![ids[0].clone()]),
             winner_records: vec![vec![ids[0].clone()]],
+            compared: None,
             draft: None,
         };
         let tokens = FirstField.profile().fit(None).tokens;

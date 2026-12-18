@@ -45,7 +45,7 @@ impl LLMClient for PhaseCount {
             let draft = json!({
                 "claims": [{
                     "text": [{"prose": "Phase 2 contains "}, {"computed": true}, {"prose": " records"}],
-                    "across": true, "evidence_ids": ["e1"],
+                    "evidence_ids": ["e1"],
                     "tally": {"op": "count", "of": "record", "scope": "in Phase 2", "written": "2"}
                 }], "columns": null, "numbered": false
             });

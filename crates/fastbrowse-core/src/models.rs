@@ -543,6 +543,8 @@ str_enum! {
         Action = "action",
         Authorization = "authorization",
         Verify = "verify",
+        /// Whether each claim of a done written with no tally needs one, so calls per purpose show what it costs.
+        TallyNeed = "tally_need",
     }
 }
 

@@ -76,7 +76,7 @@ export type CostComponent = 'jev' | 'llm' | 'browser' | 'proxy';
 export type CostBasis = 'metered' | 'estimated' | 'bounded' | 'unsettled' | 'unknown';
 export type LLMPurpose =
   'compose' | 'image_read' | 'fill' | 'dates' | 'unobtainable' | 'groups' | 'action' | 'decision';
-export type JevPurpose = 'action' | 'authorization' | 'verify';
+export type JevPurpose = 'action' | 'authorization' | 'verify' | 'tally_need';
 /**
  * Every code an error reply can carry: the JSON-RPC standard ones, then this protocol's own.
  */

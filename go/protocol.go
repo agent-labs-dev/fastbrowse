@@ -286,6 +286,7 @@ const (
 	JevPurposeAction        JevPurpose = "action"
 	JevPurposeAuthorization JevPurpose = "authorization"
 	JevPurposeVerify        JevPurpose = "verify"
+	JevPurposeTallyNeed     JevPurpose = "tally_need"
 )
 
 type LLMPurpose string

@@ -106,9 +106,13 @@ impl DecisionClient for ScriptedJev {
                     let options: Vec<&String> = question.criteria.keys().collect();
                     // A script that acts is a task carried out on the page; one that only reads asks to be told what
                     // it read, and its done quotes it.
-                    let scripted = match key.as_str() {
+                    // A tally-need question's key names the claim it asks about after a colon.
+                    let scripted = match key.split(':').next().unwrap_or_default() {
                         "steps" => Some(if self.acts { "acts" } else { "reads" }.to_string()),
                         "pick" if self.acts => Some("carried_out".to_string()),
+                        // A script writes the tally each claim needs, so none it leaves out is one code must work out.
+                        "place" => Some("other".to_string()),
+                        "count" => Some("none".to_string()),
                         _ => None,
                     };
                     let choice = scripted
