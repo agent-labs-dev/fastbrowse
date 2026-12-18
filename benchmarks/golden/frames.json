@@ -1090,10 +1090,10 @@
    9
   ]
  },
- "inaccessible_frames": 0,
  "media": [],
  "offscreen_text": "",
  "title": "Frames",
+ "unread_frames": [],
  "url": "http://fixture/frames.html?n=6",
  "viewport_text": "Inner 0RemoveInner 1RemoveInner 2RemoveInner 3RemoveInner 4RemoveInner 5Remove",
  "visual_content": 0

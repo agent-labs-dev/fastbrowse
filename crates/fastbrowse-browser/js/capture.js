@@ -20,7 +20,17 @@
   let headingLevels = [];
   let framePath = null;
   let sourcePath = '';
-  let inaccessible = 0;
+  // Each frame the read cannot see into, as the origin of the address the page gave it, or '' for one with none of
+  // its own, as snapshot.js tells them.
+  const unread = [];
+  const frameOrigin = e => {
+    try {
+      const origin = new URL(e.src).origin;
+      return origin === 'null' ? '' : origin;
+    } catch {
+      return '';
+    }
+  };
   const imageSource = source => {
     if (!source) return source;
     if (source.startsWith('data:')) {
@@ -1013,7 +1023,7 @@
       body = inner?.body;
     } catch {}
     if (!body || !granted(inner, e)) {
-      inaccessible++;
+      unread.push(frameOrigin(e));
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;
@@ -1157,7 +1167,7 @@
     url: location.href,
     title: document.title,
     blocks,
-    inaccessible_frames: inaccessible,
+    unread_frames: unread,
     content_type: document.contentType,
     document_key: String(performance.timeOrigin),
     held,

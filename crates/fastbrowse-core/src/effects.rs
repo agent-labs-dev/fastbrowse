@@ -538,6 +538,7 @@ mod tests {
             tabs: vec![],
             dialog: None,
             inaccessible_frames: 0,
+            inaccessible_frame_origins: Vec::new(),
             can_go_back: false,
             modal: None,
             selection: None,

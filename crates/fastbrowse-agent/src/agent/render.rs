@@ -231,11 +231,8 @@ pub(super) fn render_view(
             out += &observation.offscreen_text;
         }
     }
-    if observation.inaccessible_frames > 0 {
-        out += &format!(
-            "\n(not the page's text: frames of this page whose content was not read, so is not shown: {})",
-            observation.inaccessible_frames
-        );
+    if let Some(frames) = observation.unread_frames() {
+        out += &format!("\n(not the page's text: {frames})");
     }
     out
 }
@@ -444,7 +441,8 @@ mod tests {
     }
 
     /// Written as a last line of the page's text, the count of unread frames was taken for the page's own words: a run
-    /// asked how many images a gallery holds answered 22 from "22 frames could not be read." (#1764).
+    /// asked how many images a gallery holds answered 22 from "22 frames could not be read." (#1764). A page read over
+    /// HTTP knows only the count.
     #[test]
     fn the_unread_frames_are_told_apart_from_the_pages_text() {
         let observation: Observation = serde_json::from_value(serde_json::json!({
@@ -456,6 +454,27 @@ mod tests {
         assert!(
             shown.ends_with(
                 "Gallery\n(not the page's text: frames of this page whose content was not read, so is not shown: 22)"
+            ),
+            "{shown}"
+        );
+    }
+
+    /// Told only how many frames went unread, a driver on an addon page with an empty gallery took its advert frames
+    /// for what the gallery might hold and answered that its image count could not be determined (#1764).
+    #[test]
+    fn the_unread_frames_are_told_by_the_origin_of_their_address() {
+        let observation: Observation = serde_json::from_value(serde_json::json!({
+            "url": "https://example.test/", "title": "t", "page_key": "k", "document_key": "d",
+            "controls": [], "captured_at": "2026-12-17T00:00:00Z", "viewport_text": "", "tabs": [],
+            "inaccessible_frames": 4,
+            "inaccessible_frame_origins": ["https://ads.test", "", "https://cdn.test", "https://ads.test"]
+        }))
+        .unwrap();
+        let shown = render(&observation, &HashSet::new(), Some("Gallery"));
+        assert!(
+            shown.ends_with(
+                "Gallery\n(not the page's text: frames of this page whose content was not read, so is not shown: 4, \
+                 from https://ads.test (2), no address of their own (1), https://cdn.test (1))"
             ),
             "{shown}"
         );

@@ -1569,6 +1569,8 @@ struct QuotesPage {
     filler: usize,
     /// The capture also reads an image apart from the text, placed between the page's two blocks.
     image: bool,
+    /// The origin of each frame the page holds that the browser could not read.
+    frames: Vec<&'static str>,
 }
 
 /// The image `QuotesPage::with_image` reads apart from its text, as the capture script writes one.
@@ -1576,11 +1578,20 @@ const THUMBNAIL: &str = r#"Image element DOM metadata: {"alt":"Thumbnail","src":
 
 impl QuotesPage {
     fn new(filler: usize) -> Arc<QuotesPage> {
-        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: false })
+        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: false, frames: Vec::new() })
     }
 
     fn with_image(filler: usize) -> Arc<QuotesPage> {
-        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: true })
+        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: true, frames: Vec::new() })
+    }
+
+    fn with_frames(frames: &[&'static str]) -> Arc<QuotesPage> {
+        Arc::new(QuotesPage {
+            at: std::sync::atomic::AtomicUsize::new(1),
+            filler: 0,
+            image: false,
+            frames: frames.to_vec(),
+        })
     }
 
     fn page(&self) -> usize {
@@ -1615,12 +1626,14 @@ impl Page for QuotesPage {
         let text = self.text();
         let viewport = text.lines().take(3).collect::<Vec<_>>().join("\n");
         let rest = text.lines().skip(3).collect::<Vec<_>>().join("\n");
+        let frames = self.frames.clone();
         Box::pin(async move {
             Ok(serde_json::from_value(json!({
                 "url": format!("https://quotes.test/page/{n}/"), "title": "Quotes",
                 "page_key": format!("k{n}"), "document_key": format!("d{n}"),
                 "captured_at": "2026-11-18T00:00:00Z", "viewport_text": viewport, "offscreen_text": rest,
-                "tabs": [], "controls": controls
+                "tabs": [], "controls": controls, "inaccessible_frames": frames.len(),
+                "inaccessible_frame_origins": frames
             }))
             .unwrap())
         })
@@ -1863,6 +1876,26 @@ async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stand
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("The gallery holds 0 images"), "{answer}");
     assert!(answer.contains("counting every note read gave '1'"), "{answer}");
+}
+
+/// Told only how many of a page's frames went unread, a driver on an addon page with an empty gallery took its 16
+/// advert frames for what the gallery might hold and answered that its image count could not be determined (#1764).
+/// Each turn names where the unread frames come from, apart from the page's text.
+#[tokio::test]
+async fn test_the_unread_frames_are_told_by_where_they_come_from() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        give_up(),
+    ]);
+    let page = QuotesPage::with_frames(&["https://ads.test", "https://ads.test", ""]);
+    run_quotes(page, driver.clone(), "How many images does the gallery hold?").await;
+    let line = "(not the page's text: frames of this page whose content was not read, so is not shown: 3, from \
+                https://ads.test (2), no address of their own (1))";
+    for turn in [0, 1] {
+        let told = driver.told(turn);
+        assert!(told.contains(line), "{told}");
+        assert!(!told.contains("added the text"), "{told}");
+    }
 }
 
 /// A Jev that takes only the page's image for a record a count counts, as Jev took an addon header's thumbnail for a

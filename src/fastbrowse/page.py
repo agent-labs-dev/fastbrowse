@@ -165,6 +165,10 @@ class Observation(Frozen):
     dialog: Dialog | None = None
     inaccessible_frames: int = Field(default=0, ge=0)
     """Frames whose content could not be read; reported so answers never claim full coverage."""
+    inaccessible_frame_origins: tuple[str, ...] = Field(default=(), exclude_if=lambda origins: not origins)
+    """The origin of the address the page gave each of those frames, "" for one with none of its own, when a browser
+    read the page; a page read over HTTP gives only the count. Told only the count, a reader cannot tell an advert's
+    frames from the content it was asked about."""
     can_go_back: bool = False
     """A same-origin http(s) entry sits immediately before the current one in browser history: BACK would leave
     the task's own site otherwise, as a wizard sharing one URL with no earlier entry but `about:blank` does."""

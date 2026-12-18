@@ -1604,7 +1604,18 @@
   };
 
   // Traverse light DOM plus any open shadow roots, and same-origin same-process nested iframes.
-  let inaccessible = 0;
+  // Each frame the walk cannot read, as the origin of the address the page gave it, or '' for one with none of its
+  // own: told only how many there were, a driver on an addon page with an empty gallery took its 16 advert frames for
+  // what the gallery might hold and answered that its image count could not be determined (#1764).
+  const unread = [];
+  const frameOrigin = e => {
+    try {
+      const origin = new URL(e.src).origin;
+      return origin === 'null' ? '' : origin;
+    } catch {
+      return '';
+    }
+  };
   // Every tree the walk read with its elements, and every frame with the document it showed and that document's
   // address when it was read, so a later read can prove each still holds before answering unchanged.
   const walkedRoots = [];
@@ -1621,7 +1632,7 @@
         const url = readableFrame(inner);
         walkedFrames.push([e, inner, url]);
         if (url !== null) yield* walk(inner);
-        else inaccessible++;
+        else unread.push(frameOrigin(e));
       }
     }
   }
@@ -3304,7 +3315,7 @@
     page_key,
     guards,
     retarget_keys,
-    inaccessible_frames: inaccessible,
+    unread_frames: unread,
     read,
   };
   // Absent unless one is open, as on most pages: an unnamed modal is the empty string, not null.

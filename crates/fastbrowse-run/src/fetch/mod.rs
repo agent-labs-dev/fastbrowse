@@ -647,6 +647,7 @@ impl Page for FetchedPage {
                     .collect(),
                 dialog: None,
                 inaccessible_frames: capture.inaccessible_frames,
+                inaccessible_frame_origins: Vec::new(),
                 can_go_back: false,
                 modal: None,
                 history_entry: read.then(|| capture.url.clone()),

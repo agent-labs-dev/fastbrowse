@@ -345,9 +345,12 @@ async fn test_capture_reads_shadow_roots() {
 async fn test_capture_reads_cross_origin_frame_documents() {
     let Some(h) = harness().await else { return };
     h.goto("").await;
-    observe_until(&h.page, "Frame button").await;
+    let observation = observe_until(&h.page, "Frame button").await;
+    // A frame read in its own session is not one the page's own read left out.
+    assert!(observation.inaccessible_frame_origins.is_empty(), "{observation:?}");
     let capture = h.page.capture().await.expect("capture");
     assert!(capture.text.contains("Inside the frame"), "{}", capture.text);
+    assert_eq!(capture.inaccessible_frames, 0);
     h.close().await;
 }
 
@@ -360,6 +363,11 @@ async fn test_capture_counts_frames_it_may_not_read() {
     h.goto("").await;
     let capture = h.page.capture().await.expect("capture");
     assert!(capture.inaccessible_frames > 0);
+    // Each unread frame is named by the origin of its address, so a reader can tell whose content it is (#1764).
+    let observation = h.observe().await;
+    let origin = fastbrowse_core::origins::origin_of(&sites().iframe).expect("an origin");
+    assert_eq!(observation.inaccessible_frame_origins, vec![origin], "{observation:?}");
+    assert_eq!(observation.inaccessible_frames, 1);
     h.close().await;
 }
 
