@@ -1596,14 +1596,32 @@ async fn worked_claims(
     let quoted = |ids: &[String]| -> String {
         ids.iter().filter_map(|id| facts.get(id)).map(|fact| text::repr(&fact.text)).collect::<Vec<_>>().join("; ")
     };
-    // A disagreement quotes each record on one line, so the driver can tell which notes were taken for records.
+    // A disagreement quotes each record on one line, so the driver can tell which notes were taken for records. A
+    // record read apart from the page text, such as an image, is named with the text on either side of it on its page,
+    // which its own text does not say: told only an addon header's thumbnail metadata, the driver could not tell it sat
+    // by the sign-up link, not in the empty gallery, and copied code's count of 1 (#1764).
     let texts = |ids: &[String]| -> Vec<String> {
         ids.iter()
             .filter_map(|id| facts.get(id)?.evidence.as_ref())
-            .map(|evidence| text::squash(&evidence.quote))
+            .map(|evidence| {
+                let quote = text::repr(&text::squash(&evidence.quote));
+                let side = |text: &str| text::repr(&text::squash(text));
+                match notes.between(evidence) {
+                    Some((Some(before), Some(after))) => {
+                        format!("{quote} (an element the page shows between {} and {})", side(before), side(after))
+                    }
+                    Some((Some(before), None)) => {
+                        format!("{quote} (an element the page shows last, after {})", side(before))
+                    }
+                    Some((None, Some(after))) => {
+                        format!("{quote} (an element the page shows first, before {})", side(after))
+                    }
+                    _ => quote,
+                }
+            })
             .collect()
     };
-    let listed = |texts: Vec<String>| texts.iter().map(|text| text::repr(text)).collect::<Vec<_>>().join("; ");
+    let listed = |texts: Vec<String>| texts.join("; ");
     let cites = |id: &String| facts.contains_key(id) || step_cited(id, steps).is_some();
     let claims: Vec<Claim> = claims
         .into_iter()
@@ -1719,11 +1737,13 @@ async fn worked_claims(
     }
     if !miscounted.is_empty() {
         problems.push(format!(
-            "A claim's count is not the one code works out from every note read: {}. Each record quoted was judged \
-             one from its text, which does not prove it is. When each is a record the claim counts, write the count \
-             code found. When one is not, write the count you read again, with the quotes it rests on: you are told \
-             this once, and the answer then gives your count as your reading of those quotes, not as a count code \
-             checked.",
+            "A claim's count is not the one code works out from every note read: {}. Code counted each note that a \
+             decision model, judging that note's text alone without the page around it, took for one record the \
+             claim counts; it does not see where on the page a note sits, so its count is a check on yours, not a \
+             correction. Decide from what you saw of the page, and from where each note sits, whether each note \
+             quoted is one the claim counts. If each is, write the count code found. If one is not, keep the count \
+             you read, with the quotes it rests on: you are told this once, and the answer then gives your count as \
+             your reading of those quotes, not as a count code checked.",
             miscounted.join("; ")
         ));
     }

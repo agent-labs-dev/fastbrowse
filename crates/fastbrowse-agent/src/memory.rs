@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use fastbrowse_core::citations::{TableBlock, table_blocks};
 use fastbrowse_core::models::{Evidence, FactReader};
-use fastbrowse_core::page::{BlockKind, Capture, ControlState, DOWNLOAD_SOURCE, ItemPlace, SourceField};
+use fastbrowse_core::page::{Block, BlockKind, Capture, ControlState, DOWNLOAD_SOURCE, ItemPlace, SourceField};
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::{dumped_len, dumps, write_string};
@@ -343,6 +343,8 @@ struct SourceBlock {
     /// Digest of the text of the record this block belongs to: the smallest whole-record block holding it, else the
     /// block itself. A page that repeats one quote across records tells them apart only by this text.
     record: String,
+    /// For a block read apart from the page text, the text of the blocks read just before and after its element.
+    between: Option<(Option<String>, Option<String>)>,
 }
 
 /// One capture's blocks, indexed by source id so a read finds its block without scanning the capture.
@@ -484,6 +486,11 @@ impl Notes {
             &capture.text[byte(start)..byte(end).max(byte(start))]
         };
         let holders = record_holders(&capture.blocks);
+        let by_id: HashMap<&str, &Block> =
+            capture.blocks.iter().rev().map(|block| (block.source_id.as_str(), block)).collect();
+        let text_of = |id: &Option<String>| {
+            id.as_deref().and_then(|id| by_id.get(id)).map(|block| slice(block.start, block.end).to_string())
+        };
         for (index, block) in capture.blocks.iter().enumerate() {
             let holder = holders[index].map_or(block, |record| &capture.blocks[record]);
             let url = block.source_url.as_ref().unwrap_or(&capture.url);
@@ -498,6 +505,7 @@ impl Notes {
                 links: block.links.iter().map(|link| (link.start, link.end)).collect(),
                 fields: block.fields.clone(),
                 record: digest16(slice(holder.start, holder.end)),
+                between: block.between.as_ref().map(|between| (text_of(&between.before), text_of(&between.after))),
             });
         }
         for (identity, blocks) in sources {
@@ -574,6 +582,13 @@ impl Notes {
         let mut matching = blocks.iter().filter(|block| block.start <= evidence.start && evidence.end <= block.end);
         let block = matching.next()?;
         matching.next().is_none().then_some(block)
+    }
+
+    /// The text of the blocks read just before and after the element `evidence` quotes, when it was read apart from the
+    /// page text: where on its page an image sits, which its metadata does not say.
+    pub fn between(&self, evidence: &Evidence) -> Option<(Option<&str>, Option<&str>)> {
+        let (before, after) = self.source_block(evidence)?.between.as_ref()?;
+        Some((before.as_deref(), after.as_deref()))
     }
 
     /// Which record of its page `evidence` quotes, as a digest of that record's text in the capture it was cut from; None

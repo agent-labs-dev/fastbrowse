@@ -598,11 +598,13 @@ claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
 a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
-refused tally quotes the records code counted, each judged a record from its text, which does not prove it is one. \
-When each is a record the claim counts, write code's value. When one is not, do not copy code's value: for a total or \
-an extreme, set tally.scope to the records the task names and write the value of the records left; for a count, \
-write the count you read again, with the quotes it rests on. Code tells you a count's records once: written again, \
-your count stands as your reading of its quotes, and the answer says it is not a count code checked.
+refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
+which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
+from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
+write code's value. When one is not, do not copy code's value: for a total or an extreme, set tally.scope to the \
+records the task names and write the value of the records left; for a count, keep the count you read, with the \
+quotes it rests on. Code tells you a count's records once: written again, your count stands as your reading of its \
+quotes, and the answer says it is not a count code checked.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -2597,10 +2599,13 @@ mod tests {
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
         // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
-        assert!(SYSTEM.contains("each judged a record from its text, which does not prove it is one"));
+        assert!(SYSTEM.contains("each judged a record from its text alone, without the page around it"));
         assert!(SYSTEM.contains("for a total or an extreme, set tally.scope to the records the task names"));
-        // Jev took the header's thumbnail for a gallery image however asked, so a right count of 0 never stood (#1764).
-        assert!(SYSTEM.contains("for a count, write the count you read again, with the quotes it rests on"));
+        // Jev took the header's thumbnail for a gallery image however asked, and the driver, told nothing of where it
+        // sat, copied code's 1 over its right count of 0 (#1764).
+        assert!(SYSTEM.contains("names where on its page a record read apart from the page's text sits"));
+        assert!(SYSTEM.contains("from where each sits, whether each is a record the claim counts"));
+        assert!(SYSTEM.contains("for a count, keep the count you read, with the quotes it rests on"));
         assert!(SYSTEM.contains("your count stands as your reading of its quotes"));
         assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));

@@ -24,8 +24,8 @@ use fastbrowse_core::models::{Artifact, ArtifactKind, Held, Link, Operation, Sou
 use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::json as json_document;
 use fastbrowse_core::page::{
-    ActResult, Action, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog, FillReceiver,
-    ItemPlace, Media, Observation, Page, PageResult, PathItem,
+    ActResult, Action, Between, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog,
+    FillReceiver, ItemPlace, Media, Observation, Page, PageResult, PathItem,
 };
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
@@ -392,6 +392,10 @@ struct SnapshotBlock {
     /// Some of the block is drawn inside the viewport.
     #[serde(default)]
     in_viewport: bool,
+    /// For a block read apart from the page text, the blocks read just before and after its element, as indexes into
+    /// the frame's blocks.
+    #[serde(default)]
+    between: Option<[Option<usize>; 2]>,
     /// Where the capture script wrote its own advice into the block's text, such as a link's title, as code point
     /// ranges with the space before each.
     #[serde(default)]
@@ -1359,6 +1363,7 @@ impl CdpPage {
                         item_path: Vec::new(),
                         in_viewport: false,
                         fields: block.fields.into_iter().map(|field| field.shifted(int(start))).collect(),
+                        between: None,
                     });
                 }
                 continue;
@@ -1373,6 +1378,15 @@ impl CdpPage {
                     value: field.value.as_str().into(),
                 })
                 .collect();
+            // The script names a block's neighbours by their place among this frame's blocks, which start here.
+            let first = blocks.len();
+            let source_of = |index: usize| {
+                frame
+                    .raw
+                    .blocks
+                    .get(index)
+                    .map(|neighbour| format!("{frame_key}/{}:{}", neighbour.source_path, first + index))
+            };
             for block in &frame.raw.blocks {
                 let start = offset;
                 let found: Vec<(String, String)> =
@@ -1423,6 +1437,10 @@ impl CdpPage {
                         .collect(),
                     in_viewport: block.in_viewport,
                     fields: Vec::new(),
+                    between: block.between.map(|[before, after]| Between {
+                        before: before.and_then(source_of),
+                        after: after.and_then(source_of),
+                    }),
                 });
             }
         }
@@ -1467,6 +1485,7 @@ impl CdpPage {
                     item_path: Vec::new(),
                     in_viewport: false,
                     fields: Vec::new(),
+                    between: None,
                 });
                 text.push_str("\n\n");
                 offset += 2;

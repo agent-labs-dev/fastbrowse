@@ -512,6 +512,25 @@ pub struct Block {
     /// Structured values retain their boundaries, so copying one never requires retyping its whitespace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SourceField>,
+    /// For a block read apart from the page text, such as an image's metadata, the blocks the page shows just before
+    /// and after its element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between: Option<Between>,
+}
+
+/// Where an element read apart from the page text sits among the blocks read in order, by their `source_id`s. Such a
+/// block is written after the page's text with no heading, so nothing else says where the element is: an addon page
+/// with an empty gallery had its header's thumbnail judged a gallery image, and the driver, unable to tell where that
+/// image sat, gave up its right count of 0 (#1764).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Between {
+    /// The block read just before the element; None when the element comes first.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// The block read just after the element; None when the element comes last.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -663,6 +682,7 @@ impl Capture {
             item_path: Vec::new(),
             in_viewport: false,
             fields: Vec::new(),
+            between: None,
         });
         self.sha256 = crate::py::sha256_hex(self.text.as_bytes());
         self

@@ -12,6 +12,9 @@
   const roleSelector = roles => roles.map(role => `[role="${role}"]`).join(',');
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME']);
   const blocks = [];
+  // The blocks the walk reads in the current scope, in the order it reads them, which is the page's: an element read
+  // apart from the text, such as an image, is placed among them by `placeOf`.
+  let reading = [];
   let path = [];
   // The headings a frame stands under: its own headings rank among themselves, so its h1 cannot end them.
   let headingLevels = [];
@@ -437,13 +440,35 @@
     const { hosts = hostsOf(nodes), at = first, ...rest } = extra;
     const { text: shown, advice } = unmark(text);
     text = shown;
+    const between = kind === 'observation' && at ? betweenOf(at) : null;
+    if (kind !== 'observation' && at) reading.push({ node: at, index: blocks.length });
     blocks.push({
       kind, text, heading_path: [...path], frame_path: framePath, source_path: sourcePath,
       control_context: controlOf(nodes), ...itemPlace(at), ...itemPath(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
       ...(inherited ? { href: hrefOf(link), links: [{ text, href: link.href }, ...(extra.links ?? [])] } : {}),
       ...(advice.length ? { advice } : {}),
+      ...(between ? { between } : {}),
     });
   };
+  // An observation is written after the page's text, with no heading, so its element is placed between the blocks
+  // read just before and after it: an addon page's header thumbnail read as a gallery's image, and nothing said it sat
+  // by the sign-up link rather than in the empty gallery (#1764). Blocks are indexes into `blocks`; the walk reads in
+  // tree order, so a binary search finds the first one after the element. A node in another tree (a shadow root the
+  // walk entered) does not compare as after it.
+  function betweenOf(at) {
+    let low = 0;
+    let high = reading.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const position = at.compareDocumentPosition(reading[middle].node);
+      const after = position & Node.DOCUMENT_POSITION_FOLLOWING && !(position & Node.DOCUMENT_POSITION_DISCONNECTED);
+      if (after) high = middle;
+      else low = middle + 1;
+    }
+    const before = reading[low - 1]?.index ?? null;
+    const following = reading[low]?.index ?? null;
+    return before === null && following === null ? null : [before, following];
+  }
 
   // A cell can say what it says with an image or an icon alone: a flag marking the winner, a tick for "yes".
   // Its text is then empty and the table reads as if the cell were blank, so name what is drawn there: the
@@ -997,7 +1022,8 @@
 
   // `text` false reads only what the root's elements observe: its text was read in a run around its host.
   function scope(root, frame, source, headings = [], text = true) {
-    const previous = [path, headingLevels, framePath, sourcePath];
+    const previous = [path, headingLevels, framePath, sourcePath, reading];
+    reading = [];
     path = [...headings];
     headingLevels = [];
     framePath = frame;
@@ -1115,7 +1141,7 @@
       // A frame the walk never reached (hidden, or inside a record or table read as one block) is still read.
       if (FRAMES.has(e.tagName) && !entered.has(e)) enter(e, []);
     }
-    [path, headingLevels, framePath, sourcePath] = previous;
+    [path, headingLevels, framePath, sourcePath, reading] = previous;
   }
 
   scope(document.body, null, '');

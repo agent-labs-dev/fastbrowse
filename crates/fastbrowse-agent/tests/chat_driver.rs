@@ -1567,11 +1567,20 @@ struct QuotesPage {
     at: std::sync::atomic::AtomicUsize,
     /// Lines of text each page holds, so a long page can be windowed.
     filler: usize,
+    /// The capture also reads an image apart from the text, placed between the page's two blocks.
+    image: bool,
 }
+
+/// The image `QuotesPage::with_image` reads apart from its text, as the capture script writes one.
+const THUMBNAIL: &str = r#"Image element DOM metadata: {"alt":"Thumbnail","src":"https://quotes.test/thumb.png","pixels_described":false,"near":null}"#;
 
 impl QuotesPage {
     fn new(filler: usize) -> Arc<QuotesPage> {
-        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler })
+        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: false })
+    }
+
+    fn with_image(filler: usize) -> Arc<QuotesPage> {
+        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: true })
     }
 
     fn page(&self) -> usize {
@@ -1637,6 +1646,13 @@ impl Page for QuotesPage {
         if total > viewport {
             blocks.push(json!({"source_id": "q", "frame_id": null, "kind": "paragraph", "start": viewport + 1,
                 "end": total}));
+        }
+        let mut text = text;
+        if self.image {
+            let start = text.chars().count() + 2;
+            text = format!("{text}\n\n{THUMBNAIL}");
+            blocks.push(json!({"source_id": "i", "frame_id": null, "kind": "observation", "start": start,
+                "end": start + THUMBNAIL.chars().count(), "between": {"before": "p", "after": "q"}}));
         }
         Box::pin(async move {
             Ok(serde_json::from_value(json!({
@@ -1766,8 +1782,8 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
         "{told}"
     );
     // The driver is told which notes code counted, and what to write when one is not a record the claim counts (#1764).
-    assert!(told.contains("When each is a record the claim counts, write the count code found."), "{told}");
-    assert!(told.contains("write the count you read again, with the quotes it rests on"), "{told}");
+    assert!(told.contains("If each is, write the count code found."), "{told}");
+    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
@@ -1807,6 +1823,74 @@ async fn test_a_count_the_driver_writes_again_stands_as_its_reading() {
         "{answer}"
     );
     assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);
+}
+
+/// Jev judged an addon header's thumbnail a gallery image from its metadata alone, and the driver, told nothing of
+/// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The refusal names where each
+/// record read apart from the page's text sits on its page, and says code's count is a check made without the page, so
+/// the driver's count written again stands as its reading.
+#[tokio::test]
+async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stands() {
+    let page = "https://quotes.test/page/1/";
+    let none = || {
+        let tally = json!({"op": "count", "of": "gallery image", "scope": null, "field": null, "rank": null,
+            "by": null, "group": null, "written": "0"});
+        let claim = json!({"text": "The gallery holds 0 images.", "quotes": ["Filler line 0 of page 1"],
+            "pages": [page], "tally": tally, "within": null});
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
+    };
+    let driver = Driver::new([none(), none(), give_up()]);
+    let agent = Agent::new(QuotesPage::with_image(4), Arc::new(ImagesCounted(supporting())), driver.clone());
+    let options = RunOptions {
+        start: Some(page.into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        ..Default::default()
+    };
+    let result = agent.run("How many images does the gallery hold?", options).await.expect("a result");
+    let told = driver.told(1);
+    assert!(
+        told.contains(&format!(
+            "from this 1 record read: {} (an element the page shows between 'Quote 1a by Ann Quote 1b by Bob Filler line 0 of page 1' \
+             and 'Filler line 1 of page 1",
+            fastbrowse_core::py::text::repr(THUMBNAIL)
+        )),
+        "{told}"
+    );
+    assert!(told.contains("its count is a check on yours, not a correction"), "{told}");
+    assert!(told.contains("from where each note sits, whether each note quoted is one the claim counts"), "{told}");
+    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    let answer = result.answer.unwrap_or_default();
+    assert!(answer.contains("The gallery holds 0 images"), "{answer}");
+    assert!(answer.contains("counting every note read gave '1'"), "{answer}");
+}
+
+/// A Jev that takes only the page's image for a record a count counts, as Jev took an addon header's thumbnail for a
+/// gallery image (#1764).
+struct ImagesCounted(Arc<dyn DecisionClient>);
+
+impl DecisionClient for ImagesCounted {
+    fn profile(&self) -> DecisionProfile {
+        self.0.profile()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a Value,
+        questions: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = self.0.evaluate(state, questions).await?;
+            for (key, question) in questions {
+                if let (Question::Noul(noul), Some(Answer::Noul(answer))) = (question, evaluation.answers.get_mut(key))
+                    && noul.instructions.contains("exactly one whole")
+                {
+                    answer.probability = if noul.instructions.contains("Image element") { 1.0 } else { 0.0 };
+                }
+            }
+            Ok(evaluation)
+        })
+    }
 }
 
 /// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong

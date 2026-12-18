@@ -289,6 +289,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
         item_path,
         in_viewport,
         fields,
+        between,
     } = block;
     Block {
         source_id: source_id.clone(),
@@ -333,6 +334,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
                 end: *end,
             })
             .collect(),
+        between: between.clone(),
     }
 }
 

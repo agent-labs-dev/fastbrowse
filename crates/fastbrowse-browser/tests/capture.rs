@@ -719,6 +719,36 @@ async fn test_a_wrapped_item_and_a_field_value_carry_their_place() {
     h.close().await;
 }
 
+/// An image is read apart from the page text, after it and with no heading, so it is placed between the blocks read
+/// just before and after it: an addon header's thumbnail was taken for an image of the empty gallery below it, and
+/// nothing said it sat by the sign-up link (#1764).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_image_is_placed_between_the_blocks_around_it() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<header><p>Sign up</p><img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>\
+         <h1>Shortest Path</h1></header><main><h2>Gallery</h2><p>No images yet.</p>\
+         <img alt='Last' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20></main>",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let named = |id: &Option<String>| {
+        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+    };
+    let between = |alt: &str| {
+        let image =
+            capture.blocks.iter().find(|b| text_of(&capture, b).contains(&format!("\"alt\":\"{alt}\""))).unwrap();
+        let between = image.between.as_ref().expect("an image is placed");
+        (named(&between.before), named(&between.after))
+    };
+    assert_eq!(between("Thumbnail"), (Some("Sign up".into()), Some("Shortest Path".into())));
+    assert_eq!(between("Last").0, Some("No images yet.".into()));
+    assert!(capture.blocks.iter().filter(|b| b.kind != BlockKind::Observation).all(|b| b.between.is_none()));
+    h.close().await;
+}
+
 /// A block holds one item's text: an inner list in an item, inline tabs that declare their own places, and a list inside
 /// a repeated card each give every quote the place of its own item, never another item's or none.
 #[tokio::test(flavor = "multi_thread")]
