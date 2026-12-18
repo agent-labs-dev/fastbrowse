@@ -20,10 +20,11 @@ pub(super) fn keep_code_made(redactor: &mut Redactor, observation: &Observation)
     for control in &observation.controls {
         kept.push(&control.id);
         kept.extend(
-            [&control.frame_id, &control.frame_document_key, &control.form_id, &control.input_type]
+            [&control.frame_id, &control.frame_document_key, &control.form_id, &control.group_id, &control.input_type]
                 .into_iter()
                 .flatten(),
         );
+        kept.extend(&control.groups);
     }
     for tab in &observation.tabs {
         kept.push(&tab.id);
@@ -104,6 +105,8 @@ fn control(redactor: &Redactor, control: &Control) -> Control {
         frame_origin,
         frame_document_key,
         form_id,
+        group_id,
+        groups,
         retarget_key,
         role,
         label,
@@ -148,6 +151,8 @@ fn control(redactor: &Redactor, control: &Control) -> Control {
         // A document key, as code's own, so an action still matches it after a reload.
         frame_document_key: frame_document_key.clone(),
         form_id: form_id.clone(),
+        group_id: group_id.clone(),
+        groups: groups.clone(),
         // Never written out, so no model or trace reads it, and acting matches it against the live page.
         retarget_key: retarget_key.clone(),
         // Hover controls can carry a page-defined role that echoes a credential.
@@ -384,7 +389,7 @@ mod tests {
     #[test]
     fn test_every_string_an_observation_shows_a_model_is_masked_but_its_code_made_keys() {
         let control = json!({"id": "e1", "frame_id": "f", "frame_origin": "https://shop.test", "form_id": "g",
-                "role": "textbox", "label": "l", "context": "c", "operations": ["fill"], "value": "v",
+                "group_id": "s", "groups": ["s"], "role": "textbox", "label": "l", "context": "c", "operations": ["fill"], "value": "v",
                 "focused": false, "href": "https://shop.test/a", "options": ["o"], "input_type": "text",
                 "input_name": "n", "max_length": 9, "autocomplete": "a", "submit_semantics": "s", "checked": false,
                 "selected": false, "expanded": false, "sensitive": false, "offscreen": false, "required": false,
@@ -427,6 +432,8 @@ mod tests {
             ".controls[0].id",
             ".controls[0].frame_id",
             ".controls[0].form_id",
+            ".controls[0].group_id",
+            ".controls[0].groups[0]",
             ".controls[0].input_type",
         ];
         assert_eq!(kept, code_made);

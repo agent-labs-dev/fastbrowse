@@ -69,9 +69,17 @@ pub struct Control {
     /// The receiving iframe's document identity. The observation carries the top-level document identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_document_key: Option<String>,
-    /// Owner form or local field group, scoped to the frame and document that observed it.
+    /// The form the page declares this control part of (its form owner, or a form, fieldset or form landmark around
+    /// it), scoped to the frame and document that observed it. What a button click or Enter submits.
     #[serde(default)]
     pub form_id: Option<String>,
+    /// With no declared form, the container joining this control to the fields nearest it, scoped as `form_id` is.
+    /// Inferred from the page's layout, so it says only which fields sit beside the control, never what it submits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// The inferred groups (other controls' `group_id`) whose containers hold this control.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
     /// Browser guard without node ids, tying a replacement to the same semantics and receiving document. Read, never
     /// written: pydantic's `exclude=True`.
     #[serde(default, skip_serializing)]
@@ -192,6 +200,8 @@ impl Control {
             frame_origin: None,
             frame_document_key: None,
             form_id: None,
+            group_id: None,
+            groups: Vec::new(),
             retarget_key: None,
             role: role.into(),
             label: label.into(),
