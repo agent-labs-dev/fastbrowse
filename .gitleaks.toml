@@ -32,3 +32,12 @@ targetRules = ["github-pat"]
 paths = ['''^bench/cassettes/[a-z0-9-]+\.jsonl$''']
 regexTarget = "line"
 regexes = ['''\\"encrypted_content\\":\\"''']
+
+[[allowlists]]
+description = "the same ciphertext in the one commit of this branch that stored a cassette as exchange files"
+# CI scans every commit of the branch, and 00c9b3e47 stored each exchange as its own file before the cassettes went back
+# to one JSONL each, so its copies of that ciphertext sit at other paths. A squash merge leaves that commit out of main.
+condition = "AND"
+targetRules = ["github-pat"]
+commits = ["00c9b3e475cd41ff25c6087b208e310ed8953b5a"]
+paths = ['''^bench/cassettes/[a-z0-9-]+/exchanges/[0-9a-f]{64}\.json$''']
