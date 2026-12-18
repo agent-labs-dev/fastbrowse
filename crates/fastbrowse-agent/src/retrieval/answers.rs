@@ -1337,9 +1337,9 @@ impl WrittenClaim {
 pub(crate) struct WrittenAnswer {
     claims: Vec<DraftClaim>,
     numbered: bool,
-    /// Data fields Jev judged to name a place among records or a count across them, each with its value as written:
-    /// code checks each against the values the claims' tallies work out.
-    fields: Vec<(String, Vec<String>)>,
+    /// Data values Jev judged to name a place among records or a count across them, each at its path with its value
+    /// as written: code checks each against the values the claims' tallies work out.
+    fields: Vec<(String, String)>,
 }
 
 impl WrittenAnswer {
@@ -1360,8 +1360,9 @@ impl WrittenAnswer {
         })
     }
 
-    /// This answer with data `fields` that state a value only a tally works out, each with its value as written.
-    pub(crate) fn with_fields(self, fields: Vec<(String, Vec<String>)>) -> Self {
+    /// This answer with data `fields` that state a value only a tally works out, each at its path with its value as
+    /// written.
+    pub(crate) fn with_fields(self, fields: Vec<(String, String)>) -> Self {
         Self { fields, ..self }
     }
 }
@@ -1410,7 +1411,7 @@ async fn finished_answer(
     ledger: Option<&Ledger>,
     reports: bool,
     steps: &[Value],
-    driver: Option<(&HashSet<String>, &[(String, Vec<String>)])>,
+    driver: Option<(&HashSet<String>, &[(String, String)])>,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
     let (claims, problem, told) = worked_claims(jev, llm, task, claims, notes, ledger, steps, driver).await?;
@@ -1435,7 +1436,7 @@ async fn worked_claims(
     notes: &Notes,
     ledger: Option<&Ledger>,
     steps: &[Value],
-    driver: Option<(&HashSet<String>, &[(String, Vec<String>)])>,
+    driver: Option<(&HashSet<String>, &[(String, String)])>,
 ) -> Result<(Vec<Claim>, Option<String>, Vec<String>)> {
     let (driver, fields) = (driver.map(|(told, _)| told), driver.map_or(&[][..], |(_, fields)| fields));
     if claims.is_empty() {
@@ -1741,13 +1742,8 @@ async fn worked_claims(
     // at $476 in a claim shipped as $489 in data (#1789).
     let untallied_fields: Vec<String> = fields
         .iter()
-        .filter(|(_, values)| {
-            !values.iter().any(|value| computed.iter().any(|worked| tally::states_value(value, worked)))
-        })
-        .map(|(field, values)| {
-            let values: Vec<String> = values.iter().map(|value| text::repr(value)).collect();
-            format!("{} holds {}", text::repr(field), values.join(", "))
-        })
+        .filter(|(_, value)| !computed.iter().any(|worked| tally::states_value(value, worked)))
+        .map(|(path, value)| format!("{} holds {}", text::repr(path), text::repr(value)))
         .collect();
     if !untallied_fields.is_empty() {
         let worked = if computed.is_empty() {
@@ -2473,7 +2469,7 @@ mod tests {
         for (claim, held, problem) in [(&claim, "$489", true), (&claim, "$476", false), (&named, "$476", false)] {
             let written = WrittenAnswer::new(vec![(claim.clone(), Vec::new())], false)
                 .unwrap()
-                .with_fields(vec![("price".into(), vec![held.into()])]);
+                .with_fields(vec![("price".into(), held.into())]);
             let answer =
                 written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
                     .await

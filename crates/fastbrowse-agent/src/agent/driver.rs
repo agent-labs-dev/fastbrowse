@@ -1650,14 +1650,21 @@ impl Agent {
                     }
                     // A field naming a place among records or a count across them states a value code works out
                     // only through a claim's tally: given with no claim it shipped as the driver wrote it, and beside a
-                    // claim it could differ from the value that claim's tally worked out (#1789).
+                    // claim it could differ from the value that claim's tally worked out (#1789). Each value a field
+                    // holds is judged and checked at its own path: judged as one field, a checked lowest price of $476
+                    // let an unchecked highest of $489 beside it ship as complete.
                     let fields = state.chat.data.as_ref().and_then(Value::as_object);
                     let asked: Vec<_> = cites
                         .iter()
                         .filter_map(|cite| {
-                            let value = fields?.get(&cite.field).filter(|value| !states_nothing(value))?;
-                            let said = dumps(&json!({cite.field.clone(): value}));
-                            Some((cite.field.clone(), scalars(value), (said, cite.quotes.clone())))
+                            Some((cite, fields?.get(&cite.field).filter(|value| !states_nothing(value))?))
+                        })
+                        .flat_map(|(cite, value)| {
+                            leaves(cite.field.clone(), value).into_iter().map(|(path, leaf)| {
+                                let said = dumps(&json!({path.clone(): leaf}));
+                                let written = leaf.as_str().map_or_else(|| leaf.to_string(), str::to_string);
+                                (path, written, (said, cite.quotes.clone()))
+                            })
                         })
                         .collect();
                     let claims: Vec<(String, Vec<String>)> = asked.iter().map(|(_, _, claim)| claim.clone()).collect();
@@ -1701,7 +1708,7 @@ impl Agent {
                         .into_iter()
                         .zip(needs)
                         .filter(|(_, need)| *need == TallyNeed::Needs)
-                        .map(|((field, values, _), _)| (field, values))
+                        .map(|((path, written, _), _)| (path, written))
                         .collect();
                 }
                 state.chat.answer = None;
@@ -2133,15 +2140,18 @@ impl Agent {
     }
 }
 
-/// The scalar values `value` holds, each as written: a field holding a record, such as the cheapest flight's airline
-/// and price, states a worked-out value through one of them.
-fn scalars(value: &Value) -> Vec<String> {
+/// Each scalar `value` holds, with its path from `path`: an object's key after a dot and an array's index in brackets,
+/// such as `prices.highest` or `prices[1]`.
+fn leaves(path: String, value: &Value) -> Vec<(String, &Value)> {
     match value {
-        Value::Object(fields) => fields.values().flat_map(scalars).collect(),
-        Value::Array(items) => items.iter().flat_map(scalars).collect(),
-        Value::String(text) => vec![text.clone()],
+        Value::Object(fields) => {
+            fields.iter().flat_map(|(key, value)| leaves(format!("{path}.{key}"), value)).collect()
+        }
+        Value::Array(items) => {
+            items.iter().enumerate().flat_map(|(at, value)| leaves(format!("{path}[{at}]"), value)).collect()
+        }
         Value::Null => Vec::new(),
-        other => vec![other.to_string()],
+        leaf => vec![(path, leaf)],
     }
 }
 
