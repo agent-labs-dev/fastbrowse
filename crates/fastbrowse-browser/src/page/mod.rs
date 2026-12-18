@@ -1555,6 +1555,17 @@ impl CdpPage {
     /// focus only when it has to. A background run never does: its tab is kept painting by a cast, which is restarted
     /// if a capture stalls, and a tab that still paints nothing has no screenshot.
     pub async fn screenshot(&self) -> Result<Vec<u8>, BrowserError> {
+        self.shot(None).await
+    }
+
+    /// The box control `id` of the last observation sits in, captured as `screenshot` captures the viewport and under
+    /// the same refusals, or None when the control is gone, in another frame or out of view.
+    pub async fn drawing(&self, id: &str) -> Result<Option<Vec<u8>>, BrowserError> {
+        let Some(edges) = self.edges(&[id.to_string()]).await?.shift_remove(id) else { return Ok(None) };
+        self.shot(Some(edges)).await.map(Some)
+    }
+
+    async fn shot(&self, clip: Option<Edges>) -> Result<Vec<u8>, BrowserError> {
         self.session.assert_clear().await?;
         if self.session.grant().is_some() {
             return Err(BrowserError::ScreenshotsUnavailable(
@@ -1568,20 +1579,24 @@ impl CdpPage {
         }
         // The model reads the page, not the agent's own cursor drawn over it.
         match &self.cursor {
-            Some(cursor) => cursor.hidden(self.capture_screenshot()).await.unwrap_or_else(|| {
+            Some(cursor) => cursor.hidden(self.capture_screenshot(clip)).await.unwrap_or_else(|| {
                 Err(BrowserError::ScreenshotsUnavailable(
                     "the agent's cursor could not be taken out of the page".into(),
                 ))
             }),
-            None => self.capture_screenshot().await,
+            None => self.capture_screenshot(clip).await,
         }
     }
 
-    async fn capture_screenshot(&self) -> Result<Vec<u8>, BrowserError> {
+    async fn capture_screenshot(&self, clip: Option<Edges>) -> Result<Vec<u8>, BrowserError> {
         let client = self.session.client()?;
         let session_id = self.session.active_session_id()?;
         let metrics = client.send("Page.getLayoutMetrics", json!({}), Some(&session_id)).await?;
-        let capture = client.send("Page.captureScreenshot", screenshot_params(&metrics), Some(&session_id));
+        let params = match clip {
+            Some(edges) => clip_params(&metrics, &edges),
+            None => screenshot_params(&metrics),
+        };
+        let capture = client.send("Page.captureScreenshot", params, Some(&session_id));
         tokio::pin!(capture);
         let shot = match timeout(secs(SCREENSHOT_WAIT_SECONDS), &mut capture).await {
             Ok(shot) => shot?,
@@ -2274,6 +2289,21 @@ fn screenshot_params(metrics: &Value) -> Value {
     }
 }
 
+/// The capture of the part of the viewport `metrics` describe that `edges` marks, as fractions of it, at the screen's
+/// own density: only compared with another taken the same way, never shown to a model.
+fn clip_params(metrics: &Value, edges: &Edges) -> Value {
+    let viewport = &metrics["cssVisualViewport"];
+    let number = |key: &str| viewport[key].as_f64().unwrap_or_default();
+    let (width, height) = (number("clientWidth"), number("clientHeight"));
+    json!({"format": "png", "clip": {
+        "x": number("pageX") + edges.left * width,
+        "y": number("pageY") + edges.top * height,
+        "width": (edges.right - edges.left) * width,
+        "height": (edges.bottom - edges.top) * height,
+        "scale": 1,
+    }})
+}
+
 fn seam<T>(result: Result<T, BrowserError>) -> PageResult<T> {
     result.map_err(Into::into)
 }
@@ -2361,6 +2391,10 @@ impl Page for CdpPage {
 
     fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
         Box::pin(async move { seam(CdpPage::edges(self, ids).await) })
+    }
+
+    fn drawing<'a>(&'a self, id: &'a str) -> BoxFuture<'a, PageResult<Option<Vec<u8>>>> {
+        Box::pin(async move { seam(CdpPage::drawing(self, id).await) })
     }
 
     fn reveal<'a>(&'a self, id: &'a str) -> BoxFuture<'a, PageResult<()>> {
