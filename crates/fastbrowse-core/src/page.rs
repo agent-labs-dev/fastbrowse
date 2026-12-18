@@ -1025,6 +1025,13 @@ pub trait Page: Send + Sync {
         Box::pin(async { Ok(IndexMap::new()) })
     }
 
+    /// A picture of the box control `id` of the last observation sits in, as `screenshot` would show it, for comparing
+    /// its drawing before and after a step. None when it is out of view, gone, or this page takes no picture of one
+    /// element.
+    fn drawing<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, PageResult<Option<Vec<u8>>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Scroll control `id` of the last observation into view if it is not already in full view, as an action on it
     /// would, so a screenshot taken next shows the box the action will use. A page with no viewport does nothing.
     fn reveal<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, PageResult<()>> {

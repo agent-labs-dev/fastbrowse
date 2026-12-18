@@ -467,6 +467,37 @@ fn told(before: &Observation, after: &Observation, chosen: Option<&Control>, wai
     }
 }
 
+/// What a step did to the pixels of the drawn control it acted on (`Control::drawn`), whose state lives in its drawing
+/// rather than in any control or text: a canvas switch that turned on changed neither, so its click was told "nothing
+/// visible changed", and the driver reloaded the page, losing the switch's state, and pressed it again (#1811).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drawing {
+    /// The picture of its box after the step differs from the one before.
+    Changed,
+    /// The two pictures are the same, byte for byte.
+    Unchanged,
+    /// No pair of pictures was taken, for the reason given.
+    Unknown(String),
+}
+
+/// `done` with what the step did to the drawing of `name`, the drawn control it acted on. Controls and text cannot see
+/// a repaint, so the summary says only what they measured and adds what the pictures did, or that they were not taken.
+pub fn drew(done: &mut Effect, name: &str, drawing: &Drawing) {
+    let name = short(&Shown::Text(name.to_string()));
+    let told = match drawing {
+        Drawing::Changed => format!("the drawing of {name:?} changed"),
+        Drawing::Unchanged => format!("the drawing of {name:?} did not change"),
+        Drawing::Unknown(why) => format!("whether the drawing of {name:?} changed is unknown: {why}"),
+    };
+    if done.summary == "nothing visible changed" {
+        done.summary = format!("no control or page text changed; {told}");
+    } else {
+        done.summary = format!("{}; {told}", done.summary);
+    }
+    // A repaint is something a person sees.
+    done.changed = done.changed || *drawing == Drawing::Changed;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -985,5 +1016,41 @@ mod tests {
             effect(&unnamed(&later), &unnamed(&paused), None, false).summary,
             "changed audio paused: False -> True; audio elapsed: 15.5 s -> 15.6 s"
         );
+    }
+
+    /// Controls and text cannot see a repaint, so a step on a drawn control says what its pictures showed, or that
+    /// none were compared, and never "nothing visible changed" from controls and text alone (#1811).
+    #[test]
+    fn test_a_drawn_control_is_told_what_its_drawing_did() {
+        let page = observation(vec![control("c", "Email alerts", "canvas")]);
+        let told = |drawing: Drawing| {
+            let mut done = effect(&page, &page, None, false);
+            drew(&mut done, "canvas \"Email alerts\"", &drawing);
+            done
+        };
+        let changed = told(Drawing::Changed);
+        assert_eq!(
+            changed.summary,
+            r#"no control or page text changed; the drawing of "canvas \"Email alerts\"" changed"#
+        );
+        assert!(changed.changed);
+        let unchanged = told(Drawing::Unchanged);
+        assert_eq!(
+            unchanged.summary,
+            r#"no control or page text changed; the drawing of "canvas \"Email alerts\"" did not change"#
+        );
+        assert!(!unchanged.changed);
+        let unknown = told(Drawing::Unknown("no picture of the page is taken while it may show a secret".into()));
+        assert_eq!(
+            unknown.summary,
+            r#"no control or page text changed; whether the drawing of "canvas \"Email alerts\"" changed is unknown: no picture of the page is taken while it may show a secret"#
+        );
+        assert!(!unknown.changed);
+        // What controls and text did is kept, and the drawing is told after it.
+        let mut text = page.clone();
+        text.viewport_text = "Saved".into();
+        let mut done = effect(&page, &text, None, false);
+        drew(&mut done, "Board", &Drawing::Changed);
+        assert_eq!(done.summary, r#"only the page text changed; the drawing of "Board" changed"#);
     }
 }

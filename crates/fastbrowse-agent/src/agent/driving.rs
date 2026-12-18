@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Instant;
 
 use fastbrowse_core::decision::{EVEN_ODDS, jev_takes_png};
-use fastbrowse_core::effects::{Effect, SETTING_ROLES, Setting, effect, state_key};
+use fastbrowse_core::effects::{Drawing, Effect, SETTING_ROLES, Setting, drew, effect, state_key};
 use fastbrowse_core::models::{
     Decider, Event, Image, ImagesHeldEvent, ImagesHeldReason, Operation, Refuser, StepChoice, StepEvent, StepFailure,
     StepOutcome, StepResult,
@@ -278,6 +278,18 @@ impl Agent {
             self.seen().secret_typed = true;
             self.tell_images_held(state, ImagesHeldReason::SecretTyped).await;
         }
+        // A drawn control keeps its state in its pixels, which no control or text shows, so its box is pictured before
+        // and after the step: told "nothing visible changed" of a canvas switch that turned on, the driver reloaded the
+        // page, losing the switch's state, and pressed it again (#1811).
+        state.drawn_from = match decision.target.as_ref().filter(|target| target.drawn == Some(true)) {
+            Some(target) => {
+                // Scrolled into view as the action would, so the picture before shows the box the action uses.
+                self.page.reveal(&target.id).await?;
+                Some((target.id.clone(), describe(target), self.drawing(&target.id).await?))
+            }
+            None => None,
+        };
+        state.drew = None;
         let raw = self.raw().unwrap_or_else(|| observation.clone());
         let acted = {
             let dispatched = async {
@@ -658,6 +670,7 @@ impl Agent {
 
     /// Record on the last action what it did, which the next choice and recovery both read.
     pub(super) fn note_effect(&self, state: &mut RunState, observation: &Observation) {
+        let drawn = state.drew.take();
         // The document is the site's reply to a commit only when this step sent it and it replaced the page: the gate's
         // flag alone also marked a covered click, and a commit that loaded nothing, with the status of the page before.
         let replied = state.committing
@@ -797,6 +810,9 @@ impl Agent {
                 last.document_key = Some(observation.document_key.clone());
             }
         }
+        if let Some((name, drawing)) = &drawn {
+            drew(&mut done, name, drawing);
+        }
         last.added = done.added;
         // A Wait is told how far a playing clock moved, but a clock that moves by itself removes no cover.
         let moved = done.changed && (!waited || effect(&before, observation, None, false).changed);
@@ -827,7 +843,7 @@ impl Agent {
                 .push_str("; this is the site's reply to what this step sent, so whether it went through is unknown");
         }
         if unloaded {
-            done.summary.push_str("; the page has not been loaded since this step sent, so it may show an older copy than the site now keeps");
+            done.summary.push_str("; the page has not been loaded since this step sent, so it may show an older copy than the site now keeps, and loading it again discards what the page holds only in its own memory");
             if !missing.is_empty() {
                 let quoted: Vec<String> = missing.iter().map(|sent| text::repr(sent)).collect();
                 done.summary.push_str(&format!(", and the text this step sent is not on it: {}", quoted.join(", ")));
@@ -908,6 +924,41 @@ impl Agent {
     /// in it, on a canvas, where no text reading finds it.
     pub(super) fn images_withheld(&self) -> bool {
         self.redactor().holds_credentials()
+    }
+
+    /// A picture of drawn control `id`'s box for comparing before and after a step, or why none was taken. It never
+    /// leaves the run, yet is refused as a model's screenshot is: none while images are held or a secret may show.
+    async fn drawing(&self, id: &str) -> Step<Result<Vec<u8>, String>> {
+        const SECRET: &str = "no picture of the page is taken while it may show a secret";
+        if self.images_withheld() || self.seen().secret_on_screen {
+            return Ok(Err(SECRET.to_string()));
+        }
+        let (now, image) = tokio::join!(self.trace.phase("drawing", self.page.glance()), self.page.drawing(id));
+        if self.reveals(&now?) || self.images_withheld() {
+            return Ok(Err(SECRET.to_string()));
+        }
+        match image {
+            Ok(Some(png)) => Ok(Ok(png)),
+            Ok(None) => Ok(Err("its box was out of view, or this browser takes no picture of one control".to_string())),
+            Err(BrowserError::ScreenshotsUnavailable(why)) => Ok(Err(why)),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Compares the drawn control the last step acted on with its picture from before the step, byte for byte, for
+    /// the step's effect. A control gone from `observation` has no drawing left to compare: its removal is told.
+    pub(super) async fn compare_drawing(&self, state: &mut RunState, observation: &Observation) -> Step {
+        let Some((id, name, before)) = state.drawn_from.take() else { return Ok(()) };
+        if !observation.controls.iter().any(|control| control.id == id) {
+            return Ok(());
+        }
+        let drawing = match (before, self.drawing(&id).await?) {
+            (Ok(before), Ok(after)) if before == after => Drawing::Unchanged,
+            (Ok(_), Ok(_)) => Drawing::Changed,
+            (Err(why), _) | (_, Err(why)) => Drawing::Unknown(why),
+        };
+        state.drew = Some((name, drawing));
+        Ok(())
     }
 
     /// The one place an image of the page is taken for anything that leaves the run: a model's screenshot, a step
