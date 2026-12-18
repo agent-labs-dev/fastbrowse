@@ -8507,3 +8507,6 @@ async fn test_the_first_step_after_a_steer_carries_every_id_the_turn_read() {
 
 #[path = "tests/unclicked_retry.rs"]
 mod unclicked_retry;
+
+#[path = "tests/stopped_chronology.rs"]
+mod stopped_chronology;

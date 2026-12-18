@@ -137,20 +137,50 @@ impl Agent {
     /// `pages` reads it, so a stopped run's composer writes the partial answer from them. Notes come only from a done's
     /// quotes, so a driver that read a fare and gave up as site_failed before any done returned an empty answer (#1800).
     /// Returns whether a page was read.
+    ///
+    /// A page is one capture at one address: the same text at another address is a source of its own, and a quote off
+    /// one left the other unread. Pages are read in the order they were shown, and a noted page shown after a page
+    /// read here at its address is read again with its current notes: read last, an older fare page retired the newer
+    /// fare a done had quoted, and the composer was told the older fare was current.
     pub(super) fn read_shown(&self, state: &mut RunState) -> bool {
-        let noted: std::collections::HashSet<String> =
-            state.notes.evidence().into_values().map(|evidence| evidence.capture_sha256).collect();
-        let unread: Vec<Capture> =
-            state.chat.shown.iter().filter(|page| !noted.contains(&page.sha256)).cloned().collect();
-        for page in &unread {
-            let facts = crate::retrieval::whole_page_facts(page);
-            if !facts.is_empty() {
-                self.seen().read_captures.entry(page.sha256.clone()).or_insert_with(|| page.text.clone());
+        let shown = state.chat.shown.clone();
+        let current: Vec<Fact> = state
+            .notes
+            .facts_by_id()
+            .iter()
+            .filter(|(key, fact)| fact.evidence.is_some() && state.notes.current(key))
+            .map(|(_, fact)| fact.clone())
+            .collect();
+        let mut recovered: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for page in &shown {
+            let place = crate::memory::address(&page.url);
+            // A capture's quotes from a child frame carry the frame's address, not the page's.
+            let places: std::collections::HashSet<String> = std::iter::once(place.clone())
+                .chain(page.blocks.iter().filter_map(|block| block.source_url.as_deref()).map(crate::memory::address))
+                .collect();
+            let noted: Vec<Fact> = current
+                .iter()
+                .filter(|fact| {
+                    fact.evidence.as_ref().is_some_and(|evidence| {
+                        evidence.capture_sha256 == page.sha256
+                            && places.contains(&crate::memory::address(&evidence.url))
+                    })
+                })
+                .cloned()
+                .collect();
+            if noted.is_empty() {
+                let facts = crate::retrieval::whole_page_facts(page);
+                if !facts.is_empty() {
+                    self.seen().read_captures.entry(page.sha256.clone()).or_insert_with(|| page.text.clone());
+                }
+                self.record_read(state, page, facts, true);
+                recovered.insert(place);
+            } else if recovered.contains(&place) {
+                self.record_read(state, page, noted, true);
             }
-            self.record_read(state, page, facts, true);
         }
-        state.compose |= !unread.is_empty();
-        !unread.is_empty()
+        state.compose |= !recovered.is_empty();
+        !recovered.is_empty()
     }
 
     /// Record the facts read off the page in front.
