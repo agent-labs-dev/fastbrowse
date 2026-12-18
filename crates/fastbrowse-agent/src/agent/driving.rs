@@ -812,6 +812,9 @@ impl Agent {
         }
         if let Some((name, drawing)) = &drawn {
             drew(&mut done, name, drawing);
+            // The browser reads a change from the page's elements, which a repaint leaves alone, so a step whose
+            // drawing changed was told "the page did not change" beside it.
+            last.page_changed = last.page_changed || *drawing == Drawing::Changed;
         }
         last.added = done.added;
         // A Wait is told how far a playing clock moved, but a clock that moves by itself removes no cover.
