@@ -133,6 +133,26 @@ impl Agent {
         Ok(ids)
     }
 
+    /// Read every page the driver was shown that no note was read off into the notes whole, as a done naming it in
+    /// `pages` reads it, so a stopped run's composer writes the partial answer from them. Notes come only from a done's
+    /// quotes, so a driver that read a fare and gave up as site_failed before any done returned an empty answer (#1800).
+    /// Returns whether a page was read.
+    pub(super) fn read_shown(&self, state: &mut RunState) -> bool {
+        let noted: std::collections::HashSet<String> =
+            state.notes.evidence().into_values().map(|evidence| evidence.capture_sha256).collect();
+        let unread: Vec<Capture> =
+            state.chat.shown.iter().filter(|page| !noted.contains(&page.sha256)).cloned().collect();
+        for page in &unread {
+            let facts = crate::retrieval::whole_page_facts(page);
+            if !facts.is_empty() {
+                self.seen().read_captures.entry(page.sha256.clone()).or_insert_with(|| page.text.clone());
+            }
+            self.record_read(state, page, facts, true);
+        }
+        state.compose |= !unread.is_empty();
+        !unread.is_empty()
+    }
+
     /// Record the facts read off the page in front.
     fn end_read(&self, state: &mut RunState, capture: Capture, facts: Vec<Fact>, compose: bool) {
         let added = facts.len();

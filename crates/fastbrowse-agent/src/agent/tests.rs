@@ -4085,16 +4085,15 @@ impl DecisionClient for JudgesCarried {
 /// A run that read a list and then went back and forth between its pages stopped short of done (#1619). Only the
 /// driver's passing done completes a run: a stop keeps the status it declared, and what was read comes back as a
 /// partial answer. A run the driver ended on a site error answered only with the fields it changed, though it had read
-/// the fare the task asked for (#1800), so every status a stop can carry answers.
+/// the fare the task asked for (#1800), so every status a stop can carry answers, from the pages the driver was shown
+/// though no done quoted them.
 #[tokio::test]
 async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
     let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), Arc::new(WritesRecord("Record B: 34")));
     for &status in Status::ALL.iter().filter(|status| **status != Status::Complete) {
         let mut state = run_state();
         state.output_intent = super::state::OutputIntent::Text;
-        state.compose = true;
-        let page = capture(&[(BlockKind::Paragraph, "Record B: 34")]);
-        state.notes.add(Fact::read("Record B: 34", block_evidence(&page, "s0"), FactReader::Code).answering());
+        state.chat.keep(capture(&[(BlockKind::Paragraph, "Record B: 34")]));
         let ledger = state.ledger.clone();
         let stop = Flow::Stop(super::state::Stop::new(status, "Chat/give-up", "the site stopped working"));
         let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;

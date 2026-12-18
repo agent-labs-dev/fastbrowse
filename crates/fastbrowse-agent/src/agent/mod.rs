@@ -687,7 +687,9 @@ impl Agent {
                 })
             });
             // Every stop answers with what it read, whatever its status: a run the driver ended on a site error
-            // returned only the fields it changed, though it had read the fare the task asked for (#1800).
+            // returned only the fields it changed, though it had read the fare the task asked for (#1800). What it read
+            // is every page it was shown, not only what a done quoted, so the pages no note came from are read whole.
+            self.read_shown(state);
             if !state.notes.evidence().is_empty() {
                 // What was read is still cited evidence; a caller told only its status has to browse again for it.
                 let notes = if state.compose { state.notes_to_compose() } else { state.notes.clone() };
