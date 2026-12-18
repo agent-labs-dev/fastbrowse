@@ -426,6 +426,14 @@ nested callbacks. Timers due before the settle deadline hold the wait; frame cha
 window so an endless animation can settle. Cancelled callbacks, callbacks from earlier actions, timers due
 after the deadline, unrelated page timers and the cookie-banner helper's background timers do not hold it open.
 
+A control drawn as pixels (a canvas, or an image or video the page takes input on) can change with no control or page
+text changing, so a step on one also compares two pictures of that control's box, taken before and after the step.
+They are compared byte for byte in code and never sent to a model, and the effect says whether the drawing changed;
+a changed drawing counts as the page changing. Where no comparison was made, the effect says it is unknown and why:
+no picture is taken while the run holds images or the page may show a resolved secret, and none when the box is out
+of view. After a step that sent something, while the page has not loaded since, the effect also says the page may be
+an older copy than the site now keeps, and that loading it again discards what the page holds only in its own memory.
+
 A `wait` step lasts until the page changes by itself: a change to what the settle fingerprint compares, a player
 starting, pausing, ending or muting (in the page, a granted child frame or a frame in a process of its own that an observation reads), a same-document navigation, a navigation to another document, or a dialog. It
 has no fixed bound. A run with `max_seconds` waits at most until it must stop browsing. A run without one waits at
@@ -483,7 +491,7 @@ credentials in `document.URL` and in the tab's address, so a page can draw them 
 be checked as a frame arrives. A credential first seen mid-run, in a redirect, a tab or history address or any text a
 page shows, starts the hold then, to the end of the run. That is the one case no hold covers: a frame sent before the
 run first saw a credential that arrives mid-run may already show it. The same hold stops every other image of the
-page: a model screenshot for Jev or the LLM, a PNG step frame, a screenshot artifact and `RunResult.final_frame`. A
+page: a model screenshot for Jev or the LLM, a PNG step frame, a drawn control's before and after pictures, a screenshot artifact and `RunResult.final_frame`. A
 page can paint `document.URL` on a canvas, where no text check sees it, so every image path asks one gate, the one live
 frames and recordings ask, and the boundary every Jev and LLM request passes refuses a request carrying an image while
 the run holds. The page state tells Jev that screenshots are withheld because the run holds an address credential, and
