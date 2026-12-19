@@ -81,9 +81,18 @@
     renderInputs = null;
   });
   const textRanges = new WeakMap();
+  // A computed style is live, so one object answers every property of its element, in this look and every later one.
+  // Asked of the window again each time, each answer was a new object in this world, which a page's replay paid for
+  // as thousands of allocations a look.
+  const computedStyles = (own.computedStyles ||= new WeakMap());
+  const computedStyleOf = target => {
+    let style = computedStyles.get(target);
+    if (!style) computedStyles.set(target, style = target.ownerDocument.defaultView.getComputedStyle(target));
+    return style;
+  };
   const readRenderFact = (kind, target, args) => {
     switch (kind) {
-      case 'style': return target.ownerDocument.defaultView.getComputedStyle(target)[args];
+      case 'style': return computedStyleOf(target)[args];
       case 'visible': return target?.checkVisibility(args);
       case 'box': return target.getBoundingClientRect();
       case 'textBox': {
@@ -97,7 +106,7 @@
       case 'scrollSize': return [target.scrollWidth, target.clientWidth, target.scrollHeight, target.clientHeight];
       case 'scrollPosition': return [target.scrollLeft, target.scrollTop];
       case 'scrollStyle': {
-        const style = target.ownerDocument.defaultView.getComputedStyle(target);
+        const style = computedStyleOf(target);
         return [style.writingMode, style.direction, style.display,
           style.display.includes('flex') ? style.flexDirection : null, style.overflowX, style.overflowY];
       }
@@ -184,6 +193,7 @@
   let elementFacts = null;
   let neededFacts = new Set();
   // An answer is the page's data, so one that is not of the shape asked for counts as no answer.
+  const NO_FACTS = Object.freeze({ listens: Object.freeze([]), react: false, onclick: Object.freeze({ value: null }) });
   const isFacts = facts =>
     Array.isArray(facts?.listens) && facts.listens.every(type => typeof type === 'string') && typeof facts.react === 'boolean';
   const askAgain = elements => {
@@ -196,7 +206,10 @@
     }
     for (const [doc, group] of groups) {
       const answers = ask(doc, ['elements', REACT_HOVER, group.map(e => elementNumbers.get(e).number)]);
-      if (Array.isArray(answers)) group.forEach((e, i) => isFacts(answers[i]) && elementFacts.set(e, answers[i]));
+      if (Array.isArray(answers)) group.forEach((e, i) => {
+          if (answers[i] === 0) elementFacts.set(e, NO_FACTS);
+          else if (isFacts(answers[i])) elementFacts.set(e, answers[i]);
+        });
     }
   };
   const factsOf = e => {
