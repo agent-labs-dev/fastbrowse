@@ -632,6 +632,8 @@
     return data.length ? data.map(row => of([row], true)) : [of([], true)];
   };
 
+  // What a run writes of one of its nodes: its text, a shadow root's or generated content included.
+  const runText = n => (n.nodeType === 3 ? n.textContent : titled(n, dated(n, unnoted(n, composedOf(n, composedHosts)))));
   function flush(run, before, after, container) {
     if (!run.length) {
       const text = clean(before + after);
@@ -645,7 +647,7 @@
       (node.nodeType === 1 && !FRAMES.has(node.tagName) && (hidden(node) || SKIP.has(node.tagName))),
     );
     let text = whole ? textOf(owner) :
-      clean(before + run.map(n => (n.nodeType === 3 ? n.textContent : titled(n, dated(n, unnoted(n, composedOf(n, composedHosts)))))).join('') + after);
+      clean(before + run.map(runText).join('') + after);
     // A host's own text read in its shadow root is a block apart from its row, which may have read it without it.
     // A frame's nodes come from another realm, so the root is told by its node type rather than `instanceof`.
     const host = run[0].parentNode?.nodeType === 11 ? run[0].parentNode.host : null;
@@ -785,13 +787,20 @@
     let before = generated[0];
     // Descending preserves child blocks, but the owner's generated text still surrounds those blocks.
     // Text before an element is read into a block only when its run ends, so an element reached after it waits for
-    // that block: placed when reached, an image after an inline "Sign up" sat before it. A run that has read no text
-    // yet places nothing, as the block it ends in holds only text from after the element.
+    // that block: placed when reached, an image after an inline "Sign up" sat before it. Whether the run had read text
+    // by then is told by what the run writes, so a label in a shadow root or generated content counts; a run that had
+    // not places the element before its block, which holds only text from after it.
     const waiting = [];
     const flushRun = last => {
-      const read = reading.length;
+      let written = before;
+      let read = 0;
+      const after = waiting.filter(({ at }) => {
+        while (read < at) written += runText(run[read++]);
+        return clean(written);
+      });
+      const count = reading.length;
       flush(run, before, last ? generated[1] : '', el);
-      if (reading.length > read) for (const place of waiting) place.count = read + 1;
+      if (reading.length > count) for (const { place } of after) place.count = count + 1;
       waiting.length = 0;
       before = '';
     };
@@ -804,7 +813,7 @@
       if (node.nodeType !== 1 || hidden(node) || node.hasAttribute('data-fastbrowse-cursor')) continue;
       const place = { read: reading, count: reading.length };
       reached.set(node, place);
-      if (run.some(n => n.textContent.trim())) waiting.push(place);
+      waiting.push({ place, at: run.length });
       if (FRAMES.has(node.tagName)) {
         flushRun(false);
         enter(node, path);
