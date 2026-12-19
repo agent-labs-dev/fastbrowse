@@ -1270,9 +1270,19 @@ async fn test_a_tally_whose_value_the_claim_text_does_not_write_is_refused_and_t
     assert!(told.contains(r#"written value "3" must appear exactly once in its text"#), "{told}");
 }
 
-/// The scripted Jev, except that it judges every claim or data field it is asked about as naming a record's place among
-/// records by a compared value.
+/// The scripted Jev, except that it judges every claim or data field it is asked about as needing a tally: `Placing` as
+/// naming a record's place among records by a compared value, `Counting` as a number of records counted across those read.
 struct Placing(ScriptedJev);
+struct Counted(ScriptedJev);
+
+/// Sets the answer to every tally-need question keyed `question:i` to `choice`.
+fn judged(evaluation: &mut Evaluation, question: &str, choice: &str) {
+    for (key, answer) in &mut evaluation.answers {
+        if let (true, Answer::Choice(answer)) = (key.starts_with(&format!("{question}:")), answer) {
+            answer.choice = choice.into();
+        }
+    }
+}
 
 impl DecisionClient for Placing {
     fn profile(&self) -> DecisionProfile {
@@ -1286,14 +1296,61 @@ impl DecisionClient for Placing {
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         Box::pin(async move {
             let mut evaluation = self.0.evaluate(state, questions).await?;
-            for (key, answer) in &mut evaluation.answers {
-                if let (true, Answer::Choice(answer)) = (key.starts_with("place:"), answer) {
-                    answer.choice = "place".into();
-                }
-            }
+            judged(&mut evaluation, "place", "place");
             Ok(evaluation)
         })
     }
+}
+
+impl DecisionClient for Counted {
+    fn profile(&self) -> DecisionProfile {
+        self.0.profile()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a Value,
+        questions: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = self.0.evaluate(state, questions).await?;
+            judged(&mut evaluation, "count", "counted");
+            Ok(evaluation)
+        })
+    }
+}
+
+/// An addon's gallery held no images, and the driver answered "The Gallery holds 0 images" with no tally. Refused, it
+/// was told only that a count of several records has a tally and that an answer no page's records back can be given up
+/// as partial, so it gave the count up as unsupported (#1764). The refusal names a count of none as one a tally backs,
+/// quoting what shows there are none, and the count written with one completes.
+#[tokio::test]
+async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_with_one() {
+    let page = "https://quotes.test/page/1/";
+    let claim = |tally: Value| {
+        json!({"text": "The gallery holds 0 images.", "quotes": ["Quote 1a by Ann"], "pages": [page],
+            "tally": tally, "within": null})
+    };
+    let tally = json!({"op": "count", "of": "gallery image", "scope": null, "field": null, "rank": null,
+        "by": null, "group": null, "written": "0"});
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim(Value::Null)], "numbered": false}]}),
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim(tally)], "numbered": false}]}),
+        give_up(),
+    ]);
+    let agent = Agent::new(QuotesPage::new(0), Arc::new(Counted(ScriptedJev::new(Vec::new()))), driver.clone());
+    let options = RunOptions {
+        start: Some(page.into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        ..Default::default()
+    };
+    let result = agent.run("How many images does the gallery hold?", options).await.expect("a result");
+    let told = driver.told(1);
+    assert!(told.contains("'The gallery holds 0 images.'"), "{told}");
+    assert!(told.contains("a count of none has one too, quoting what shows there are none"), "{told}");
+    assert!(!told.contains("partial answer"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("The gallery holds 0 images"));
 }
 
 /// The driver answered "the cheapest nonstop is British Airways at $1,087" with no tally, quoting that one flight,
@@ -1316,10 +1373,11 @@ async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is
         if refused {
             let told = driver.told(1);
             assert!(told.contains("done was refused"), "{told}");
-            assert!(told.contains("even when the claim says it covers only what was shown; these have none"), "{told}");
+            assert!(told.contains("stands when code finds no record on those pages; these have none"), "{told}");
             assert!(told.contains("'The earliest date shown is a date.'"), "{told}");
-            // With no page listing the records to tally, the driver can still end with what it read, marked partial.
-            assert!(told.contains("can be given as a partial answer: give_up with the status"), "{told}");
+            // The refusal leaves giving up, which the system prompt states, to the driver: told it beside a refused count
+            // of none, the driver gave the count up as unsupported instead of writing 0 with a tally (#1764).
+            assert!(!told.contains("partial answer"), "{told}");
         } else {
             assert_eq!(result.status, Status::Complete, "{:?}", result.error);
         }
@@ -1352,7 +1410,7 @@ async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refu
     let told = driver.told(1);
     assert!(told.contains("done was refused: data's \"label\" names a record's place among records"), "{told}");
     assert!(told.contains("write it as a claim with a tally too"), "{told}");
-    assert!(told.contains("can be given as a partial answer: give_up with the status"), "{told}");
+    assert!(!told.contains("partial answer"), "{told}");
 }
 
 #[tokio::test]
@@ -1567,11 +1625,31 @@ struct QuotesPage {
     at: std::sync::atomic::AtomicUsize,
     /// Lines of text each page holds, so a long page can be windowed.
     filler: usize,
+    /// The capture also reads an image apart from the text, placed between the page's two blocks.
+    image: bool,
+    /// The origin of each frame the page holds that the browser could not read.
+    frames: Vec<&'static str>,
 }
+
+/// The image `QuotesPage::with_image` reads apart from its text, as the capture script writes one.
+const THUMBNAIL: &str = r#"Image element DOM metadata: {"alt":"Thumbnail","src":"https://quotes.test/thumb.png","pixels_described":false,"near":null}"#;
 
 impl QuotesPage {
     fn new(filler: usize) -> Arc<QuotesPage> {
-        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler })
+        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: false, frames: Vec::new() })
+    }
+
+    fn with_image(filler: usize) -> Arc<QuotesPage> {
+        Arc::new(QuotesPage { at: std::sync::atomic::AtomicUsize::new(1), filler, image: true, frames: Vec::new() })
+    }
+
+    fn with_frames(frames: &[&'static str]) -> Arc<QuotesPage> {
+        Arc::new(QuotesPage {
+            at: std::sync::atomic::AtomicUsize::new(1),
+            filler: 0,
+            image: false,
+            frames: frames.to_vec(),
+        })
     }
 
     fn page(&self) -> usize {
@@ -1606,12 +1684,14 @@ impl Page for QuotesPage {
         let text = self.text();
         let viewport = text.lines().take(3).collect::<Vec<_>>().join("\n");
         let rest = text.lines().skip(3).collect::<Vec<_>>().join("\n");
+        let frames = self.frames.clone();
         Box::pin(async move {
             Ok(serde_json::from_value(json!({
                 "url": format!("https://quotes.test/page/{n}/"), "title": "Quotes",
                 "page_key": format!("k{n}"), "document_key": format!("d{n}"),
                 "captured_at": "2026-11-18T00:00:00Z", "viewport_text": viewport, "offscreen_text": rest,
-                "tabs": [], "controls": controls
+                "tabs": [], "controls": controls, "inaccessible_frames": frames.len(),
+                "inaccessible_frame_origins": frames
             }))
             .unwrap())
         })
@@ -1637,6 +1717,13 @@ impl Page for QuotesPage {
         if total > viewport {
             blocks.push(json!({"source_id": "q", "frame_id": null, "kind": "paragraph", "start": viewport + 1,
                 "end": total}));
+        }
+        let mut text = text;
+        if self.image {
+            let start = text.chars().count() + 2;
+            text = format!("{text}\n\n{THUMBNAIL}");
+            blocks.push(json!({"source_id": "i", "frame_id": null, "kind": "observation", "start": start,
+                "end": start + THUMBNAIL.chars().count(), "between": {"before": "p", "after": "q"}}));
         }
         Box::pin(async move {
             Ok(serde_json::from_value(json!({
@@ -1766,8 +1853,8 @@ async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value()
         "{told}"
     );
     // The driver is told which notes code counted, and what to write when one is not a record the claim counts (#1764).
-    assert!(told.contains("When each is a record the claim counts, write the count code found."), "{told}");
-    assert!(told.contains("write the count you read again, with the quotes it rests on"), "{told}");
+    assert!(told.contains("If each is, write the count code found."), "{told}");
+    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
 }
@@ -1807,6 +1894,94 @@ async fn test_a_count_the_driver_writes_again_stands_as_its_reading() {
         "{answer}"
     );
     assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);
+}
+
+/// Jev judged an addon header's thumbnail a gallery image from its metadata alone, and the driver, told nothing of
+/// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The refusal names where each
+/// record read apart from the page's text sits on its page, and says code's count is a check made without the page, so
+/// the driver's count written again stands as its reading.
+#[tokio::test]
+async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stands() {
+    let page = "https://quotes.test/page/1/";
+    let none = || {
+        let tally = json!({"op": "count", "of": "gallery image", "scope": null, "field": null, "rank": null,
+            "by": null, "group": null, "written": "0"});
+        let claim = json!({"text": "The gallery holds 0 images.", "quotes": ["Filler line 0 of page 1"],
+            "pages": [page], "tally": tally, "within": null});
+        json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
+    };
+    let driver = Driver::new([none(), none(), give_up()]);
+    let agent = Agent::new(QuotesPage::with_image(4), Arc::new(ImagesCounted(supporting())), driver.clone());
+    let options = RunOptions {
+        start: Some(page.into()),
+        limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+        ..Default::default()
+    };
+    let result = agent.run("How many images does the gallery hold?", options).await.expect("a result");
+    let told = driver.told(1);
+    assert!(
+        told.contains(&format!(
+            "from this 1 record read: {} (an element the page shows between 'Quote 1a by Ann Quote 1b by Bob Filler line 0 of page 1' \
+             and 'Filler line 1 of page 1",
+            fastbrowse_core::py::text::repr(THUMBNAIL)
+        )),
+        "{told}"
+    );
+    assert!(told.contains("its count is a check on yours, not a correction"), "{told}");
+    assert!(told.contains("from where each note sits, whether each note quoted is one the claim counts"), "{told}");
+    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    let answer = result.answer.unwrap_or_default();
+    assert!(answer.contains("The gallery holds 0 images"), "{answer}");
+    assert!(answer.contains("counting every note read gave '1'"), "{answer}");
+}
+
+/// Told only how many of a page's frames went unread, a driver on an addon page with an empty gallery took its 16
+/// advert frames for what the gallery might hold and answered that its image count could not be determined (#1764).
+/// Each turn names where the unread frames come from, apart from the page's text.
+#[tokio::test]
+async fn test_the_unread_frames_are_told_by_where_they_come_from() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
+        give_up(),
+    ]);
+    let page = QuotesPage::with_frames(&["https://ads.test", "https://ads.test", ""]);
+    run_quotes(page, driver.clone(), "How many images does the gallery hold?").await;
+    let line = "(not the page's text: frames of this page whose content was not read, so is not shown: 3, from \
+                https://ads.test (2), no address of their own (1))";
+    for turn in [0, 1] {
+        let told = driver.told(turn);
+        assert!(told.contains(line), "{told}");
+        assert!(!told.contains("added the text"), "{told}");
+    }
+}
+
+/// A Jev that takes only the page's image for a record a count counts, as Jev took an addon header's thumbnail for a
+/// gallery image (#1764).
+struct ImagesCounted(Arc<dyn DecisionClient>);
+
+impl DecisionClient for ImagesCounted {
+    fn profile(&self) -> DecisionProfile {
+        self.0.profile()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a Value,
+        questions: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = self.0.evaluate(state, questions).await?;
+            for (key, question) in questions {
+                if let (Question::Noul(noul), Some(Answer::Noul(answer))) = (question, evaluation.answers.get_mut(key))
+                    && noul.instructions.contains("exactly one whole")
+                {
+                    answer.probability = if noul.instructions.contains("Image element") { 1.0 } else { 0.0 };
+                }
+            }
+            Ok(evaluation)
+        })
+    }
 }
 
 /// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong

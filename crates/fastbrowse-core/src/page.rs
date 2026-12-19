@@ -395,12 +395,49 @@ pub struct Observation {
     /// Frames whose content could not be read; reported so answers never claim full coverage.
     #[serde(default, deserialize_with = "lax::int_ge0")]
     pub inaccessible_frames: i64,
+    /// The origin of the address the page gave each of those frames, '' for one with none of its own, when a browser
+    /// read the page; a page read over HTTP gives only the count. Told only the count, a reader cannot tell an
+    /// advert's frames from the content it was asked about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inaccessible_frame_origins: Vec<String>,
     /// A same-origin http(s) entry sits immediately before the current one in browser history.
     #[serde(default, deserialize_with = "lax::boolean")]
     pub can_go_back: bool,
     /// The tab's browser history entry this page is. None when the browser would not say.
     #[serde(default)]
     pub history_entry: Option<String>,
+}
+
+impl Observation {
+    /// The frames no document read, by the origin of the address the page gave them, or None when there are none.
+    /// Told only the count, a driver on an addon page with an empty gallery took its 16 advert frames for what the
+    /// gallery might hold and answered that its image count could not be determined (#1764).
+    pub fn unread_frames(&self) -> Option<String> {
+        let count = self.inaccessible_frames;
+        if count <= 0 {
+            return None;
+        }
+        let told = "frames of this page whose content was not read, so is not shown";
+        // A page read over HTTP knows only the count.
+        if self.inaccessible_frame_origins.len() as i64 != count {
+            return Some(format!("{told}: {count}"));
+        }
+        let mut groups: Vec<(&str, usize)> = Vec::new();
+        for origin in &self.inaccessible_frame_origins {
+            match groups.iter_mut().find(|(seen, _)| *seen == origin.as_str()) {
+                Some(group) => group.1 += 1,
+                None => groups.push((origin, 1)),
+            }
+        }
+        let from: Vec<String> = groups
+            .iter()
+            .map(|(origin, n)| match *origin {
+                "" => format!("no address of their own ({n})"),
+                origin => format!("{origin} ({n})"),
+            })
+            .collect();
+        Some(format!("{told}: {count}, from {}", from.join(", ")))
+    }
 }
 
 str_enum! {
@@ -512,6 +549,25 @@ pub struct Block {
     /// Structured values retain their boundaries, so copying one never requires retyping its whitespace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SourceField>,
+    /// For a block read apart from the page text, such as an image's metadata, the blocks the page shows just before
+    /// and after its element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub between: Option<Between>,
+}
+
+/// Where an element read apart from the page text sits among the blocks read in order, by their `source_id`s. Such a
+/// block is written after the page's text with no heading, so nothing else says where the element is: an addon page
+/// with an empty gallery had its header's thumbnail judged a gallery image, and the driver, unable to tell where that
+/// image sat, gave up its right count of 0 (#1764).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Between {
+    /// The block read just before the element; None when the element comes first.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// The block read just after the element; None when the element comes last.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -663,6 +719,7 @@ impl Capture {
             item_path: Vec::new(),
             in_viewport: false,
             fields: Vec::new(),
+            between: None,
         });
         self.sha256 = crate::py::sha256_hex(self.text.as_bytes());
         self

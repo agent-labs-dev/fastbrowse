@@ -12,7 +12,6 @@ mod iso4217;
 mod reduction;
 mod screenshot;
 mod tally;
-pub(crate) use answers::PARTIAL;
 pub(crate) use tally::{TallyNeed, needs_tally};
 pub(crate) mod text;
 
@@ -52,6 +51,7 @@ pub(crate) mod testing {
                 item_path: Vec::new(),
                 in_viewport: false,
                 fields: Vec::new(),
+                between: None,
             });
             start += length + 2;
         }

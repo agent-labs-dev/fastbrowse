@@ -12,12 +12,25 @@
   const roleSelector = roles => roles.map(role => `[role="${role}"]`).join(',');
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME']);
   const blocks = [];
+  // The blocks the walk reads, frames and shadow trees included, in the order it reads them, which is the page's: an
+  // element read apart from the text, such as an image, is placed among them by `betweenOf`.
+  const reading = [];
   let path = [];
   // The headings a frame stands under: its own headings rank among themselves, so its h1 cannot end them.
   let headingLevels = [];
   let framePath = null;
   let sourcePath = '';
-  let inaccessible = 0;
+  // Each frame the read cannot see into, as the origin of the address the page gave it, or '' for one with none of
+  // its own, as snapshot.js tells them.
+  const unread = [];
+  const frameOrigin = e => {
+    try {
+      const origin = new URL(e.src).origin;
+      return origin === 'null' ? '' : origin;
+    } catch {
+      return '';
+    }
+  };
   const imageSource = source => {
     if (!source) return source;
     if (source.startsWith('data:')) {
@@ -437,13 +450,68 @@
     const { hosts = hostsOf(nodes), at = first, ...rest } = extra;
     const { text: shown, advice } = unmark(text);
     text = shown;
+    const between = kind === 'observation' && at ? betweenOf(at) : null;
+    if (kind !== 'observation') reading.push(blocks.length);
     blocks.push({
       kind, text, heading_path: [...path], frame_path: framePath, source_path: sourcePath,
       control_context: controlOf(nodes), ...itemPlace(at), ...itemPath(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
       ...(inherited ? { href: hrefOf(link), links: [{ text, href: link.href }, ...(extra.links ?? [])] } : {}),
       ...(advice.length ? { advice } : {}),
+      ...(between ? { between } : {}),
     });
   };
+  // An observation is written after the page's text, with no heading, so its element is placed between the blocks
+  // read just before and after it: an addon page's header thumbnail read as a gallery's image, and nothing said it sat
+  // by the sign-up link rather than in the empty gallery (#1764). Its place is set where the walk first reads the element
+  // itself, in the order the page renders (a shadow root's content, a slot's assigned nodes), against the one sequence
+  // of the page's blocks: taken from DOM order, from the nearest ancestor the walk reached or from a count kept per
+  // shadow tree, an image drawn between two slots, inside an inline label or in an inline shadow root sat before the
+  // text it follows or after the page. `count` blocks are read before the element, and `own` leaves out the block
+  // that is its own (a table row's).
+  const reached = new WeakMap();
+  const consumed = new WeakSet();
+  const reach = node => {
+    if (!reached.has(node)) reached.set(node, { count: reading.length });
+  };
+  // Places each element in `nodes` and under them, in the order the block numbered `index` reads them: one after text
+  // the block writes goes after the block, when it is `written`, any other before it. `seen` says whether the block
+  // wrote text before the first node.
+  function placeIn(nodes, index, written, seen = false, own = false) {
+    const visit = node => {
+      if (node.nodeType === 3) {
+        seen ||= !!clean(node.textContent ?? '');
+        return;
+      }
+      if (node.nodeType !== 1 || SKIP.has(node.tagName)) return;
+      if (!reached.has(node)) reached.set(node, { count: seen && written && !own ? index + 1 : index, own });
+      // Hidden text is not written, so it places nothing after it; once text is seen, only the places are left to set.
+      const generated = seen ? ['', ''] : generatedOf(node);
+      if (!seen && !visible(node) && getComputedStyle(node).display !== 'contents') return;
+      seen ||= !!clean(generated[0]);
+      const assigned = node.localName === 'slot' ? node.assignedNodes({ flatten: true }) : [];
+      for (const child of node.shadowRoot?.childNodes ?? (assigned.length ? assigned : node.childNodes)) visit(child);
+      seen ||= !!clean(generated[1]);
+    };
+    for (const node of nodes) {
+      if (consumed.has(node)) continue;
+      consumed.add(node);
+      visit(node);
+    }
+  }
+  // A block read whole from one element places that element and all it holds. A block of a container's generated text
+  // places nothing: the walk still reads what the container holds, and placed with its `::before` text, an image after
+  // an inline "Sign up" further in sat before the first heading.
+  const pushWhole = (kind, text, extra, el) => {
+    placeIn([el], reading.length, !!text);
+    push(kind, text, extra, [el]);
+  };
+  function betweenOf(at) {
+    const place = reached.get(at);
+    if (!place) return null;
+    const before = reading[place.count - 1] ?? null;
+    const following = reading[place.own ? place.count + 1 : place.count] ?? null;
+    return before === null && following === null ? null : [before, following];
+  }
 
   // A cell can say what it says with an image or an icon alone: a flag marking the winner, a tick for "yes".
   // Its text is then empty and the table reads as if the cell were blank, so name what is drawn there: the
@@ -587,7 +655,9 @@
     const line = ({ cells }) => '| ' + cells.map(c => cellText(c).replace(/\|/g, '\\|')).join(' | ') + ' |';
     const divider = headers.length ? '| ' + headers[0].cells.map(() => '---').join(' | ') + ' |' : '';
     // A row block is its text with the links of the rows it writes, in the order it writes them.
+    // A block's row is the last it writes, the one it reads; the headers it repeats are not its own.
     const of = (written, headed) => ({
+      row: written.at(-1)?.row,
       text: [...(headed ? [...headers.map(line), divider] : []), ...written.map(line)].join('\n'),
       links: linksIn([...(headed ? headers : []), ...written].flatMap(row => row.cells)),
       hosts: hostsOf([...(headed ? headers : []), ...written].flatMap(row => row.cells)),
@@ -610,8 +680,10 @@
       run.includes(node) || (node.nodeType !== 1 && node.nodeType !== 3) ||
       (node.nodeType === 1 && !FRAMES.has(node.tagName) && (hidden(node) || SKIP.has(node.tagName))),
     );
-    let text = whole ? textOf(owner) :
-      clean(before + run.map(n => (n.nodeType === 3 ? n.textContent : titled(n, dated(n, unnoted(n, composedOf(n, composedHosts)))))).join('') + after);
+    // A titled owner is read composed, like any run: read by innerText, an inline shadow label in it was left out of its
+    // block and read apart, after the page.
+    const pieces = run.map(n => (n.nodeType === 3 ? n.textContent : titled(n, dated(n, unnoted(n, composedOf(n, composedHosts))))));
+    let text = whole ? composedText(owner, composedHosts) : clean(before + pieces.join('') + after);
     // A host's own text read in its shadow root is a block apart from its row, which may have read it without it.
     // A frame's nodes come from another realm, so the root is told by its node type rather than `instanceof`.
     const host = run[0].parentNode?.nodeType === 11 ? run[0].parentNode.host : null;
@@ -620,6 +692,13 @@
     const onlyLink =
       elements.length === 1 && elements[0].tagName === 'A' && elements[0].href && composedText(elements[0]) === text;
     const links = linksIn(elements);
+    // The run's elements are placed by the text this flush writes before each, which reading the run apart from it
+    // could not tell: that read marked shadow hosts as read before a titled owner was read without them.
+    let seen = !!clean(before);
+    run.forEach((node, i) => {
+      placeIn([node], reading.length, !!text, seen);
+      seen ||= !!clean(pieces[i]);
+    });
     if (onlyLink) push('link', text, { href: hrefOf(elements[0]), links }, run);
     else push('paragraph', text, { links }, run);
     for (const e of elements) pushFields(e);
@@ -763,6 +842,7 @@
       if (node.nodeType !== 1 || hidden(node) || node.hasAttribute('data-fastbrowse-cursor')) continue;
       if (FRAMES.has(node.tagName)) {
         flushRun(false);
+        reach(node);
         enter(node, path);
         continue;
       }
@@ -802,6 +882,7 @@
         continue;
       }
       flushRun(false);
+      reach(node);
       block(node);
     }
     flushRun(true);
@@ -916,7 +997,7 @@
       const text = textOf(el);
       endHeading(level);
       if (text) {
-        push('heading', text, { links: linksIn([el]) }, [el]);
+        pushWhole('heading', text, { links: linksIn([el]) }, el);
         path.push(text);
         headingLevels.push(level);
       }
@@ -926,19 +1007,25 @@
     // item around the block, and a nested list's items would lose their own.
     const atomic = (el.tagName === 'TABLE' || el.tagName === 'PRE') && !holdsPlaced(el);
     if (el.tagName === 'TABLE' && atomic) {
-      for (const { text, links, hosts } of renderTable(el)) push('table', text, { links, hosts }, [el]);
+      // An element in a row takes that row's place, its own block left out: every row block is anchored on the table,
+      // so an image in a later row was placed before the first.
+      // Every row is placed before the first is written, since writing it places what the table holds.
+      const rows = renderTable(el);
+      rows.forEach(({ row }, i) => row && placeIn([row], reading.length + i, true, false, true));
+      placeIn([el], reading.length, rows.length > 0);
+      for (const { text, links, hosts } of rows) push('table', text, { links, hosts }, [el]);
       // A form laid out in a table: its cells render as text, which holds none of the controls' values.
       pushFields(el);
       return;
     }
-    if (el.tagName === 'PRE' && atomic) return push('code', textOf(el), {}, [el]);
+    if (el.tagName === 'PRE' && atomic) return pushWhole('code', textOf(el), {}, el);
     const record = recordText(el);
     if (wholeItem(el) || record !== null) {
       // A card's heading still ends an earlier sibling's heading, even when the card is read without walking it.
       const heading = [...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(visible);
       if (heading) endHeading(HEADINGS[heading.tagName]);
       const links = el.matches('a[href]') ? [el] : el.querySelectorAll('a[href]');
-      push(
+      pushWhole(
         el.tagName === 'LI' ? 'list_item' : 'record',
         record ?? textOf(el),
         {
@@ -948,7 +1035,7 @@
           // A comment is often an `li`, so its kind does not say this (#992).
           ...(record !== null ? { whole_record: true } : {}),
         },
-        [el],
+        el,
       );
       pushFields(el);
       return;
@@ -964,7 +1051,7 @@
     // option's repeated perks are records, a link has a destination, and a shadow tree of blocks is read as those.
     const apart = c => c.matches(OWN_BLOCK) || shadowBlocks(c) || recordText(c) !== null;
     if (el.matches(ONE_LABEL) && !shadowBlocks(el) && !flatAll(el, '*').some(apart)) {
-      push('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, [el]);
+      pushWhole('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, el);
       pushFields(el);
       return;
     }
@@ -988,7 +1075,7 @@
       body = inner?.body;
     } catch {}
     if (!body || !granted(inner, e)) {
-      inaccessible++;
+      unread.push(frameOrigin(e));
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;
@@ -1131,7 +1218,7 @@
     url: location.href,
     title: document.title,
     blocks,
-    inaccessible_frames: inaccessible,
+    unread_frames: unread,
     content_type: document.contentType,
     document_key: String(performance.timeOrigin),
     held,
