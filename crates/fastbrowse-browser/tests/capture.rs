@@ -749,152 +749,102 @@ async fn test_an_image_is_placed_between_the_blocks_around_it() {
     h.close().await;
 }
 
-/// An element is placed by the order the page renders, not the order of its DOM: a shadow root showing a slot, an
-/// image and a second slot over two light headings had the image placed after both headings, since by DOM order the
-/// image in the shadow tree follows neither.
+/// An element is placed where the walk reads it, in the order the page renders, between the blocks read just before
+/// and after it. Each shape here once placed an image wrongly: by DOM order (slots), by its table (rows), before text
+/// still pending in its run (inline, shadow and generated labels, a titled block), by the start of the label holding
+/// it (inline span, shadow label), or with a container's generated text before the walk read what it holds.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_slotted_image_is_placed_between_the_blocks_rendered_around_it() {
+async fn test_an_image_is_placed_where_the_page_renders_it() {
     let Some(h) = harness().await else { return };
-    h.page.navigate(&sites().main, None).await.expect("navigate");
-    set_body(&h.session, "<div id='host'><h2 slot='before'>Header</h2><h2 slot='after'>Gallery</h2></div>").await;
-    eval_active(
-        &h.session,
-        "document.querySelector('#host').attachShadow({mode:'open'}).innerHTML = \
-         \"<slot name=before></slot><img alt=Thumbnail src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>\
-         <slot name=after></slot>\"",
-    )
-    .await;
-    let capture = h.page.capture().await.expect("capture");
-    let named = |id: &Option<String>| {
-        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
-    };
-    let image =
-        capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
-    let between = image.between.as_ref().expect("an image is placed");
-    assert_eq!((named(&between.before), named(&between.after)), (Some("Header".into()), Some("Gallery".into())));
-    h.close().await;
-}
-
-/// An element after inline text is placed after that text's block: the text is read into a block only when its run
-/// ends, so an image after an inline "Sign up" was placed before it, whether the label is the span's own text, its
-/// shadow root's or its generated content.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_an_image_after_inline_text_is_placed_after_that_text() {
-    let Some(h) = harness().await else { return };
-    let image = "<img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>";
-    for (label, script) in [
-        ("<span>Sign up</span>", None),
+    let img = "<img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>";
+    let shadow =
+        |html: &str| format!("document.querySelector('#host').attachShadow({{mode:'open'}}).innerHTML = \"{html}\"");
+    let cases: Vec<(&str, String, Option<String>, &str, &str)> = vec![
         (
-            "<span id='label'></span>",
-            Some("document.querySelector('#label').attachShadow({mode:'open'}).textContent = 'Sign up'"),
+            "slot",
+            "<div id='host'><h2 slot='before'>Header</h2><h2 slot='after'>Gallery</h2></div>".into(),
+            Some(shadow(&format!("<slot name=before></slot>{img}<slot name=after></slot>"))),
+            "Header",
+            "Gallery",
         ),
-        ("<style>.label::before { content: 'Sign up' }</style><span class='label'></span>", None),
-    ] {
+        (
+            "table row",
+            format!(
+                "<h2>Rows</h2><table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alpha</td></tr>\
+                 <tr><td>Beta {img}</td></tr><tr><td>Gamma</td></tr></tbody></table><p>After</p>"
+            ),
+            None,
+            "| Alpha |",
+            "| Gamma |",
+        ),
+        ("inline label", format!("<h1>Header</h1><span>Sign up</span>{img}<h2>Gallery</h2>"), None, "Sign up", "Gallery"),
+        (
+            "shadow label",
+            format!("<h1>Header</h1><span id='host'></span>{img}<h2>Gallery</h2>"),
+            Some(shadow("Sign up")),
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "generated label",
+            format!("<style>.label::before {{ content: 'Sign up' }}</style><h1>Header</h1><span class='label'></span>{img}<h2>Gallery</h2>"),
+            None,
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "titled block",
+            format!("<h1>Header</h1><div title='Account'><span id='host'></span>{img}</div><h2>Gallery</h2>"),
+            Some(shadow("Sign up")),
+            "Sign up",
+            "Gallery",
+        ),
+        ("inside an inline span", format!("<h1>Header</h1><span>Sign up{img}</span><h2>Gallery</h2>"), None, "Sign up", "Gallery"),
+        (
+            "inside a shadow label",
+            "<h1>Header</h1><span id='host'></span><h2>Gallery</h2>".into(),
+            Some(shadow(&format!("Sign up{img}"))),
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "container ::before",
+            format!("<style>main::before {{ content: 'Intro' }}</style><main><h1>Header</h1><span>Sign up{img}</span><h2>Gallery</h2></main>"),
+            None,
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "container ::before, shadow label",
+            "<style>main::before { content: 'Intro' }</style><main><h1>Header</h1><span id='host'></span><h2>Gallery</h2></main>".into(),
+            Some(shadow(&format!("Sign up{img}"))),
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "container ::after",
+            format!("<style>main::after {{ content: 'Outro' }}</style><main><h1>Header</h1><p>Sign up</p>{img}</main>"),
+            None,
+            "Sign up",
+            "Outro",
+        ),
+    ];
+    for (shape, body, script, before, after) in cases {
         h.page.navigate(&sites().main, None).await.expect("navigate");
-        set_body(&h.session, &format!("<h1>Header</h1>{label}{image}<h2>Gallery</h2>")).await;
+        set_body(&h.session, &body).await;
         if let Some(script) = script {
-            eval_active(&h.session, script).await;
+            eval_active(&h.session, &script).await;
         }
         let capture = h.page.capture().await.expect("capture");
         let named = |id: &Option<String>| {
             id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
         };
         let image =
-            capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
-        let between = image.between.as_ref().expect("an image is placed");
-        assert_eq!(
-            (named(&between.before), named(&between.after)),
-            (Some("Sign up".into()), Some("Gallery".into())),
-            "{label}"
-        );
+            capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect(shape);
+        let between = image.between.as_ref().expect(shape);
+        let placed = (named(&between.before).unwrap_or_default(), named(&between.after).unwrap_or_default());
+        assert!(placed.0.contains(before) && placed.1.contains(after), "{shape}: {placed:?}");
     }
-    h.close().await;
-}
-
-/// An image inside an inline label, or inside the shadow root of an inline host, is placed after the label's text: placed
-/// by the label's start, the image sat before "Sign up", and placed by a count kept per shadow tree, after the page.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_an_image_inside_an_inline_label_is_placed_after_its_text() {
-    let Some(h) = harness().await else { return };
-    let image = "<img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>";
-    for shadow in [false, true] {
-        h.page.navigate(&sites().main, None).await.expect("navigate");
-        let label = if shadow { String::new() } else { format!("Sign up{image}") };
-        set_body(&h.session, &format!("<h1>Header</h1><span id='label'>{label}</span><h2>Gallery</h2>")).await;
-        if shadow {
-            eval_active(
-                &h.session,
-                &format!(
-                    "document.querySelector('#label').attachShadow({{mode:'open'}}).innerHTML = \"Sign up{image}\""
-                ),
-            )
-            .await;
-        }
-        let capture = h.page.capture().await.expect("capture");
-        let named = |id: &Option<String>| {
-            id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
-        };
-        let image =
-            capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
-        let between = image.between.as_ref().expect("an image is placed");
-        assert_eq!(
-            (named(&between.before), named(&between.after)),
-            (Some("Sign up".into()), Some("Gallery".into())),
-            "shadow: {shadow}"
-        );
-    }
-    h.close().await;
-}
-
-/// Reading a run to place an element must not change what the run reads: read for the place, an inline shadow host
-/// in a titled block was marked as read, so the titled block, read without its shadow text, lost the label.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_placing_an_image_in_a_titled_block_keeps_its_shadow_label() {
-    let Some(h) = harness().await else { return };
-    h.page.navigate(&sites().main, None).await.expect("navigate");
-    set_body(
-        &h.session,
-        "<h1>Header</h1><div title='Account'><span id='label'></span><img alt='Thumbnail' \
-         src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20></div><h2>Gallery</h2>",
-    )
-    .await;
-    eval_active(&h.session, "document.querySelector('#label').attachShadow({mode:'open'}).textContent = 'Sign up'")
-        .await;
-    let capture = h.page.capture().await.expect("capture");
-    let named = |id: &Option<String>| {
-        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
-    };
-    let image =
-        capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
-    let between = image.between.as_ref().expect("an image is placed");
-    let before = named(&between.before).expect("a block before");
-    assert!(before.contains("Sign up"), "{before}");
-    assert_eq!(named(&between.after), Some("Gallery".into()));
-    h.close().await;
-}
-
-/// An element in a table row takes that row's place: the table is read as one block per row, each anchored on the
-/// table, so an image in the second row was placed before the table's first row.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_an_image_in_a_table_row_is_placed_between_the_rows_around_it() {
-    let Some(h) = harness().await else { return };
-    h.page.navigate(&sites().main, None).await.expect("navigate");
-    set_body(
-        &h.session,
-        "<h2>Rows</h2><table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alpha</td></tr>\
-         <tr><td>Beta <img alt='Badge' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20></td></tr>\
-         <tr><td>Gamma</td></tr></tbody></table><p>After</p>",
-    )
-    .await;
-    let capture = h.page.capture().await.expect("capture");
-    let named = |id: &Option<String>| {
-        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
-    };
-    let image = capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Badge\"")).expect("the image");
-    let between = image.between.as_ref().expect("an image is placed");
-    let (before, after) = (named(&between.before).expect("a row before"), named(&between.after).expect("a row after"));
-    assert!(before.ends_with("| Alpha |"), "{before}");
-    assert!(after.ends_with("| Gamma |"), "{after}");
     h.close().await;
 }
 

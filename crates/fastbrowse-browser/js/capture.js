@@ -451,10 +451,7 @@
     const { text: shown, advice } = unmark(text);
     text = shown;
     const between = kind === 'observation' && at ? betweenOf(at) : null;
-    if (kind !== 'observation') {
-      placeIn(nodes, reading.length, true);
-      reading.push(blocks.length);
-    }
+    if (kind !== 'observation') reading.push(blocks.length);
     blocks.push({
       kind, text, heading_path: [...path], frame_path: framePath, source_path: sourcePath,
       control_context: controlOf(nodes), ...itemPlace(at), ...itemPath(at), ...(shownNow(nodes) ? { in_viewport: true } : {}), ...rest, ...(hosts.length ? { held: hosts.map(hold) } : {}),
@@ -501,6 +498,13 @@
       visit(node);
     }
   }
+  // A block read whole from one element places that element and all it holds. A block of a container's generated text
+  // places nothing: the walk still reads what the container holds, and placed with its `::before` text, an image after
+  // an inline "Sign up" further in sat before the first heading.
+  const pushWhole = (kind, text, extra, el) => {
+    placeIn([el], reading.length, !!text);
+    push(kind, text, extra, [el]);
+  };
   function betweenOf(at) {
     const place = reached.get(at);
     if (!place) return null;
@@ -993,7 +997,7 @@
       const text = textOf(el);
       endHeading(level);
       if (text) {
-        push('heading', text, { links: linksIn([el]) }, [el]);
+        pushWhole('heading', text, { links: linksIn([el]) }, el);
         path.push(text);
         headingLevels.push(level);
       }
@@ -1008,19 +1012,20 @@
       // Every row is placed before the first is written, since writing it places what the table holds.
       const rows = renderTable(el);
       rows.forEach(({ row }, i) => row && placeIn([row], reading.length + i, true, false, true));
+      placeIn([el], reading.length, rows.length > 0);
       for (const { text, links, hosts } of rows) push('table', text, { links, hosts }, [el]);
       // A form laid out in a table: its cells render as text, which holds none of the controls' values.
       pushFields(el);
       return;
     }
-    if (el.tagName === 'PRE' && atomic) return push('code', textOf(el), {}, [el]);
+    if (el.tagName === 'PRE' && atomic) return pushWhole('code', textOf(el), {}, el);
     const record = recordText(el);
     if (wholeItem(el) || record !== null) {
       // A card's heading still ends an earlier sibling's heading, even when the card is read without walking it.
       const heading = [...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(visible);
       if (heading) endHeading(HEADINGS[heading.tagName]);
       const links = el.matches('a[href]') ? [el] : el.querySelectorAll('a[href]');
-      push(
+      pushWhole(
         el.tagName === 'LI' ? 'list_item' : 'record',
         record ?? textOf(el),
         {
@@ -1030,7 +1035,7 @@
           // A comment is often an `li`, so its kind does not say this (#992).
           ...(record !== null ? { whole_record: true } : {}),
         },
-        [el],
+        el,
       );
       pushFields(el);
       return;
@@ -1046,7 +1051,7 @@
     // option's repeated perks are records, a link has a destination, and a shadow tree of blocks is read as those.
     const apart = c => c.matches(OWN_BLOCK) || shadowBlocks(c) || recordText(c) !== null;
     if (el.matches(ONE_LABEL) && !shadowBlocks(el) && !flatAll(el, '*').some(apart)) {
-      push('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, [el]);
+      pushWhole('paragraph', composedText(el, composedHosts), { links: linksIn([el]) }, el);
       pushFields(el);
       return;
     }
