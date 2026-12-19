@@ -78,3 +78,23 @@ async fn test_a_click_in_an_attached_pages_loaded_same_origin_frame_is_received(
     h.close().await;
     assert_eq!(result.outcome, StepOutcome::Executed, "the frame setting changed: {result:?}");
 }
+
+/// Neither document of such a page ran the script the run adds to new ones, so the read declares it in both before it
+/// can see what each listens for.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_attached_pages_listeners_are_read_in_the_page_and_its_frame() {
+    let _turn = turn().await;
+    const LISTEN: &str = "<script>document.querySelector('div').addEventListener('click', () => {})</script>";
+    let connection = existing_page(
+        &format!("<body><div>Page card</div>{LISTEN}<iframe srcdoc=\"<div>Frame card</div>{LISTEN}\"></iframe>"),
+        "listeners-existing-page",
+    )
+    .await;
+    let h = harness_on(connection, Config::default(), SessionOptions::default()).await.unwrap();
+    let observation = h.observe().await;
+    let target = h.session.active_target_id();
+    h.session.send("Target.closeTarget", json!({"targetId": target}), None).await.unwrap();
+    h.close().await;
+    let labels: Vec<_> = observation.controls.iter().map(|c| c.label.as_str()).collect();
+    assert!(labels.contains(&"Page card") && labels.contains(&"Frame card"), "{labels:?}");
+}
