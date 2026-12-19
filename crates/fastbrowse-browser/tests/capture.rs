@@ -811,6 +811,41 @@ async fn test_an_image_after_inline_text_is_placed_after_that_text() {
     h.close().await;
 }
 
+/// An image inside an inline label, or inside the shadow root of an inline host, is placed after the label's text: placed
+/// by the label's start, the image sat before "Sign up", and placed by a count kept per shadow tree, after the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_image_inside_an_inline_label_is_placed_after_its_text() {
+    let Some(h) = harness().await else { return };
+    let image = "<img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>";
+    for shadow in [false, true] {
+        h.page.navigate(&sites().main, None).await.expect("navigate");
+        let label = if shadow { String::new() } else { format!("Sign up{image}") };
+        set_body(&h.session, &format!("<h1>Header</h1><span id='label'>{label}</span><h2>Gallery</h2>")).await;
+        if shadow {
+            eval_active(
+                &h.session,
+                &format!(
+                    "document.querySelector('#label').attachShadow({{mode:'open'}}).innerHTML = \"Sign up{image}\""
+                ),
+            )
+            .await;
+        }
+        let capture = h.page.capture().await.expect("capture");
+        let named = |id: &Option<String>| {
+            id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+        };
+        let image =
+            capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
+        let between = image.between.as_ref().expect("an image is placed");
+        assert_eq!(
+            (named(&between.before), named(&between.after)),
+            (Some("Sign up".into()), Some("Gallery".into())),
+            "shadow: {shadow}"
+        );
+    }
+    h.close().await;
+}
+
 /// Reading a run to place an element must not change what the run reads: read for the place, an inline shadow host
 /// in a titled block was marked as read, so the titled block, read without its shadow text, lost the label.
 #[tokio::test(flavor = "multi_thread")]
