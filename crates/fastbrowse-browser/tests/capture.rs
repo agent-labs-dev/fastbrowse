@@ -719,6 +719,135 @@ async fn test_a_wrapped_item_and_a_field_value_carry_their_place() {
     h.close().await;
 }
 
+/// An image is read apart from the page text, after it and with no heading, so it is placed between the blocks read
+/// just before and after it: an addon header's thumbnail was taken for an image of the empty gallery below it, and
+/// nothing said it sat by the sign-up link (#1764).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_image_is_placed_between_the_blocks_around_it() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<header><p>Sign up</p><img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>\
+         <h1>Shortest Path</h1></header><main><h2>Gallery</h2><p>No images yet.</p>\
+         <img alt='Last' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20></main>",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let named = |id: &Option<String>| {
+        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+    };
+    let between = |alt: &str| {
+        let image =
+            capture.blocks.iter().find(|b| text_of(&capture, b).contains(&format!("\"alt\":\"{alt}\""))).unwrap();
+        let between = image.between.as_ref().expect("an image is placed");
+        (named(&between.before), named(&between.after))
+    };
+    assert_eq!(between("Thumbnail"), (Some("Sign up".into()), Some("Shortest Path".into())));
+    assert_eq!(between("Last").0, Some("No images yet.".into()));
+    assert!(capture.blocks.iter().filter(|b| b.kind != BlockKind::Observation).all(|b| b.between.is_none()));
+    h.close().await;
+}
+
+/// An element is placed where the walk reads it, in the order the page renders, between the blocks read just before
+/// and after it. Each shape here once placed an image wrongly: by DOM order (slots), by its table (rows), before text
+/// still pending in its run (inline, shadow and generated labels, a titled block), by the start of the label holding
+/// it (inline span, shadow label), or with a container's generated text before the walk read what it holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_image_is_placed_where_the_page_renders_it() {
+    let Some(h) = harness().await else { return };
+    let img = "<img alt='Thumbnail' src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20>";
+    let shadow =
+        |html: &str| format!("document.querySelector('#host').attachShadow({{mode:'open'}}).innerHTML = \"{html}\"");
+    let cases: Vec<(&str, String, Option<String>, &str, &str)> = vec![
+        (
+            "slot",
+            "<div id='host'><h2 slot='before'>Header</h2><h2 slot='after'>Gallery</h2></div>".into(),
+            Some(shadow(&format!("<slot name=before></slot>{img}<slot name=after></slot>"))),
+            "Header",
+            "Gallery",
+        ),
+        (
+            "table row",
+            format!(
+                "<h2>Rows</h2><table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alpha</td></tr>\
+                 <tr><td>Beta {img}</td></tr><tr><td>Gamma</td></tr></tbody></table><p>After</p>"
+            ),
+            None,
+            "| Alpha |",
+            "| Gamma |",
+        ),
+        ("inline label", format!("<h1>Header</h1><span>Sign up</span>{img}<h2>Gallery</h2>"), None, "Sign up", "Gallery"),
+        (
+            "shadow label",
+            format!("<h1>Header</h1><span id='host'></span>{img}<h2>Gallery</h2>"),
+            Some(shadow("Sign up")),
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "generated label",
+            format!("<style>.label::before {{ content: 'Sign up' }}</style><h1>Header</h1><span class='label'></span>{img}<h2>Gallery</h2>"),
+            None,
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "titled block",
+            format!("<h1>Header</h1><div title='Account'><span id='host'></span>{img}</div><h2>Gallery</h2>"),
+            Some(shadow("Sign up")),
+            "Sign up",
+            "Gallery",
+        ),
+        ("inside an inline span", format!("<h1>Header</h1><span>Sign up{img}</span><h2>Gallery</h2>"), None, "Sign up", "Gallery"),
+        (
+            "inside a shadow label",
+            "<h1>Header</h1><span id='host'></span><h2>Gallery</h2>".into(),
+            Some(shadow(&format!("Sign up{img}"))),
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "container ::before",
+            format!("<style>main::before {{ content: 'Intro' }}</style><main><h1>Header</h1><span>Sign up{img}</span><h2>Gallery</h2></main>"),
+            None,
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "container ::before, shadow label",
+            "<style>main::before { content: 'Intro' }</style><main><h1>Header</h1><span id='host'></span><h2>Gallery</h2></main>".into(),
+            Some(shadow(&format!("Sign up{img}"))),
+            "Sign up",
+            "Gallery",
+        ),
+        (
+            "container ::after",
+            format!("<style>main::after {{ content: 'Outro' }}</style><main><h1>Header</h1><p>Sign up</p>{img}</main>"),
+            None,
+            "Sign up",
+            "Outro",
+        ),
+    ];
+    for (shape, body, script, before, after) in cases {
+        h.page.navigate(&sites().main, None).await.expect("navigate");
+        set_body(&h.session, &body).await;
+        if let Some(script) = script {
+            eval_active(&h.session, &script).await;
+        }
+        let capture = h.page.capture().await.expect("capture");
+        let named = |id: &Option<String>| {
+            id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+        };
+        let image =
+            capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect(shape);
+        let between = image.between.as_ref().expect(shape);
+        let placed = (named(&between.before).unwrap_or_default(), named(&between.after).unwrap_or_default());
+        assert!(placed.0.contains(before) && placed.1.contains(after), "{shape}: {placed:?}");
+    }
+    h.close().await;
+}
+
 /// A block holds one item's text: an inner list in an item, inline tabs that declare their own places, and a list inside
 /// a repeated card each give every quote the place of its own item, never another item's or none.
 #[tokio::test(flavor = "multi_thread")]

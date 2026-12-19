@@ -88,6 +88,10 @@ fn page_state_with(
     if !observation.media.is_empty() {
         state["page"]["media"] = json!(observation.media);
     }
+    // Apart from the page's text: written into it, a step's effect told the driver the count as text its click added.
+    if let Some(frames) = observation.unread_frames() {
+        state["page"]["unread_frames"] = frames.into();
+    }
     // Inputs and ARIA selection states are absent from innerText; without them a preview can pass completion even
     // though the requested filters were never applied.
     state.insert("controls".into(), controls(&observation.controls, compact));
@@ -212,6 +216,26 @@ mod tests {
         assert!(verdict["controls"]["rows"].is_array());
         let single = &page.controls[..1];
         assert_eq!(super::controls(single, true), super::controls(single, false));
+    }
+
+    /// Jev read the unread frames from a note in the page's text; the note left the text, as the driver took it for
+    /// text a click added (#1764), so the state names them apart.
+    #[test]
+    fn the_verifier_is_told_the_unread_frames_apart_from_the_pages_text() {
+        let mut page = page();
+        page.inaccessible_frames = 2;
+        page.inaccessible_frame_origins = vec!["https://ads.test".into(), "https://ads.test".into()];
+        let state = page_state(&page, &Notes::default(), &TokenBudget::default(), &[], None, &[]).unwrap();
+        assert_eq!(state["page"]["text"], "encode/httpx");
+        assert_eq!(
+            state["page"]["unread_frames"],
+            "frames of this page whose content was not read, so is not shown: 2, from https://ads.test (2)"
+        );
+        assert!(
+            page_state(&self::page(), &Notes::default(), &TokenBudget::default(), &[], None, &[]).unwrap()["page"]
+                .get("unread_frames")
+                .is_none()
+        );
     }
 
     #[test]

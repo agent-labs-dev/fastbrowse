@@ -24,8 +24,8 @@ use fastbrowse_core::models::{Artifact, ArtifactKind, Held, Link, Operation, Sou
 use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::json as json_document;
 use fastbrowse_core::page::{
-    ActResult, Action, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog, FillReceiver,
-    ItemPlace, Media, Observation, Page, PageResult, PathItem,
+    ActResult, Action, Between, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog,
+    FillReceiver, ItemPlace, Media, Observation, Page, PageResult, PathItem,
 };
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
@@ -269,8 +269,9 @@ pub(crate) struct KeptDocument {
 struct Snapshot {
     url: String,
     title: String,
+    /// The origin of each child frame this document could not read, '' for one with no address of its own.
     #[serde(default)]
-    inaccessible_frames: usize,
+    unread_frames: Vec<String>,
     viewport_text: String,
     /// Stable identity of the frame's scroll positions, independent of page text.
     #[serde(default)]
@@ -390,6 +391,10 @@ struct SnapshotBlock {
     /// Some of the block is drawn inside the viewport.
     #[serde(default)]
     in_viewport: bool,
+    /// For a block read apart from the page text, the blocks read just before and after its element, as indexes into
+    /// the frame's blocks.
+    #[serde(default)]
+    between: Option<[Option<usize>; 2]>,
     /// Where the capture script wrote its own advice into the block's text, such as a link's title, as code point
     /// ranges with the space before each.
     #[serde(default)]
@@ -416,8 +421,9 @@ struct SnapshotLink {
 struct CaptureSnapshot {
     url: String,
     title: String,
+    /// The origin of each child frame this document could not read, '' for one with no address of its own.
     #[serde(default)]
-    inaccessible_frames: usize,
+    unread_frames: Vec<String>,
     blocks: Vec<SnapshotBlock>,
     /// The frame document's MIME type, as `document.contentType` gives it.
     #[serde(default)]
@@ -456,6 +462,9 @@ pub(crate) struct KeptRead {
     raw: Value,
     parsed: Arc<Snapshot>,
 }
+
+/// Each frame session read, with its document's address and the origins of the child frames it could not read.
+type Coverage = (String, String, Vec<String>);
 
 /// One frame's page-script output, tagged with how to reach that frame again.
 struct FrameObservation<T> {
@@ -847,7 +856,7 @@ impl CdpPage {
                     None => self.observe_once(attempt, bind).await,
                 };
             };
-            let ((can_go_back, mut history_entry, entry_url), (frames, inaccessible), read_document) = read?;
+            let ((can_go_back, mut history_entry, entry_url), (frames, unread), read_document) = read?;
             let main = frames.iter().find(|(key, _)| key == MAIN).map(|(_, f)| f);
             // History and the snapshot are read at once, so a pushState between them paired the new page with the
             // old entry, whose lineage the new page then overwrote. Both are read again until they name one address;
@@ -944,16 +953,6 @@ impl CdpPage {
                     ));
                 }
             }
-            // The count alone reached only the reader; said here, the step, the done check and every verdict on the
-            // page know some of it went unread.
-            match inaccessible {
-                0 => {}
-                1 => notices
-                    .push_str("\n\n[1 frame on this page could not be read: its text and controls are not shown]"),
-                n => notices.push_str(&format!(
-                    "\n\n[{n} frames on this page could not be read: their text and controls are not shown]"
-                )),
-            }
             viewport_text.push_str(&notices);
             let response_status = match main {
                 Some(main) if main.raw.url == document.url && main.raw.document_key == document.document_key => {
@@ -982,7 +981,8 @@ impl CdpPage {
                 media: frames.iter().flat_map(|(_, f)| f.raw.media.iter().cloned()).collect(),
                 tabs: self.session.tabs(),
                 dialog: self.session.pending_dialog(),
-                inaccessible_frames: int(inaccessible),
+                inaccessible_frames: int(unread.len()),
+                inaccessible_frame_origins: unread,
                 can_go_back,
                 history_entry,
             })
@@ -1056,6 +1056,7 @@ impl CdpPage {
             tabs: self.session.tabs(),
             dialog: Some(dialog),
             inaccessible_frames: 0,
+            inaccessible_frame_origins: Vec::new(),
             can_go_back: false,
             history_entry: None,
         }
@@ -1064,16 +1065,18 @@ impl CdpPage {
     async fn snapshot_all_frames(
         &self,
         bind: bool,
-    ) -> Result<(Vec<(String, FrameObservation<Snapshot>)>, usize), BrowserError> {
+    ) -> Result<(Vec<(String, FrameObservation<Snapshot>)>, Vec<String>), BrowserError> {
         let mode = if bind { "snapshot" } else { "glance" };
         // Each frame supplies its own baseline. A producer with a different baseline sends a full result directly.
         let script = format!("(base => {}('{mode}-delta', base))", self.page_js);
         let full = format!("{}('{mode}')", self.page_js);
         let result = self.read_frames::<Snapshot>(&script, Some((mode, full.as_str()))).await?;
-        let coverage: Vec<(String, usize)> =
-            result.iter().map(|(_, f)| (f.session_id.clone(), f.raw.inaccessible_frames)).collect();
-        let inaccessible = self.inaccessible_frames(&coverage)?;
-        Ok((result, inaccessible))
+        let coverage: Vec<Coverage> = result
+            .iter()
+            .map(|(_, f)| (f.session_id.clone(), f.raw.url.clone(), f.raw.unread_frames.clone()))
+            .collect();
+        let unread = self.unread_frames(&coverage)?;
+        Ok((result, unread))
     }
 
     /// Read every frame of the active tab with `expression`.
@@ -1276,19 +1279,35 @@ impl CdpPage {
         }
     }
 
-    fn inaccessible_frames(&self, coverage: &[(String, usize)]) -> Result<usize, BrowserError> {
-        // Each inaccessible child is counted by its parent. Only a successful capture of that parent's OOPIF resolves
-        // it; an unrelated frame cannot hide a failed document.
+    /// The origin of each frame of the active tab no document read, '' for one with no address of its own.
+    fn unread_frames(&self, coverage: &[Coverage]) -> Result<Vec<String>, BrowserError> {
+        // Each unread child is listed by its parent. Only a successful capture of that parent's OOPIF resolves it; an
+        // unrelated frame cannot hide a failed document. A captured child takes the entry its own origin matches,
+        // else one entry, since the page can move a frame to another address than the one it gave it.
         let active = self.session.active_session_id()?;
-        let mut missing = usize::from(!coverage.iter().any(|(s, _)| *s == active));
-        for (session_id, count) in coverage {
-            let captured = coverage
-                .iter()
-                .filter(|(child, _)| self.session.frame_parent_session(child).as_deref() == Some(session_id))
-                .count();
-            missing += count.saturating_sub(captured);
+        let mut unread = Vec::new();
+        if !coverage.iter().any(|(s, _, _)| *s == active) {
+            unread.push(fastbrowse_core::origins::origin_of(&self.active_tab_page().0).unwrap_or_default());
         }
-        Ok(missing)
+        for (session_id, _, listed) in coverage {
+            let mut listed = listed.clone();
+            for (_, url, _) in coverage
+                .iter()
+                .filter(|(child, _, _)| self.session.frame_parent_session(child).as_deref() == Some(session_id))
+            {
+                let origin = fastbrowse_core::origins::origin_of(url).unwrap_or_default();
+                match listed.iter().position(|listed| *listed == origin) {
+                    Some(at) => {
+                        listed.remove(at);
+                    }
+                    None => {
+                        listed.pop();
+                    }
+                }
+            }
+            unread.extend(listed);
+        }
+        Ok(unread)
     }
 
     pub async fn capture(&self) -> Result<Capture, BrowserError> {
@@ -1319,7 +1338,7 @@ impl CdpPage {
         let mut blocks: Vec<Block> = vec![];
         let mut offset = 0usize;
         let mut advice = Vec::new();
-        let mut coverage: Vec<(String, usize)> = vec![];
+        let mut coverage: Vec<Coverage> = vec![];
         let main = frames.iter().find(|(k, _)| k == MAIN).map(|(_, f)| f);
         let title = main.map(|m| m.raw.title.clone()).unwrap_or_default();
         let url = match main {
@@ -1328,9 +1347,11 @@ impl CdpPage {
         };
         for (_, frame) in &frames {
             let frame_key = frame.frame_id.clone().unwrap_or_else(|| MAIN.to_owned());
-            match coverage.iter_mut().find(|(s, _)| *s == frame.session_id) {
-                Some(entry) => entry.1 = frame.raw.inaccessible_frames,
-                None => coverage.push((frame.session_id.clone(), frame.raw.inaccessible_frames)),
+            match coverage.iter_mut().find(|(s, _, _)| *s == frame.session_id) {
+                Some(entry) => entry.2 = frame.raw.unread_frames.clone(),
+                None => {
+                    coverage.push((frame.session_id.clone(), frame.raw.url.clone(), frame.raw.unread_frames.clone()))
+                }
             }
             if let Some(found) = frame.raw.json_blocks() {
                 for block in found {
@@ -1357,6 +1378,7 @@ impl CdpPage {
                         item_path: Vec::new(),
                         in_viewport: false,
                         fields: block.fields.into_iter().map(|field| field.shifted(int(start))).collect(),
+                        between: None,
                     });
                 }
                 continue;
@@ -1371,6 +1393,15 @@ impl CdpPage {
                     value: field.value.as_str().into(),
                 })
                 .collect();
+            // The script names a block's neighbours by their place among this frame's blocks, which start here.
+            let first = blocks.len();
+            let source_of = |index: usize| {
+                frame
+                    .raw
+                    .blocks
+                    .get(index)
+                    .map(|neighbour| format!("{frame_key}/{}:{}", neighbour.source_path, first + index))
+            };
             for block in &frame.raw.blocks {
                 let start = offset;
                 let found: Vec<(String, String)> =
@@ -1421,6 +1452,10 @@ impl CdpPage {
                         .collect(),
                     in_viewport: block.in_viewport,
                     fields: Vec::new(),
+                    between: block.between.map(|[before, after]| Between {
+                        before: before.and_then(source_of),
+                        after: after.and_then(source_of),
+                    }),
                 });
             }
         }
@@ -1465,6 +1500,7 @@ impl CdpPage {
                     item_path: Vec::new(),
                     in_viewport: false,
                     fields: Vec::new(),
+                    between: None,
                 });
                 text.push_str("\n\n");
                 offset += 2;
@@ -1477,7 +1513,7 @@ impl CdpPage {
             sha256: sha256_hex(&text),
             text,
             blocks,
-            inaccessible_frames: int(self.inaccessible_frames(&coverage)?),
+            inaccessible_frames: int(self.unread_frames(&coverage)?.len()),
             masked: Vec::new(),
             advice,
             controls: Vec::new(),

@@ -165,6 +165,10 @@ class Observation(Frozen):
     dialog: Dialog | None = None
     inaccessible_frames: int = Field(default=0, ge=0)
     """Frames whose content could not be read; reported so answers never claim full coverage."""
+    inaccessible_frame_origins: tuple[str, ...] = Field(default=(), exclude_if=lambda origins: not origins)
+    """The origin of the address the page gave each of those frames, "" for one with none of its own, when a browser
+    read the page; a page read over HTTP gives only the count. Told only the count, a reader cannot tell an advert's
+    frames from the content it was asked about."""
     can_go_back: bool = False
     """A same-origin http(s) entry sits immediately before the current one in browser history: BACK would leave
     the task's own site otherwise, as a wizard sharing one URL with no earlier entry but `about:blank` does."""
@@ -209,6 +213,15 @@ class PathItem(Frozen):
     count: int = Field(ge=0)
 
 
+class Between(Frozen):
+    """Where an element read apart from the page text sits among the blocks read in order, by their `source_id`s."""
+
+    before: str | None = None
+    """The block read just before the element; None when the element comes first."""
+    after: str | None = None
+    """The block read just after the element; None when the element comes last."""
+
+
 class Block(Frozen):
     source_id: str
     source_url: str | None = None
@@ -238,6 +251,9 @@ class Block(Frozen):
     """Some of this block is drawn inside the viewport when the page is captured."""
     fields: tuple[SourceField, ...] = Field(default=(), exclude_if=lambda fields: not fields)
     """Structured values retain their boundaries, so copying one never requires retyping its whitespace."""
+    between: Between | None = Field(default=None, exclude_if=lambda between: between is None)
+    """For a block read apart from the page text, such as an image's metadata, the blocks the page shows just before
+    and after its element."""
 
 
 class Capture(Frozen):

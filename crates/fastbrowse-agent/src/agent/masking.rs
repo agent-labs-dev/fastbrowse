@@ -65,6 +65,7 @@ pub(super) fn observation(redactor: &Redactor, observation: &Observation) -> Obs
         tabs,
         dialog,
         inaccessible_frames,
+        inaccessible_frame_origins,
         can_go_back,
         history_entry,
     } = observation;
@@ -91,6 +92,8 @@ pub(super) fn observation(redactor: &Redactor, observation: &Observation) -> Obs
         tabs: tabs.iter().map(|item| self::tab(redactor, item)).collect(),
         dialog: dialog.as_ref().map(|item| self::dialog(redactor, item)),
         inaccessible_frames: *inaccessible_frames,
+        // An origin is an address's host, and a secret can be a host's name.
+        inaccessible_frame_origins: inaccessible_frame_origins.iter().map(|origin| mask(origin)).collect(),
         can_go_back: *can_go_back,
         history_entry: mask_opt(history_entry),
     }
@@ -289,6 +292,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
         item_path,
         in_viewport,
         fields,
+        between,
     } = block;
     Block {
         source_id: source_id.clone(),
@@ -333,6 +337,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
                 end: *end,
             })
             .collect(),
+        between: between.clone(),
     }
 }
 
