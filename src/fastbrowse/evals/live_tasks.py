@@ -28,10 +28,6 @@ class Release(BaseModel):
     version: str
 
 
-class Newer(BaseModel):
-    package: str
-
-
 class PageEvidence(BaseModel):
     """What the final document was, read before the harness touches the page: a URL alone cannot tell an article from
     the HTTP 419 error page served at the same address."""
