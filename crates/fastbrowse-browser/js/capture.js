@@ -632,12 +632,19 @@
     return data.length ? data.map(row => of([row], true)) : [of([], true)];
   };
 
-  // What a run writes of one of its nodes: its text, a shadow root's or generated content included.
-  const runText = n => (n.nodeType === 3 ? n.textContent : titled(n, dated(n, unnoted(n, composedOf(n, composedHosts)))));
-  function flush(run, before, after, container) {
+  // `waiting` holds the places of elements reached while the run was pending, each with the run's length then: one
+  // after text the run writes goes after the run's block, and is placed here, from the text this flush chose to write,
+  // since reading the run apart from it marked shadow hosts as read before a titled owner was read without them.
+  function flush(run, before, after, container, waiting) {
+    const placeAfter = (pieces, index) => {
+      if (reading.length === index) return;
+      for (const { place, at } of waiting) if (clean(before + pieces.slice(0, at).join(''))) place.count = index + 1;
+    };
     if (!run.length) {
       const text = clean(before + after);
+      const index = reading.length;
       if (text) push('paragraph', text, {}, [container]);
+      placeAfter([], index);
       return;
     }
     const elements = run.filter(n => n.nodeType === 1);
@@ -646,8 +653,10 @@
       run.includes(node) || (node.nodeType !== 1 && node.nodeType !== 3) ||
       (node.nodeType === 1 && !FRAMES.has(node.tagName) && (hidden(node) || SKIP.has(node.tagName))),
     );
-    let text = whole ? textOf(owner) :
-      clean(before + run.map(runText).join('') + after);
+    // A titled owner is read composed, like any run: read by innerText, an inline shadow label in it was left out of its
+    // block and read apart, after the page.
+    const pieces = run.map(n => (n.nodeType === 3 ? n.textContent : titled(n, dated(n, unnoted(n, composedOf(n, composedHosts))))));
+    let text = whole ? composedText(owner, composedHosts) : clean(before + pieces.join('') + after);
     // A host's own text read in its shadow root is a block apart from its row, which may have read it without it.
     // A frame's nodes come from another realm, so the root is told by its node type rather than `instanceof`.
     const host = run[0].parentNode?.nodeType === 11 ? run[0].parentNode.host : null;
@@ -656,8 +665,10 @@
     const onlyLink =
       elements.length === 1 && elements[0].tagName === 'A' && elements[0].href && composedText(elements[0]) === text;
     const links = linksIn(elements);
+    const index = reading.length;
     if (onlyLink) push('link', text, { href: hrefOf(elements[0]), links }, run);
     else push('paragraph', text, { links }, run);
+    placeAfter(pieces, index);
     for (const e of elements) pushFields(e);
     run.length = 0;
   }
@@ -792,15 +803,7 @@
     // not places the element before its block, which holds only text from after it.
     const waiting = [];
     const flushRun = last => {
-      let written = before;
-      let read = 0;
-      const after = waiting.filter(({ at }) => {
-        while (read < at) written += runText(run[read++]);
-        return clean(written);
-      });
-      const count = reading.length;
-      flush(run, before, last ? generated[1] : '', el);
-      if (reading.length > count) for (const { place } of after) place.count = count + 1;
+      flush(run, before, last ? generated[1] : '', el, waiting);
       waiting.length = 0;
       before = '';
     };

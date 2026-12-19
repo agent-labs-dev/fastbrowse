@@ -811,6 +811,33 @@ async fn test_an_image_after_inline_text_is_placed_after_that_text() {
     h.close().await;
 }
 
+/// Reading a run to place an element must not change what the run reads: read for the place, an inline shadow host
+/// in a titled block was marked as read, so the titled block, read without its shadow text, lost the label.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_placing_an_image_in_a_titled_block_keeps_its_shadow_label() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&sites().main, None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<h1>Header</h1><div title='Account'><span id='label'></span><img alt='Thumbnail' \
+         src='data:image/gif;base64,R0lGODlhAQABAAAAACw=' width=20 height=20></div><h2>Gallery</h2>",
+    )
+    .await;
+    eval_active(&h.session, "document.querySelector('#label').attachShadow({mode:'open'}).textContent = 'Sign up'")
+        .await;
+    let capture = h.page.capture().await.expect("capture");
+    let named = |id: &Option<String>| {
+        id.as_ref().map(|id| text_of(&capture, capture.blocks.iter().find(|b| &b.source_id == id).unwrap()))
+    };
+    let image =
+        capture.blocks.iter().find(|b| text_of(&capture, b).contains("\"alt\":\"Thumbnail\"")).expect("the image");
+    let between = image.between.as_ref().expect("an image is placed");
+    let before = named(&between.before).expect("a block before");
+    assert!(before.contains("Sign up"), "{before}");
+    assert_eq!(named(&between.after), Some("Gallery".into()));
+    h.close().await;
+}
+
 /// An element in a table row takes that row's place: the table is read as one block per row, each anchored on the
 /// table, so an image in the second row was placed before the table's first row.
 #[tokio::test(flavor = "multi_thread")]
