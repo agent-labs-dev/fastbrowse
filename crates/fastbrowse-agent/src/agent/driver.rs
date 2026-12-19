@@ -1753,7 +1753,10 @@ impl Agent {
                                     Notice::new()
                                         .rule("no page shown to you in this run shows ")
                                         .quoted(self, &listed(&missing))
-                                        .rule(" word for word. Quote a page's text exactly, or carry out what is left"),
+                                        .rule(
+                                            " word for word. Quote a page's text exactly, or leave that claim out of the answer: \
+                                             a step already carried out has happened and is not repeated to get a quote",
+                                        ),
                                 );
                             }
                             if !unshown.is_empty() {
