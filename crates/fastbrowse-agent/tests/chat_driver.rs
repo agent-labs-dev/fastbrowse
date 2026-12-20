@@ -875,11 +875,10 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
         Driver::new([json!({"next": "", "actions": [done("The page says pick a day.", &["Pick a day"])]}), give_up()]);
     let result = run(page, driver.clone()).await;
     assert_eq!(result.status, Status::Blocked);
-    assert!(
-        driver.told(1).contains(r#"no page shown to you in this run shows "Pick a day" word for word"#),
-        "{}",
-        driver.told(1)
-    );
+    let told = driver.told(1);
+    assert!(told.contains(r#"no page shown to you in this run shows "Pick a day" word for word"#), "{told}");
+    assert!(told.contains("leave that claim out of the answer"), "{told}");
+    assert!(told.contains("a step already carried out has happened and is not repeated to get a quote"), "{told}");
 }
 
 #[tokio::test]
