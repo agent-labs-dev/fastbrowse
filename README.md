@@ -422,7 +422,7 @@ async def main() -> None:
 - A `deep_link` is a [text fragment](https://wicg.github.io/scroll-to-text-fragment/#syntax) URL that scrolls to the
   quote; it may not resolve on a page that changes or needs a session. A quote of a field's value or of a checkbox or
   radio button's state, such as `Pizza Size: Medium: checked`, is a line written from the control, so its `deep_link`
-  is the page's address with no fragment.
+  is the page's address with no text fragment added.
 
 Each page a quote was read from is kept as a `capture` artifact in `result.artifacts`, holding the masked page text.
 The quote's `Evidence` names it in `capture_artifact`, and `start` and `end` index into that text. Its `links` lists

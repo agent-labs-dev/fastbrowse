@@ -359,6 +359,38 @@ async fn test_capture_states_a_choice_and_a_value_where_they_stand_as_lines_code
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_capture_states_each_choice_once_beside_what_it_belongs_to() {
+    // After its whole table, "Enabled: checked" named no row. A widget wrapping its own input is one choice, and a
+    // label's colon stays as the page wrote it, where a secret it echoes is masked by its exact text.
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = `
+          <table><tr><th>Fruit</th><th>Enabled</th></tr>
+            <tr><td>Apple</td><td><input type=checkbox checked aria-label=Enabled></td></tr>
+            <tr><td>Plum</td><td><input type=checkbox aria-label=Enabled></td></tr></table>
+          <h2><label><input type=checkbox checked> Subscribe </label></h2>
+          <fieldset aria-label=Terms><label role=checkbox aria-checked=true><input type=checkbox checked> I agree </label></fieldset>
+          <input type=radio checked aria-label='Code :'>
+          <p>Thank you</p>`",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let written: Vec<String> =
+        capture.blocks.iter().filter(|b| b.from_control).map(|b| capture.block_text(b).to_owned()).collect();
+    assert_eq!(
+        written,
+        ["Enabled: checked", "Subscribe: checked", "Terms: I agree: checked", "Code : checked"],
+        "{}",
+        capture.text
+    );
+    let at = |needle: &str| capture.text.find(needle).expect(needle);
+    assert!(at("Apple") < at("Enabled: checked") && at("Enabled: checked") < at("Plum"), "{}", capture.text);
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_capture_reads_shadow_roots() {
     let Some(h) = harness().await else { return };
     h.goto("").await;

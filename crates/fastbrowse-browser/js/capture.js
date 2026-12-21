@@ -605,8 +605,9 @@
     if (!heldAt.has(e)) heldAt.set(e, held.push({ element: String(identity(e)), value: heldValue(e) }) - 1);
     return heldAt.get(e);
   };
-  // "Name: state", without doubling the colon a label such as "Customer name:" already ends in.
-  const labelled = (name, state) => `${name.replace(/\s*[:\uFF1A]$/, '')}: ${state}`;
+  // "Name: state", without doubling the colon a label such as "Customer name:" already ends in. The name itself is
+  // left as the page wrote it: a secret it echoes is masked by its exact text.
+  const labelled = (name, state) => `${name}${/[:\uFF1A]$/.test(name) ? '' : ':'} ${state}`;
   const fields = el =>
     (CONTROLS.has(el.tagName) ? [el] : [...el.querySelectorAll('input,select,textarea')])
       .filter(visible)
@@ -626,41 +627,71 @@
   // total it quoted was for. It is written where the choice stands, so a quote of it is one the driver can make: a
   // bare "Medium" label reads the same with nothing selected. The group's own name says what was chosen from.
   const CHOICES = `input[type="radio"],input[type="checkbox"],${roleSelector(CONTROL_ROLES[1])}`;
+  // The group's accessible name, and the elements it was read from.
   const groupOf = e => {
     const group = e.parentElement?.closest('fieldset,[role="radiogroup"],[role="group"]');
-    if (!group) return '';
-    if (group.tagName === 'FIELDSET') return clean(group.querySelector(':scope > legend')?.innerText ?? '');
+    if (!group) return { name: '', nodes: [] };
     const root = group.getRootNode();
-    const labelledBy = (group.getAttribute('aria-labelledby') || '')
+    const referenced = (group.getAttribute('aria-labelledby') || '')
       .split(/\s+/)
-      .map(id => (id && root.getElementById?.(id)?.innerText) || '')
-      .join(' ');
-    return clean(labelledBy) || clean(group.getAttribute('aria-label') || '');
+      .map(id => id && root.getElementById?.(id))
+      .filter(Boolean);
+    const labelledBy = clean(referenced.map(n => n.innerText ?? '').join(' '));
+    if (labelledBy) return { name: labelledBy, nodes: referenced };
+    const label = clean(group.getAttribute('aria-label') || '');
+    const legend = !label && group.tagName === 'FIELDSET' && group.querySelector(':scope > legend');
+    return legend ? { name: clean(legend.innerText ?? ''), nodes: [legend] } : { name: label, nodes: [] };
   };
   const told = new WeakSet();
-  const pushChoice = e => {
+  // The line that states a selected choice; null for one not selected, not shown, unnamed or already written.
+  const choiceLine = e => {
     const native = e.tagName === 'INPUT';
-    if (told.has(e) || !(native ? e.checked : e.getAttribute('aria-checked') === 'true')) return;
-    // A choice a kit hides is shown by its label, so either being visible counts.
-    if (!visible(e) && ![...(e.labels || [])].some(visible)) return;
-    const name = nameOf(e);
-    if (!name) return;
-    told.add(e);
+    if (told.has(e) || !(native ? e.checked : e.getAttribute('aria-checked') === 'true')) return null;
+    // A widget that wraps its own native input is one choice, which the widget states.
+    const widget = native && e.parentElement?.closest(roleSelector(CONTROL_ROLES[1]));
+    if (widget && (told.has(widget) || choiceLine(widget))) return null;
+    const labels = [...(e.labels || [])];
+    // A choice a kit hides is shown by its label, so either being visible counts, and it stands where that is.
+    const at = visible(e) ? e : labels.find(visible);
+    if (!at) return null;
+    const naming = new Set();
+    const name = nameOf(e, naming);
+    if (!name) return null;
     const group = groupOf(e);
     const text = labelled(name, 'checked');
-    push('paragraph', group ? labelled(group, text) : text, {
-      from_control: true,
-      control_context: { role: native ? e.type : e.getAttribute('role'), label: name, context: group || null },
-      at: e,
-    });
+    return {
+      element: e,
+      text: group.name ? labelled(group.name, text) : text,
+      nodes: [at, ...labels],
+      extra: {
+        from_control: true,
+        control_context: { role: native ? e.type : e.getAttribute('role'), label: name, context: group.name || null },
+        // A name read from an editing host is one the run may have typed.
+        hosts: hostsOf([...naming, ...group.nodes]),
+        at,
+      },
+    };
   };
+  const pushChoice = e => {
+    const line = choiceLine(e);
+    if (!line) return;
+    told.add(line.element);
+    push('paragraph', line.text, line.extra, line.nodes);
+  };
+  // The choices in `root`, shadow trees included, and those a label in it stands for: the label apart from the input
+  // a kit hides is where that choice is read.
+  const choicesIn = root => [
+    ...new Set([
+      ...(root.matches?.(CHOICES) ? [root] : []),
+      ...flatAll(root, CHOICES),
+      ...[root, ...flatAll(root, 'label')]
+        .map(n => n.tagName === 'LABEL' && n.control)
+        .filter(control => control && control.matches(CHOICES)),
+    ]),
+  ];
   const pushFields = root => {
     for (const { text, ...control } of fields(root)) push('paragraph', text, control);
-    // A label apart from the input a kit hides is where that choice is read.
-    const apart = root.tagName === 'LABEL' && root.control?.matches(CHOICES) ? [root.control] : [];
-    for (const e of [...(root.matches?.(CHOICES) ? [root] : []), ...(root.querySelectorAll?.(CHOICES) ?? []), ...apart]) {
-      pushChoice(e);
-    }
+    for (const e of choicesIn(root)) pushChoice(e);
   };
   // The editing hosts a block holds or sits in: its text is read in place, as on any page, and the block carries each
   // host's identity and value, so a quote from it is told as possibly typed. A host the capture would not show holds
@@ -1043,6 +1074,7 @@
         path.push(text);
         headingLevels.push(level);
       }
+      pushFields(el);
       return;
     }
     // A table or code block holding items is read through: read whole, each item in it would share the place of the
@@ -1053,9 +1085,19 @@
       // so an image in a later row was placed before the first.
       // Every row is placed before the first is written, since writing it places what the table holds.
       const rows = renderTable(el);
-      rows.forEach(({ row }, i) => row && placeIn([row], reading.length + i, true, false, true));
+      // A row's choices are written right after it: after the whole table, "Enabled: checked" named no row.
+      let index = reading.length;
+      const chosen = rows.map(({ row }) => {
+        const choices = row ? choicesIn(row).filter(choiceLine) : [];
+        if (row) placeIn([row], index, true, false, true);
+        index += 1 + choices.length;
+        return choices;
+      });
       placeIn([el], reading.length, rows.length > 0);
-      for (const { text, links, hosts } of rows) push('table', text, { links, hosts }, [el]);
+      rows.forEach(({ text, links, hosts }, i) => {
+        push('table', text, { links, hosts }, [el]);
+        chosen[i].forEach(pushChoice);
+      });
       // A form laid out in a table: its cells render as text, which holds none of the controls' values.
       pushFields(el);
       return;

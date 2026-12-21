@@ -205,6 +205,7 @@ pub(crate) fn line_quotes(capture: &Capture, shown: &[ShownPiece]) -> Vec<Eviden
                 block.start <= start
                     && end <= block.end
                     && !matches!(block.kind, BlockKind::Observation | BlockKind::DocumentTitle)
+                    && !block.from_control
                     && block.source_url.is_none()
             })?;
             Some((start, end, line, block))
@@ -399,6 +400,7 @@ pub fn page_quotes(capture: &Capture) -> Vec<Evidence> {
             // kept is an earlier file appended after the page, not the page itself.
             .filter(|block| {
                 !matches!(block.kind, BlockKind::Observation | BlockKind::DocumentTitle)
+                    && !block.from_control
                     && block.source_url.is_none()
                     && !text::strip(page.slice(block.start, block.end)).is_empty()
             })
