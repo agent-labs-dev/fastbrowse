@@ -353,12 +353,17 @@ impl RunState {
         taken
     }
 
+    /// How many of the run's steps so far could change the site, which dates each capture against its typing.
+    pub(super) fn steps_changing_site(&self) -> usize {
+        self.history.iter().filter(|entry| entry.changed_site()).count()
+    }
+
     /// What one read leaves in the notes: its facts, the page kept whole when one fact was picked from it, and the
     /// earlier reads of that address it supersedes.
     /// Record a read in the notes, returning the steps that could change the site taken before it.
     pub fn record_read(&mut self, capture: &Capture, facts: Vec<Fact>, compose: bool) -> usize {
         let added = facts.len();
-        let steps_taken = self.history.iter().filter(|entry| entry.changed_site()).count();
+        let steps_taken = self.steps_changing_site();
         let ids: Vec<String> = facts.iter().map(crate::memory::fact_id).collect();
         self.notes.record(capture, steps_taken, facts);
         let read = ids.iter().map(|id| self.notes.note_id(id)).collect();
@@ -380,8 +385,7 @@ impl RunState {
         if quotes.is_empty() {
             return false;
         }
-        let steps_taken = self.history.iter().filter(|entry| entry.changed_site()).count();
-        self.notes.remember_capture(capture, steps_taken);
+        self.notes.remember_capture(capture, self.steps_changing_site());
         let mut added = Vec::new();
         for quote in quotes {
             let text = quote.quote.clone();

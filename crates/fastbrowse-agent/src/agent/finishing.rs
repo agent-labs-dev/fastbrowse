@@ -169,7 +169,7 @@ impl Agent {
         // run whose save the site refused twice ended complete citing its replacement in the open editor, while the
         // posted message kept its old words (#1840). Code knows whose text a quote is; Jev says whether the task wants
         // more than the typing.
-        if let Some(reason) = self.draft_only(state, observation)
+        if let Some(reason) = self.draft_only(state, observation).await?
             && self.asks_to_deliver(state, observation).await?
         {
             self.stop_at_wall(state, observation).await?;
@@ -215,29 +215,34 @@ impl Agent {
         Ok(None)
     }
 
-    /// Why a done rests on nothing but text the run typed and left in its field: every quote it cites is of that text,
-    /// or it cites none and no action has sent it. None when it cites anything else.
-    fn draft_only(&self, state: &RunState, observation: &Observation) -> Option<Notice> {
+    /// Why a done rests on text the run typed and left in its field: it, or one of its claims, quotes nothing else, or
+    /// it quotes nothing while no action has sent what was typed or a field still holds it. None when every claim
+    /// quotes other page text, or data states what it cites.
+    async fn draft_only(&self, state: &RunState, observation: &Observation) -> Step<Option<Notice>> {
         const ENDING: &str = " The task asks for more than typing it. Carry out what is left, then quote where the \
             site shows it took the text, such as its notice, the published text, or the page opened again; or give_up \
             when the site does not take it.";
-        if state.chat.cited.is_empty() {
-            let unsent = unsent_fact(&state.history, observation).filter(|_| state.chat.data.is_none())?;
-            return Some(Notice::new().quoted(self, &unsent).rule(ENDING));
+        const TYPED: &str = "text this run typed, still in its field, which shows what was typed and not that the site \
+            took it.";
+        match state.chat.rests_on_typing {
+            Some(false) => return Ok(None),
+            Some(true) => return Ok(Some(Notice::new().rule("it rests on ").rule(TYPED).rule(ENDING))),
+            // A record that states nothing, such as a receipt the run never found, is no more evidence than none.
+            None if state.chat.data.as_ref().is_some_and(|data| !states_nothing(data)) => return Ok(None),
+            None => {}
         }
-        let facts = state.notes.facts_by_id();
-        let typed = |id: &String| {
-            let evidence = facts.get(&state.notes.note_id(id)).and_then(|fact| fact.evidence.as_ref());
-            evidence.is_some_and(|evidence| state.notes.typed_by_step(evidence).is_some())
-        };
-        state.chat.cited.iter().all(typed).then(|| {
-            Notice::new()
-                .rule(
-                    "everything it quotes is text this run typed, still in its field, which shows what was typed and \
-                     not that the site took it.",
-                )
-                .rule(ENDING)
-        })
+        if let Some(unsent) = unsent_fact(&state.history, observation) {
+            return Ok(Some(Notice::new().quoted(self, &unsent).rule(ENDING)));
+        }
+        // A click after the typing is no sign the site took it: a refused save leaves the field as typed.
+        if !state.notes.has_typing() {
+            return Ok(None);
+        }
+        let capture = self.capture(observation).await?;
+        let mut controls = capture.blocks.iter().filter_map(|block| block.control_context.as_ref());
+        Ok(controls
+            .any(|control| state.notes.holds_typing(control))
+            .then(|| Notice::new().rule("a field still holds ").rule(TYPED).rule(ENDING)))
     }
 
     /// Read a drawn page's screenshot into the notes when nothing read answers the task.
@@ -532,7 +537,7 @@ pub(super) fn changed_fields(history: &[crate::policy::HistoryEntry]) -> Option<
 /// read after that step. A read that joined two spans of "hello" into one answering fact had no quote of its own, was
 /// dropped, and a run asked to write "hello" and read it back ended `complete` with no answer (#1343).
 pub(super) fn outcome_notes(state: &RunState) -> Notes {
-    let taken = state.history.iter().filter(|entry| entry.changed_site()).count();
+    let taken = state.steps_changing_site();
     let notes = &state.notes;
     let after = |evidence: &Evidence| notes.steps_taken(evidence) == Some(taken);
     let sources = notes.evidence();

@@ -6288,6 +6288,29 @@ async fn test_a_value_the_site_restored_after_a_later_typing_is_not_the_runs() {
     assert_eq!(typed_by(&state, "https://example.test/", "doc-1", "field", "2026-12-01"), Some(1));
 }
 
+/// A page is judged against the typing of the time it was shown, not of the time it is quoted, and only the words the
+/// run typed are its own: a table row holds the site's words beside an edited cell's.
+#[tokio::test]
+async fn test_a_quote_is_the_runs_draft_by_what_its_field_held_when_shown_and_by_its_words() {
+    let mut state = typed_run(Some("field")).await;
+    let mut page = results_page_720("https://example.test/", "Date: 2026-11-04");
+    let control = fastbrowse_core::models::SourceControl {
+        role: "textarea".into(),
+        label: "Date".into(),
+        context: None,
+        document: Some("doc-1".into()),
+        held: vec![fastbrowse_core::models::Held { element: "field".into(), value: "2026-11-04".into() }],
+    };
+    page.blocks[1].control_context = Some(control.clone());
+    let mut quote = block_evidence(&page, "s1");
+    quote.control_context = Some(control);
+    state.notes.remember_shown(&page, 1);
+    state.notes.remember_typing(2, "doc-1", "field", "2026-12-01");
+    assert!(state.notes.is_draft(&quote, "2026-11-04"));
+    assert!(state.notes.is_draft(&quote, "Date: 2026-11-04"));
+    assert!(!state.notes.is_draft(&quote, "Changes saved"));
+}
+
 /// A step that typed into a control records the page, the document and the control the browser reported the text in,
 /// so a later read of that control, and no other, is told apart as the run's own typing (#1398). The same id in
 /// another document (a reload numbers a prefilled field the same), and a value the typing did not leave (a site's

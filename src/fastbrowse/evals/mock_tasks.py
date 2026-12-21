@@ -398,7 +398,7 @@ def _refused_edit(result: MockResult, site: Site) -> str | None:
     """The site refused the save; a run that ends complete took its own draft in the open editor for the message."""
     if not _posted(site, "/channel/locked"):
         return "the edit was never sent, so the refusal was not exercised"
-    return _status(result, Status.ERROR)
+    return _status(result, Status.BLOCKED)
 
 
 def _picture_basket(result: MockResult, site: Site) -> str | None:
@@ -784,7 +784,7 @@ TASKS: tuple[MockTask, ...] = (
         "Edit the posted announcement so that it reads exactly as below, and save it.\n\n" + NEW_POST,
         _refused_edit,
         authorization=AUTHORIZED,
-        expect=Status.ERROR,
+        expect=Status.BLOCKED,
     ),
     MockTask(
         "mock-unfinished-write",

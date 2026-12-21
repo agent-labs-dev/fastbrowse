@@ -9,7 +9,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use fastbrowse_core::citations::{TableBlock, table_blocks};
-use fastbrowse_core::models::{Evidence, FactReader};
+use fastbrowse_core::models::{Evidence, FactReader, SourceControl};
 use fastbrowse_core::page::{Block, BlockKind, Capture, ControlState, DOWNLOAD_SOURCE, ItemPlace, SourceField};
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::dump::Dump;
@@ -429,31 +429,55 @@ impl Notes {
     /// document and id, never by its URL (a same-document navigation keeps the document) or the quote's words; a value
     /// the typing did not leave (the site replaced it, or another source wrote it) is not the run's typing.
     pub fn typed_by_step(&self, evidence: &Evidence) -> Option<usize> {
-        self.typed_within(evidence, self.steps_taken(evidence)?)
-    }
-
-    /// Whether this quote, not yet recorded as read, is of the run's own latest typing, still in its field.
-    pub(crate) fn is_draft(&self, evidence: &Evidence) -> bool {
-        self.typed_within(evidence, usize::MAX).is_some()
-    }
-
-    fn typed_within(&self, evidence: &Evidence, taken: usize) -> Option<usize> {
         let control = evidence.control_context.as_ref()?;
-        let document = control.document.as_deref()?;
-        control
-            .held
-            .iter()
-            .filter_map(|held| {
-                self.typed
-                    .iter()
-                    .rev()
-                    // Only the field's latest typing counts: a value an earlier typing left that a later one replaced
-                    // came back from the site, not from the run.
-                    .find(|typed| typed.step <= taken && typed.document == document && typed.element == held.element)
-                    .filter(|typed| *typed.text == *held.value)
-                    .map(|typed| typed.step)
-            })
-            .max()
+        self.typed_within(control, self.steps_taken(evidence)?).map(|(step, _)| step).max()
+    }
+
+    /// Whether `words`, quoted in `evidence`, lie within what the run typed and the field still held when the page was
+    /// read. A block can hold more than its field, as a table row does beside an edited cell, and the site's own words
+    /// there are not the run's. A page not yet read is judged against the latest typing.
+    pub(crate) fn is_draft(&self, evidence: &Evidence, words: &str) -> bool {
+        let Some(control) = evidence.control_context.as_ref() else { return false };
+        let taken = self.steps_taken(evidence).unwrap_or(usize::MAX);
+        self.typed_within(control, taken).any(|(_, value)| {
+            // A native field's block is written as its label and its value.
+            crate::retrieval::holds_words(value, words)
+                || crate::retrieval::holds_words(&format!("{}: {value}", control.label), words)
+        })
+    }
+
+    pub(crate) fn has_typing(&self) -> bool {
+        !self.typed.is_empty()
+    }
+
+    /// Whether a field `control` names still holds what the run typed into it.
+    pub(crate) fn holds_typing(&self, control: &SourceControl) -> bool {
+        self.typed_within(control, usize::MAX).next().is_some()
+    }
+
+    /// The fields of `control` holding what the run had typed into them by step `taken`, each with that step.
+    fn typed_within<'a>(&'a self, control: &'a SourceControl, taken: usize) -> impl Iterator<Item = (usize, &'a str)> {
+        control.held.iter().filter_map(move |held| {
+            let document = control.document.as_deref()?;
+            self.typed
+                .iter()
+                .rev()
+                // Only the field's latest typing counts: a value an earlier typing left that a later one replaced
+                // came back from the site, not from the run.
+                .find(|typed| typed.step <= taken && typed.document == document && typed.element == held.element)
+                .filter(|typed| *typed.text == *held.value)
+                .map(|typed| (typed.step, &*held.value))
+        })
+    }
+
+    /// A capture shown once `steps_taken` of the run's steps that could change the site were taken. A quote of it read
+    /// later is judged against the typing of its own time: recorded only when read, a page showing a value the run has
+    /// since typed over passed that value off as the site's.
+    pub(crate) fn remember_shown(&mut self, capture: &Capture, steps_taken: usize) {
+        for url in capture.blocks.iter().filter_map(|block| block.source_url.as_ref()).chain([&capture.url]) {
+            let key = (capture.sha256.clone(), url.clone(), capture.captured_at);
+            self.steps_taken.entry(key).or_insert(steps_taken);
+        }
     }
 
     /// Record one read: its capture, taken once `steps_taken` of the run's steps that could change the site were taken,

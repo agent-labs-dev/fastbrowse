@@ -13,6 +13,7 @@ use fastbrowse_core::models::{
     Artifact, CostBasis, CostComponent, CostLine, Held, LLMPurpose, Limits, Operation, RunResult, SourceControl,
     Status, StepOutcome,
 };
+use fastbrowse_core::output_schema::output_model;
 use fastbrowse_core::page::{ActResult, Action, Capture, FillReceiver, Observation, Page, PageResult};
 use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Value, json};
@@ -245,6 +246,11 @@ fn give_up() -> Value {
 
 /// The run's result and what the driver was told on each turn.
 async fn run(page: EditPage, delivers: bool, turns: Vec<Value>) -> (RunResult, Vec<String>) {
+    run_for(page, delivers, turns, None).await
+}
+
+/// [`run`], for a caller that asks for a record.
+async fn run_for(page: EditPage, delivers: bool, turns: Vec<Value>, schema: Option<Value>) -> (RunResult, Vec<String>) {
     let driver = Arc::new(Driver(Mutex::new(turns.into_iter().collect()), Mutex::default()));
     let result = Agent::new(Arc::new(page), Arc::new(Reads(ScriptedJev::new(Vec::new()), delivers)), driver.clone())
         .run(
@@ -252,6 +258,7 @@ async fn run(page: EditPage, delivers: bool, turns: Vec<Value>) -> (RunResult, V
             RunOptions {
                 start: Some("https://example.test/".into()),
                 limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+                output_schema: schema.map(|schema| Arc::new(output_model(&schema).unwrap())),
                 ..Default::default()
             },
         )
@@ -261,7 +268,12 @@ async fn run(page: EditPage, delivers: bool, turns: Vec<Value>) -> (RunResult, V
     (result, told)
 }
 
-const REFUSED: &str = "done was refused: everything it quotes is text this run typed";
+const REFUSED: &str = "done was refused: it rests on text this run typed";
+
+/// A done that quotes nothing and states no data.
+fn uncited() -> Value {
+    turn(json!({"tool": "done", "answer": []}))
+}
 
 /// A run whose fill was reported failed and whose save the site refused ended complete, citing the replacement text in
 /// the still open editor, while the posted message kept its old words (#1840).
@@ -295,8 +307,37 @@ async fn test_a_draft_completes_a_task_that_asks_only_for_it_to_be_filled_in() {
 #[tokio::test]
 async fn test_an_uncited_done_does_not_complete_an_unsent_edit() {
     let page = EditPage { fill_fails: true, ..Default::default() };
-    let uncited = turn(json!({"tool": "done", "answer": []}));
-    let (result, told) = run(page, true, vec![edit(), uncited, give_up()]).await;
+    let (result, told) = run(page, true, vec![edit(), uncited(), give_up()]).await;
     assert_ne!(result.status, Status::Complete, "{result:?}");
     assert!(told.last().unwrap().contains("done was refused: No action has sent what was typed"), "{told:?}");
+}
+
+/// A click after the typing sends nothing the site refuses: the field still holds what was typed.
+#[tokio::test]
+async fn test_an_uncited_done_does_not_complete_a_refused_save() {
+    let (result, told) = run(EditPage::default(), true, vec![edit(), save(), uncited(), give_up()]).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains("done was refused: a field still holds text this run typed"), "{told:?}");
+}
+
+/// A record that states nothing is no more evidence than none.
+#[tokio::test]
+async fn test_an_empty_record_does_not_complete_an_unsent_edit() {
+    let empty = turn(json!({"tool": "done", "answer": [], "numbered": false, "data": {"receipt": null}, "cites": []}));
+    let schema = json!({"type": "object", "properties": {"receipt": {"type": ["string", "null"]}}});
+    let (result, told) = run_for(EditPage::default(), true, vec![edit(), empty, give_up()], Some(schema)).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains("done was refused: No action has sent what was typed"), "{told:?}");
+}
+
+/// Page text quoted beside the draft does not carry the claim that quotes only the draft.
+#[tokio::test]
+async fn test_a_claim_resting_on_the_draft_is_refused_beside_one_quoting_the_page() {
+    let beside = turn(json!({"tool": "done", "answer": [
+        {"text": "This is the team channel.", "quotes": ["Team channel"]},
+        {"text": "The message says to ship on Friday.", "quotes": ["Ship on Friday."]}
+    ]}));
+    let (result, told) = run(EditPage::default(), true, vec![edit(), save(), beside, give_up()]).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
 }

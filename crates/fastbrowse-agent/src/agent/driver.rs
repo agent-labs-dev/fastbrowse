@@ -117,8 +117,9 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
-    /// The notes the quotes of the done being judged were read into.
-    pub(super) cited: Vec<String>,
+    /// Whether the done being judged, or one of its claims, quotes nothing but what the run typed and its field still
+    /// holds. None when it quotes nothing.
+    pub(super) rests_on_typing: Option<bool>,
     /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
     /// again stands as its reading.
     pub(super) counts_told: HashSet<String>,
@@ -600,9 +601,9 @@ claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
 a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. It is \
-refused too when the task asks for text to be saved, sent or otherwise taken by the site and every quote is text you \
-typed, still in its field: quote where the site shows it took it. A \
-refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
+refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or one of its \
+claims, quotes only text you typed, still in its field, or quotes nothing while a field still holds it: quote where the \
+site shows it took it. A refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
 which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
 from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
 write code's value. When one is not, do not copy code's value: for a total or an extreme, set tally.scope to the \
@@ -1410,6 +1411,7 @@ impl Agent {
         if let Some(png) = state.chat.image.take() {
             attach(&mut state.chat.messages, png);
         }
+        state.notes.remember_shown(&capture, state.steps_changing_site());
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
@@ -1716,7 +1718,7 @@ impl Agent {
                         .collect();
                 }
                 state.chat.answer = None;
-                state.chat.cited.clear();
+                state.chat.rests_on_typing = None;
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
@@ -1743,8 +1745,8 @@ impl Agent {
                         },
                     );
                     state.chat.shown = earlier;
-                    let ids = match read {
-                        Ok(ids) => ids,
+                    let read = match read {
+                        Ok(read) => read,
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
@@ -1786,10 +1788,15 @@ impl Agent {
                             return Ok(None);
                         }
                     };
-                    let note = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| ids[at].clone());
+                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
+                    let note = |quote: &String| read_as(quote).map(|(id, _)| id.clone());
+                    let draft = |quote: &String| read_as(quote).is_some_and(|(_, draft)| *draft);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
-                    state.chat.cited.clone_from(&ids);
+                    state.chat.rests_on_typing = (!quotes.is_empty()).then(|| {
+                        quotes.iter().all(draft)
+                            || answer.iter().any(|claim| !claim.quotes().is_empty() && claim.quotes().iter().all(draft))
+                    });
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)
@@ -2582,8 +2589,9 @@ mod tests {
     #[test]
     fn the_system_prompt_says_a_draft_is_no_evidence_the_site_took_it() {
         assert!(SYSTEM.contains(
-            "refused too when the task asks for text to be saved, sent or otherwise taken by the site and every quote \
-             is text you typed, still in its field: quote where the site shows it took it."
+            "refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or \
+             one of its claims, quotes only text you typed, still in its field, or quotes nothing while a field still \
+             holds it: quote where the site shows it took it."
         ));
     }
 

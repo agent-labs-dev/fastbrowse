@@ -686,10 +686,10 @@ def test_the_edited_post_grader_needs_the_line_breaks_saved() -> None:
 def test_the_refused_edit_grader_needs_the_save_tried_and_the_failure_reported(browser: tuple[Browser, Site]) -> None:
     task = next(t for t in TASKS if t.id == "mock-edit-post-refused")
     caller, site = browser
-    failed = _run(None, status=Status.ERROR)
-    assert task.check(failed, site) is not None, "an edit never sent does not exercise the refusal"
+    blocked = _run(None, status=Status.BLOCKED)
+    assert task.check(blocked, site) is not None, "an edit never sent does not exercise the refusal"
     assert caller.post("/channel/locked", {"text": NEW_POST})[0] == 403
-    assert task.check(failed, site) is None
+    assert task.check(blocked, site) is None
     assert task.check(_run("Saved."), site) is not None, "a draft reported as the saved message cannot pass"
 
 

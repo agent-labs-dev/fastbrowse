@@ -1322,9 +1322,10 @@ impl CdpPage {
         // round trip to learn it has none to wait for.
         let check = format!(
             "((ok, e, r, text) => {{ const run = t => t.replace(/\\s+/g, ''); \
+             const lines = t => t.split('\\n').filter(l => l.trim()).length; \
              return [!!ok, !!ok && !!e && {}(e), \
              !ok && !!e?.isConnected && e.isContentEditable && text.includes('\\n') && run(text) !== '' && \
-             run(e.innerText) === run(text), r?.isConnected ? r.value ?? r.innerText : null]; }})\
+             run(e.innerText) === run(text) && lines(e.innerText) < lines(text), r?.isConnected ? r.value ?? r.innerText : null]; }})\
              ({}, window.__fastbrowse?.nodes.get({local_id}), window.__fastbrowse?.nodes.get({receiver}), {})",
             *SUGGESTS_JS,
             landed_js(local_id, text),
@@ -1346,8 +1347,10 @@ impl CdpPage {
     /// text as one run of a line, breaks and all, and splits only a paste into lines, so a chat message edited in one
     /// was saved with a space for every line break (#1839). Enter is not pressed for a break, since it can send.
     ///
-    /// The paste is the page's own event with its own data, so the person's clipboard is neither read nor written. An
-    /// editor that does not handle it is given the inserted text back.
+    /// The paste is the page's own event with its own data, so the person's clipboard is neither read nor written. The
+    /// editor is given the inserted text back unless the paste changed what it holds, whatever its handler claimed: one
+    /// that cancelled and inserted nothing left the message empty, and one that inserted without cancelling got a second
+    /// copy.
     async fn paste_lines(
         &self,
         target: &Target,
@@ -1364,15 +1367,45 @@ impl CdpPage {
         // Such an editor follows the page's selection late, but catches up before it handles an input. Deleting the
         // selected text first makes it do so: pasted straight away, the text joined what the editor still held.
         self.press_key(session_id, Key::Chord { modifiers: 0, key: "Backspace".into() }).await?;
+        // An editor renders what it took by the next frame.
         let script = format!(
-            "((e, text) => {{ if (!e?.isConnected || e.getRootNode().activeElement !== e) return null; \
-             const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', text); \
-             return !e.dispatchEvent(new ClipboardEvent('paste', \
-             {{clipboardData, bubbles: true, cancelable: true, composed: true}})); }})\
+            "(async (e, text) => {{ if (!e?.isConnected || e.getRootNode().activeElement !== e) return false; \
+             const before = e.innerText; const clipboardData = new DataTransfer(); \
+             clipboardData.setData('text/plain', text); e.dispatchEvent(new ClipboardEvent('paste', \
+             {{clipboardData, bubbles: true, cancelable: true, composed: true}})); await {PRESENTED_JS}; \
+             return e.isConnected && e.innerText !== before; }})\
              (window.__fastbrowse?.nodes.get({local_id}), {})",
             py_json(&json!(text))
         );
-        if self.evaluate(session_id, &script).await? == Value::Bool(false) {
+        let pasted = self.evaluate(session_id, &script).await;
+        if !matches!(pasted, Ok(Value::Bool(true))) {
+            self.restore_text(target, keyboard, local_id, text).await?;
+        }
+        pasted.map(drop)
+    }
+
+    /// Insert `text` over what the editor `local_id`, or the one that took its place, holds. Focusing it selects what is
+    /// there, so nothing is typed twice, and takes focus back from wherever a handler moved it.
+    async fn restore_text(
+        &self,
+        target: &Target,
+        keyboard: bool,
+        local_id: i64,
+        text: &str,
+    ) -> Result<(), BrowserError> {
+        let session_id = target.0.as_str();
+        let script = format!(
+            "((id) => {{ const r = window.__fastbrowse; if (r?.nodes.get(id)?.isConnected) return id; \
+             const was = r?.filled, now = was?.doc.activeElement; if (!now?.isContentEditable) return null; \
+             const b = now.getBoundingClientRect(); \
+             if (was.x < b.left || was.x > b.right || was.y < b.top || was.y > b.bottom) return null; \
+             if (!r.ids.has(now)) r.ids.set(now, r.next++); r.nodes.set(r.ids.get(now), now); \
+             return r.ids.get(now); }})({local_id})"
+        );
+        let Some(id) = self.evaluate(session_id, &script).await?.as_i64() else { return Ok(()) };
+        if self.focus(session_id, id, true, false, false, true).await?
+            && self.keys_reach(target, keyboard, Some(id)).await?.is_none()
+        {
             self.session.send("Input.insertText", json!({"text": text}), Some(session_id)).await?;
         }
         Ok(())

@@ -417,6 +417,11 @@ pub fn page_quotes(capture: &Capture) -> Vec<Evidence> {
     })
 }
 
+/// Whether `text` holds the words of `quote`, as [`quoted`] finds them on a page.
+pub(crate) fn holds_words(text: &str, quote: &str) -> bool {
+    spans_of(text, quote).next().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

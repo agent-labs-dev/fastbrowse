@@ -494,7 +494,7 @@ impl Agent {
             // The control is the one the browser reported the text in, which a later read of that control reports, as
             // is what it was left holding: an editor draws its paragraphs in its own spacing, and compared with the
             // characters typed, the run's draft read as the site's text (#1840).
-            let step = state.history.iter().filter(|entry| entry.changed_site()).count();
+            let step = state.steps_changing_site();
             state.notes.remember_typing(step, &landed.document, &landed.element, &left);
         }
         if let Some(value) = state.history.last().and_then(|entry| entry.text.clone()) {

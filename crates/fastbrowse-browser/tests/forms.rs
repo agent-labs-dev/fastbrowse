@@ -756,6 +756,22 @@ async fn test_a_fill_whose_line_breaks_are_lost_reports_what_the_field_holds() {
     );
 }
 
+/// A paste handler's cancel says nothing about what it did: one that cancelled and inserted nothing left the message
+/// deleted, and one that inserted without cancelling had the text typed in a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_paste_is_judged_by_what_the_editor_holds_after_it() {
+    let Some(h) = harness().await else { return };
+    let text = "First paragraph.\n\n- one";
+    let uncancelled = PASTES_LINES.replace("e.preventDefault(); ", "");
+    for (paste, kept) in [("e.preventDefault();", "First paragraph.  - one"), (uncancelled.as_str(), text)] {
+        model_editor(&h, paste).await;
+        let observation = h.observe().await;
+        let result = h.page.act(&fill(find(&observation, "Message"), text), &observation).await.unwrap();
+        assert_eq!(eval_active(&h.page, "saved()").await, json!(kept), "{paste}: {result:?}");
+    }
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_unnamed_editor_is_named_by_what_precedes_it_not_its_live_preview() {
     let Some(h) = harness().await else { return };
