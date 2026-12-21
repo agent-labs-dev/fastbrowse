@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { Relay } from '../src/relay.ts';
+import { allowedMethods, Relay } from 'fastbrowse/electron';
 import { FakeSurface } from './fakes.ts';
 
 const allowed = new Set(['Page.navigate', 'Fetch.enable', 'Runtime.evaluate', 'Target.getTargets']);
@@ -22,12 +22,27 @@ function setup() {
   return { surface, relay, sent, run, call };
 }
 
-test('the real allowed list never forwards Target.getTargets', () => {
+test('the real allowed list never forwards Target.getTargets and matches allowedMethods()', () => {
   const list = JSON.parse(
-    readFileSync(new URL('../../../crates/fastbrowse-browser/extension/allowed-methods.json', import.meta.url), 'utf8'),
+    readFileSync(
+      new URL('../../../../crates/fastbrowse-browser/extension/allowed-methods.json', import.meta.url),
+      'utf8',
+    ),
   );
   assert.ok(list.length > 0);
   assert.ok(!list.includes('Target.getTargets'));
+  const packaged = allowedMethods();
+  assert.deepEqual([...packaged].sort(), [...list].sort());
+  assert.notEqual(packaged, allowedMethods());
+});
+
+test('Relay defaults to the packaged allowedMethods() when allowed is omitted', async () => {
+  const surface = new FakeSurface();
+  const relay = new Relay({ surface, identity, appVersion: '9.9.9' });
+  const sent: Record<string, any>[] = [];
+  const run = relay.connect(message => sent.push(message));
+  await run.receive({ id: 1, op: 'hello' });
+  assert.deepEqual([...sent[0]?.result.methods].sort(), [...allowedMethods()].sort());
 });
 
 test('hello gives the shim the protocol, the identity and the methods', async () => {
@@ -38,6 +53,20 @@ test('hello gives the shim the protocol, the identity and the methods', async ()
   assert.equal(reply?.result.extensionVersion, '9.9.9');
   assert.equal(reply?.result.keepsRunTabs, true);
   assert.ok(reply?.result.methods.includes('Page.navigate'));
+  assert.ok(!reply?.result.methods.includes('Target.getTargets'));
+});
+
+test('mutating the caller allowlist after Relay construction does not change relayed methods', async () => {
+  const surface = new FakeSurface();
+  const mutable = new Set(['Page.navigate']);
+  const relay = new Relay({ surface, allowed: mutable, identity, appVersion: '9.9.9' });
+  mutable.add('Runtime.evaluate');
+  const sent: Record<string, any>[] = [];
+  const run = relay.connect(message => sent.push(message));
+  await run.receive({ id: 1, op: 'newTab', url: 'https://example.com' });
+  const tabId = sent.find(m => m.id === 1)?.result.tabId as number;
+  await run.receive({ id: 2, op: 'cdp', tabId, method: 'Runtime.evaluate', params: { expression: '1' } });
+  assert.match(sent.find(m => m.id === 2)?.error ?? '', /not relayed/);
 });
 
 test('a tab loads before the debugger attaches, and opens in the profile partition', async () => {
@@ -214,4 +243,50 @@ test("a run's first tab is shown even when the shim asks for it in the backgroun
   await call('newTab', { background: true });
   await call('newTab', { background: true });
   assert.deepEqual(surface.backgrounds, [false, true]);
+});
+
+test('interleaved connections keep their own pinned partitions and popups stay in the opener partition', async () => {
+  const surface = new FakeSurface();
+  const relay = new Relay({ surface, allowed, identity, appVersion: '9.9.9' });
+  relay.useProfile('persist:default');
+  const sentA: Record<string, any>[] = [];
+  const sentB: Record<string, any>[] = [];
+  const connA = relay.connect(message => sentA.push(message), { partition: 'persist:tenant-a' });
+  const connB = relay.connect(message => sentB.push(message), { partition: 'persist:tenant-b' });
+  relay.useProfile('persist:changed-later');
+
+  await connA.receive({ id: 1, op: 'newTab', url: 'https://a.example' });
+  await connB.receive({ id: 1, op: 'newTab', url: 'https://b.example' });
+  const tabA = sentA.find(m => m.id === 1)?.result.tabId as number;
+  const tabB = sentB.find(m => m.id === 1)?.result.tabId as number;
+  assert.equal(surface.partitions.get(tabA), 'persist:tenant-a');
+  assert.equal(surface.partitions.get(tabB), 'persist:tenant-b');
+
+  // Popup opened during the active run keeps its opener's partition.
+  surface.contents.get(tabA)?.openHandler?.({ url: 'https://a.example/popup' });
+  await new Promise(resolve => setImmediate(resolve));
+  const popupA = sentA.find(m => m.event === 'popup')?.tabId as number;
+  assert.equal(surface.partitions.get(popupA), 'persist:tenant-a');
+
+  // Closing connA releases only connA's tabs; connB stays attached and functional.
+  connA.close();
+  assert.equal(surface.contents.get(tabA)?.debugger.isAttached(), false);
+  assert.equal(surface.contents.get(tabB)?.debugger.isAttached(), true);
+  await connB.receive({
+    id: 2,
+    op: 'cdp',
+    tabId: tabB,
+    method: 'Page.navigate',
+    params: { url: 'https://b.example/2' },
+  });
+  assert.equal(sentB.find(m => m.id === 2)?.result?.ok, 'Page.navigate');
+
+  // Post-handover popup on connA's tab still inherits connA's partition with nothing attached.
+  const beforeTabs = surface.contents.size;
+  surface.contents.get(tabA)?.openHandler?.({ url: 'https://a.example/after' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(surface.contents.size, beforeTabs + 1);
+  const handedPopupId = Math.max(...surface.contents.keys());
+  assert.equal(surface.partitions.get(handedPopupId), 'persist:tenant-a');
+  assert.equal(surface.contents.get(handedPopupId)?.debugger.isAttached(), false);
 });

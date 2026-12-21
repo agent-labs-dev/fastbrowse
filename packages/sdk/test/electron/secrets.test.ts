@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { type KeychainLike, SecretStore } from '../src/secrets.ts';
+import { type KeychainLike, SecretStore } from 'fastbrowse/electron';
 
 const keychain = (over: Partial<KeychainLike> = {}): KeychainLike => ({
   isEncryptionAvailable: () => true,

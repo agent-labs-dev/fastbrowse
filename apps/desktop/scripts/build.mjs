@@ -1,5 +1,5 @@
-// Compile the app and put beside it what it loads: the panel's page, its styles and fonts, and the CDP methods the relay
-// passes on, which are the extension's own list so the two cannot drift.
+// Compile the app and put beside it what the unbundled renderer loads: the panel's page, styles, fonts, and the
+// browser-safe `fastbrowse/electron/panel` reducer resolved from the installed SDK.
 
 import { execFileSync } from 'node:child_process';
 import { cpSync, rmSync } from 'node:fs';
@@ -15,4 +15,4 @@ execFileSync(process.execPath, [join(app, 'node_modules/typescript/bin/tsc'), '-
 });
 for (const file of ['index.html', 'styles.css', 'assets'])
   cpSync(join(app, 'src', file), join(dist, file), { recursive: true });
-cpSync(join(app, '../../crates/fastbrowse-browser/extension/allowed-methods.json'), join(dist, 'allowed-methods.json'));
+cpSync(fileURLToPath(import.meta.resolve('fastbrowse/electron/panel')), join(dist, 'panel.js'));

@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { Lines, socketPath, startHost } from '../src/host.ts';
-import { Relay } from '../src/relay.ts';
+import { Lines, Relay, socketPath, startHost } from 'fastbrowse/electron';
 import { FakeSurface } from './fakes.ts';
 
 test('Lines joins split chunks and drops what is not JSON', () => {
@@ -55,4 +54,39 @@ test('the host writes its record and answers the shim over its private socket', 
     rmSync(dir, { recursive: true, force: true });
   }
   assert.throws(() => statSync(join(dir, 'fbhost.json')));
+});
+
+test('startHost binds a per-connection partition when options.partition is supplied', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fbt-part-'));
+  const surface = new FakeSurface();
+  const identity = { browserId: 'fbpart', label: 'Nebula Host', browser: 'Chromium', version: '1' };
+  const relay = new Relay({
+    surface,
+    allowed: new Set(['Page.navigate']),
+    identity: { ...identity, userAgent: 'ua' },
+    appVersion: '1.0.0',
+  });
+  let seq = 0;
+  const host = await startHost(dir, identity, relay, { partition: () => `persist:nebula-${++seq}` });
+  try {
+    const openOne = () =>
+      new Promise<number>((resolve, reject) => {
+        const client = connect(host.socket);
+        client.setEncoding('utf8');
+        client.on('error', reject);
+        client.on('data', (chunk: string) => {
+          const reply = JSON.parse(chunk.trim());
+          client.end();
+          resolve(reply.result.tabId as number);
+        });
+        client.write(`${JSON.stringify({ id: 1, op: 'newTab', url: 'https://example.com' })}\n`);
+      });
+    const first = await openOne();
+    const second = await openOne();
+    assert.equal(surface.partitions.get(first), 'persist:nebula-1');
+    assert.equal(surface.partitions.get(second), 'persist:nebula-2');
+  } finally {
+    await host.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -33,6 +33,17 @@ START_SECONDS = 120.0
 START = """
 import { connect } from 'node:net';
 import { Fastbrowse } from 'fastbrowse';
+import { allowedMethods } from 'fastbrowse/electron';
+import { initial, reduce } from 'fastbrowse/electron/panel';
+
+if (!allowedMethods().has('Page.navigate')) {
+  console.error('fastbrowse/electron did not load its packaged allowlist');
+  process.exit(1);
+}
+if (reduce(initial, { type: 'started', task: 'smoke', profile: 'default' }).phase !== 'running') {
+  console.error('fastbrowse/electron/panel reducer failed');
+  process.exit(1);
+}
 
 if (process.argv[2] === 'offline') {
   const reached = await new Promise(resolve => {

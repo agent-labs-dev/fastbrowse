@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import type { SecretRef } from 'fastbrowse';
+import type { SecretRef } from '../protocol.ts';
 
 /** The part of Electron's `safeStorage` the store uses. */
 export interface KeychainLike {
@@ -76,15 +76,15 @@ function readLegacy(path: string): Stored[] | null {
 /** Marks a committed folder. The folder is never empty, so renaming a staged folder onto it always fails. */
 const MARKER = '.store';
 
+function sameOrigins(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((origin, i) => origin === b[i]);
+}
+
 /**
  * One file per secret in `dir`, read on every list and resolve, so app instances sharing the folder never overwrite
  * each other's secrets: a save touches only its own name. `legacyFile` is the single `secrets.json` older versions
  * kept; its entries go into the folder when the folder is created.
  */
-function sameOrigins(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((origin, i) => origin === b[i]);
-}
-
 export class SecretStore {
   readonly #dir: string;
   readonly #keychain: KeychainLike;

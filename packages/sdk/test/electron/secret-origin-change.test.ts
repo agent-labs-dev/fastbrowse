@@ -6,9 +6,7 @@ import { test } from 'node:test';
 
 import type { RunResult } from 'fastbrowse';
 
-import { RunHistory } from '../src/history.ts';
-import { RunController } from '../src/runs.ts';
-import { SecretStore } from '../src/secrets.ts';
+import { RunController, RunHistory, SecretStore } from 'fastbrowse/electron';
 
 test('a running instance never resolves a replacement credential for its previous origin', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fb-secret-origin-'));

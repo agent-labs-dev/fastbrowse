@@ -163,6 +163,16 @@ There is no binary for Alpine or another musl system, and none for a platform ou
 `FASTBROWSE_BINARY`. The macOS binaries carry an ad-hoc signature and are not notarized, which a Mac that allows
 programs only by the team that signed them refuses. The Windows binary is not signed. Bun and Deno are untested.
 
+## Embedding in Electron
+
+`fastbrowse/electron` exports the Electron host seam (`Relay`, `startHost`, `allowedMethods`, `partitionFor`,
+`RunController`, `RunHistory`, `SecretStore`, `Surface`, `WebContentsLike`, `DebuggerLike`) with no runtime or peer
+dependency on `electron`. A host app supplies its own `WebContentsView` surface, persistent partitions and permission
+policy, starts `startHost(...)` on a private socket, and passes `FASTBROWSE_EXTENSION_DIR` to `Fastbrowse.start({ env })`.
+
+`fastbrowse/electron/panel` exports the pure browser-safe run panel reducer (`initial`, `reduce`, `ledgerLine`) and its
+domain types with no Node imports, so a sandboxed renderer can consume it directly.
+
 ## The rest
 
 [Use it from JavaScript](https://github.com/agent-labs-dev/fastbrowse#use-it-from-javascript) in the repository

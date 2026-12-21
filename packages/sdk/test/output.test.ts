@@ -298,12 +298,18 @@ test('the schema types are the ones of @standard-schema/spec, which the built pa
   assert.ok(fits);
 
   const built = new URL('../dist/', import.meta.url);
-  const imported = readdirSync(built).flatMap(name =>
-    Array.from(readFileSync(new URL(name, built), 'utf8').matchAll(/from '([^']+)'/g), found => found[1] ?? ''),
+  const files = (dir: URL): URL[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+      entry.isDirectory() ? files(new URL(`${entry.name}/`, dir)) : [new URL(entry.name, dir)],
+    );
+  const imported = files(built).flatMap(file =>
+    Array.from(readFileSync(file, 'utf8').matchAll(/from '([^']+)'/g), found => found[1] ?? ''),
   );
   assert.ok(imported.length > 0);
   assert.deepEqual(
-    imported.filter(specifier => !specifier.startsWith('./') && !specifier.startsWith('node:')),
+    imported.filter(
+      specifier => !specifier.startsWith('./') && !specifier.startsWith('../') && !specifier.startsWith('node:'),
+    ),
     [],
   );
 });

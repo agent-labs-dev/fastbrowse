@@ -6,8 +6,7 @@ import { test } from 'node:test';
 
 import type { CostLine } from 'fastbrowse';
 
-import { entryOf, ledgerOf, RunHistory } from '../src/history.ts';
-import { ledgerLine } from '../src/panel.ts';
+import { entryOf, ledgerLine, ledgerOf, RunHistory } from 'fastbrowse/electron';
 
 const line = (over: Partial<CostLine>): CostLine =>
   ({

@@ -16,15 +16,23 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./electron": {
+      "types": "./dist/electron/index.d.ts",
+      "default": "./dist/electron/index.js"
+    },
+    "./electron/panel": {
+      "types": "./dist/electron/panel.d.ts",
+      "default": "./dist/electron/panel.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test \"test/*.test.ts\""
+    "build": "node scripts/build.mjs",
+    "typecheck": "npm run build && tsc --noEmit",
+    "test": "npm run build && node --test \"test/*.test.ts\" \"test/electron/*.test.ts\""
   },
   "optionalDependencies": {
     "@fastbrowse/darwin-arm64": "0.13.1",
