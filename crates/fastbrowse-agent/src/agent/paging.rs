@@ -1,6 +1,7 @@
 //! Reading the lines or controls a windowed page left out. Each tool's result reaches the model as a note in its next turn, and nothing it reads is cut.
 
 use fastbrowse_core::page::Observation;
+use fastbrowse_core::protocol::SessionAction;
 
 use super::Agent;
 use super::driver::{Act, Read};
@@ -20,7 +21,9 @@ impl Agent {
             .chat
             .queue
             .iter()
-            .take_while(|act| matches!(act, Act::ReadText { .. } | Act::ReadControls { .. }))
+            .take_while(|act| {
+                matches!(act, Act::Action(SessionAction::ReadText { .. } | SessionAction::ReadControls { .. }))
+            })
             .count();
         let dropped = state.chat.queue.len() - reads;
         if dropped > 0 {

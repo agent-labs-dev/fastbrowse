@@ -12,6 +12,7 @@ import type {
   RunAuthorizeParams,
   RunParams,
   SecretRef,
+  SessionOpenParams,
   StepEvent,
 } from './protocol.ts';
 
@@ -195,6 +196,28 @@ export function browserParams(options: BrowserOptions): Partial<RunParams> {
 /** The `run` request for a task: the defaults from `start`, then this run's own options over them. */
 export function runParams(runId: string, task: string, defaults: Partial<RunParams>, options: RunOptions): RunParams {
   return {
+    ...sharedParams(defaults, options),
+    run_id: runId,
+    task,
+  };
+}
+
+/** The `session/open` request for an externally driven session: same options as `run`, keyed by `session_id`. */
+export function sessionOpenParams(
+  sessionId: string,
+  task: string,
+  defaults: Partial<RunParams>,
+  options: RunOptions,
+): SessionOpenParams {
+  return {
+    ...sharedParams(defaults, options),
+    session_id: sessionId,
+    task,
+  };
+}
+
+function sharedParams(defaults: Partial<RunParams>, options: RunOptions): Omit<RunParams, 'run_id' | 'task'> {
+  return {
     ...held<RunParams>({ ...defaults, ...browserFields(options) }),
     ...held<RunParams>({
       start: options.start,
@@ -222,7 +245,5 @@ export function runParams(runId: string, task: string, defaults: Partial<RunPara
       until: options.until && true,
       authorize: options.approve && true,
     }),
-    run_id: runId,
-    task,
   };
 }

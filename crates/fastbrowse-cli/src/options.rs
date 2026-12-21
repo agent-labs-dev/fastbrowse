@@ -41,6 +41,24 @@ pub fn environment(task: &RunTask, settings: &Settings) -> Result<Option<String>
     Ok(key)
 }
 
+/// Same machine and settings checks as [`environment`], but for an externally driven session whose action model lives
+/// outside fastbrowse: the decision model is still required, while an LLM key is checked only when LLM settings are
+/// explicitly present.
+pub fn session_environment(task: &RunTask, settings: &Settings) -> Result<Option<String>, ConfigurationError> {
+    if task.record.is_some() && which("ffmpeg").is_none() {
+        return refuse("record needs ffmpeg on PATH");
+    }
+    let cloud = on_cloud(task);
+    let handed = task.cdp_url.is_some() || task.cdp_port.is_some();
+    let binary = task.chrome.as_ref().and_then(|chrome| chrome.binary.as_deref());
+    if !(cloud || handed || task.fetch || task.wants_extension()) && find_chrome(binary).is_none() {
+        return refuse("Chrome was not found: install it, or name it in FASTBROWSE_CHROME or in `chrome.binary`");
+    }
+    let key = if cloud { Some(settings.browser_key()?.to_string()) } else { None };
+    check_session_keys(settings)?;
+    Ok(key)
+}
+
 /// The flags add to FASTBROWSE_HEADED and FASTBROWSE_PROFILE; they cannot unset them. `binary` replaces
 /// FASTBROWSE_CHROME instead: each names one program, and a caller who names one for this run means that one.
 pub fn chrome(settings: &Settings, headed: bool, profile: Option<&Path>, binary: Option<&str>) -> LocalChrome {
@@ -311,6 +329,23 @@ pub fn check_model_keys(settings: &Settings) -> Result<(), ConfigurationError> {
     }
     let http = Http::new(std::sync::Arc::new(Unsent));
     settings.llm(&http)?;
+    settings.decision(&http)?;
+    Ok(())
+}
+
+/// Decision model check for an externally driven session; checks LLM settings only when configured.
+pub fn check_session_keys(settings: &Settings) -> Result<(), ConfigurationError> {
+    use fastbrowse_clients::http::{Http, Request, Response, Transport, TransportError};
+    use fastbrowse_core::BoxFuture;
+
+    struct Unsent;
+    impl Transport for Unsent {
+        fn send(&self, _: Request) -> BoxFuture<'static, Result<Response, TransportError>> {
+            Box::pin(async { Err(TransportError::Fatal("UnsupportedProtocol")) })
+        }
+    }
+    let http = Http::new(std::sync::Arc::new(Unsent));
+    settings.optional_llm(&http)?;
     settings.decision(&http)?;
     Ok(())
 }

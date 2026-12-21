@@ -86,7 +86,7 @@ func goName(name string) string {
 }
 
 // Definitions with no Go shape of their own: what they hold is passed through as written.
-var raw = map[string]bool{"JsonValue": true, "RequestId": true}
+var raw = map[string]bool{"JsonValue": true, "RequestId": true, "SessionAction": true}
 
 type generator struct {
 	out bytes.Buffer

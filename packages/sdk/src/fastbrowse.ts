@@ -15,12 +15,15 @@ import {
   Method,
   PROTOCOL_VERSION,
   type RunCancelParams,
-  type RunSteerParams,
   type RunParams,
   type RunResult,
+  type RunSteerParams,
+  type SessionOpenParams,
+  type SessionOpenResult,
 } from './protocol.ts';
 import { Connection } from './rpc.ts';
-import { type BrowserOptions, browserParams, type RunOptions, runParams } from './run.ts';
+import { type BrowserOptions, browserParams, type RunOptions, runParams, sessionOpenParams } from './run.ts';
+import { FastbrowseSession } from './session.ts';
 
 // Three times the 10 s the server gives Chrome to exit before it kills it: a server killed first orphans that Chrome.
 const DEFAULT_GRACE_PERIOD_MS = 30_000;
@@ -60,6 +63,7 @@ export interface CloseOptions {
 /** Where runs go: a fastbrowse process, or the addon in this one. */
 interface Backend {
   run(runId: string, params: RunParams, options: RunOptions): Promise<RunResult>;
+  openSession(sessionId: string, params: SessionOpenParams, options: RunOptions): Promise<FastbrowseSession>;
   close(gracePeriodMs: number): Promise<void>;
 }
 
@@ -161,6 +165,19 @@ export class Fastbrowse {
   }
 
   /**
+   * Open an externally driven turn-by-turn session.
+   *
+   * The caller drives each turn via `session.act`, `session.done`, and `session.giveUp`, while fastbrowse owns
+   * browser lifecycle, page observation, control numbering, Jev authorization gates, secret resolution/redaction,
+   * frame holds, and quote-checked completion. No action LLM key is required.
+   */
+  async openSession(task: string, options: RunOptions = {}): Promise<FastbrowseSession> {
+    const sessionId = randomUUID();
+    const params = sessionOpenParams(sessionId, task, this.#browser, options);
+    return this.#backend.openSession(sessionId, params, options);
+  }
+
+  /**
    * Read the browser extension's state without starting a run: whether this fastbrowse is registered as its native
    * host, which browsers are connected (by the label `extensionBrowser` takes), and which hosts are present but
    * unreachable from this process. It spends nothing and may be polled. It reads the same host records a run does.
@@ -208,6 +225,36 @@ class Subprocess implements Backend {
     return this.#callbacks
       .during(runId, options, cancel, () => abortable(options.signal, send, cancel))
       .finally(() => detach?.());
+  }
+
+  async openSession(sessionId: string, params: SessionOpenParams, options: RunOptions): Promise<FastbrowseSession> {
+    const { connection } = this.#server;
+    const cancel = () =>
+      void connection.request(Method.RUN_CANCEL, { run_id: sessionId } satisfies RunCancelParams).catch(() => {});
+    const unregister = this.#callbacks.register(sessionId, options, cancel);
+    let detach: (() => void) | undefined;
+    const cleanup = () => {
+      detach?.();
+      unregister();
+    };
+    const send = () => {
+      const reply = connection.request(Method.SESSION_OPEN, params) as Promise<SessionOpenResult>;
+      detach = options.steering?.attach(async (steerId, text) => {
+        await connection.request(Method.RUN_STEER, {
+          run_id: sessionId,
+          steer_id: steerId,
+          text,
+        } satisfies RunSteerParams);
+      });
+      return reply;
+    };
+    try {
+      const opened = await abortable(options.signal, send, cancel);
+      return new FastbrowseSession(opened, connection, options.signal, cancel, cleanup);
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   }
 
   async close(gracePeriodMs: number): Promise<void> {

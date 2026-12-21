@@ -1,0 +1,424 @@
+//! End-to-end unit/integration tests for `AgentSession` driven by an external caller.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use fastbrowse_agent::agent::{Agent, AgentSession, RunOptions};
+use fastbrowse_core::BoxFuture;
+use fastbrowse_core::decision::{
+    Answer, ChoiceAnswer, DecisionClient, DecisionError, DecisionProfile, Evaluation, NoulAnswer, Question,
+};
+use fastbrowse_core::llm::ExternalLlm;
+use fastbrowse_core::models::{
+    Approval, Artifact, CostBasis, CostComponent, CostLine, Operation, SecretRef, SecretResolver, Status,
+};
+use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation, Page};
+use fastbrowse_core::protocol::{
+    SessionAction, SessionActionOutcome, SessionClaim, SessionGiveUpStatus, SessionStopReason,
+};
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+
+#[derive(Clone)]
+struct ScriptedDecision {
+    probs: Arc<Mutex<HashMap<String, f64>>>,
+    default_prob: f64,
+}
+
+impl ScriptedDecision {
+    fn new(default_prob: f64) -> Self {
+        Self { probs: Arc::default(), default_prob }
+    }
+
+    fn with(self, key: &str, prob: f64) -> Self {
+        self.probs.lock().unwrap().insert(key.to_string(), prob);
+        self
+    }
+}
+
+impl DecisionClient for ScriptedDecision {
+    fn profile(&self) -> DecisionProfile {
+        DecisionProfile::jev()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        _state: &'a Value,
+        questions: &'a IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let probs = self.probs.lock().unwrap();
+            let answers = questions
+                .iter()
+                .map(|(key, question)| {
+                    let answer = match question {
+                        Question::Choice(q) => {
+                            let choice = ["allowed", "own", "any", "none", "no", "direct", "text"]
+                                .into_iter()
+                                .find(|candidate| q.criteria.contains_key(*candidate))
+                                .map(str::to_string)
+                                .unwrap_or_else(|| q.criteria.keys().next().cloned().unwrap_or_default());
+                            let mut probabilities = IndexMap::new();
+                            for opt in q.criteria.keys() {
+                                probabilities.insert(opt.clone(), if opt == &choice { 0.9 } else { 0.05 });
+                            }
+                            Answer::Choice(ChoiceAnswer {
+                                kind: Default::default(),
+                                choice,
+                                probabilities,
+                                confidence: 0.9,
+                            })
+                        }
+                        _ => {
+                            let p = probs.get(key).copied().unwrap_or(self.default_prob);
+                            Answer::Noul(NoulAnswer { kind: Default::default(), probability: p })
+                        }
+                    };
+                    (key.clone(), answer)
+                })
+                .collect();
+            Ok(Evaluation {
+                model: "scripted".into(),
+                answers,
+                cost: CostLine::new(CostComponent::Jev, CostBasis::Metered, Some(0.0)),
+                input_tokens: 0,
+                requests: 1,
+            })
+        })
+    }
+}
+
+struct MockPage {
+    pages: Mutex<Vec<Observation>>,
+    index: Mutex<usize>,
+    actions: Mutex<Vec<Action>>,
+    withheld: Mutex<bool>,
+}
+
+impl MockPage {
+    fn new(pages: Vec<Observation>) -> Self {
+        Self { pages: Mutex::new(pages), index: Mutex::new(0), actions: Mutex::default(), withheld: Mutex::new(false) }
+    }
+
+    fn current(&self) -> Observation {
+        let pages = self.pages.lock().unwrap();
+        let index = *self.index.lock().unwrap();
+        pages[index.min(pages.len() - 1)].clone()
+    }
+}
+
+impl Page for MockPage {
+    fn navigate<'a>(&'a self, _url: &'a str, _frame: Option<&'a str>) -> BoxFuture<'a, Result<(), BrowserError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn observe(&self) -> BoxFuture<'_, Result<Observation, BrowserError>> {
+        Box::pin(async { Ok(self.current()) })
+    }
+
+    fn act<'a>(
+        &'a self,
+        action: &'a Action,
+        _observation: &'a Observation,
+    ) -> BoxFuture<'a, Result<ActResult, BrowserError>> {
+        Box::pin(async move {
+            self.actions.lock().unwrap().push(action.clone());
+            let mut idx = self.index.lock().unwrap();
+            let len = self.pages.lock().unwrap().len();
+            let moved = if matches!(action.operation, Operation::Click | Operation::Fill) && *idx + 1 < len {
+                *idx += 1;
+                true
+            } else {
+                false
+            };
+            Ok(serde_json::from_value(json!({
+                "outcome": "executed",
+                "page_changed": moved || action.operation == Operation::Fill,
+                "moved": moved,
+            }))
+            .unwrap())
+        })
+    }
+
+    fn capture(&self) -> BoxFuture<'_, Result<Capture, BrowserError>> {
+        Box::pin(async {
+            let obs = self.current();
+            let end = obs.viewport_text.chars().count() as i64;
+            let blocks = if end > 0 {
+                vec![json!({
+                    "source_id": format!("src-{}", obs.document_key),
+                    "kind": "paragraph",
+                    "frame_id": null,
+                    "start": 0,
+                    "end": end,
+                })]
+            } else {
+                vec![]
+            };
+            Ok(serde_json::from_value(json!({
+                "url": obs.url,
+                "title": obs.title,
+                "text": obs.viewport_text,
+                "captured_at": obs.captured_at,
+                "sha256": format!("sha-{}", obs.document_key),
+                "blocks": blocks,
+            }))
+            .unwrap())
+        })
+    }
+
+    fn address(&self) -> BoxFuture<'_, Result<String, BrowserError>> {
+        Box::pin(async { Ok(self.current().url) })
+    }
+
+    fn screenshot(&self) -> BoxFuture<'_, Result<Vec<u8>, BrowserError>> {
+        Box::pin(async { Ok(vec![137, 80, 78, 71, 13, 10, 26, 10]) })
+    }
+
+    fn artifacts(&self) -> Vec<Artifact> {
+        vec![]
+    }
+
+    fn document_changed<'a>(&'a self, _before: &'a Observation) -> BoxFuture<'a, Result<bool, BrowserError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn redrawn<'a>(
+        &'a self,
+        _before: &'a Observation,
+        _timeout: f64,
+        _target: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<bool, BrowserError>> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn response_status(&self) -> BoxFuture<'static, Result<Option<i64>, BrowserError>> {
+        Box::pin(async { Ok(Some(200)) })
+    }
+
+    fn lifecycle_mark(&self) -> u64 {
+        0
+    }
+
+    fn wait_for_lifecycle(&self, _mark: u64, _timeout: f64) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+
+    fn withhold_frames(&self, held: bool) {
+        *self.withheld.lock().unwrap() = held;
+    }
+}
+
+fn obs(url: &str, doc: &str, text: &str, controls: Vec<Control>) -> Observation {
+    serde_json::from_value(json!({
+        "url": url,
+        "title": format!("Title {doc}"),
+        "page_key": format!("pk-{doc}"),
+        "document_key": doc,
+        "captured_at": "2026-12-21T10:00:00Z",
+        "viewport_text": text,
+        "tabs": [],
+        "controls": controls,
+    }))
+    .unwrap()
+}
+
+struct StaticSecret {
+    name: String,
+    origin: String,
+    value: String,
+}
+
+impl SecretResolver for StaticSecret {
+    fn available(&self) -> Vec<SecretRef> {
+        vec![SecretRef { name: self.name.clone(), origins: vec![self.origin.clone()] }]
+    }
+
+    fn resolve<'a>(&'a self, name: &'a str, origin: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { (name == self.name && origin == self.origin).then(|| self.value.clone()) })
+    }
+}
+
+/// Jev-only (`ExternalLlm`) session: open -> batch act stops on page change with exact index ->
+/// uncited `done` refused leaving session open -> cited `done` completes with zero LLM spend.
+#[tokio::test]
+async fn external_session_runs_batch_stops_on_page_change_and_completes_with_cited_claims_without_llm() {
+    let page1 = obs(
+        "https://shop.test/items",
+        "doc1",
+        "Catalog page. Click Next to see the price.",
+        vec![
+            Control::new("main:1", "button", "Next", [Operation::Click]),
+            Control::new("main:2", "button", "Other", [Operation::Click]),
+        ],
+    );
+    let page2 = obs("https://shop.test/price", "doc2", "Total price is $42.00.", vec![]);
+    let mock = Arc::new(MockPage::new(vec![page1, page2]));
+    // `reports` > 0.5 so text answer is expected; `irreversible` = 0.0 so click is harmless.
+    let jev = Arc::new(ScriptedDecision::new(0.0).with("reports", 0.9));
+    let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm));
+
+    let (mut session, opened) =
+        AgentSession::open(agent, "sess-1".into(), "Read the total price.", RunOptions::default()).await.unwrap();
+    assert!(opened.terminal_result.is_none());
+    assert_eq!(opened.page.url, "https://shop.test/items");
+    assert!(opened.page.rendered.contains("Next"), "{}", opened.page.rendered);
+
+    // Send 2 clicks; the first navigates to doc2 so the second must not run.
+    let acted = session
+        .act(vec![SessionAction::Click { id: "1".into() }, SessionAction::Click { id: "2".into() }])
+        .await
+        .unwrap();
+    assert_eq!(acted.stop_reason, SessionStopReason::PageChanged);
+    assert_eq!(acted.stopped_at, Some(1));
+    assert_eq!(acted.ran.len(), 1);
+    assert_eq!(acted.ran[0].index, 0);
+    assert_eq!(acted.ran[0].outcome, SessionActionOutcome::Executed);
+    assert_eq!(acted.page.url, "https://shop.test/price");
+    assert!(acted.page.rendered.contains("Total price is $42.00."), "{}", acted.page.rendered);
+    assert_eq!(mock.actions.lock().unwrap().len(), 1);
+
+    // Uncited / misquoted done is refused while keeping the session open.
+    let refused = session
+        .done(
+            vec![SessionClaim {
+                text: "The price is $99.00.".into(),
+                quotes: vec!["Total price is $99.00.".into()],
+                pages: vec![],
+                tally: None,
+                within: None,
+            }],
+            false,
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(!refused.accepted);
+    assert!(refused.result.is_none());
+    let refused_page = refused.page.expect("refused done returns page with notices");
+    assert!(
+        refused_page.notices.iter().any(|notice| notice.contains("done was refused")),
+        "{:?}",
+        refused_page.notices
+    );
+
+    // Cited done completes directly without calling any LLM.
+    let finished = session
+        .done(
+            vec![SessionClaim {
+                text: "The total price is $42.00.".into(),
+                quotes: vec!["Total price is $42.00.".into()],
+                pages: vec![],
+                tally: None,
+                within: None,
+            }],
+            false,
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(finished.accepted, "{:?}", finished.page.as_ref().map(|p| &p.notices));
+    let result = finished.result.expect("accepted done returns terminal RunResult");
+    assert_eq!(result.status, Status::Complete);
+    assert!(
+        result.answer.as_deref().unwrap_or_default().starts_with("The total price is $42.00."),
+        "{:?}",
+        result.answer
+    );
+    assert!(!result.citations.is_empty());
+    assert!(
+        result.cost.lines.iter().all(|line| line.component != CostComponent::Llm),
+        "external session should record zero LLM spend: {:?}",
+        result.cost.lines
+    );
+    assert!(session.is_terminal());
+}
+
+#[tokio::test]
+async fn external_session_give_up_preserves_status_and_reason() {
+    let page = obs("https://bank.test/login", "doc1", "Please sign in.", vec![]);
+    let agent =
+        Agent::new(Arc::new(MockPage::new(vec![page])), Arc::new(ScriptedDecision::new(0.0)), Arc::new(ExternalLlm));
+    let (mut session, _) =
+        AgentSession::open(agent, "sess-giveup".into(), "Check balance", RunOptions::default()).await.unwrap();
+
+    let given_up = session.give_up(SessionGiveUpStatus::NeedsLogin, "Login wall requires MFA".into()).await.unwrap();
+    assert_eq!(given_up.result.status, Status::NeedsLogin);
+    assert!(given_up.result.error.as_deref().unwrap_or_default().contains("Login wall requires MFA"));
+    assert!(session.is_terminal());
+}
+
+#[tokio::test]
+async fn external_session_enforces_authorization_gate_and_approver_callback() {
+    let page = obs(
+        "https://shop.test/checkout",
+        "doc1",
+        "Checkout",
+        vec![
+            Control::new("main:1", "button", "Delete account", [Operation::Click]),
+            Control::new("main:2", "button", "Place order", [Operation::Click]),
+        ],
+    );
+    // Irreversible = 0.95, requested = 0.1 -> held for approval.
+    let jev = Arc::new(ScriptedDecision::new(0.0).with("irreversible", 0.95).with("requested", 0.1));
+    let mock = Arc::new(MockPage::new(vec![page]));
+    let decisions = Arc::new(Mutex::new(vec![Approval::Approved, Approval::Declined]));
+    let decisions_cb = decisions.clone();
+    let approve = Arc::new(move |_req| {
+        let next = decisions_cb.lock().unwrap().pop().unwrap_or(Approval::Declined);
+        Box::pin(async move { next }) as BoxFuture<'static, Approval>
+    });
+    let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm)).with_person(Some(approve), None);
+    let (mut session, _) =
+        AgentSession::open(agent, "sess-auth".into(), "Look at checkout", RunOptions::default()).await.unwrap();
+
+    // First attempt on button 1: approver declines -> action is refused and never sent to page.
+    let declined = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
+    assert_eq!(declined.stop_reason, SessionStopReason::Refused);
+    assert_eq!(declined.ran[0].outcome, SessionActionOutcome::Refused);
+    assert!(mock.actions.lock().unwrap().is_empty());
+
+    // Approving button 2 lets it execute on the page.
+    let approved = session.act(vec![SessionAction::Click { id: "2".into() }]).await.unwrap();
+    assert_eq!(approved.stop_reason, SessionStopReason::Completed, "{:?}", approved.page.notices);
+    assert_eq!(approved.ran[0].outcome, SessionActionOutcome::Executed);
+    assert_eq!(mock.actions.lock().unwrap().len(), 1);
+    assert_eq!(approved.page.step, 2);
+}
+
+#[tokio::test]
+async fn external_session_resolves_secret_withholds_frames_and_redacts_echo() {
+    let secret_value = "s3cr3t-t0k3n-xyz";
+    let mut pw = Control::new("main:1", "textbox", "Password", [Operation::Fill]);
+    pw.frame_origin = Some("https://auth.test".into());
+    let page1 = obs("https://auth.test/login", "doc1", "Enter password", vec![pw]);
+    // Page echoes the typed secret back: must be redacted from rendered output and screenshot withheld.
+    let page2 = obs("https://auth.test/login", "doc1", &format!("Welcome {secret_value}"), vec![]);
+    let mock = Arc::new(MockPage::new(vec![page1.clone(), page2]));
+    let resolver = Arc::new(StaticSecret {
+        name: "LOGIN_PW".into(),
+        origin: "https://auth.test".into(),
+        value: secret_value.into(),
+    });
+    let jev = Arc::new(ScriptedDecision::new(0.0).with("requested", 0.95));
+    let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm)).with_secrets(Some(resolver));
+    let (mut session, opened) =
+        AgentSession::open(agent, "sess-secret".into(), "Log in", RunOptions::default()).await.unwrap();
+    assert!(opened.page.notices.iter().any(|n| n.contains("LOGIN_PW")), "{:?}", opened.page.notices);
+
+    let typed = session.act(vec![SessionAction::TypeSecret { id: "1".into(), name: "LOGIN_PW".into() }]).await.unwrap();
+    assert_eq!(typed.ran.len(), 1, "typed={typed:?}");
+    assert_eq!(typed.ran[0].outcome, SessionActionOutcome::Executed, "{:?}", typed.page.notices);
+    assert!(*mock.withheld.lock().unwrap(), "typing a secret must withhold frames; notices={:?}", typed.page.notices);
+    assert_eq!(mock.actions.lock().unwrap().len(), 1, "notices={:?}", typed.page.notices);
+    assert_eq!(mock.actions.lock().unwrap()[0].text.as_deref(), Some(secret_value));
+    assert!(!typed.page.rendered.contains(secret_value));
+
+    // Requesting a screenshot after secret echoed on the page is withheld so pixels never leak the secret.
+    let shot = session.act(vec![SessionAction::Screenshot]).await.unwrap();
+    assert_eq!(shot.stop_reason, SessionStopReason::Screenshot);
+    assert!(shot.page.screenshot.is_none(), "screenshot must be withheld while secret shows on screen");
+    assert!(shot.page.notices.iter().any(|n| n.contains("No screenshot was taken")), "{:?}", shot.page.notices);
+}

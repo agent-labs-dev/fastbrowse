@@ -18,7 +18,7 @@ use crate::schema::{Field, Mode, ModelTy, Schema, Ty, definitions};
 
 /// Changes only when the wire format does, so it is not the package version: a release that leaves the messages alone
 /// leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-pub const PROTOCOL_VERSION: i64 = 10;
+pub const PROTOCOL_VERSION: i64 = 11;
 
 /// `StrictInt | StrictStr`. Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request
 /// nobody sent.
@@ -54,6 +54,11 @@ str_enum! {
         Run = "run",
         RunCancel = "run/cancel",
         RunSteer = "run/steer",
+        SessionOpen = "session/open",
+        SessionAct = "session/act",
+        SessionDone = "session/done",
+        SessionGiveUp = "session/give_up",
+        SessionClose = "session/close",
         Shutdown = "shutdown",
     }
 }
@@ -468,6 +473,297 @@ pub struct RunSteerParams {
     pub text: String,
 }
 
+fn session_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if id.is_empty() {
+        return Err(serde::de::Error::custom("session_id must not be empty"));
+    }
+    Ok(id)
+}
+
+/// One non-terminal browser action an internal or external driver asks fastbrowse to execute.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tool", rename_all = "snake_case")]
+pub enum SessionAction {
+    Click {
+        id: String,
+    },
+    Type {
+        id: String,
+        text: String,
+    },
+    Edit {
+        id: String,
+        old: String,
+        new: String,
+    },
+    TypeSecret {
+        id: String,
+        name: String,
+    },
+    Select {
+        id: String,
+        option: String,
+    },
+    Key {
+        id: String,
+        key: String,
+    },
+    Scroll {
+        #[serde(default)]
+        id: Option<String>,
+        down: bool,
+    },
+    Goto {
+        url: String,
+    },
+    Drag {
+        id: String,
+        #[serde(default)]
+        to: Option<String>,
+    },
+    Upload {
+        id: String,
+        file: String,
+    },
+    Hover {
+        id: String,
+    },
+    SwitchTab {
+        tab: String,
+    },
+    Back,
+    ReadText {
+        #[serde(default)]
+        page: Option<String>,
+        from: u64,
+        lines: u64,
+        #[serde(default)]
+        find: Option<String>,
+    },
+    ReadControls {
+        from: u64,
+        count: u64,
+    },
+    Close,
+    Screenshot,
+    Wait {
+        seconds: f64,
+    },
+    Dialog,
+}
+
+str_enum! {
+    /// Why an externally driven action batch stopped.
+    doc: "Why an externally driven action batch stopped.";
+    pub enum SessionStopReason {
+        Completed = "completed",
+        PageChanged = "page_changed",
+        Refused = "refused",
+        Screenshot = "screenshot",
+        Terminal = "terminal",
+    }
+}
+
+str_enum! {
+    /// What happened to one action in a `session/act` batch.
+    doc: "What happened to one action in a `session/act` batch.";
+    pub enum SessionActionOutcome {
+        Executed = "executed",
+        Refused = "refused",
+        Failed = "failed",
+        Redrawn = "redrawn",
+        Read = "read",
+        Screenshot = "screenshot",
+    }
+}
+
+/// One action from a `session/act` request that ran, paired with its input index and outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRanAction {
+    pub index: usize,
+    pub action: SessionAction,
+    pub outcome: SessionActionOutcome,
+}
+
+/// The masked page state returned to an external driver after opening, acting, or a refused `done`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionPage {
+    pub url: String,
+    pub title: String,
+    pub rendered: String,
+    pub notices: Vec<String>,
+    pub screenshot: Option<Image>,
+    pub step: usize,
+}
+
+str_enum! {
+    /// Why an external driver gives up on a session short of `done`.
+    doc: "Why an external driver gives up on a session short of `done`.";
+    pub enum SessionGiveUpStatus {
+        NeedsLogin = "needs_login",
+        NeedsInput = "needs_input",
+        BotCheck = "bot_check",
+        Refused = "refused",
+        SiteFailed = "site_failed",
+    }
+}
+
+/// The passages one top-level field of `data` came from, quoted verbatim from shown pages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDataCite {
+    pub field: String,
+    pub quotes: Vec<String>,
+}
+
+/// One claim supplied by an external driver at `session/done`, citing verbatim page quotes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionClaim {
+    pub text: String,
+    pub quotes: Vec<String>,
+    #[serde(default)]
+    pub pages: Vec<String>,
+    #[serde(default)]
+    pub tally: Option<Value>,
+    #[serde(default)]
+    pub within: Option<Value>,
+}
+
+/// The params of `session/open`: the task, browser options, and server callbacks for an externally driven session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionOpenParams {
+    pub session_id: String,
+    pub secrets: Vec<SecretRef>,
+    pub frames: bool,
+    pub until: bool,
+    pub authorize: bool,
+    #[serde(flatten)]
+    pub run: RunTask,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionEnvelope {
+    #[serde(deserialize_with = "session_id")]
+    session_id: String,
+    #[serde(default)]
+    secrets: Vec<SecretRef>,
+    #[serde(default)]
+    frames: bool,
+    #[serde(default)]
+    until: bool,
+    #[serde(default)]
+    authorize: bool,
+}
+
+impl<'de> Deserialize<'de> for SessionOpenParams {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut run = serde_json::Map::<String, Value>::deserialize(d)?;
+        let envelope: serde_json::Map<String, Value> = ["session_id", "secrets", "frames", "until", "authorize"]
+            .into_iter()
+            .filter_map(|key| run.remove(key).map(|value| (key.to_string(), value)))
+            .collect();
+        let envelope: SessionEnvelope = located(Value::Object(envelope))?;
+        let run: RunTask = located(Value::Object(run))?;
+        Ok(SessionOpenParams {
+            session_id: envelope.session_id,
+            secrets: envelope.secrets,
+            frames: envelope.frames,
+            until: envelope.until,
+            authorize: envelope.authorize,
+            run,
+        })
+    }
+}
+
+/// The reply of `session/open`: the initial masked page and any immediate terminal result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionOpenResult {
+    pub session_id: String,
+    pub page: SessionPage,
+    pub terminal_result: Option<RunResult>,
+}
+
+/// The params of `session/act`: one or more browser actions to execute in order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionActParams {
+    #[serde(deserialize_with = "session_id")]
+    pub session_id: String,
+    pub actions: Vec<SessionAction>,
+}
+
+/// The reply of `session/act`: which actions ran, why the batch stopped, and the resulting page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionActResult {
+    pub session_id: String,
+    pub stop_reason: SessionStopReason,
+    pub stopped_at: Option<usize>,
+    pub ran: Vec<SessionRanAction>,
+    pub page: SessionPage,
+    pub terminal_result: Option<RunResult>,
+}
+
+/// The params of `session/done`: an external driver's proposed completion with cited claims and optional data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDoneParams {
+    #[serde(deserialize_with = "session_id")]
+    pub session_id: String,
+    #[serde(default)]
+    pub answer: Vec<SessionClaim>,
+    #[serde(default)]
+    pub numbered: bool,
+    #[serde(default)]
+    pub data: Option<Value>,
+    #[serde(default)]
+    pub cites: Vec<SessionDataCite>,
+}
+
+/// The reply of `session/done`: either an accepted terminal `RunResult`, or a refusal with notices to act on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionDoneResult {
+    pub session_id: String,
+    pub accepted: bool,
+    pub page: Option<SessionPage>,
+    pub result: Option<RunResult>,
+}
+
+/// The params of `session/give_up`: end the session with a non-complete status and reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionGiveUpParams {
+    #[serde(deserialize_with = "session_id")]
+    pub session_id: String,
+    pub status: SessionGiveUpStatus,
+    pub reason: String,
+}
+
+/// The reply of `session/give_up`: the terminal `RunResult`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionGiveUpResult {
+    pub session_id: String,
+    pub result: RunResult,
+}
+
+/// The params of `session/close`: tear down the session and release its browser and recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCloseParams {
+    #[serde(deserialize_with = "session_id")]
+    pub session_id: String,
+}
+
+/// The reply of `session/close`: the final `RunResult` if the session reached one, else a `CancellationReceipt`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCloseResult {
+    pub session_id: String,
+    pub result: Option<RunResult>,
+    pub receipt: Option<CancellationReceipt>,
+}
+
 /// The params of `run/event`: one thing a run did, written before that run's reply.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunEvent {
@@ -790,6 +1086,294 @@ impl Schema for RunSteerParams {
     }
 }
 
+impl Schema for SessionAction {
+    fn ty() -> Ty {
+        let action = |name: &str, tool: &str, mut extra: Vec<Field>| {
+            let mut fields = vec![Field::required("tool", Ty::literal(tool))];
+            fields.append(&mut extra);
+            params(name, None, fields).ty()
+        };
+        let uint = || Ty::Int.ge(0);
+        Ty::Alias(
+            "SessionAction",
+            Box::new(Ty::Union(vec![
+                action("ClickAction", "click", vec![Field::required("id", Ty::Str)]),
+                action("TypeAction", "type", vec![Field::required("id", Ty::Str), Field::required("text", Ty::Str)]),
+                action(
+                    "EditAction",
+                    "edit",
+                    vec![
+                        Field::required("id", Ty::Str),
+                        Field::required("old", Ty::Str),
+                        Field::required("new", Ty::Str),
+                    ],
+                ),
+                action(
+                    "TypeSecretAction",
+                    "type_secret",
+                    vec![Field::required("id", Ty::Str), Field::required("name", Ty::Str)],
+                ),
+                action(
+                    "SelectAction",
+                    "select",
+                    vec![Field::required("id", Ty::Str), Field::required("option", Ty::Str)],
+                ),
+                action("KeyAction", "key", vec![Field::required("id", Ty::Str), Field::required("key", Ty::Str)]),
+                action(
+                    "ScrollAction",
+                    "scroll",
+                    vec![Field::default("id", Ty::optional(Ty::Str), Value::Null), Field::required("down", Ty::Bool)],
+                ),
+                action("GotoAction", "goto", vec![Field::required("url", Ty::Str)]),
+                action(
+                    "DragAction",
+                    "drag",
+                    vec![Field::required("id", Ty::Str), Field::default("to", Ty::optional(Ty::Str), Value::Null)],
+                ),
+                action(
+                    "UploadAction",
+                    "upload",
+                    vec![Field::required("id", Ty::Str), Field::required("file", Ty::Str)],
+                ),
+                action("HoverAction", "hover", vec![Field::required("id", Ty::Str)]),
+                action("SwitchTabAction", "switch_tab", vec![Field::required("tab", Ty::Str)]),
+                action("BackAction", "back", vec![]),
+                action(
+                    "ReadTextAction",
+                    "read_text",
+                    vec![
+                        Field::default("page", Ty::optional(Ty::Str), Value::Null),
+                        Field::required("from", uint()),
+                        Field::required("lines", uint()),
+                        Field::default("find", Ty::optional(Ty::Str), Value::Null),
+                    ],
+                ),
+                action(
+                    "ReadControlsAction",
+                    "read_controls",
+                    vec![Field::required("from", uint()), Field::required("count", uint())],
+                ),
+                action("CloseAction", "close", vec![]),
+                action("ScreenshotAction", "screenshot", vec![]),
+                action("WaitAction", "wait", vec![Field::required("seconds", Ty::Float)]),
+                action("DialogAction", "dialog", vec![]),
+            ])),
+        )
+    }
+}
+
+impl Schema for SessionRanAction {
+    fn ty() -> Ty {
+        message(
+            "SessionRanAction",
+            Some("One action from a `session/act` request that ran, paired with its input index and outcome."),
+            vec![
+                Field::required("index", Ty::Int.ge(0)),
+                Field::required("action", SessionAction::ty()),
+                Field::required("outcome", SessionActionOutcome::ty()),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionPage {
+    fn ty() -> Ty {
+        message(
+            "SessionPage",
+            Some("The masked page state returned to an external driver after opening, acting, or a refused `done`."),
+            vec![
+                Field::required("url", Ty::Str),
+                Field::required("title", Ty::Str),
+                Field::required("rendered", Ty::Str),
+                Field::required("notices", Ty::list(Ty::Str)),
+                Field::required("screenshot", Ty::optional(Ty::Image)),
+                Field::required("step", Ty::Int.ge(0)),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionDataCite {
+    fn ty() -> Ty {
+        params(
+            "SessionDataCite",
+            Some("The passages one top-level field of `data` came from, quoted verbatim from shown pages."),
+            vec![Field::required("field", Ty::Str), Field::required("quotes", Ty::list(Ty::Str))],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionClaim {
+    fn ty() -> Ty {
+        params(
+            "SessionClaim",
+            Some("One claim supplied by an external driver at `session/done`, citing verbatim page quotes."),
+            vec![
+                Field::required("text", Ty::Str),
+                Field::required("quotes", Ty::list(Ty::Str)),
+                Field::default("pages", Ty::list(Ty::Str), Value::Array(vec![])),
+                Field::default("tally", Ty::optional(Ty::Any), Value::Null),
+                Field::default("within", Ty::optional(Ty::Any), Value::Null),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionOpenParams {
+    fn ty() -> Ty {
+        let mut fields = vec![
+            Field::required("session_id", Ty::Str.constrained("minLength", 1)),
+            Field::default("secrets", Ty::list(SecretRef::ty()), Value::Array(vec![])),
+            Field::default("frames", Ty::Bool, false),
+            Field::default("until", Ty::Bool, false),
+            Field::default("authorize", Ty::Bool, false),
+        ];
+        fields.extend(run_task_fields());
+        params(
+            "SessionOpenParams",
+            Some("Open an externally driven browser session and return the initial masked page."),
+            fields,
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionOpenResult {
+    fn ty() -> Ty {
+        message(
+            "SessionOpenResult",
+            Some("The reply of `session/open`: the initial masked page and any immediate terminal result."),
+            vec![
+                Field::required("session_id", Ty::Str),
+                Field::required("page", SessionPage::ty()),
+                Field::required("terminal_result", Ty::optional(RunResult::ty())),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionActParams {
+    fn ty() -> Ty {
+        params(
+            "SessionActParams",
+            Some("Execute one or more browser actions in an open session."),
+            vec![
+                Field::required("session_id", Ty::Str.constrained("minLength", 1)),
+                Field::required("actions", Ty::list(SessionAction::ty()).constrained("minItems", 1)),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionActResult {
+    fn ty() -> Ty {
+        message(
+            "SessionActResult",
+            Some("The reply of `session/act`: which actions ran, why the batch stopped, and the resulting page."),
+            vec![
+                Field::required("session_id", Ty::Str),
+                Field::required("stop_reason", SessionStopReason::ty()),
+                Field::required("stopped_at", Ty::optional(Ty::Int.ge(0))),
+                Field::required("ran", Ty::list(SessionRanAction::ty())),
+                Field::required("page", SessionPage::ty()),
+                Field::required("terminal_result", Ty::optional(RunResult::ty())),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionDoneParams {
+    fn ty() -> Ty {
+        params(
+            "SessionDoneParams",
+            Some("Propose completion of an open session with cited claims and optional structured data."),
+            vec![
+                Field::required("session_id", Ty::Str.constrained("minLength", 1)),
+                Field::default("answer", Ty::list(SessionClaim::ty()), Value::Array(vec![])),
+                Field::default("numbered", Ty::Bool, false),
+                Field::default("data", Ty::optional(Ty::Any), Value::Null),
+                Field::default("cites", Ty::list(SessionDataCite::ty()), Value::Array(vec![])),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionDoneResult {
+    fn ty() -> Ty {
+        message(
+            "SessionDoneResult",
+            Some("The reply of `session/done`: either an accepted terminal `RunResult`, or a refusal with notices."),
+            vec![
+                Field::required("session_id", Ty::Str),
+                Field::required("accepted", Ty::Bool),
+                Field::required("page", Ty::optional(SessionPage::ty())),
+                Field::required("result", Ty::optional(RunResult::ty())),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionGiveUpParams {
+    fn ty() -> Ty {
+        params(
+            "SessionGiveUpParams",
+            Some("End an open session with a non-complete status and reason."),
+            vec![
+                Field::required("session_id", Ty::Str.constrained("minLength", 1)),
+                Field::required("status", SessionGiveUpStatus::ty()),
+                Field::required("reason", Ty::Str),
+            ],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionGiveUpResult {
+    fn ty() -> Ty {
+        message(
+            "SessionGiveUpResult",
+            Some("The reply of `session/give_up`: the terminal `RunResult`."),
+            vec![Field::required("session_id", Ty::Str), Field::required("result", RunResult::ty())],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionCloseParams {
+    fn ty() -> Ty {
+        params(
+            "SessionCloseParams",
+            Some("Close an open session and release its browser and recording."),
+            vec![Field::required("session_id", Ty::Str.constrained("minLength", 1))],
+        )
+        .ty()
+    }
+}
+
+impl Schema for SessionCloseResult {
+    fn ty() -> Ty {
+        message(
+            "SessionCloseResult",
+            Some("The reply of `session/close`: the final `RunResult` or a `CancellationReceipt`."),
+            vec![
+                Field::required("session_id", Ty::Str),
+                Field::required("result", Ty::optional(RunResult::ty())),
+                Field::required("receipt", Ty::optional(CancellationReceipt::ty())),
+            ],
+        )
+        .ty()
+    }
+}
+
 impl Schema for RunEvent {
     fn ty() -> Ty {
         message(
@@ -929,6 +1513,11 @@ pub fn schema() -> Value {
         read(RunParams::ty()),
         read(RunCancelParams::ty()),
         read(RunSteerParams::ty()),
+        read(SessionOpenParams::ty()),
+        read(SessionActParams::ty()),
+        read(SessionDoneParams::ty()),
+        read(SessionGiveUpParams::ty()),
+        read(SessionCloseParams::ty()),
         written(Request::ty()),
         written(Response::ty()),
         written(Error::ty()),
@@ -936,6 +1525,11 @@ pub fn schema() -> Value {
         written(ErrorResponse::ty()),
         written(InitializeParams::ty()),
         written(InitializeResult::ty()),
+        written(SessionOpenResult::ty()),
+        written(SessionActResult::ty()),
+        written(SessionDoneResult::ty()),
+        written(SessionGiveUpResult::ty()),
+        written(SessionCloseResult::ty()),
         written(RunEvent::ty()),
         written(RunFrame::ty()),
         written(Notification::ty()),

@@ -28,7 +28,7 @@ from fastbrowse.models import (
 
 # Changes only when the wire format does, so it is not the package version: a release that leaves the
 # messages alone leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-PROTOCOL_VERSION = 10
+PROTOCOL_VERSION = 11
 
 # Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request nobody sent.
 type RequestId = StrictInt | StrictStr
@@ -41,6 +41,11 @@ class Method(StrEnum):
     RUN = "run"
     RUN_CANCEL = "run/cancel"
     RUN_STEER = "run/steer"
+    SESSION_OPEN = "session/open"
+    SESSION_ACT = "session/act"
+    SESSION_DONE = "session/done"
+    SESSION_GIVE_UP = "session/give_up"
+    SESSION_CLOSE = "session/close"
     SHUTDOWN = "shutdown"
 
 

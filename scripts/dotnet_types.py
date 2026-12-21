@@ -28,8 +28,9 @@ SKIPPED = {
     "Response",
     "ServerMethod",
     "ServerRequest",
+    "SessionAction",
 }
-RAW = {"JsonValue", "RequestId"}
+RAW = {"JsonValue", "RequestId", "SessionAction"}
 
 
 def pascal(name: str) -> str:

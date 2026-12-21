@@ -17,8 +17,11 @@ mod paging;
 mod reading;
 mod render;
 mod seeing;
+pub mod session;
 pub(crate) mod state;
 mod superseding;
+
+pub use session::AgentSession;
 
 #[cfg(test)]
 mod tests;

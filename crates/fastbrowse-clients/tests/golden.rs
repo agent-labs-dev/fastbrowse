@@ -148,6 +148,7 @@ fn llm_error(error: &LLMError) -> Value {
         LLMError::Rejected(_) => "LLMRejected",
         LLMError::Budget(_) => "BudgetExceeded",
         LLMError::Superseded => "Superseded",
+        LLMError::Unconfigured => "Unconfigured",
     };
     json!({"error": {"type": kind, "message": normalized(&error.to_string())}})
 }

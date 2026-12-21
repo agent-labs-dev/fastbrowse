@@ -34,8 +34,9 @@ SKIPPED = {
     "Response",
     "ServerMethod",
     "ServerRequest",
+    "SessionAction",
 }
-RAW = {"JsonValue", "RequestId"}
+RAW = {"JsonValue", "RequestId", "SessionAction"}
 BOXED = {"long": "Long", "double": "Double", "boolean": "Boolean"}
 # Each constructor shape a release published, as the protocol keys added since: a new field joins every set here, and
 # the shape before it is added as a set of its own, so no published constructor goes away.

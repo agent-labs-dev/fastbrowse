@@ -1,0 +1,587 @@
+//! Externally driven browser session lifecycle: open a browser (or HTTP fetch page), run turn-by-turn actions
+//! through [`AgentSession`], and guarantee browser, recording, and cost teardown on terminal end, cancel, or close.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use fastbrowse_agent::agent::{Agent, AgentSession, RunOptions};
+use fastbrowse_browser::adapters::browser_use_cloud::BrowserUseCloudBrowser;
+use fastbrowse_browser::page::CdpPage;
+use fastbrowse_browser::recording::Recording;
+use fastbrowse_browser::session::{BrowserSession, SessionOptions, check_browser_access};
+use fastbrowse_clients::environment::Settings;
+use fastbrowse_clients::http::Http;
+use fastbrowse_core::llm::{ExternalLlm, LLMClient};
+use fastbrowse_core::models::{
+    BrowserConnection, BrowserEvent, BrowserUsed, BrowserWarningEvent, CostLine, Event, FailureKind, ImagesHeldEvent,
+    ImagesHeldReason, LocalChrome, RunResult,
+};
+use fastbrowse_core::page::Page;
+use fastbrowse_core::protocol::{
+    CancellationReceipt, RunTask, SessionActResult, SessionAction, SessionClaim, SessionCloseResult, SessionDataCite,
+    SessionDoneResult, SessionGiveUpResult, SessionGiveUpStatus, SessionOpenResult,
+};
+use fastbrowse_core::safety::Redactor;
+use fastbrowse_core::schema::Schema;
+use fastbrowse_core::telemetry::Ledger;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    Cancel, Checked, Filming, Host, Owned, Refused, RunError, Scratch, Told, WarningTask, admit, attachments, browser,
+    browser_used, cancelled, captioned, card, checked, finish, is_loopback, learn_credentials, metered, noting,
+    on_cloud, redacted, redacted_error, redacting, refused, sink, stop_then, unfinished_start,
+};
+
+/// An open browser session driven turn by turn by an external caller.
+///
+/// The session owns its [`AgentSession`], [`BrowserSession`], owned browser process or cloud session, recording, and
+/// warning task. Terminal outcomes (`done` accepted, `give_up`, budget stop, fatal error, or cancellation) release the
+/// browser and recording immediately and cache the final outcome so [`Session::close`] is idempotent.
+pub struct Session {
+    session_id: String,
+    agent: AgentSession,
+    task: RunTask,
+    chrome: LocalChrome,
+    attach: bool,
+    cancel: Cancel,
+    redactor: Arc<Mutex<Redactor>>,
+    http: Http,
+    told: Told,
+    ledger: Arc<Ledger>,
+    browser_session: Option<BrowserSession>,
+    owned: Option<Owned>,
+    recording: Filming,
+    warning_task: Option<WarningTask>,
+    warning_stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    _scratch: Scratch,
+    closed: Option<SessionCloseResult>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Trip cancellation on drop so any in-flight browser work stops promptly; callers such as `serve` still await
+        // `close()` explicitly so owned browsers and recordings finish cleanly.
+        self.cancel.trip();
+    }
+}
+
+impl Session {
+    /// Open an externally driven browser session and return the session handle plus the initial masked page.
+    ///
+    /// External sessions open a real browser from the first step unless `task.fetch` is explicitly set (which runs
+    /// browserless, link-only HTTP reads with the same option restrictions as `run_task`). When no LLM is configured
+    /// and `host.llm` is `None`, [`ExternalLlm`] stands in so Jev-only sessions work without an action LLM key.
+    pub async fn open(
+        session_id: String,
+        task: RunTask,
+        mut host: Host,
+    ) -> Result<(Session, SessionOpenResult), RunError> {
+        let redactor: Arc<Mutex<Redactor>> = Arc::default();
+        let secrets = host.secrets.as_ref().map(|secrets| secrets.available()).unwrap_or_default();
+        let admitted = admit(&redactor, &task, &secrets);
+        if let Err(refusal) = admitted {
+            return Err(redacted_error(refusal, &redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+        }
+        if let Some(secrets) = &host.secrets {
+            redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner).declare_held(secrets.as_ref());
+        }
+        host.on_event = host.on_event.take().map(|on_event| redacting(on_event, redactor.clone()));
+        let outcome = Box::pin(open_unboxed(session_id, task, host, redactor.clone())).await;
+        match outcome {
+            Ok((session, reply)) => {
+                let reply = redact_wire(reply, &redactor)?;
+                Ok((session, reply))
+            }
+            Err(error) => {
+                Err(redacted_error(error, &redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
+            }
+        }
+    }
+
+    /// Execute one or more browser actions in order through fastbrowse's gates and return the resulting page state.
+    pub async fn act(&mut self, actions: Vec<SessionAction>) -> Result<SessionActResult, RunError> {
+        if self.closed.is_some() {
+            return Err(RunError::Invalid("session is already closed".into()));
+        }
+        self.learn_in(&json!(actions));
+        let guarded = {
+            let owned = self.owned.as_ref();
+            let ledger = self.ledger.clone();
+            let trace = self.http.trace.clone();
+            self.cancel.guard(Box::pin(metered(self.agent.act(actions), owned, &ledger, &trace))).await
+        };
+        let reply = match guarded {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => {
+                let err = RunError::Invalid(error.to_string());
+                return Err(self.redact_error(err));
+            }
+            Err(_) => {
+                let receipt = self.teardown_cancelled().await;
+                return Err(self.redact_error(RunError::Cancelled(receipt)));
+            }
+        };
+        let mut reply = reply;
+        if let Some(result) = reply.terminal_result.take() {
+            let finalized = self.teardown_terminal(result).await?;
+            self.closed = Some(SessionCloseResult {
+                session_id: self.session_id.clone(),
+                result: Some(finalized.clone()),
+                receipt: None,
+            });
+            reply.terminal_result = Some(finalized);
+        }
+        redact_wire(reply, &self.redactor)
+    }
+
+    /// Propose completion with cited claims and optional structured data.
+    pub async fn done(
+        &mut self,
+        answer: Vec<SessionClaim>,
+        numbered: bool,
+        data: Option<Value>,
+        cites: Vec<SessionDataCite>,
+    ) -> Result<SessionDoneResult, RunError> {
+        if self.closed.is_some() {
+            return Err(RunError::Invalid("session is already closed".into()));
+        }
+        self.learn_in(&json!({ "answer": answer, "data": data, "cites": cites }));
+        let guarded = {
+            let owned = self.owned.as_ref();
+            let ledger = self.ledger.clone();
+            let trace = self.http.trace.clone();
+            self.cancel
+                .guard(Box::pin(metered(self.agent.done(answer, numbered, data, cites), owned, &ledger, &trace)))
+                .await
+        };
+        let mut reply = match guarded {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => return Err(self.redact_error(RunError::Invalid(error.to_string()))),
+            Err(_) => {
+                let receipt = self.teardown_cancelled().await;
+                return Err(self.redact_error(RunError::Cancelled(receipt)));
+            }
+        };
+        if let Some(result) = reply.result.take() {
+            let finalized = self.teardown_terminal(result).await?;
+            self.closed = Some(SessionCloseResult {
+                session_id: self.session_id.clone(),
+                result: Some(finalized.clone()),
+                receipt: None,
+            });
+            reply.result = Some(finalized);
+        }
+        redact_wire(reply, &self.redactor)
+    }
+
+    /// End the session with a non-complete status and reason.
+    pub async fn give_up(
+        &mut self,
+        status: SessionGiveUpStatus,
+        reason: String,
+    ) -> Result<SessionGiveUpResult, RunError> {
+        if self.closed.is_some() {
+            return Err(RunError::Invalid("session is already closed".into()));
+        }
+        self.learn_in(&json!(reason));
+        let guarded = {
+            let owned = self.owned.as_ref();
+            let ledger = self.ledger.clone();
+            let trace = self.http.trace.clone();
+            self.cancel.guard(Box::pin(metered(self.agent.give_up(status, reason), owned, &ledger, &trace))).await
+        };
+        let mut reply = match guarded {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => return Err(self.redact_error(RunError::Invalid(error.to_string()))),
+            Err(_) => {
+                let receipt = self.teardown_cancelled().await;
+                return Err(self.redact_error(RunError::Cancelled(receipt)));
+            }
+        };
+        let finalized = self.teardown_terminal(reply.result).await?;
+        self.closed = Some(SessionCloseResult {
+            session_id: self.session_id.clone(),
+            result: Some(finalized.clone()),
+            receipt: None,
+        });
+        reply.result = finalized;
+        redact_wire(reply, &self.redactor)
+    }
+
+    /// Idempotently close the session, release its browser and recording, and return its final result or cancellation
+    /// receipt.
+    pub async fn close(&mut self) -> SessionCloseResult {
+        if let Some(cached) = &self.closed {
+            return cached.clone();
+        }
+        self.cancel.trip();
+        let receipt = self.teardown_cancelled().await;
+        let reply = SessionCloseResult { session_id: self.session_id.clone(), result: None, receipt: Some(receipt) };
+        let reply = redact_wire(reply.clone(), &self.redactor).unwrap_or(reply);
+        self.closed = Some(reply.clone());
+        reply
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_some()
+    }
+
+    fn learn_in(&self, value: &Value) {
+        self.redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner).register_tree(value);
+    }
+
+    fn redact_error(&self, error: RunError) -> RunError {
+        redacted_error(error, &self.redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    async fn teardown_terminal(&mut self, result: RunResult) -> Result<RunResult, RunError> {
+        if !self.attach
+            && !result.status.waits_on_person()
+            && let Some(filming) = self.recording.lock().await.as_mut()
+        {
+            let _ = filming.show_result(&redacted(&self.http.trace, &self.task.task), &card(&result)).await;
+        }
+        let (browser_used, browser_cost, recordings) = self.stop_resources().await;
+        let mut result = finish(result, None, &self.told, Vec::new(), browser_cost, recordings)?;
+        result.browser = browser_used;
+        Ok(result)
+    }
+
+    async fn teardown_cancelled(&mut self) -> CancellationReceipt {
+        let (browser_used, browser_cost, recordings) = self.stop_resources().await;
+        let mut lines = self.ledger.breakdown().lines;
+        lines.extend(browser_cost);
+        let receipt = match cancelled(&self.told, lines, recordings, browser_used, self.cancel.reason()) {
+            RunError::Cancelled(receipt) => receipt,
+            _ => CancellationReceipt::default(),
+        };
+        let redactor = self.redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        redactor.redacted(&receipt).unwrap_or(receipt)
+    }
+
+    async fn stop_resources(&mut self) -> (Option<BrowserUsed>, Vec<CostLine>, Vec<PathBuf>) {
+        let footage = match self.recording.lock().await.take() {
+            Some(filming) => Some(filming.stop().await),
+            None => None,
+        };
+        if let Some(session) = self.browser_session.take() {
+            let _ = session.close().await;
+        }
+        if let Some(stop) = self.warning_stop_tx.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.warning_task.take() {
+            task.finish().await;
+        }
+        let used = self.owned.as_ref().map(|owned| browser_used(owned, &self.task, &self.chrome));
+        let mut browser_cost = Vec::new();
+        let encoding = async move {
+            match footage {
+                Some(footage) => footage.encode().await,
+                None => Vec::new(),
+            }
+        };
+        let recordings = stop_then(self.owned.take(), &mut browser_cost, encoding).await;
+        (used, browser_cost, recordings)
+    }
+}
+
+async fn open_unboxed(
+    session_id: String,
+    mut task: RunTask,
+    mut host: Host,
+    redactor: Arc<Mutex<Redactor>>,
+) -> Result<(Session, SessionOpenResult), RunError> {
+    let secrets = host.secrets.as_ref().is_some_and(|secrets| !secrets.available().is_empty());
+    let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string())?;
+    if host.open_browser.is_some() && task.viewport.is_some() {
+        return Err(RunError::Invalid("viewport cannot be applied to a browser handed through open_browser".into()));
+    }
+    if task.fetch && host.browser_api_key.is_some() {
+        return Err(RunError::Invalid("fetch starts no browser, so it cannot be combined with browser_api_key".into()));
+    }
+    // External sessions default to starting a real browser unless the caller explicitly asked for browserless `fetch`.
+    if !task.fetch {
+        task.browser = true;
+    }
+    let settings = match host.settings.take() {
+        Some(settings) => settings,
+        None => Settings::load()?,
+    };
+    let http = host.http.take().unwrap_or_else(Http::hyper);
+    let trace = http.trace.clone().redacting(redactor.clone());
+    let http = http.with_trace(trace);
+    learn_credentials(&redactor, &settings);
+    settings.validate_credentials(&mut redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    let (warning_task, warning_tx, warning_stop_tx) = host
+        .on_event
+        .clone()
+        .map(|on_event| {
+            let (task, warning_tx, stop_tx) = WarningTask::start(on_event);
+            (task, warning_tx, stop_tx)
+        })
+        .map_or((None, None, None), |(task, tx, stop)| (Some(task), Some(tx), Some(stop)));
+    if host.jev.is_none() && host.llm.is_none() {
+        http.trace.event("route", || Map::from_iter([("providers".into(), Value::from(settings.providers()))]));
+    }
+    let jev = match host.jev.take() {
+        Some(jev) => jev,
+        None => Arc::from(settings.resolve_decision(&http).await?),
+    };
+    let profile = jev.profile();
+    if !profile.validated() {
+        http.trace.event("decision_unvalidated", Map::new);
+    }
+    let config = profile.fit(host.config.clone());
+    let llm: Arc<dyn LLMClient> = match host.llm.take() {
+        Some(llm) => llm,
+        None => match settings.optional_llm(&http)? {
+            Some(llm) => Arc::from(llm),
+            None => Arc::new(ExternalLlm),
+        },
+    };
+    let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
+    let told: Told = Arc::default();
+    let ledger = Arc::new(Ledger::new(task.limits.clone().unwrap_or_default()));
+    let scratch = Scratch::new().map_err(|error| RunError::Invalid(error.to_string()))?;
+    let recording: Filming = Arc::default();
+    let mut browser_session: Option<BrowserSession> = None;
+    let mut owned: Option<Owned> = None;
+    let mut starting: Option<BrowserUseCloudBrowser> = None;
+    let mut attach = false;
+    let mut recording_failed: Option<String> = None;
+
+    if !task.fetch
+        && host.browser_api_key.is_none()
+        && host.open_browser.is_none()
+        && task.chrome.is_none()
+        && on_cloud(&task, &chrome)
+    {
+        host.browser_api_key = Some(settings.browser_key()?.to_string());
+    }
+
+    let setup = async {
+        check_browser_access(host.check_access.as_ref()).await?;
+        let page: Arc<dyn Page> = if task.fetch {
+            Arc::new(
+                crate::fetch::FetchedPage::new(http.clone(), origins.clone(), host.check_access.clone())
+                    .without_browser(),
+            )
+        } else {
+            let consent = async {
+                config.refuse_cookie_banners
+                    && fastbrowse_agent::start::answers_consent_itself(
+                        &*jev,
+                        &redacted(&http.trace, &task.task),
+                        &ledger,
+                    )
+                    .await
+                    .unwrap_or(false)
+            };
+            let (connection, answers_consent) = if task.wants_extension() {
+                let (connection, started) = browser(&task, &host, &chrome, &http, &mut starting).await?;
+                owned = Some(started);
+                (connection, consent.await)
+            } else {
+                let (started, answers_consent) =
+                    tokio::join!(browser(&task, &host, &chrome, &http, &mut starting), consent);
+                let (connection, started) = started?;
+                owned = Some(started);
+                (connection, answers_consent)
+            };
+            let connection = BrowserConnection { allowed_origins: origins.clone(), ..connection };
+            attach = connection.attach;
+            let images_held = redactor
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .holds_images_from(task.start.as_deref());
+            if let Some(on_event) = &host.on_event {
+                let event = BrowserEvent {
+                    kind: Default::default(),
+                    live_url: connection.live_url.clone().filter(|_| !images_held),
+                    browser_id: connection.browser_id.clone(),
+                };
+                on_event(Event::Browser(event)).await;
+            }
+            let opened = BrowserSession::new(
+                connection,
+                sink(task.downloads.as_deref(), &scratch)?,
+                SessionOptions {
+                    max_download_bytes: config.max_download_bytes as usize,
+                    refuse_cookie_banners: config.refuse_cookie_banners && !answers_consent,
+                    has_attachments: !task.attachments.is_empty(),
+                    on_frame: host.on_frame.clone(),
+                    on_warning: host.on_event.as_ref().map(|_| {
+                        let warning_tx = warning_tx.as_ref().expect("warning task has sender").clone();
+                        Arc::new(move |warning| {
+                            let _ = warning_tx.send(warning);
+                        }) as Arc<dyn Fn(BrowserWarningEvent) + Send + Sync>
+                    }),
+                    check_access: host.check_access.clone(),
+                    viewport: matches!(owned.as_ref(), Some(Owned::Local(_))).then_some(task.viewport).flatten(),
+                    on_stop: {
+                        let cancel = host.cancel.clone();
+                        Some(Arc::new(move |reason: &str| cancel.trip_because(reason)))
+                    },
+                    trace: http.trace.clone(),
+                },
+            );
+            browser_session = Some(opened.clone());
+            if redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner).holds_credentials() {
+                opened.hold_images();
+            } else if images_held {
+                opened.set_frames_withheld(true);
+                if let Some(on_event) = &host.on_event {
+                    let held = ImagesHeldEvent { kind: Default::default(), reason: ImagesHeldReason::StartSecret };
+                    on_event(Event::ImagesHeld(held)).await;
+                }
+            }
+            opened.open().await?;
+            let watched = matches!(owned.as_ref(), Some(Owned::Extension(_)))
+                || opened.connection().live_url.is_some()
+                || host.on_frame.is_some()
+                || task.record.is_some()
+                || (is_loopback(&opened.connection().cdp_url)
+                    && (task.cdp_url.is_some() || task.cdp_port.is_some() || chrome.headed));
+            let mut cdp = CdpPage::new(opened.clone(), config.clone());
+            if task.cursor.unwrap_or(watched) {
+                cdp = cdp.with_cursor();
+            }
+            if let Some(path) = &task.record {
+                match Recording::start(opened.clone(), path).await {
+                    Ok(started) => *recording.lock().await = Some(started),
+                    Err(error) => {
+                        recording_failed = Some(error.0.clone());
+                        return Err(refused("Recording/start", &error.0));
+                    }
+                }
+            }
+            Arc::new(cdp)
+        };
+        let agent = Agent::new(page, jev.clone(), llm.clone())
+            .with_redactor(http.trace.redactor().unwrap_or_default())
+            .with_config(config.clone())
+            .with_secrets(host.secrets.clone())
+            .with_person(host.approve.clone(), host.steer.clone())
+            .with_trace(http.trace.clone())
+            .with_events(Some(noting(captioned(host.on_event.clone(), &recording), &told)))
+            .with_page_ready(host.page_ready.clone());
+        let run = RunOptions {
+            start: task.start.clone(),
+            context: task.context.clone(),
+            inputs: task.inputs.clone().unwrap_or_default(),
+            attachments: attachments(&task),
+            output_schema: schema.clone(),
+            limits: None,
+            ledger: Some(ledger.clone()),
+            authorization: task.authorization.clone(),
+            until: host.until.clone(),
+            resume: None,
+        };
+        let opened = metered(
+            AgentSession::open(agent, session_id.clone(), &task.task, run),
+            owned.as_ref(),
+            &ledger,
+            &http.trace,
+        )
+        .await
+        .map_err(|error| Refused {
+            kind: Some(error.failure_kind()),
+            message: error.to_string(),
+            unavailable: false,
+        })?;
+        Ok::<_, Refused>(opened)
+    };
+
+    let outcome = host.cancel.guard(Box::pin(setup)).await.ok();
+    match outcome {
+        Some(Ok((agent, mut reply))) => {
+            let mut session = Session {
+                session_id: session_id.clone(),
+                agent,
+                task,
+                chrome,
+                attach,
+                cancel: host.cancel,
+                redactor,
+                http,
+                told,
+                ledger,
+                browser_session,
+                owned,
+                recording,
+                warning_task,
+                warning_stop_tx,
+                _scratch: scratch,
+                closed: None,
+            };
+            if let Some(result) = reply.terminal_result.take() {
+                let finalized = session.teardown_terminal(result).await?;
+                session.closed =
+                    Some(SessionCloseResult { session_id, result: Some(finalized.clone()), receipt: None });
+                reply.terminal_result = Some(finalized);
+            }
+            Ok((session, reply))
+        }
+        other => {
+            let mut browser_cost = Vec::new();
+            if let Some(remote) = starting.take() {
+                browser_cost.extend(unfinished_start(remote, other.is_none()));
+            }
+            let footage = match recording.lock().await.take() {
+                Some(filming) => Some(filming.stop().await),
+                None => None,
+            };
+            if let Some(session) = browser_session.take() {
+                let _ = session.close().await;
+            }
+            if let Some(stop) = warning_stop_tx {
+                let _ = stop.send(());
+            }
+            if let Some(task) = warning_task {
+                task.finish().await;
+            }
+            let used = owned.as_ref().map(|owned| browser_used(owned, &task, &chrome));
+            let encoding = async move {
+                match footage {
+                    Some(footage) => footage.encode().await,
+                    None => Vec::new(),
+                }
+            };
+            let recordings = stop_then(owned.take(), &mut browser_cost, encoding).await;
+            if let Some(message) = recording_failed {
+                let mut lines = ledger.breakdown().lines;
+                lines.extend(browser_cost);
+                return Err(RunError::Recording(message).after(&told, lines, recordings));
+            }
+            match other {
+                None => {
+                    let mut lines = ledger.breakdown().lines;
+                    lines.extend(browser_cost);
+                    Err(cancelled(&told, lines, recordings, used, host.cancel.reason()))
+                }
+                Some(Err(refusal)) => {
+                    let mut lines = ledger.breakdown().lines;
+                    lines.extend(browser_cost);
+                    Err(RunError::Invalid(refusal.message).after(&told, lines, recordings))
+                }
+                Some(Ok(_)) => unreachable!(),
+            }
+        }
+    }
+}
+
+/// Redact any protocol message whose schema is registered before it leaves `fastbrowse-run`.
+fn redact_wire<T>(value: T, redactor: &Mutex<Redactor>) -> Result<T, RunError>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Schema,
+{
+    let redactor = redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    redactor
+        .redacted(&value)
+        .ok_or_else(|| RunError::Invalid("the session reply could not be redacted, so it was withheld".into()))
+}

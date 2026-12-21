@@ -395,6 +395,9 @@ pub enum LLMError {
     /// The page redrew under the decision that would have sent this request, so it was not sent.
     #[error("the page redrew, so the decision it was for is discarded")]
     Superseded,
+    /// An external session has no configured LLM for calls that require one (composition, image reading, drawn drag).
+    #[error("no LLM is configured for this session")]
+    Unconfigured,
 }
 
 impl LLMError {
@@ -414,7 +417,7 @@ impl LLMError {
             | LLMError::RetriesExhausted(fault)
             | LLMError::Rejected(fault)
             | LLMError::Refused(fault) => Some(fault),
-            LLMError::Budget(_) | LLMError::Superseded => None,
+            LLMError::Budget(_) | LLMError::Superseded | LLMError::Unconfigured => None,
         }
     }
 
@@ -441,6 +444,7 @@ impl FailureKind for LLMError {
             LLMError::Refused(fault) => format!("Refused/{}", fault.cause()),
             LLMError::Budget(exceeded) => exceeded.failure_kind(),
             LLMError::Superseded => "Superseded".into(),
+            LLMError::Unconfigured => "Unconfigured".into(),
         }
     }
 }
@@ -515,6 +519,23 @@ pub trait LLMClient: Send + Sync {
     /// does not know its model counts the dearest rule documented.
     fn image_tokens(&self, _purpose: LLMPurpose, width: u64, height: u64) -> u64 {
         image_tokens(width, height)
+    }
+}
+
+/// Stand-in client for an externally driven session with no configured LLM: every model call returns
+/// [`LLMError::Unconfigured`] without spending budget or touching the network.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ExternalLlm;
+
+impl LLMClient for ExternalLlm {
+    fn generate_value<'a>(
+        &'a self,
+        _purpose: LLMPurpose,
+        _messages: &'a [Message],
+        _schema: &'a dyn ResponseSchema,
+        _ledger: Option<&'a Ledger>,
+    ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
+        Box::pin(async { Err(LLMError::Unconfigured) })
     }
 }
 

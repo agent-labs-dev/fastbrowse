@@ -90,6 +90,18 @@ export class Callbacks {
   }
 
   /**
+   * Register callbacks for a long-lived session before `session/open`, returning a handle that unregisters them once
+   * the session ends or closes.
+   */
+  register(sessionId: string, options: RunOptions, cancel: () => void): () => void {
+    const served: Served = { options, cancel };
+    this.#runs.set(sessionId, served);
+    return () => {
+      if (this.#runs.get(sessionId) === served) this.#runs.delete(sessionId);
+    };
+  }
+
+  /**
    * Hand the server's calls for run `runId` to `options` until `run` settles, and settle as it does.
    *
    * A request the server makes is answered with an error when its callback throws, and the server ends the

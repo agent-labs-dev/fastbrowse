@@ -120,3 +120,7 @@ A receipt has no success status or answer; unpriced charges remain `unknown`. An
 may carry it in `_meta["fastbrowse.ai/cancellation"]`; client cancellation notifications have none.
 
 CLI usage errors may have no JSON result. Check the error and `--help` rather than inventing a status or answer.
+
+For callers driving each browser action with their own model, the TypeScript SDK exposes `fb.openSession(task, options)`
+over `fastbrowse serve --stdio` (`session/open`, `session/act`, `session/done`, `session/give_up`, `session/close`),
+keeping fastbrowse's authorization, secret, citation, budget, and trace gates in place.

@@ -6,6 +6,9 @@
 //! result, downloads kept when a directory is given, and owned tabs closed on every path out.
 
 pub mod fetch;
+pub mod session;
+
+pub use session::Session;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

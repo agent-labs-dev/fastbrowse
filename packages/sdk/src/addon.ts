@@ -149,6 +149,12 @@ export class InProcess {
     return this.#callbacks.during(runId, options, stop, () => abortable(options.signal, send, stop));
   }
 
+  async openSession(): Promise<never> {
+    throw new FastbrowseError(
+      'openSession is not supported with inProcess: true; start Fastbrowse without inProcess to drive turn-by-turn sessions',
+    );
+  }
+
   /** Stop the run under way, as `shutdown` stops it, and wait until its browser has closed. */
   async close(): Promise<void> {
     this.#closed = true;

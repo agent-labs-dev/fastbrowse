@@ -192,6 +192,7 @@ fn decision_error(error: LLMError) -> DecisionError {
         LLMError::Failed(fault) | LLMError::RetriesExhausted(fault) | LLMError::Refused(fault) => {
             DecisionError::failed(fault.message).classed(fault.class)
         }
+        LLMError::Unconfigured => DecisionError::failed(error.to_string()),
     }
 }
 

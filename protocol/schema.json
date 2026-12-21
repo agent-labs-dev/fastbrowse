@@ -62,6 +62,21 @@
       "title": "Authorization",
       "type": "object"
     },
+    "BackAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "back",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "BackAction",
+      "type": "object"
+    },
     "BrowserEvent": {
       "additionalProperties": false,
       "description": "Sent once, when the browser is open and before the first step.",
@@ -325,6 +340,41 @@
       "title": "Citation",
       "type": "object"
     },
+    "ClickAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "click",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id"
+      ],
+      "title": "ClickAction",
+      "type": "object"
+    },
+    "CloseAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "close",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "CloseAction",
+      "type": "object"
+    },
     "CostBasis": {
       "enum": [
         "metered",
@@ -526,6 +576,83 @@
       "title": "Decider",
       "type": "string"
     },
+    "DialogAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "dialog",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "DialogAction",
+      "type": "object"
+    },
+    "DragAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "drag",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        }
+      },
+      "required": [
+        "tool",
+        "id"
+      ],
+      "title": "DragAction",
+      "type": "object"
+    },
+    "EditAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "edit",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "old": {
+          "title": "Old",
+          "type": "string"
+        },
+        "new": {
+          "title": "New",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id",
+        "old",
+        "new"
+      ],
+      "title": "EditAction",
+      "type": "object"
+    },
     "Error": {
       "properties": {
         "code": {
@@ -726,6 +853,46 @@
       "title": "FactReader",
       "type": "string"
     },
+    "GotoAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "goto",
+          "title": "Tool",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "url"
+      ],
+      "title": "GotoAction",
+      "type": "object"
+    },
+    "HoverAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "hover",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id"
+      ],
+      "title": "HoverAction",
+      "type": "object"
+    },
     "ImagesHeldEvent": {
       "additionalProperties": false,
       "description": "Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end\nof the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of\nthe page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a\nhold lasts a model is shown no screenshot, and a client is sent no frame, step frame or recording.",
@@ -800,6 +967,31 @@
       "type": "string"
     },
     "JsonValue": {},
+    "KeyAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "key",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id",
+        "key"
+      ],
+      "title": "KeyAction",
+      "type": "object"
+    },
     "LLMPurpose": {
       "enum": [
         "compose",
@@ -1021,6 +1213,84 @@
       "description": "A method's params. An unknown field is refused, so a misspelled option is never dropped in silence.",
       "properties": {},
       "title": "Params",
+      "type": "object"
+    },
+    "ReadControlsAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "read_controls",
+          "title": "Tool",
+          "type": "string"
+        },
+        "from": {
+          "minimum": 0,
+          "title": "From",
+          "type": "integer"
+        },
+        "count": {
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tool",
+        "from",
+        "count"
+      ],
+      "title": "ReadControlsAction",
+      "type": "object"
+    },
+    "ReadTextAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "read_text",
+          "title": "Tool",
+          "type": "string"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "from": {
+          "minimum": 0,
+          "title": "From",
+          "type": "integer"
+        },
+        "lines": {
+          "minimum": 0,
+          "title": "Lines",
+          "type": "integer"
+        },
+        "find": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Find"
+        }
+      },
+      "required": [
+        "tool",
+        "from",
+        "lines"
+      ],
+      "title": "ReadTextAction",
       "type": "object"
     },
     "Refuser": {
@@ -1822,6 +2092,53 @@
       "title": "RunUntilParams",
       "type": "object"
     },
+    "ScreenshotAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "screenshot",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "ScreenshotAction",
+      "type": "object"
+    },
+    "ScrollAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "scroll",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "down": {
+          "title": "Down",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool",
+        "down"
+      ],
+      "title": "ScrollAction",
+      "type": "object"
+    },
     "SecretRef": {
       "additionalProperties": false,
       "properties": {
@@ -1869,6 +2186,31 @@
       "title": "SecretsResolveParams",
       "type": "object"
     },
+    "SelectAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "select",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "option": {
+          "title": "Option",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id",
+        "option"
+      ],
+      "title": "SelectAction",
+      "type": "object"
+    },
     "ServerMethod": {
       "description": "What the server sends without being asked.",
       "enum": [
@@ -1909,6 +2251,889 @@
       ],
       "title": "ServerRequest",
       "type": "object"
+    },
+    "SessionActParams": {
+      "additionalProperties": false,
+      "description": "Execute one or more browser actions in an open session.",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/SessionAction"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id",
+        "actions"
+      ],
+      "title": "SessionActParams",
+      "type": "object"
+    },
+    "SessionActResult": {
+      "description": "The reply of `session/act`: which actions ran, why the batch stopped, and the resulting page.",
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "stop_reason": {
+          "$ref": "#/$defs/SessionStopReason"
+        },
+        "stopped_at": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stopped At"
+        },
+        "ran": {
+          "items": {
+            "$ref": "#/$defs/SessionRanAction"
+          },
+          "title": "Ran",
+          "type": "array"
+        },
+        "page": {
+          "$ref": "#/$defs/SessionPage"
+        },
+        "terminal_result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "stop_reason",
+        "stopped_at",
+        "ran",
+        "page",
+        "terminal_result"
+      ],
+      "title": "SessionActResult",
+      "type": "object"
+    },
+    "SessionAction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClickAction"
+        },
+        {
+          "$ref": "#/$defs/TypeAction"
+        },
+        {
+          "$ref": "#/$defs/EditAction"
+        },
+        {
+          "$ref": "#/$defs/TypeSecretAction"
+        },
+        {
+          "$ref": "#/$defs/SelectAction"
+        },
+        {
+          "$ref": "#/$defs/KeyAction"
+        },
+        {
+          "$ref": "#/$defs/ScrollAction"
+        },
+        {
+          "$ref": "#/$defs/GotoAction"
+        },
+        {
+          "$ref": "#/$defs/DragAction"
+        },
+        {
+          "$ref": "#/$defs/UploadAction"
+        },
+        {
+          "$ref": "#/$defs/HoverAction"
+        },
+        {
+          "$ref": "#/$defs/SwitchTabAction"
+        },
+        {
+          "$ref": "#/$defs/BackAction"
+        },
+        {
+          "$ref": "#/$defs/ReadTextAction"
+        },
+        {
+          "$ref": "#/$defs/ReadControlsAction"
+        },
+        {
+          "$ref": "#/$defs/CloseAction"
+        },
+        {
+          "$ref": "#/$defs/ScreenshotAction"
+        },
+        {
+          "$ref": "#/$defs/WaitAction"
+        },
+        {
+          "$ref": "#/$defs/DialogAction"
+        }
+      ]
+    },
+    "SessionActionOutcome": {
+      "description": "What happened to one action in a `session/act` batch.",
+      "enum": [
+        "executed",
+        "refused",
+        "failed",
+        "redrawn",
+        "read",
+        "screenshot"
+      ],
+      "title": "SessionActionOutcome",
+      "type": "string"
+    },
+    "SessionClaim": {
+      "additionalProperties": false,
+      "description": "One claim supplied by an external driver at `session/done`, citing verbatim page quotes.",
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "quotes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Quotes",
+          "type": "array"
+        },
+        "pages": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Pages",
+          "type": "array"
+        },
+        "tally": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tally"
+        },
+        "within": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Within"
+        }
+      },
+      "required": [
+        "text",
+        "quotes"
+      ],
+      "title": "SessionClaim",
+      "type": "object"
+    },
+    "SessionCloseParams": {
+      "additionalProperties": false,
+      "description": "Close an open session and release its browser and recording.",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "SessionCloseParams",
+      "type": "object"
+    },
+    "SessionCloseResult": {
+      "description": "The reply of `session/close`: the final `RunResult` or a `CancellationReceipt`.",
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CancellationReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "result",
+        "receipt"
+      ],
+      "title": "SessionCloseResult",
+      "type": "object"
+    },
+    "SessionDataCite": {
+      "additionalProperties": false,
+      "description": "The passages one top-level field of `data` came from, quoted verbatim from shown pages.",
+      "properties": {
+        "field": {
+          "title": "Field",
+          "type": "string"
+        },
+        "quotes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Quotes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "field",
+        "quotes"
+      ],
+      "title": "SessionDataCite",
+      "type": "object"
+    },
+    "SessionDoneParams": {
+      "additionalProperties": false,
+      "description": "Propose completion of an open session with cited claims and optional structured data.",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "answer": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SessionClaim"
+          },
+          "title": "Answer",
+          "type": "array"
+        },
+        "numbered": {
+          "default": false,
+          "title": "Numbered",
+          "type": "boolean"
+        },
+        "data": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data"
+        },
+        "cites": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SessionDataCite"
+          },
+          "title": "Cites",
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "SessionDoneParams",
+      "type": "object"
+    },
+    "SessionDoneResult": {
+      "description": "The reply of `session/done`: either an accepted terminal `RunResult`, or a refusal with notices.",
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "accepted": {
+          "title": "Accepted",
+          "type": "boolean"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "accepted",
+        "page",
+        "result"
+      ],
+      "title": "SessionDoneResult",
+      "type": "object"
+    },
+    "SessionGiveUpParams": {
+      "additionalProperties": false,
+      "description": "End an open session with a non-complete status and reason.",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionGiveUpStatus"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "status",
+        "reason"
+      ],
+      "title": "SessionGiveUpParams",
+      "type": "object"
+    },
+    "SessionGiveUpResult": {
+      "description": "The reply of `session/give_up`: the terminal `RunResult`.",
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/RunResult"
+        }
+      },
+      "required": [
+        "session_id",
+        "result"
+      ],
+      "title": "SessionGiveUpResult",
+      "type": "object"
+    },
+    "SessionGiveUpStatus": {
+      "description": "Why an external driver gives up on a session short of `done`.",
+      "enum": [
+        "needs_login",
+        "needs_input",
+        "bot_check",
+        "refused",
+        "site_failed"
+      ],
+      "title": "SessionGiveUpStatus",
+      "type": "string"
+    },
+    "SessionOpenParams": {
+      "additionalProperties": false,
+      "description": "Open an externally driven browser session and return the initial masked page.",
+      "properties": {
+        "session_id": {
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        },
+        "secrets": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SecretRef"
+          },
+          "title": "Secrets",
+          "type": "array"
+        },
+        "frames": {
+          "default": false,
+          "title": "Frames",
+          "type": "boolean"
+        },
+        "until": {
+          "default": false,
+          "title": "Until",
+          "type": "boolean"
+        },
+        "authorize": {
+          "default": false,
+          "title": "Authorize",
+          "type": "boolean"
+        },
+        "task": {
+          "title": "Task",
+          "type": "string"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
+        "inputs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inputs"
+        },
+        "attachments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RunAttachment"
+          },
+          "title": "Attachments",
+          "type": "array"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Limits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "authorization": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Authorization"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
+        },
+        "downloads": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Downloads"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Record"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
+        },
+        "local": {
+          "default": false,
+          "title": "Local",
+          "type": "boolean"
+        },
+        "launch": {
+          "default": false,
+          "title": "Launch",
+          "type": "boolean"
+        },
+        "chrome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalChrome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cloud_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Profile"
+        },
+        "cdp_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cdp Url"
+        },
+        "cdp_port": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cdp Port"
+        },
+        "attach": {
+          "default": false,
+          "title": "Attach",
+          "type": "boolean"
+        },
+        "target_match": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Match"
+        },
+        "foreground": {
+          "default": false,
+          "title": "Foreground",
+          "type": "boolean"
+        },
+        "proxy_country": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proxy Country"
+        },
+        "viewport": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Viewport"
+        },
+        "cloud_extensions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Cloud Extensions",
+          "type": "array"
+        },
+        "cloud_timeout_minutes": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Timeout Minutes"
+        },
+        "allowed_origins": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allowed Origins"
+        },
+        "fetch": {
+          "default": false,
+          "title": "Fetch",
+          "type": "boolean"
+        },
+        "browser": {
+          "default": false,
+          "title": "Browser",
+          "type": "boolean"
+        },
+        "extension": {
+          "default": false,
+          "title": "Extension",
+          "type": "boolean"
+        },
+        "extension_browser": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extension Browser"
+        }
+      },
+      "required": [
+        "session_id",
+        "task"
+      ],
+      "title": "SessionOpenParams",
+      "type": "object"
+    },
+    "SessionOpenResult": {
+      "description": "The reply of `session/open`: the initial masked page and any immediate terminal result.",
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "page": {
+          "$ref": "#/$defs/SessionPage"
+        },
+        "terminal_result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session_id",
+        "page",
+        "terminal_result"
+      ],
+      "title": "SessionOpenResult",
+      "type": "object"
+    },
+    "SessionPage": {
+      "description": "The masked page state returned to an external driver after opening, acting, or a refused `done`.",
+      "properties": {
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "rendered": {
+          "title": "Rendered",
+          "type": "string"
+        },
+        "notices": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notices",
+          "type": "array"
+        },
+        "screenshot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Screenshot"
+        },
+        "step": {
+          "minimum": 0,
+          "title": "Step",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "url",
+        "title",
+        "rendered",
+        "notices",
+        "screenshot",
+        "step"
+      ],
+      "title": "SessionPage",
+      "type": "object"
+    },
+    "SessionRanAction": {
+      "description": "One action from a `session/act` request that ran, paired with its input index and outcome.",
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "action": {
+          "$ref": "#/$defs/SessionAction"
+        },
+        "outcome": {
+          "$ref": "#/$defs/SessionActionOutcome"
+        }
+      },
+      "required": [
+        "index",
+        "action",
+        "outcome"
+      ],
+      "title": "SessionRanAction",
+      "type": "object"
+    },
+    "SessionStopReason": {
+      "description": "Why an externally driven action batch stopped.",
+      "enum": [
+        "completed",
+        "page_changed",
+        "refused",
+        "screenshot",
+        "terminal"
+      ],
+      "title": "SessionStopReason",
+      "type": "string"
     },
     "SourceControl": {
       "additionalProperties": false,
@@ -2271,6 +3496,121 @@
       "title": "StepResult",
       "type": "object"
     },
+    "SwitchTabAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "switch_tab",
+          "title": "Tool",
+          "type": "string"
+        },
+        "tab": {
+          "title": "Tab",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "tab"
+      ],
+      "title": "SwitchTabAction",
+      "type": "object"
+    },
+    "TypeAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "type",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id",
+        "text"
+      ],
+      "title": "TypeAction",
+      "type": "object"
+    },
+    "TypeSecretAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "type_secret",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id",
+        "name"
+      ],
+      "title": "TypeSecretAction",
+      "type": "object"
+    },
+    "UploadAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "upload",
+          "title": "Tool",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "id",
+        "file"
+      ],
+      "title": "UploadAction",
+      "type": "object"
+    },
+    "WaitAction": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "const": "wait",
+          "title": "Tool",
+          "type": "string"
+        },
+        "seconds": {
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tool",
+        "seconds"
+      ],
+      "title": "WaitAction",
+      "type": "object"
+    },
     "Wall": {
       "additionalProperties": false,
       "description": "The wall a `needs_login` or `blocked` run stopped at, typed so a caller can route it without parsing `error`.",
@@ -2336,9 +3676,14 @@
       "RUN": "run",
       "RUN_CANCEL": "run/cancel",
       "RUN_STEER": "run/steer",
+      "SESSION_OPEN": "session/open",
+      "SESSION_ACT": "session/act",
+      "SESSION_DONE": "session/done",
+      "SESSION_GIVE_UP": "session/give_up",
+      "SESSION_CLOSE": "session/close",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 10,
+    "PROTOCOL_VERSION": 11,
     "ServerMethod": {
       "RUN_AUTHORIZE": "run/authorize",
       "RUN_EVENT": "run/event",
