@@ -51,7 +51,7 @@ pub(crate) fn evidence(page: &Page<'_>, block: &Block, start: i64, end: i64) -> 
             && text::strip(page.slice(end, block.end)).is_empty(),
         control_context: block.control_context.clone(),
         rendered_text: !capture.blocks.iter().any(|item| {
-            matches!(item.kind, BlockKind::Observation | BlockKind::DocumentTitle)
+            (item.from_control || matches!(item.kind, BlockKind::Observation | BlockKind::DocumentTitle))
                 && item.start < end
                 && item.end > start
         }),
@@ -432,6 +432,18 @@ mod tests {
         let page = capture("Date: 12/04/2026\n\nDay: Friday", &[(0, 16), (18, 29)]);
         let day = quoted(&page, "Day: Friday").expect("on the page");
         assert_eq!((day.start, day.end, day.quote.as_str(), day.source_id.as_str()), (18, 29, "Day: Friday", "b1"));
+    }
+
+    #[test]
+    fn a_quote_of_a_line_code_wrote_links_no_text_on_the_page() {
+        // #1845: a text fragment of "Customer name: Test Person" matched nothing, since a value is no page text.
+        let mut page = capture("Customer name: Test Person\n\nThank you", &[(0, 26), (28, 37)]);
+        page.blocks[0].from_control = true;
+        let cited = quoted(&page, "Customer name: Test Person").expect("the capture's own line");
+        assert!(!cited.rendered_text);
+        let link = crate::retrieval::cited_quote(&cited, &Default::default(), str::to_owned).1;
+        assert_eq!(link, "https://example.test/");
+        assert!(quoted(&page, "Thank you").expect("page text").rendered_text);
     }
 
     #[test]

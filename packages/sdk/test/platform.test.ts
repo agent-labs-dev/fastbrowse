@@ -2,13 +2,13 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { scratch } from './scratch.ts';
 import { type Host, resolveBinary } from '../src/binary.ts';
 import { FastbrowseError } from '../src/index.ts';
 import { launcher, packageVersion, serverBinary } from './server.ts';
@@ -28,7 +28,7 @@ await fb.close();
  * Returns what running a script that starts the SDK in that project printed.
  */
 function project(binary: string): (options?: object, env?: Record<string, string>) => Promise<string> {
-  const root = mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-'));
+  const root = scratch();
   const installed = join(root, 'node_modules', 'fastbrowse');
   mkdirSync(installed, { recursive: true });
   copyFileSync(join(sdk, 'package.json'), join(installed, 'package.json'));

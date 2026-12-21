@@ -327,6 +327,38 @@ async fn test_capture_says_which_choice_is_checked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_capture_states_a_choice_and_a_value_where_they_stand_as_lines_code_wrote() {
+    // #1844: the bare labels "Medium" and "Bacon" read the same with nothing selected, and were what a claim quoted.
+    // #1845: "Customer name:: Test Person" is no text of the page's, so its text fragment matched nothing.
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = `
+          <p><label>Customer name: <input value='Test Person'></label></p>
+          <fieldset><legend>Pizza Size</legend>
+            <p><label><input type=radio name=size> Small </label></p>
+            <p><label><input type=radio name=size checked> Medium </label></p>
+          </fieldset>
+          <div role=group aria-label='Pizza Toppings:'><label><input type=checkbox checked> Bacon </label></div>
+          <p>Thank you</p>`",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let written: Vec<String> =
+        capture.blocks.iter().filter(|b| b.from_control).map(|b| capture.block_text(b).to_owned()).collect();
+    assert_eq!(
+        written,
+        ["Customer name: Test Person", "Pizza Size: Medium: checked", "Pizza Toppings: Bacon: checked"],
+        "{}",
+        capture.text
+    );
+    let text = &capture.text;
+    assert!(text.find("Pizza Size: Medium: checked") < text.find("Thank you"), "{text}");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_capture_reads_shadow_roots() {
     let Some(h) = harness().await else { return };
     h.goto("").await;

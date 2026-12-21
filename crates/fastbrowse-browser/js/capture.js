@@ -605,20 +605,62 @@
     if (!heldAt.has(e)) heldAt.set(e, held.push({ element: String(identity(e)), value: heldValue(e) }) - 1);
     return heldAt.get(e);
   };
+  // "Name: state", without doubling the colon a label such as "Customer name:" already ends in.
+  const labelled = (name, state) => `${name.replace(/\s*[:\uFF1A]$/, '')}: ${state}`;
   const fields = el =>
     (CONTROLS.has(el.tagName) ? [el] : [...el.querySelectorAll('input,select,textarea')])
       .filter(visible)
       .map(e => [e, nameOf(e), fieldValue(e)])
       .filter(([, , value]) => value)
       .map(([e, name, value]) => ({
-        text: name ? `${name}: ${value}` : value,
+        text: name ? labelled(name, value) : value,
+        // Code wrote this line from the control's state: no page text reads as it, so no link can point at it.
+        from_control: true,
         control_context: { role: e.tagName.toLowerCase(), label: name || '', context: null },
         ...(e.tagName === 'SELECT' ? {} : { hosts: [e] }),
         // The control sits in its own list item, which the block of its value stands in.
         at: e,
       }));
+  // Which option is chosen is element state no text node carries, and a page often shows what follows from it in
+  // place: a checkout re-rendered one order total per shipping method, and the read could not say which method the
+  // total it quoted was for. It is written where the choice stands, so a quote of it is one the driver can make: a
+  // bare "Medium" label reads the same with nothing selected. The group's own name says what was chosen from.
+  const CHOICES = `input[type="radio"],input[type="checkbox"],${roleSelector(CONTROL_ROLES[1])}`;
+  const groupOf = e => {
+    const group = e.parentElement?.closest('fieldset,[role="radiogroup"],[role="group"]');
+    if (!group) return '';
+    if (group.tagName === 'FIELDSET') return clean(group.querySelector(':scope > legend')?.innerText ?? '');
+    const root = group.getRootNode();
+    const labelledBy = (group.getAttribute('aria-labelledby') || '')
+      .split(/\s+/)
+      .map(id => (id && root.getElementById?.(id)?.innerText) || '')
+      .join(' ');
+    return clean(labelledBy) || clean(group.getAttribute('aria-label') || '');
+  };
+  const told = new WeakSet();
+  const pushChoice = e => {
+    const native = e.tagName === 'INPUT';
+    if (told.has(e) || !(native ? e.checked : e.getAttribute('aria-checked') === 'true')) return;
+    // A choice a kit hides is shown by its label, so either being visible counts.
+    if (!visible(e) && ![...(e.labels || [])].some(visible)) return;
+    const name = nameOf(e);
+    if (!name) return;
+    told.add(e);
+    const group = groupOf(e);
+    const text = labelled(name, 'checked');
+    push('paragraph', group ? labelled(group, text) : text, {
+      from_control: true,
+      control_context: { role: native ? e.type : e.getAttribute('role'), label: name, context: group || null },
+      at: e,
+    });
+  };
   const pushFields = root => {
     for (const { text, ...control } of fields(root)) push('paragraph', text, control);
+    // A label apart from the input a kit hides is where that choice is read.
+    const apart = root.tagName === 'LABEL' && root.control?.matches(CHOICES) ? [root.control] : [];
+    for (const e of [...(root.matches?.(CHOICES) ? [root] : []), ...(root.querySelectorAll?.(CHOICES) ?? []), ...apart]) {
+      pushChoice(e);
+    }
   };
   // The editing hosts a block holds or sits in: its text is read in place, as on any page, and the block carries each
   // host's identity and value, so a quote from it is told as possibly typed. A host the capture would not show holds
@@ -1099,20 +1141,11 @@
       if (CONTROLS.has(e.tagName) && !e.labels?.length && !e.hasAttribute('aria-label') && !e.hasAttribute('aria-labelledby')) continue;
       const name = nameOf(e) || clean(e.innerText ?? '');
       if (!name || e.dataset?.fastbrowseSecret === '1') continue;
-      if (CONTROLS.has(e.tagName) && !UNFILLED.has(e.type) && !fieldValue(e)) push('observation', `${name}: [empty]`, { at: e });
-      if (e.matches(':disabled,[aria-disabled="true"]')) push('observation', `${name}: disabled`, { at: e });
+      if (CONTROLS.has(e.tagName) && !UNFILLED.has(e.type) && !fieldValue(e)) push('observation', labelled(name, '[empty]'), { at: e });
+      if (e.matches(':disabled,[aria-disabled="true"]')) push('observation', labelled(name, 'disabled'), { at: e });
     }
-    // Which option is chosen is element state no text node carries, and a page often shows what follows from it in
-    // place: a checkout re-rendered one order total per shipping method, and the read could not say which method the
-    // total it quoted was for. A choice a kit hides is shown by its label, so either being visible counts.
-    const CHOICES = `input[type="radio"],input[type="checkbox"],${roleSelector(CONTROL_ROLES[1])}`;
-    for (const e of root.querySelectorAll(CHOICES)) {
-      const native = e.tagName === 'INPUT';
-      if (!(native ? e.checked : e.getAttribute('aria-checked') === 'true')) continue;
-      if (!visible(e) && ![...(e.labels || [])].some(visible)) continue;
-      const name = nameOf(e);
-      if (name) push('observation', `${name}: checked`, { at: e });
-    }
+    // A choice no block stands beside, such as one named by `aria-label` alone.
+    for (const e of root.querySelectorAll(CHOICES)) pushChoice(e);
     // The text of the nearest enclosing element that has any, naming the row a textless link sits in, since its
     // observation is not read where the link stands. An empty image paragraph must not borrow another paragraph's text
     // from its enclosing article.

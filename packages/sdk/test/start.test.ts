@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 
+import { scratch } from './scratch.ts';
 import { Fastbrowse, FastbrowseError } from '../src/index.ts';
 import { PROTOCOL_VERSION } from '../src/protocol.ts';
 import { launcher, packageVersion, scriptedServer, serverBinary } from './server.ts';
@@ -78,7 +79,7 @@ test('a binary on another protocol version is refused with both versions named, 
 });
 
 test('env reaches the server merged over the inherited environment', async () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-')), 'environment.json');
+  const file = join(scratch(), 'environment.json');
   process.env.FASTBROWSE_TEST_INHERITED = 'from the parent';
   process.env.FASTBROWSE_TEST_OVERRIDDEN = 'from the parent';
   const fb = await Fastbrowse.start({

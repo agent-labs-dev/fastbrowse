@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { scratch } from './scratch.ts';
 import { FastbrowseError } from '../src/errors.ts';
 import { readExtensionStatus } from '../src/extension.ts';
 import { Fastbrowse } from '../src/index.ts';
@@ -11,7 +11,7 @@ import { serverBinary } from './server.ts';
 
 /** An executable that runs `body` as a shell script. */
 function script(body: string): string {
-  const path = join(mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-')), 'fastbrowse');
+  const path = join(scratch(), 'fastbrowse');
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
   chmodSync(path, 0o755);
   return path;
@@ -45,7 +45,7 @@ test("extension status rejects with the binary's own message when it fails", asy
 });
 
 test('Fastbrowse.extensionStatus reads the state through the started binary', async () => {
-  const hosts = mkdtempSync(join(tmpdir(), 'fastbrowse-hosts-'));
+  const hosts = scratch();
   const fb = await Fastbrowse.start({ binaryPath: serverBinary, env: { FASTBROWSE_EXTENSION_DIR: hosts } });
   try {
     const status = await fb.extensionStatus();
