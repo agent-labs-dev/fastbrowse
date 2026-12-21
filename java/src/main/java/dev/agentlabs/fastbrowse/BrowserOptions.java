@@ -1,7 +1,9 @@
 package dev.agentlabs.fastbrowse;
 
+import dev.agentlabs.fastbrowse.protocol.CloudRegion;
 import dev.agentlabs.fastbrowse.protocol.LocalChrome;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Which browser a run drives: a Browser Use Cloud browser by default, local Chrome with {@code local}, or a browser
@@ -21,11 +23,18 @@ import java.util.List;
  * @param viewportHeight the page's height in CSS pixels, with {@code viewportWidth}
  * @param cloudExtensions up to three IDs of ready extensions on the Browser Use Cloud account, loaded into a cloud
  *     browser
- * @param cloudTimeoutMinutes how long a cloud browser may live: 15 when null, and the service allows up to 240
+ * @param cloudTimeoutMinutes how long a cloud browser may live: 60 when null, and the service allows 1 to 240
  * @param extension drive the user's own Chrome through the fastbrowse extension, in a tab group of the run's own
  * @param extensionBrowser the label of the connected browser to use when more than one has the extension
  * @param launch start a separate local Chrome instead of driving your own through the extension; implies
  *     {@code local}
+ * @param cloudRegion the Browser Use Cloud region ({@code us} or {@code eu})
+ * @param cloudAllowResizing let the cloud live viewer resize the remote viewport; false by default
+ * @param cloudNetworkPolicyId optional Browser Use Cloud network policy UUID
+ * @param cloudSolveCaptchas whether Browser Use Cloud solves CAPTCHAs automatically; true when null
+ * @param cloudPdfRendererEnabled whether Browser Use Cloud's built-in PDF renderer is enabled; true when null
+ * @param cloudNoProxy disable the cloud proxy for a direct connection; cannot be combined with {@code proxyCountry}
+ * @param cloudMetadata optional key-value metadata labels attached to the cloud browser (at most 10 entries)
  */
 public record BrowserOptions(
         boolean local,
@@ -43,7 +52,14 @@ public record BrowserOptions(
         Integer cloudTimeoutMinutes,
         boolean extension,
         String extensionBrowser,
-        boolean launch) {
+        boolean launch,
+        CloudRegion cloudRegion,
+        boolean cloudAllowResizing,
+        String cloudNetworkPolicyId,
+        Boolean cloudSolveCaptchas,
+        Boolean cloudPdfRendererEnabled,
+        boolean cloudNoProxy,
+        Map<String, String> cloudMetadata) {
 
     /** The constructor published before separate local launch selection was added. */
     public BrowserOptions(boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl,
@@ -52,7 +68,17 @@ public record BrowserOptions(
             Integer cloudTimeoutMinutes, boolean extension, String extensionBrowser) {
         this(local, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry,
                 viewportWidth, viewportHeight, cloudExtensions, cloudTimeoutMinutes, extension, extensionBrowser,
-                false);
+                false, null, false, null, null, null, false, null);
+    }
+
+    /** The constructor published before Browser Use Cloud v4 options were added. */
+    public BrowserOptions(boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl,
+            Integer cdpPort, boolean attach, String targetMatch, boolean foreground, String proxyCountry,
+            Integer viewportWidth, Integer viewportHeight, List<String> cloudExtensions,
+            Integer cloudTimeoutMinutes, boolean extension, String extensionBrowser, boolean launch) {
+        this(local, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry,
+                viewportWidth, viewportHeight, cloudExtensions, cloudTimeoutMinutes, extension, extensionBrowser,
+                launch, null, false, null, null, null, false, null);
     }
 
     /** The default: a Browser Use Cloud browser. */
@@ -79,6 +105,13 @@ public record BrowserOptions(
         private boolean extension;
         private String extensionBrowser;
         private boolean launch;
+        private CloudRegion cloudRegion;
+        private boolean cloudAllowResizing;
+        private String cloudNetworkPolicyId;
+        private Boolean cloudSolveCaptchas;
+        private Boolean cloudPdfRendererEnabled;
+        private boolean cloudNoProxy;
+        private Map<String, String> cloudMetadata;
 
         private Builder() {}
 
@@ -158,10 +191,46 @@ public record BrowserOptions(
             return this;
         }
 
+        public Builder cloudRegion(CloudRegion cloudRegion) {
+            this.cloudRegion = cloudRegion;
+            return this;
+        }
+
+        public Builder cloudAllowResizing(boolean cloudAllowResizing) {
+            this.cloudAllowResizing = cloudAllowResizing;
+            return this;
+        }
+
+        public Builder cloudNetworkPolicyId(String cloudNetworkPolicyId) {
+            this.cloudNetworkPolicyId = cloudNetworkPolicyId;
+            return this;
+        }
+
+        public Builder cloudSolveCaptchas(Boolean cloudSolveCaptchas) {
+            this.cloudSolveCaptchas = cloudSolveCaptchas;
+            return this;
+        }
+
+        public Builder cloudPdfRendererEnabled(Boolean cloudPdfRendererEnabled) {
+            this.cloudPdfRendererEnabled = cloudPdfRendererEnabled;
+            return this;
+        }
+
+        public Builder cloudNoProxy(boolean cloudNoProxy) {
+            this.cloudNoProxy = cloudNoProxy;
+            return this;
+        }
+
+        public Builder cloudMetadata(Map<String, String> cloudMetadata) {
+            this.cloudMetadata = cloudMetadata == null ? null : Map.copyOf(cloudMetadata);
+            return this;
+        }
+
         public BrowserOptions build() {
             return new BrowserOptions(local, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground,
                     proxyCountry, viewportWidth, viewportHeight, cloudExtensions, cloudTimeoutMinutes, extension,
-                    extensionBrowser, launch);
+                    extensionBrowser, launch, cloudRegion, cloudAllowResizing, cloudNetworkPolicyId,
+                    cloudSolveCaptchas, cloudPdfRendererEnabled, cloudNoProxy, cloudMetadata);
         }
     }
 }

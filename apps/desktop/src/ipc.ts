@@ -2,13 +2,17 @@
 // browser: it sends the person's choices and draws what the main process sends back.
 
 import type {
-  AuthorizeRequest,
-  BrowserEvent,
-  BrowserWarningEvent,
-  ImagesHeldEvent,
-  Status,
-  StepEvent,
-} from 'fastbrowse';
+  Ending,
+  Ledger,
+  PanelMessage,
+  RunEventPayload,
+  RunRecord,
+  SecretSummary,
+  StartRequest,
+  TabView,
+} from 'fastbrowse/electron/panel';
+
+export type { Ending, Ledger, PanelMessage, RunEventPayload, RunRecord, SecretSummary, StartRequest, TabView };
 
 export const Channel = {
   start: 'run:start',
@@ -25,78 +29,6 @@ export const Channel = {
   panel: 'panel',
 } as const;
 export type ChannelName = (typeof Channel)[keyof typeof Channel];
-
-export interface StartRequest {
-  task: string;
-  /** The address to start on; without one the run proposes it from the task. */
-  start?: string;
-  /** The named profile whose cookies and storage the run's tabs use. */
-  profile: string;
-  /** Ask the core to treat irreversible steps the task asks for as authorized, so they are not held for the person. */
-  authorizeIrreversible: boolean;
-  /** Film the run into the app's recordings folder. The core needs ffmpeg for it and refuses the run without it. */
-  record: boolean;
-}
-
-/** A stored secret as the panel may see it: never its value. */
-export interface SecretSummary {
-  name: string;
-  origins: string[];
-}
-
-export interface TabView {
-  tabId: number;
-  title: string;
-  url: string;
-  active: boolean;
-}
-
-/** How a run ended, as the panel shows it. `status` is the core's own, never rounded up. */
-export interface Ending {
-  status: Status;
-  /** The answer, or the question or reason the run stopped with. */
-  message: string | null;
-  retryable: boolean;
-}
-
-/** What a run cost, from the core's cost lines. `dollars` is the priced lines' sum; `unpriced` counts the lines with no price. */
-export interface Ledger {
-  jevCalls: number;
-  llmCalls: number;
-  inputTokens: number;
-  outputTokens: number;
-  dollars: number;
-  unpriced: number;
-}
-
-/** A run the app remembers. Recordings are paths the core wrote; the panel names one by `id` and its place. `steps` and `ledger` are null when the core reported nothing for the ending, which is unknown and not zero. */
-export interface RunRecord {
-  id: string;
-  task: string;
-  profile: string;
-  /** Milliseconds since the epoch. */
-  startedAt: number;
-  endedAt: number;
-  ending: Ending;
-  steps: number | null;
-  recordings: string[];
-  ledger: Ledger | null;
-}
-
-export type RunEventPayload = StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent;
-
-/** One thing the main process tells the panel, in the order it happened. */
-export type PanelMessage =
-  | { type: 'started'; task: string; profile: string }
-  | { type: 'event'; event: RunEventPayload }
-  | { type: 'authorize'; id: string; request: AuthorizeRequest }
-  | { type: 'authorize-settled'; id: string }
-  | { type: 'steer'; steerId: string; text: string }
-  | { type: 'ended'; ending: Ending }
-  /** Something the person should know that is not part of the run, such as a run that could not be saved. */
-  | { type: 'notice'; message: string }
-  | { type: 'tabs'; tabs: TabView[] }
-  | { type: 'sidecar'; state: 'ready' | 'failed'; message: string | null };
 
 /** What the panel can ask of the main process. */
 export interface AppApi {

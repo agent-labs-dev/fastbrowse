@@ -325,6 +325,15 @@
       "title": "Citation",
       "type": "object"
     },
+    "CloudRegion": {
+      "description": "The Browser Use Cloud region a cloud browser runs in.",
+      "enum": [
+        "us",
+        "eu"
+      ],
+      "title": "CloudRegion",
+      "type": "string"
+    },
     "CostBasis": {
       "enum": [
         "metered",
@@ -1557,6 +1566,78 @@
           "default": null,
           "title": "Cloud Timeout Minutes"
         },
+        "cloud_region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudRegion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cloud_allow_resizing": {
+          "default": false,
+          "title": "Cloud Allow Resizing",
+          "type": "boolean"
+        },
+        "cloud_network_policy_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Network Policy Id"
+        },
+        "cloud_solve_captchas": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Solve Captchas"
+        },
+        "cloud_pdf_renderer_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Pdf Renderer Enabled"
+        },
+        "cloud_no_proxy": {
+          "default": false,
+          "title": "Cloud No Proxy",
+          "type": "boolean"
+        },
+        "cloud_metadata": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Metadata"
+        },
         "allowed_origins": {
           "anyOf": [
             {
@@ -2338,7 +2419,7 @@
       "RUN_STEER": "run/steer",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 10,
+    "PROTOCOL_VERSION": 11,
     "ServerMethod": {
       "RUN_AUTHORIZE": "run/authorize",
       "RUN_EVENT": "run/event",

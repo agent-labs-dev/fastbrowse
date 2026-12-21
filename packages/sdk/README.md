@@ -108,9 +108,12 @@ to it with the schema's error to rewrite.
 
 `run` also takes `context`, `inputs`, `attachments` as bytes, `downloads`, `record`, `onFrame` (JPEG frames of the
 active tab; none are sent without it), and the browser choices `chrome`, `cloudProfile`, `cdpUrl`, `cdpPort`,
-`attach`, `targetMatch`, `foreground`, `proxyCountry`, `viewport`, `cloudExtensions` and `cloudTimeoutMinutes`.
+`attach`, `targetMatch`, `foreground`, `proxyCountry`, `cloudNoProxy`, `viewport`, `cloudExtensions`,
+`cloudTimeoutMinutes` (60 minutes by default, 1 to 240), `cloudRegion` (`'us'` or `'eu'`), `cloudAllowResizing`,
+`cloudNetworkPolicyId`, `cloudSolveCaptchas`, `cloudPdfRendererEnabled` and `cloudMetadata` (up to 10 entries).
 `Fastbrowse.start` takes the browser choices as defaults for every run, and a run passes `null` for one to go
-without that default.
+without that default. `liveViewerUrl(liveUrl, { readOnly, ui, fit, stats })` formats a Browser Use Cloud 60fps
+viewer URL with query parameters before `#wss=...` while preserving the fragment byte-for-byte.
 
 A run reads pages over HTTP until the task needs a browser. `fetch: true` never starts one, and `browser: true`
 starts one from the first step; the server refuses the two together. A fetched page can only follow links and scroll, so the
@@ -131,6 +134,16 @@ There is no binary for Alpine or another musl system, and none for a platform ou
 `Fastbrowse.start` rejects with an error that names the platform; name a binary of your own with `binaryPath` or
 `FASTBROWSE_BINARY`. The macOS binaries carry an ad-hoc signature and are not notarized, which a Mac that allows
 programs only by the team that signed them refuses. The Windows binary is not signed. Bun and Deno are untested.
+
+## Embedding in Electron
+
+`fastbrowse/electron` exports the Electron host seam (`Relay`, `startHost`, `allowedMethods`, `partitionFor`,
+`RunController`, `RunHistory`, `SecretStore`, `Surface`, `WebContentsLike`, `DebuggerLike`) with no runtime or peer
+dependency on `electron`. A host app supplies its own `WebContentsView` surface, persistent partitions and permission
+policy, starts `startHost(...)` on a private socket, and passes `FASTBROWSE_EXTENSION_DIR` to `Fastbrowse.start({ env })`.
+
+`fastbrowse/electron/panel` exports the pure browser-safe run panel reducer (`initial`, `reduce`, `ledgerLine`) and its
+domain types with no Node imports, so a sandboxed renderer can consume it directly.
 
 ## The rest
 

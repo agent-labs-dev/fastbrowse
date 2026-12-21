@@ -6,6 +6,7 @@ import type {
   Authorization,
   BrowserEvent,
   BrowserWarningEvent,
+  CloudRegion,
   ImagesHeldEvent,
   Limits,
   LocalChrome,
@@ -51,8 +52,22 @@ export interface BrowserOptions {
   viewport?: [width: number, height: number];
   /** Up to three IDs of ready extensions on the Browser Use Cloud account, loaded into a cloud browser. */
   cloudExtensions?: string[];
-  /** How long a cloud browser may live, in minutes: 15 when none is given, and the service allows up to 240. */
+  /** How long a cloud browser may live, in minutes: 60 when none is given, and the service allows 1 to 240. */
   cloudTimeoutMinutes?: number;
+  /** The Browser Use Cloud region a cloud browser runs in (`us` or `eu`). */
+  cloudRegion?: CloudRegion;
+  /** Let the cloud live viewer resize the remote viewport; false by default to preserve stealth dimensions. */
+  cloudAllowResizing?: boolean;
+  /** Optional Browser Use Cloud network policy UUID to attach to the cloud browser. */
+  cloudNetworkPolicyId?: string;
+  /** Whether Browser Use Cloud solves CAPTCHAs automatically; true when none is given. */
+  cloudSolveCaptchas?: boolean;
+  /** Whether Browser Use Cloud's built-in PDF renderer is enabled; true when none is given. */
+  cloudPdfRendererEnabled?: boolean;
+  /** Disable the Browser Use Cloud proxy for a direct connection; cannot be combined with `proxyCountry`. */
+  cloudNoProxy?: boolean;
+  /** Optional key-value metadata labels attached to the cloud browser (at most 10 entries). */
+  cloudMetadata?: Record<string, string>;
 }
 
 export interface Attachment {
@@ -184,6 +199,13 @@ function browserFields(options: PerRun<BrowserOptions>): Sparse<RunParams> {
     viewport: options.viewport,
     cloud_extensions: options.cloudExtensions,
     cloud_timeout_minutes: options.cloudTimeoutMinutes,
+    cloud_region: options.cloudRegion,
+    cloud_allow_resizing: options.cloudAllowResizing,
+    cloud_network_policy_id: options.cloudNetworkPolicyId,
+    cloud_solve_captchas: options.cloudSolveCaptchas,
+    cloud_pdf_renderer_enabled: options.cloudPdfRendererEnabled,
+    cloud_no_proxy: options.cloudNoProxy,
+    cloud_metadata: options.cloudMetadata,
   });
 }
 
