@@ -372,6 +372,18 @@ jobs:
           fi
           set -e
           exit "$status"
+      # The harness checkout can be an older commit, so the script comes from the workflow's own.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: always()
+        with:
+          path: ci
+          sparse-checkout: scripts/drop_live_links.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Drop live view links
+        id: links
+        if: always()
+        run: python3 ci/scripts/drop_live_links.py "$PRIVATE_RUN"
       - name: Write the public run projection
         if: ${{ env.SMOKE != 'true' && success() }}
         run: |
@@ -398,7 +410,7 @@ jobs:
           tar -C "$(dirname "$PRIVATE_RUN")" -czf - "$(basename "$PRIVATE_RUN")" \
             | age -r "$RECIPIENT" -o "$RUNNER_TEMP/$SUITE.tar.gz.age"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.links.outcome == 'success'
         with:
           name: official-${{ matrix.suite }}
           path: ${{ runner.temp }}/${{ matrix.suite }}.tar.gz.age
