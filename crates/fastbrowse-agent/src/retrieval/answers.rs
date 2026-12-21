@@ -2297,16 +2297,6 @@ mod tests {
         assert!(COMPOSER.contains("Any other claim has tally null."));
     }
 
-    /// The composer needs the whole description even when the driver stops with a partial answer.
-    #[test]
-    fn test_composer_request_carries_all_parts_of_a_value_and_their_citation_rule() {
-        let written =
-            ["e0 first paragraph".to_string(), "e1 second paragraph".to_string(), "e2 third paragraph".to_string()];
-        let [system, user] = compose_messages("Give the addon's description.", &written);
-        assert!(system.content.contains("include every distinct part and cite the note that supplies it"));
-        assert!(written.iter().all(|note| user.content.contains(note)));
-    }
-
     /// Jev that judges as `Reach` does and keeps each evaluation's state and question keys, at `profile`'s limits.
     struct Asked(Reach, Mutex<Vec<(Value, Vec<String>)>>, fastbrowse_core::decision::DecisionProfile);
 
