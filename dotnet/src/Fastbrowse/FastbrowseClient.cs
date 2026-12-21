@@ -330,6 +330,13 @@ public sealed class FastbrowseClient : IAsyncDisposable
         Viewport = browser.Viewport is var (width, height) ? new List<long> { width, height } : null,
         CloudExtensions = browser.CloudExtensions,
         CloudTimeoutMinutes = browser.CloudTimeoutMinutes,
+        CloudRegion = browser.CloudRegion,
+        CloudAllowResizing = browser.CloudAllowResizing ? true : null,
+        CloudNetworkPolicyId = browser.CloudNetworkPolicyId,
+        CloudSolveCaptchas = browser.CloudSolveCaptchas,
+        CloudPdfRendererEnabled = browser.CloudPdfRendererEnabled,
+        CloudNoProxy = browser.CloudNoProxy ? true : null,
+        CloudMetadata = browser.CloudMetadata,
         Extension = browser.Extension ? true : null,
         ExtensionBrowser = browser.ExtensionBrowser,
     };

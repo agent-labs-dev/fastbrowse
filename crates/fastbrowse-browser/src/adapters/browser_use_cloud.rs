@@ -14,6 +14,7 @@
 //! future, so both requests run as spawned tasks: a `start` dropped mid-create leaves its task
 //! behind for `stop` to wait on, and a browser still known when this value drops is stopped by a task spawned then.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
@@ -21,8 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fastbrowse_core::BoxFuture;
-use fastbrowse_core::models::{BrowserConnection, CostBasis, CostComponent, CostLine};
+use fastbrowse_core::models::{BrowserConnection, CloudRegion, CostBasis, CostComponent, CostLine};
 use fastbrowse_core::py::datetime::DateTime;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -30,8 +32,33 @@ use crate::adapters::http::{self, Response};
 
 pub const API_V4: &str = "https://api.browser-use.com/api/v4";
 pub const API_ORIGIN: &str = "https://api.browser-use.com";
+pub const API_EU_ORIGIN: &str = "https://api.eu.browser-use.com";
 /// https://docs.browser-use.com/cloud/api-v4/browsers/create-browser-session: "up to 3 ready extensions".
 pub const MAX_EXTENSIONS: usize = 3;
+/// https://docs.browser-use.com/cloud/openapi/v4.json: `CreateBrowserSessionRequest.timeout` (`1..=240` minutes).
+pub const MIN_TIMEOUT_MINUTES: u32 = 1;
+pub const MAX_TIMEOUT_MINUTES: u32 = 240;
+/// https://docs.browser-use.com/cloud/openapi/v4.json: `browserScreenWidth` (`320..=6144`) and `browserScreenHeight` (`320..=3456`).
+pub const MIN_VIEWPORT_WIDTH: u32 = 320;
+pub const MAX_VIEWPORT_WIDTH: u32 = 6144;
+pub const MIN_VIEWPORT_HEIGHT: u32 = 320;
+pub const MAX_VIEWPORT_HEIGHT: u32 = 3456;
+/// https://docs.browser-use.com/cloud/openapi/v4.json: "Up to 10 key-value pairs."
+pub const MAX_METADATA_ENTRIES: usize = 10;
+/// https://docs.browser-use.com/cloud/openapi/v4.json: `GET /browsers/{id}/downloads` `limit` (`1..=100`).
+pub const MIN_DOWNLOADS_LIMIT: u32 = 1;
+pub const MAX_DOWNLOADS_LIMIT: u32 = 100;
+
+/// Browser Use Cloud regional endpoint selector (`us` or `eu`).
+pub type BrowserUseRegion = CloudRegion;
+
+/// The Browser Use Cloud API origin for `region`.
+pub const fn region_origin(region: BrowserUseRegion) -> &'static str {
+    match region {
+        BrowserUseRegion::Us => API_ORIGIN,
+        BrowserUseRegion::Eu => API_EU_ORIGIN,
+    }
+}
 /// The screen a browser starts on when the caller names none. Left to the service a browser may come up 1920 wide, past
 /// Jev's 1568 pixel side (`jev_takes_png`), and Jev would get no screenshot of any page.
 const DEFAULT_SCREEN: (u32, u32) = (1120, 780);
@@ -110,6 +137,18 @@ pub struct BrowserUseCloudOptions {
     pub profile: Option<String>,
     pub viewport: Option<(u32, u32)>,
     pub extensions: Vec<String>,
+    /// The Browser Use Cloud region (`us` or `eu`).
+    pub region: BrowserUseRegion,
+    /// Let the live viewer resize the remote viewport; false by default so stealth dimensions stay fixed.
+    pub allow_resizing: bool,
+    /// Optional Browser Use Cloud network policy UUID.
+    pub network_policy_id: Option<String>,
+    /// Browser Use Cloud's built-in CAPTCHA solver; true by default.
+    pub solve_captchas: bool,
+    /// Browser Use Cloud's built-in PDF renderer; true by default.
+    pub pdf_renderer_enabled: bool,
+    /// Optional session metadata key-value pairs (at most 10).
+    pub metadata: BTreeMap<String, String>,
     /// The longest one request may take.
     pub http_timeout: Duration,
 }
@@ -124,9 +163,180 @@ impl Default for BrowserUseCloudOptions {
             profile: None,
             viewport: None,
             extensions: vec![],
+            region: BrowserUseRegion::Us,
+            allow_resizing: false,
+            network_policy_id: None,
+            solve_captchas: true,
+            pdf_renderer_enabled: true,
+            metadata: BTreeMap::new(),
             http_timeout: Duration::from_secs(60),
         }
     }
+}
+
+/// Proxy routing mode on a Browser Use Cloud browser (`GET`/`PATCH /browsers/{id}/proxy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudProxyMode {
+    Managed,
+    Direct,
+    Custom,
+}
+
+/// Current proxy state returned by `GET` or `PATCH /browsers/{id}/proxy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudProxyView {
+    pub mode: CloudProxyMode,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default, alias = "exitIp")]
+    pub exit_ip: Option<String>,
+}
+
+/// Mid-session proxy change for `PATCH /browsers/{id}/proxy`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudProxyUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<CloudProxyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<bool>,
+}
+
+/// A single file downloaded by a Browser Use Cloud browser (`GET /browsers/{id}/downloads`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudDownloadFile {
+    pub path: String,
+    pub size: u64,
+    #[serde(alias = "lastModified")]
+    pub last_modified: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Paginated downloads response returned by `GET /browsers/{id}/downloads`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudDownloadList {
+    pub files: Vec<CloudDownloadFile>,
+    #[serde(default, alias = "nextCursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default, alias = "hasMore")]
+    pub has_more: bool,
+}
+
+/// Options for formatting a Browser Use Cloud 60fps live viewer URL.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveViewOptions {
+    /// Block page input and browser controls (`readOnly=true`). Viewer restriction only, never an authorization gate.
+    pub read_only: bool,
+    /// Show (`Some(true)`) or hide (`Some(false)`) the browser tabs and toolbar (`ui=true|false`).
+    pub ui: Option<bool>,
+    /// Resize the remote browser to the embed container (`fit=1`; requires `allow_resizing: true` at creation).
+    pub fit: bool,
+    /// Show viewer diagnostic stats (`stats=true`).
+    pub stats: bool,
+}
+
+/// Validate a Browser Use Cloud viewport against the service's documented bounds (`320..=6144` x `320..=3456`).
+pub fn validate_viewport(viewport: (u32, u32)) -> Result<(), BrowserUseCloudError> {
+    let (width, height) = viewport;
+    if !(MIN_VIEWPORT_WIDTH..=MAX_VIEWPORT_WIDTH).contains(&width)
+        || !(MIN_VIEWPORT_HEIGHT..=MAX_VIEWPORT_HEIGHT).contains(&height)
+    {
+        return Err(BrowserUseCloudError::Error(format!(
+            "viewport must be between {MIN_VIEWPORT_WIDTH}x{MIN_VIEWPORT_HEIGHT} and \
+             {MAX_VIEWPORT_WIDTH}x{MAX_VIEWPORT_HEIGHT}, got {width}x{height}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate Browser Use Cloud extension UUIDs: canonical UUIDs, distinct, and at most `MAX_EXTENSIONS`.
+pub fn validate_extensions(extensions: &[String]) -> Result<Vec<String>, BrowserUseCloudError> {
+    extension_ids(extensions)
+}
+
+/// Percent-decode a query key for case-sensitive parameter name matching without touching unrelated raw pairs.
+fn percent_decode_key(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Build a Browser Use Cloud live viewer URL with query options placed before `#wss=...`, preserving the fragment
+/// byte-for-byte and replacing any existing duplicate viewer query parameters rather than appending duplicates.
+pub fn live_viewer_url(live_url: &str, options: LiveViewOptions) -> String {
+    // Split the fragment first so `#wss=...` (which may hold nested `?token=...` or percent escapes) stays exact.
+    let (before_fragment, fragment) = match live_url.split_once('#') {
+        Some((before, frag)) => (before, Some(frag)),
+        None => (live_url, None),
+    };
+    let (base, existing_query) = match before_fragment.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (before_fragment, None),
+    };
+    let mut pairs: Vec<String> = Vec::new();
+    if let Some(query) = existing_query {
+        for part in query.split('&') {
+            if part.is_empty() {
+                continue;
+            }
+            let key = part.split_once('=').map_or(part, |(k, _)| k);
+            let decoded = percent_decode_key(key);
+            let managed =
+                matches!(decoded.as_str(), "readOnly" | "fit" | "stats") || (decoded == "ui" && options.ui.is_some());
+            if !managed {
+                pairs.push(part.to_owned());
+            }
+        }
+    }
+    if options.read_only {
+        pairs.push("readOnly=true".to_owned());
+    }
+    if let Some(ui) = options.ui {
+        pairs.push(if ui { "ui=true".to_owned() } else { "ui=false".to_owned() });
+    }
+    if options.fit {
+        pairs.push("fit=1".to_owned());
+    }
+    if options.stats {
+        pairs.push("stats=true".to_owned());
+    }
+    let mut out = String::from(base);
+    if !pairs.is_empty() {
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
+    if let Some(frag) = fragment {
+        out.push('#');
+        out.push_str(frag);
+    }
+    out
 }
 
 struct Api {
@@ -161,6 +371,8 @@ pub struct BrowserUseCloudBrowser {
     api: Arc<Api>,
     body: String,
     state: Shared,
+    /// Whether dropping this handle stops the remote browser. Non-owning inspect handles leave a kept browser running.
+    owned: bool,
     creating: Option<JoinHandle<Result<View, BrowserUseCloudError>>>,
     stopping: Option<JoinHandle<Result<(), BrowserUseCloudError>>>,
     connection: Option<BrowserConnection>,
@@ -170,7 +382,8 @@ impl BrowserUseCloudBrowser {
     /// Validate the options and build the create body; nothing is sent until `start`.
     pub fn new(api_key: &str, options: BrowserUseCloudOptions) -> Result<Self, BrowserUseCloudError> {
         let (clock, sleep) = real_time();
-        Self::with_seams(api_key, options, API_ORIGIN, clock, sleep)
+        let origin = region_origin(options.region);
+        Self::with_seams(api_key, options, origin, clock, sleep)
     }
 
     /// `new` against another origin, with the clock and sleep swapped, so a five-minute delay the service asks for
@@ -182,26 +395,72 @@ impl BrowserUseCloudBrowser {
         clock: Clock,
         sleep: Sleep,
     ) -> Result<Self, BrowserUseCloudError> {
+        if !(MIN_TIMEOUT_MINUTES..=MAX_TIMEOUT_MINUTES).contains(&options.timeout_minutes) {
+            return Err(BrowserUseCloudError::Error(format!(
+                "timeout_minutes must be between {MIN_TIMEOUT_MINUTES} and {MAX_TIMEOUT_MINUTES}, got {}",
+                options.timeout_minutes
+            )));
+        }
+        if let Some(viewport) = options.viewport {
+            validate_viewport(viewport)?;
+        }
+        let network_policy_id = match &options.network_policy_id {
+            Some(id) => Some(uuid(id).ok_or_else(|| {
+                BrowserUseCloudError::Error("cloud_network_policy_id takes a network policy ID, which is a UUID".into())
+            })?),
+            None => None,
+        };
+        if options.metadata.len() > MAX_METADATA_ENTRIES {
+            return Err(BrowserUseCloudError::Error(format!(
+                "a cloud browser takes at most {MAX_METADATA_ENTRIES} metadata entries"
+            )));
+        }
+        if !options.metadata.is_empty() {
+            // `open_cloud_browser` does not pass through `run_task`'s `admit()`, so reject credentials here as well.
+            let metadata_value = json!(&options.metadata);
+            let redactor = fastbrowse_core::safety::learnt(&metadata_value);
+            if redactor
+                .holds_typed(&fastbrowse_core::schema::Ty::map(fastbrowse_core::schema::Ty::Str), &metadata_value)
+            {
+                return Err(BrowserUseCloudError::Error(
+                    "cloud_metadata holds a credential; credentials must not be placed in cloud metadata".into(),
+                ));
+            }
+        }
         let mut body: Vec<(&str, Value)> = vec![("timeout", json!(options.timeout_minutes))];
         if !options.extensions.is_empty() {
             body.push(("extensionIds", json!(extension_ids(&options.extensions)?)));
         }
-        if let Some(country) = &options.proxy_country {
-            body.push(("proxyCountryCode", json!(country)));
-        }
-        // The service's own CAPTCHA solver: its documented default, stated so a run never depends on that default.
-        body.push(("solveCaptchas", json!(true)));
+        // Omitting `proxyCountryCode` falls back to Browser Use's `"us"` default, so direct mode writes explicit null.
+        body.push((
+            "proxyCountryCode",
+            match &options.proxy_country {
+                Some(country) => json!(country),
+                None => Value::Null,
+            },
+        ));
+        // The service's own CAPTCHA solver, PDF renderer and viewport resizing defaults are stated explicitly so a run
+        // never depends on a server default changing.
+        body.push(("solveCaptchas", json!(options.solve_captchas)));
+        body.push(("pdfRendererEnabled", json!(options.pdf_renderer_enabled)));
+        body.push(("allowResizing", json!(options.allow_resizing)));
         // A cloud profile is the remote counterpart of `LocalChrome.profile`: the browser starts with the cookies
         // the profile already holds, so a site signed into once stays signed in. Whoever runs the task never sees
         // those cookies, which is the point of naming a profile rather than typing a secret.
         if let Some(profile) = &options.profile {
             body.push(("profileId", json!(profile)));
         }
+        if let Some(network_policy_id) = network_policy_id {
+            body.push(("networkPolicyId", json!(network_policy_id)));
+        }
         // Headless defaults are small enough that a responsive site collapses its header into a toggle and the
         // control the run needs is not in the page at all, which is why local Chrome sets a size too.
         let (width, height) = options.viewport.unwrap_or(DEFAULT_SCREEN);
         body.push(("browserScreenWidth", json!(width)));
         body.push(("browserScreenHeight", json!(height)));
+        if !options.metadata.is_empty() {
+            body.push(("metadata", json!(options.metadata)));
+        }
         let api = Api {
             root: API_V4.replacen(API_ORIGIN, origin, 1),
             api_key: api_key.to_owned(),
@@ -214,20 +473,55 @@ impl BrowserUseCloudBrowser {
             api: Arc::new(api),
             body: ordered_object(&body),
             state: Shared::default(),
+            owned: true,
             creating: None,
             stopping: None,
             connection: None,
         })
     }
 
-    /// A browser already running, started by a value that `keep` let go of, so that `stop` stops it.
+    /// A browser already running in the default US region, started by a value that `keep` let go of, so that `stop`
+    /// stops it.
     pub fn running(api_key: &str, browser_id: &str) -> Self {
+        Self::running_in_region(api_key, browser_id, BrowserUseRegion::Us)
+    }
+
+    /// A browser already running in `region`, started by a value that `keep` let go of.
+    pub fn running_in_region(api_key: &str, browser_id: &str, region: BrowserUseRegion) -> Self {
         let (clock, sleep) = real_time();
-        Self::running_with_seams(api_key, browser_id, API_ORIGIN, clock, sleep)
+        Self::running_with_seams(api_key, browser_id, region_origin(region), clock, sleep)
     }
 
     /// `running` against another origin, with the clock and sleep swapped, as `with_seams` is.
     pub fn running_with_seams(api_key: &str, browser_id: &str, origin: &str, clock: Clock, sleep: Sleep) -> Self {
+        Self::attached_with_seams(api_key, browser_id, origin, clock, sleep, true)
+    }
+
+    /// A non-owning handle for inspecting or updating a kept browser (`get_proxy`, `update_proxy`, `downloads`):
+    /// dropping it never stops the remote browser.
+    pub fn inspect(api_key: &str, browser_id: &str) -> Self {
+        Self::inspect_in_region(api_key, browser_id, BrowserUseRegion::Us)
+    }
+
+    /// [`inspect`] in a specific Browser Use Cloud region.
+    pub fn inspect_in_region(api_key: &str, browser_id: &str, region: BrowserUseRegion) -> Self {
+        let (clock, sleep) = real_time();
+        Self::inspect_with_seams(api_key, browser_id, region_origin(region), clock, sleep)
+    }
+
+    /// [`inspect`] against another origin, with the clock and sleep swapped.
+    pub fn inspect_with_seams(api_key: &str, browser_id: &str, origin: &str, clock: Clock, sleep: Sleep) -> Self {
+        Self::attached_with_seams(api_key, browser_id, origin, clock, sleep, false)
+    }
+
+    fn attached_with_seams(
+        api_key: &str,
+        browser_id: &str,
+        origin: &str,
+        clock: Clock,
+        sleep: Sleep,
+        owned: bool,
+    ) -> Self {
         let api = Api {
             root: API_V4.replacen(API_ORIGIN, origin, 1),
             api_key: api_key.to_owned(),
@@ -241,6 +535,7 @@ impl BrowserUseCloudBrowser {
             api: Arc::new(api),
             body: String::new(),
             state: Arc::new(Mutex::new(state)),
+            owned,
             creating: None,
             stopping: None,
             connection: None,
@@ -254,12 +549,87 @@ impl BrowserUseCloudBrowser {
             .connection
             .take()
             .ok_or_else(|| BrowserUseCloudError::Error("the cloud browser is not running".into()))?;
+        self.owned = false;
         lock(&self.state).browser_id = None;
         Ok(connection)
     }
 
     pub fn connection(&self) -> Result<&BrowserConnection, BrowserUseCloudError> {
         self.connection.as_ref().ok_or_else(|| BrowserUseCloudError::Error("the cloud browser is not running".into()))
+    }
+
+    fn active_browser_id(&self) -> Result<String, BrowserUseCloudError> {
+        lock(&self.state)
+            .browser_id
+            .clone()
+            .ok_or_else(|| BrowserUseCloudError::Error("the cloud browser is not running".into()))
+    }
+
+    /// Return the current proxy configuration (`GET /browsers/{id}/proxy`) of a running or kept browser.
+    pub async fn get_proxy(&self) -> Result<CloudProxyView, BrowserUseCloudError> {
+        let browser_id = self.active_browser_id()?;
+        let path = format!("/browsers/{browser_id}/proxy");
+        let response = call(&self.api, "GET", &path, None).await?;
+        serde_json::from_slice(&response.body).map_err(|_| {
+            BrowserUseCloudError::Error(format!("Browser Use Cloud GET {path} answered with an unreadable proxy view"))
+        })
+    }
+
+    /// Update the proxy configuration (`PATCH /browsers/{id}/proxy`) of a running or kept browser without restarting it.
+    pub async fn update_proxy(&self, update: CloudProxyUpdate) -> Result<CloudProxyView, BrowserUseCloudError> {
+        if update.mode == Some(CloudProxyMode::Custom) {
+            return Err(BrowserUseCloudError::Error(
+                "custom proxy mode is not supported: pass managed or direct".into(),
+            ));
+        }
+        let browser_id = self.active_browser_id()?;
+        let path = format!("/browsers/{browser_id}/proxy");
+        let body = serde_json::to_string(&update)
+            .map_err(|_| BrowserUseCloudError::Error("failed to encode proxy update request".into()))?;
+        let response = call(&self.api, "PATCH", &path, Some(&body)).await?;
+        serde_json::from_slice(&response.body).map_err(|_| {
+            BrowserUseCloudError::Error(format!(
+                "Browser Use Cloud PATCH {path} answered with an unreadable proxy view"
+            ))
+        })
+    }
+
+    /// List files downloaded by a running or kept browser (`GET /browsers/{id}/downloads`).
+    pub async fn downloads(
+        &self,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+        include_urls: bool,
+    ) -> Result<CloudDownloadList, BrowserUseCloudError> {
+        if let Some(limit) = limit
+            && !(MIN_DOWNLOADS_LIMIT..=MAX_DOWNLOADS_LIMIT).contains(&limit)
+        {
+            return Err(BrowserUseCloudError::Error(format!(
+                "downloads limit must be between {MIN_DOWNLOADS_LIMIT} and {MAX_DOWNLOADS_LIMIT}, got {limit}"
+            )));
+        }
+        let browser_id = self.active_browser_id()?;
+        let mut query: Vec<String> = Vec::new();
+        if let Some(limit) = limit {
+            query.push(format!("limit={limit}"));
+        }
+        if let Some(cursor) = cursor {
+            query.push(format!("cursor={}", percent_encode_query(cursor)));
+        }
+        if include_urls {
+            query.push("includeUrls=true".to_owned());
+        }
+        let path = if query.is_empty() {
+            format!("/browsers/{browser_id}/downloads")
+        } else {
+            format!("/browsers/{browser_id}/downloads?{}", query.join("&"))
+        };
+        let response = call(&self.api, "GET", &path, None).await?;
+        serde_json::from_slice(&response.body).map_err(|_| {
+            BrowserUseCloudError::Error(format!(
+                "Browser Use Cloud GET {path} answered with an unreadable downloads list"
+            ))
+        })
     }
 
     /// The browser and proxy lines the service metered, from its latest answer; empty before one. The proxy line is
@@ -339,7 +709,7 @@ impl BrowserUseCloudBrowser {
         let ws_url = if cdp_url.starts_with("ws://") || cdp_url.starts_with("wss://") {
             cdp_url
         } else {
-            let url = format!("{cdp_url}/json/version");
+            let url = version_url(&cdp_url);
             let version = match http::request("GET", &url, &[], None, self.api.http_timeout).await {
                 Ok(version) => version,
                 Err(error) => {
@@ -392,6 +762,9 @@ impl BrowserUseCloudBrowser {
 
 impl Drop for BrowserUseCloudBrowser {
     fn drop(&mut self) {
+        if !self.owned {
+            return;
+        }
         let known = self.state.lock().map(|state| state.browser_id.is_some()).unwrap_or(false);
         if self.stopping.is_some() || (!known && self.creating.is_none()) {
             return;
@@ -809,6 +1182,40 @@ fn extension_ids(extensions: &[String]) -> Result<Vec<String>, BrowserUseCloudEr
     Ok(ids)
 }
 
+/// Join `/json/version` onto an HTTP(S) CDP discovery URL structurally so trailing slashes and `?token=...` query
+/// parameters survive intact (naive string concatenation put `/json/version` inside the query string).
+fn version_url(cdp_url: &str) -> String {
+    let without_fragment = cdp_url.split_once('#').map_or(cdp_url, |(before, _)| before);
+    let (base, query) = match without_fragment.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (without_fragment, None),
+    };
+    let trimmed = base.trim_end_matches('/');
+    let path = if trimmed.ends_with("/json/version") { trimmed.to_owned() } else { format!("{trimmed}/json/version") };
+    match query {
+        Some(query) if !query.is_empty() => format!("{path}?{query}"),
+        _ => path,
+    }
+}
+
+/// Percent-encode a query parameter value per RFC 3986 unreserved characters.
+fn percent_encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Parse a UUID in canonical lowercase hyphenated form, matching Python's `uuid.UUID`.
+pub fn parse_uuid(text: &str) -> Option<String> {
+    uuid(text)
+}
+
 /// `uuid.UUID(hex)`: strip `urn:` and `uuid:` wherever they appear, braces at either end and every hyphen, then
 /// read the 32 characters left as `int(hex, 16)` does, which allows a sign, a `0x` prefix, surrounding whitespace
 /// and underscores between digits.
@@ -819,10 +1226,7 @@ fn uuid(text: &str) -> Option<String> {
         return None;
     }
     let value = hex.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
-    let (negative, value) = match value.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, value.strip_prefix('+').unwrap_or(value)),
-    };
+    let value = value.strip_prefix('+').unwrap_or(value);
     let value = value
         .strip_prefix("0x")
         .or_else(|| value.strip_prefix("0X"))
@@ -833,10 +1237,6 @@ fn uuid(text: &str) -> Option<String> {
     }
     let digits: String = value.chars().filter(|&c| c != '_').collect();
     let number = u128::from_str_radix(&digits, 16).ok().filter(|_| digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    // `0 <= int < 1 << 128`: a negative value is out of range unless it is zero.
-    if negative && number != 0 {
-        return None;
-    }
     let hex = format!("{number:032x}");
     Some(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
@@ -1243,6 +1643,7 @@ mod tests {
                 BrowserUseCloudOptions::default(),
                 concat!(
                     r#"{"timeout":60,"proxyCountryCode":"us","solveCaptchas":true,"#,
+                    r#""pdfRendererEnabled":true,"allowResizing":false,"#,
                     r#""browserScreenWidth":1120,"browserScreenHeight":780}"#,
                 ),
             ),
@@ -1250,11 +1651,19 @@ mod tests {
                 BrowserUseCloudOptions {
                     timeout_minutes: 240,
                     profile: Some("profile-42".into()),
+                    allow_resizing: true,
+                    solve_captchas: false,
+                    pdf_renderer_enabled: false,
+                    network_policy_id: Some(EXTENSION_B.to_uppercase()),
+                    metadata: BTreeMap::from([("env".into(), "staging".into()), ("run".into(), "42".into())]),
                     ..Default::default()
                 },
                 concat!(
-                    r#"{"timeout":240,"proxyCountryCode":"us","solveCaptchas":true,"profileId":"profile-42","#,
-                    r#""browserScreenWidth":1120,"browserScreenHeight":780}"#,
+                    r#"{"timeout":240,"proxyCountryCode":"us","solveCaptchas":false,"#,
+                    r#""pdfRendererEnabled":false,"allowResizing":true,"profileId":"profile-42","#,
+                    r#""networkPolicyId":"11111111-2222-4333-8444-555555555555","#,
+                    r#""browserScreenWidth":1120,"browserScreenHeight":780,"#,
+                    r#""metadata":{"env":"staging","run":"42"}}"#,
                 ),
             ),
             (
@@ -1266,7 +1675,8 @@ mod tests {
                 },
                 concat!(
                     r#"{"timeout":60,"extensionIds":["6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"],"#,
-                    r#""solveCaptchas":true,"browserScreenWidth":1280,"browserScreenHeight":900}"#,
+                    r#""proxyCountryCode":null,"solveCaptchas":true,"pdfRendererEnabled":true,"#,
+                    r#""allowResizing":false,"browserScreenWidth":1280,"browserScreenHeight":900}"#,
                 ),
             ),
         ];
@@ -1277,6 +1687,180 @@ mod tests {
             cloud.stop().await.unwrap();
             assert_eq!(String::from_utf8(server.requests()[0].body.clone()).unwrap(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn cdp_discovery_preserves_query_strings_and_trailing_slashes() {
+        assert_eq!(version_url("http://127.0.0.1:9222"), "http://127.0.0.1:9222/json/version");
+        assert_eq!(version_url("http://127.0.0.1:9222/"), "http://127.0.0.1:9222/json/version");
+        assert_eq!(
+            version_url("https://cdp.browser-use.com/browser/1/?token=abc&v=4"),
+            "https://cdp.browser-use.com/browser/1/json/version?token=abc&v=4"
+        );
+        assert_eq!(
+            version_url("https://cdp.browser-use.com/browser/1/json/version?token=abc#frag"),
+            "https://cdp.browser-use.com/browser/1/json/version?token=abc"
+        );
+
+        let server = FakeServer::start(|r, base| match r.method.as_str() {
+            "POST" => reply(
+                200,
+                serde_json::json!({
+                    "id": "tok",
+                    "cdpUrl": format!("{base}/session/tok/?token=xyz"),
+                }),
+            ),
+            "GET" => reply(200, serde_json::json!({"webSocketDebuggerUrl": "wss://cdp.test/devtools/tok"})),
+            _ => reply(200, serde_json::json!({"id": "tok"})),
+        })
+        .await;
+        let mut cloud = cloud(&server, BrowserUseCloudOptions::default(), &Waits::default());
+        let connection = cloud.start().await.unwrap();
+        assert_eq!(connection.cdp_url, "wss://cdp.test/devtools/tok");
+        cloud.stop().await.unwrap();
+        let paths: Vec<_> = server.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect();
+        assert_eq!(
+            paths,
+            ["POST /api/v4/browsers", "GET /session/tok/json/version?token=xyz", "PATCH /api/v4/browsers/tok"]
+        );
+    }
+
+    #[test]
+    fn v4_options_are_validated_before_any_request() {
+        for timeout in [0, 241] {
+            let options = BrowserUseCloudOptions { timeout_minutes: timeout, ..Default::default() };
+            let error = BrowserUseCloudBrowser::new("key", options).err().unwrap();
+            assert!(error.to_string().contains("timeout_minutes"), "{timeout}: {error}");
+        }
+        for viewport in [(319, 780), (6145, 780), (1120, 319), (1120, 3457)] {
+            let options = BrowserUseCloudOptions { viewport: Some(viewport), ..Default::default() };
+            let error = BrowserUseCloudBrowser::new("key", options).err().unwrap();
+            assert!(error.to_string().contains("viewport"), "{viewport:?}: {error}");
+        }
+        let bad_policy = BrowserUseCloudOptions { network_policy_id: Some("not-a-uuid".into()), ..Default::default() };
+        assert!(BrowserUseCloudBrowser::new("key", bad_policy).err().unwrap().to_string().contains("UUID"));
+        let metadata: BTreeMap<String, String> = (0..11).map(|i| (format!("k{i}"), format!("v{i}"))).collect();
+        let too_many = BrowserUseCloudOptions { metadata, ..Default::default() };
+        assert!(
+            BrowserUseCloudBrowser::new("key", too_many).err().unwrap().to_string().contains("at most 10 metadata")
+        );
+        for (key, value) in [("url", "https://ops:m3ta-pw@h.test/"), ("https://ops:k3y-pw@h.test/", "ok")] {
+            let options =
+                BrowserUseCloudOptions { metadata: BTreeMap::from([(key.into(), value.into())]), ..Default::default() };
+            let error = BrowserUseCloudBrowser::new("key", options).err().unwrap();
+            assert!(error.to_string().contains("credential"), "{key}: {error}");
+            assert!(!error.to_string().contains("-pw"), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn region_selects_us_and_eu_api_roots() {
+        let us = BrowserUseCloudBrowser::new("key", BrowserUseCloudOptions::default()).unwrap();
+        assert_eq!(us.api.root, "https://api.browser-use.com/api/v4");
+        let eu = BrowserUseCloudBrowser::new(
+            "key",
+            BrowserUseCloudOptions { region: BrowserUseRegion::Eu, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(eu.api.root, "https://api.eu.browser-use.com/api/v4");
+        let running_eu = BrowserUseCloudBrowser::running_in_region("key", "b1", BrowserUseRegion::Eu);
+        assert_eq!(running_eu.api.root, "https://api.eu.browser-use.com/api/v4");
+        let inspect_eu = BrowserUseCloudBrowser::inspect_in_region("key", "b1", BrowserUseRegion::Eu);
+        assert_eq!(inspect_eu.api.root, "https://api.eu.browser-use.com/api/v4");
+        assert!(!inspect_eu.owned);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kept_browser_proxy_and_downloads_endpoints_work_without_stopping_on_drop() {
+        let server = FakeServer::start(|r, _| match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/api/v4/browsers/kept/proxy") => {
+                reply(200, serde_json::json!({"mode": "managed", "country": "us", "exitIp": "198.51.100.7"}))
+            }
+            ("PATCH", "/api/v4/browsers/kept/proxy") => {
+                reply(200, serde_json::json!({"mode": "direct", "country": null, "exitIp": "203.0.113.9"}))
+            }
+            ("GET", path) if path.starts_with("/api/v4/browsers/kept/downloads") => reply(
+                200,
+                serde_json::json!({
+                    "files": [{
+                        "path": "report.pdf",
+                        "size": 2048,
+                        "lastModified": "2026-12-21T10:00:00Z",
+                        "url": "https://downloads.test/report.pdf?sig=1"
+                    }],
+                    "nextCursor": "next/token+1=",
+                    "hasMore": true
+                }),
+            ),
+            _ => (404, vec![], vec![]),
+        })
+        .await;
+        let waits = Waits::default();
+        let kept =
+            BrowserUseCloudBrowser::inspect_with_seams("key", "kept", &server.base, waits.clock(), waits.sleep());
+        let proxy = kept.get_proxy().await.unwrap();
+        assert_eq!(
+            proxy,
+            CloudProxyView {
+                mode: CloudProxyMode::Managed,
+                country: Some("us".into()),
+                exit_ip: Some("198.51.100.7".into()),
+            }
+        );
+        let updated = kept
+            .update_proxy(CloudProxyUpdate { mode: Some(CloudProxyMode::Direct), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(updated.mode, CloudProxyMode::Direct);
+        assert_eq!(updated.exit_ip.as_deref(), Some("203.0.113.9"));
+        assert!(
+            kept.update_proxy(CloudProxyUpdate { mode: Some(CloudProxyMode::Custom), ..Default::default() })
+                .await
+                .is_err()
+        );
+        let downloads = kept.downloads(Some(25), Some("cur/1+a="), true).await.unwrap();
+        assert_eq!(downloads.files.len(), 1);
+        assert_eq!(downloads.files[0].path, "report.pdf");
+        assert_eq!(downloads.files[0].url.as_deref(), Some("https://downloads.test/report.pdf?sig=1"));
+        assert!(downloads.has_more);
+        assert_eq!(downloads.next_cursor.as_deref(), Some("next/token+1="));
+        assert!(kept.downloads(Some(0), None, false).await.is_err());
+        assert!(kept.downloads(Some(101), None, false).await.is_err());
+        drop(kept);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let paths: Vec<_> = server.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect();
+        assert_eq!(
+            paths,
+            [
+                "GET /api/v4/browsers/kept/proxy",
+                "PATCH /api/v4/browsers/kept/proxy",
+                "GET /api/v4/browsers/kept/downloads?limit=25&cursor=cur%2F1%2Ba%3D&includeUrls=true",
+            ]
+        );
+    }
+
+    #[test]
+    fn live_viewer_url_preserves_fragment_byte_for_byte_and_replaces_duplicates() {
+        let raw = "https://live.browser-use.com/view?foo=1&readOnly=false&ui=true&fit=0#wss=wss%3A%2F%2Flive.test%2Fws%3Ftoken%3Da%2Bb%3D1";
+        let watch =
+            live_viewer_url(raw, LiveViewOptions { read_only: true, ui: Some(false), fit: false, stats: false });
+        assert_eq!(
+            watch,
+            "https://live.browser-use.com/view?foo=1&readOnly=true&ui=false#wss=wss%3A%2F%2Flive.test%2Fws%3Ftoken%3Da%2Bb%3D1"
+        );
+        let encoded = "https://live.browser-use.com/view?keep=a%20b&read%4Fnly=false&u%69=true&f%69t=0&st%61ts=false#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3D1";
+        assert_eq!(
+            live_viewer_url(encoded, LiveViewOptions { read_only: true, ui: Some(false), fit: true, stats: true }),
+            "https://live.browser-use.com/view?keep=a%20b&readOnly=true&ui=false&fit=1&stats=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3D1"
+        );
+        let fitted = live_viewer_url(&watch, LiveViewOptions { read_only: false, ui: None, fit: true, stats: true });
+        assert_eq!(
+            fitted,
+            "https://live.browser-use.com/view?foo=1&ui=false&fit=1&stats=true#wss=wss%3A%2F%2Flive.test%2Fws%3Ftoken%3Da%2Bb%3D1"
+        );
+        let bare = "https://live.browser-use.com/#wss=wss://x?token=t";
+        assert_eq!(live_viewer_url(bare, LiveViewOptions::default()), bare);
     }
 
     #[test]

@@ -51,8 +51,22 @@ type BrowserOptions struct {
 	// CloudExtensions are up to three IDs of ready extensions on the Browser Use Cloud account, loaded into a cloud
 	// browser.
 	CloudExtensions []string
-	// CloudTimeoutMinutes is how long a cloud browser may live: 15 when it is zero, and the service allows up to 240.
+	// CloudTimeoutMinutes is how long a cloud browser may live: 60 when it is zero, and the service allows 1 to 240.
 	CloudTimeoutMinutes int
+	// CloudRegion is the Browser Use Cloud region a cloud browser runs in (us or eu).
+	CloudRegion CloudRegion
+	// CloudAllowResizing lets the cloud live viewer resize the remote viewport; false by default.
+	CloudAllowResizing bool
+	// CloudNetworkPolicyID attaches a Browser Use Cloud network policy UUID to the cloud browser.
+	CloudNetworkPolicyID string
+	// CloudSolveCaptchas configures Browser Use Cloud's built-in CAPTCHA solver (true when nil).
+	CloudSolveCaptchas *bool
+	// CloudPDFRendererEnabled configures Browser Use Cloud's built-in PDF renderer (true when nil).
+	CloudPDFRendererEnabled *bool
+	// CloudNoProxy disables the Browser Use Cloud proxy for a direct connection; cannot be combined with ProxyCountry.
+	CloudNoProxy bool
+	// CloudMetadata attaches up to 10 key-value labels to the cloud browser.
+	CloudMetadata map[string]string
 	// Extension drives the user's own Chrome through the fastbrowse extension, in a tab group of the run's own.
 	Extension bool
 	// ExtensionBrowser is the label of the connected browser to use when more than one has the extension.
@@ -171,6 +185,16 @@ func runParams(runID, task string, browser BrowserOptions, options RunOptions) (
 		minutes := int64(browser.CloudTimeoutMinutes)
 		params.CloudTimeoutMinutes = &minutes
 	}
+	if browser.CloudRegion != "" {
+		region := browser.CloudRegion
+		params.CloudRegion = &region
+	}
+	params.CloudAllowResizing = browser.CloudAllowResizing
+	params.CloudNetworkPolicyID = optional(browser.CloudNetworkPolicyID)
+	params.CloudSolveCaptchas = browser.CloudSolveCaptchas
+	params.CloudPdfRendererEnabled = browser.CloudPDFRendererEnabled
+	params.CloudNoProxy = browser.CloudNoProxy
+	params.CloudMetadata = browser.CloudMetadata
 	if options.AllowedOrigins != nil {
 		// The wire omits an empty list, which would turn a grant of nothing into an unscoped run.
 		if len(options.AllowedOrigins) == 0 {

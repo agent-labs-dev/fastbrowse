@@ -41,7 +41,9 @@ reported steps, known cost lines and finished recordings. A server-side cancella
 a run ends on; and `OnEvent` and `OnFrame` to follow a run as it goes. The
 [project README](https://github.com/agent-labs-dev/fastbrowse) covers the statuses, citations and costs.
 
-`BrowserOptions` also takes `CloudExtensions` and `CloudTimeoutMinutes` for a cloud browser. A run reads pages over
+`BrowserOptions` also takes `CloudExtensions`, `CloudTimeoutMinutes` (60 by default, 1 to 240), `CloudRegion` (`Us` or
+`Eu`), `CloudAllowResizing`, `CloudNetworkPolicyId`, `CloudSolveCaptchas`, `CloudPdfRendererEnabled`, `CloudNoProxy`
+and `CloudMetadata` for a cloud browser. A run reads pages over
 HTTP until the task needs a browser: `RunOptions.Fetch` never starts one, and `RunOptions.BrowserFirst` starts one
 from the first step (the protocol's `browser` field; `RunOptions.Browser` says which browser). The server refuses the
 two together. `RunOptions.AllowedOrigins` limits the documents a run may open, read and control to those exact

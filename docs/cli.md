@@ -46,7 +46,15 @@ fastbrowse "Log in as standard_user with the saved password and add the backpack
 | `--hosted` | send the whole run to the hosted fastbrowse API, which runs the agent, its models and the browser and bills the account of the key in `FASTBROWSE_API_KEY` (`FASTBROWSE_BASE_URL` points it at another deployment); both are read from the process environment, then from `.env` in the working directory. The task, `--start`, `--context`, `--authorize`, `--secret`, `--input`, `--max-steps`, `--max-seconds`, `--max-dollars`, `--output-schema`, `--allowed-origin` and `--json` go with it, and a secret's value is sent for the run, typed only on its origin. Ctrl-C cancels the run on the service, waiting up to a minute for a submission still in flight to name its run and up to a minute for the cancel to be answered. `--json` prints the run as the API returns it |
 | `--cloud-profile ID` | with `--cloud`, run on a signed-in Browser Use Cloud profile |
 | `--proxy-country CC` | with `--cloud`, browse from that country (`uk`, `de`, ...; default `us`); starts the cloud browser before reading |
-| `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome; does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
+| `--no-proxy` | with `--cloud`, disable the Browser Use Cloud proxy for a direct connection; cannot be combined with `--proxy-country`; starts the cloud browser before reading |
+| `--viewport WIDTHxHEIGHT` | with `--cloud`, the screen size requested from the cloud Chrome (320x320 to 6144x3456); does not emulate mobile, touch, device scale or user agent. Refused without `--cloud` |
+| `--cloud-region REGION` | with `--cloud`, select the Browser Use Cloud region: `us` or `eu` (default `us`, or `FASTBROWSE_CLOUD_REGION`) |
+| `--cloud-allow-resizing` | with `--cloud`, let the 60fps live viewer resize the remote viewport (off by default to keep stealth dimensions fixed) |
+| `--cloud-network-policy-id ID` | with `--cloud`, attach a Browser Use Cloud network policy UUID; starts the cloud browser before reading |
+| `--no-cloud-solve-captchas` | with `--cloud`, disable Browser Use Cloud's built-in CAPTCHA solver |
+| `--no-cloud-pdf-renderer` | with `--cloud`, disable Browser Use Cloud's built-in PDF renderer |
+| `--cloud-timeout-minutes MINUTES` | with `--cloud`, set how long the cloud browser may live, 1 to 240 minutes (default 60) |
+| `--cloud-extension ID` | with `--cloud`, load a Browser Use Cloud extension UUID (repeatable, up to 3); starts the cloud browser before reading |
 | `--fetch` | read pages over HTTP with no browser, for a task that only reads; a page it cannot read, such as one scripts build, ends the run `blocked` and says to use a browser |
 | `--browser` | start a cloud browser from the first step, rather than reading over HTTP until the task needs one; extension runs already start in Chrome |
 | `--attach` | with the extension, drive the window you have open instead of a tab of its own |
@@ -88,17 +96,22 @@ Some flags are refused together, with exit status 1 before the run starts. `fast
 
 - `--fetch` starts no browser and its pages can only follow links and scroll, so it refuses every browser flag: `--browser`,
   `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`, `--cloud-profile`, `--cdp-url`,
-  `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--viewport`, `--record`,
-  `--downloads`, `--cursor` and `--open-chrome`.
+  `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`, `--no-proxy`, `--viewport`,
+  `--cloud-region`, `--cloud-allow-resizing`, `--cloud-network-policy-id`, `--no-cloud-solve-captchas`,
+  `--no-cloud-pdf-renderer`, `--cloud-timeout-minutes`, `--cloud-extension`, `--record`, `--downloads`, `--cursor` and
+  `--open-chrome`.
 - `--fetch` also refuses every flag that types, attaches or submits: `--secret`, `--bitwarden`, `--input`, `--file`
   and `--authorize`.
 - `--hosted` refuses every flag that picks or shapes a browser on this machine or writes a file here, and the flags
   the API has no field for: `--cloud`, `--local`, `--extension`, `--extension-browser`, `--headed`, `--profile`,
   `--cloud-profile`, `--cdp-url`, `--cdp-port`, `--attach`, `--target-match`, `--foreground`, `--proxy-country`,
-  `--viewport`, `--fetch`, `--browser`, `--open-chrome`, `--record`, `--downloads`, `--trace`, `--cursor`,
-  `--no-cursor`, `--bitwarden`, `--file`, `--max-llm-calls` and `--max-jev-calls`.
+  `--no-proxy`, `--viewport`, `--cloud-region`, `--cloud-allow-resizing`, `--cloud-network-policy-id`,
+  `--no-cloud-solve-captchas`, `--no-cloud-pdf-renderer`, `--cloud-timeout-minutes`, `--cloud-extension`, `--fetch`,
+  `--browser`, `--open-chrome`, `--record`, `--downloads`, `--trace`, `--cursor`, `--no-cursor`, `--bitwarden`, `--file`,
+  `--max-llm-calls` and `--max-jev-calls`.
 - `--cloud` refuses `--headed`, `--profile`, `--cdp-url`, `--cdp-port`, `--extension`, `--extension-browser`,
   `--attach`, `--target-match` and `--open-chrome`.
+- `--no-proxy` cannot be combined with `--proxy-country`.
 
 The CLI refuses `--headed`, `--profile`, `--cdp-url` and `--cdp-port`. A profile of its own, a headless Chrome or a
 DevTools endpoint is the Python, Node and Go SDKs' job: see [A profile of its own](#a-profile-of-its-own) and
