@@ -40,9 +40,14 @@ test('the electron and panel subpaths resolve with declarations, no electron imp
     const dts = readFileSync(new URL(name, electronDir), 'utf8');
     assert.doesNotMatch(dts, /from ['"]electron['"]/, name);
   }
-  // `panel.js` runs in a sandboxed renderer with no Node or bundler, so it must carry zero runtime imports.
+  // `panel.js` runs in a sandboxed renderer with no Node or bundler, so it must carry zero runtime imports,
+  // and its declarations must stay free of Node-only SDK modules (`run.d.ts`, `errors.d.ts`).
   const panelJs = readFileSync(new URL('panel.js', electronDir), 'utf8');
   assert.doesNotMatch(panelJs, /^\s*import\b/m);
+  for (const name of ['panel.d.ts', 'types.d.ts']) {
+    const dts = readFileSync(new URL(name, electronDir), 'utf8');
+    assert.doesNotMatch(dts, /from ['"]\.\.\/(run|errors)\.js['"]/, name);
+  }
 });
 
 test('the package name resolves to the built ES module, with its declarations beside it', async () => {

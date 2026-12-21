@@ -176,7 +176,8 @@ export class Relay {
 
   constructor(options: RelayOptions) {
     this.#surface = options.surface;
-    this.#allowed = options.allowed ?? allowedMethods();
+    const source = options.allowed ?? allowedMethods();
+    this.#allowed = new Set([...source].filter(method => !NEVER_RELAYED.has(method)));
     this.#identity = options.identity;
     this.#appVersion = options.appVersion;
   }

@@ -53,6 +53,20 @@ test('hello gives the shim the protocol, the identity and the methods', async ()
   assert.equal(reply?.result.extensionVersion, '9.9.9');
   assert.equal(reply?.result.keepsRunTabs, true);
   assert.ok(reply?.result.methods.includes('Page.navigate'));
+  assert.ok(!reply?.result.methods.includes('Target.getTargets'));
+});
+
+test('mutating the caller allowlist after Relay construction does not change relayed methods', async () => {
+  const surface = new FakeSurface();
+  const mutable = new Set(['Page.navigate']);
+  const relay = new Relay({ surface, allowed: mutable, identity, appVersion: '9.9.9' });
+  mutable.add('Runtime.evaluate');
+  const sent: Record<string, any>[] = [];
+  const run = relay.connect(message => sent.push(message));
+  await run.receive({ id: 1, op: 'newTab', url: 'https://example.com' });
+  const tabId = sent.find(m => m.id === 1)?.result.tabId as number;
+  await run.receive({ id: 2, op: 'cdp', tabId, method: 'Runtime.evaluate', params: { expression: '1' } });
+  assert.match(sent.find(m => m.id === 2)?.error ?? '', /not relayed/);
 });
 
 test('a tab loads before the debugger attaches, and opens in the profile partition', async () => {

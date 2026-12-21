@@ -1,8 +1,17 @@
 // Domain types shared between an Electron host's main process and its run panel renderer. Type-only so browser
 // renderers can import them without pulling in any Node modules.
 
-import type { BrowserEvent, BrowserWarningEvent, ImagesHeldEvent, Status, StepEvent } from '../protocol.ts';
-import type { AuthorizeRequest } from '../run.ts';
+import type {
+  BrowserEvent,
+  BrowserWarningEvent,
+  ImagesHeldEvent,
+  RunAuthorizeParams,
+  Status,
+  StepEvent,
+} from '../protocol.ts';
+
+/** A step the run holds for the person: what it would do, and why it is held. */
+export type AuthorizeRequest = Omit<RunAuthorizeParams, 'run_id'>;
 
 export interface StartRequest {
   task: string;

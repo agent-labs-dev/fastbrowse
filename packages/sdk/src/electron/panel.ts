@@ -2,8 +2,8 @@
 // runtime imports, so any renderer or test can consume it without Node or a bundler.
 
 import type { ImagesHeldEvent, Refuser, StepResult } from '../protocol.ts';
-import type { AuthorizeRequest } from '../run.ts';
 import type {
+  AuthorizeRequest,
   Ending,
   Ledger,
   PanelMessage,
@@ -14,7 +14,17 @@ import type {
   TabView,
 } from './types.ts';
 
-export type { Ending, Ledger, PanelMessage, RunEventPayload, RunRecord, SecretSummary, StartRequest, TabView };
+export type {
+  AuthorizeRequest,
+  Ending,
+  Ledger,
+  PanelMessage,
+  RunEventPayload,
+  RunRecord,
+  SecretSummary,
+  StartRequest,
+  TabView,
+};
 
 export type ImagesHeldReason = ImagesHeldEvent['reason'];
 type StepOutcome = StepResult['outcome'];
