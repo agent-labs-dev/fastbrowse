@@ -35,12 +35,18 @@ def clean(path: Path) -> None:
             kept.append(record)
             continue
         try:
-            kept.append(json.dumps(without_links(json.loads(record)), ensure_ascii=False))
-        except json.JSONDecodeError:
+            # Non-ASCII stays escaped: a literal U+2028 would split the row for a reader that uses `splitlines`.
+            kept.append(json.dumps(without_links(json.loads(record))))
+        except (ValueError, RecursionError):
+            # A raise here would stop the sweep and so withhold every file of the run.
             print(f"::warning::dropped an unreadable record of {path.name}")
+    cleaned = "\n".join(kept)
+    # A dropped last record takes the final newline with it, and a resumed run appends to this file.
+    if lines and cleaned and not cleaned.endswith("\n"):
+        cleaned += "\n"
     # A new file, not a write in place: a mirror's files are hard links to the run's own.
     path.unlink()
-    path.write_text("\n".join(kept), encoding="utf-8")
+    path.write_text(cleaned, encoding="utf-8")
 
 
 def main() -> None:
