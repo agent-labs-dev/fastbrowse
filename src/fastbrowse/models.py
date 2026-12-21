@@ -644,6 +644,37 @@ class AuthorizeRequest(Frozen):
     """The decision model's probability that the task asks for the step."""
 
 
+class SessionStopReason(StrEnum):
+    """Why an externally driven action batch stopped."""
+
+    COMPLETED = "completed"
+    PAGE_CHANGED = "page_changed"
+    REFUSED = "refused"
+    SCREENSHOT = "screenshot"
+    TERMINAL = "terminal"
+
+
+class SessionActionOutcome(StrEnum):
+    """What happened to one action in a `session/act` batch."""
+
+    EXECUTED = "executed"
+    REFUSED = "refused"
+    FAILED = "failed"
+    REDRAWN = "redrawn"
+    READ = "read"
+    SCREENSHOT = "screenshot"
+
+
+class SessionGiveUpStatus(StrEnum):
+    """Why an external driver gives up on a session short of `done`."""
+
+    NEEDS_LOGIN = "needs_login"
+    NEEDS_INPUT = "needs_input"
+    BOT_CHECK = "bot_check"
+    REFUSED = "refused"
+    SITE_FAILED = "site_failed"
+
+
 type ApproveCheck = Callable[[AuthorizeRequest], Awaitable[bool]]
 """Asked about a held step: True sends it, and False or a raise declines it once, so the driver picks another step."""
 type EventHandler = Callable[[StepEvent | BrowserEvent | BrowserWarningEvent | ImagesHeldEvent], Awaitable[None]]

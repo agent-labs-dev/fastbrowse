@@ -484,6 +484,26 @@ and when it started, and nothing about the task, the page or a secret. A run you
 the error rate and the mean priced cost; `--file PATH` reads a log other than the one the variable names, and `--json`
 prints the summary as JSON.
 
+## Turn-by-turn sessions
+
+`fastbrowse serve --stdio` also supports externally driven turn-by-turn sessions (`session/open`, `session/act`,
+`session/done`, `session/give_up`, and `session/close`) so another caller or model can pick each browser step while
+fastbrowse enforces observation, control numbering, Jev authorization gates, secret resolution and redaction, frame
+holds, quote-checked completion, and budget limits.
+
+- **Lifecycle:** `session/open` starts a browser (unless `fetch` is true) and returns the initial masked page.
+  `session/act` runs one or more actions in order, stopping early on page change, refusal, screenshot, or a terminal
+  outcome. `session/done` verifies cited claims and structured data against shown pages (a refusal keeps the session
+  open and returns notices on `page`). `session/give_up` ends the session with a non-complete status, and
+  `session/close` releases browser and recording resources idempotently. `run/cancel` and client EOF also tear down an
+  active session, and `max_seconds` / `max_dollars` limits stop the browser even while waiting between turns.
+- **Decision-only setup:** because the caller supplies its own driver LLM, `session/*` requires only a decision model
+  key (such as `TYPESAFE_API_KEY`, or another `FASTBROWSE_DECISION_SOURCE` in [docs/jev.md](jev.md)) and needs no
+  action LLM key. If an action LLM is configured, it stays available for fallback operations; malformed explicit LLM
+  settings are still refused.
+- **SDK:** in Node and TypeScript, call `Fastbrowse.openSession(task, options)` on a subprocess `Fastbrowse` client
+  (`packages/sdk/README.md`).
+
 ## Troubleshooting
 
 [Troubleshooting](troubleshooting.md) covers each status: what it means, common causes and the next step.

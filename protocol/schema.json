@@ -2430,23 +2430,25 @@
         },
         "tally": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Tally"
+          "default": null
         },
         "within": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Within"
+          "default": null
         }
       },
       "required": [
@@ -2555,13 +2557,14 @@
         },
         "data": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/JsonValue"
+            },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Data"
+          "default": null
         },
         "cites": {
           "default": [],

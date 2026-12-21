@@ -510,7 +510,7 @@ pub enum SessionAction {
         key: String,
     },
     Scroll {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         down: bool,
     },
@@ -519,7 +519,7 @@ pub enum SessionAction {
     },
     Drag {
         id: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<String>,
     },
     Upload {
@@ -534,11 +534,11 @@ pub enum SessionAction {
     },
     Back,
     ReadText {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         page: Option<String>,
         from: u64,
         lines: u64,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         find: Option<String>,
     },
     ReadControls {
@@ -1215,8 +1215,8 @@ impl Schema for SessionClaim {
                 Field::required("text", Ty::Str),
                 Field::required("quotes", Ty::list(Ty::Str)),
                 Field::default("pages", Ty::list(Ty::Str), Value::Array(vec![])),
-                Field::default("tally", Ty::optional(Ty::Any), Value::Null),
-                Field::default("within", Ty::optional(Ty::Any), Value::Null),
+                Field::default("tally", Ty::optional(Ty::JsonValue), Value::Null),
+                Field::default("within", Ty::optional(Ty::JsonValue), Value::Null),
             ],
         )
         .ty()
@@ -1298,7 +1298,7 @@ impl Schema for SessionDoneParams {
                 Field::required("session_id", Ty::Str.constrained("minLength", 1)),
                 Field::default("answer", Ty::list(SessionClaim::ty()), Value::Array(vec![])),
                 Field::default("numbered", Ty::Bool, false),
-                Field::default("data", Ty::optional(Ty::Any), Value::Null),
+                Field::default("data", Ty::optional(Ty::JsonValue), Value::Null),
                 Field::default("cites", Ty::list(SessionDataCite::ty()), Value::Array(vec![])),
             ],
         )

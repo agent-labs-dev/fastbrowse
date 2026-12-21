@@ -8,7 +8,7 @@ public record EditAction(
     @JsonProperty("tool") String tool,
     @JsonProperty("id") String id,
     @JsonProperty("old") String old,
-    @JsonProperty("new") String new) {
+    @JsonProperty("new") String new_) {
 
     /** A builder for a {@code EditAction}, every field unset. */
     public static Builder builder() {
@@ -20,7 +20,7 @@ public record EditAction(
         private String tool;
         private String id;
         private String old;
-        private String new;
+        private String new_;
 
         private Builder() {}
 
@@ -39,13 +39,13 @@ public record EditAction(
             return this;
         }
 
-        public Builder new(String new) {
-            this.new = new;
+        public Builder new_(String new_) {
+            this.new_ = new_;
             return this;
         }
 
         public EditAction build() {
-            return new EditAction(tool, id, old, new);
+            return new EditAction(tool, id, old, new_);
         }
     }
 }

@@ -53,9 +53,64 @@ PUBLISHED_SHAPES = {
 }
 
 
+JAVA_KEYWORDS = {
+    "abstract",
+    "assert",
+    "boolean",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extends",
+    "final",
+    "finally",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "implements",
+    "import",
+    "instanceof",
+    "int",
+    "interface",
+    "long",
+    "native",
+    "new",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "short",
+    "static",
+    "strictfp",
+    "super",
+    "switch",
+    "synchronized",
+    "this",
+    "throw",
+    "throws",
+    "transient",
+    "try",
+    "void",
+    "volatile",
+    "while",
+}
+
+
 def camel(name: str) -> str:
     head, *rest = re.split(r"[_/-]", name)
-    return head + "".join(word[:1].upper() + word[1:] for word in rest)
+    ident = head + "".join(word[:1].upper() + word[1:] for word in rest)
+    return f"{ident}_" if ident in JAVA_KEYWORDS else ident
 
 
 def constant(value: str) -> str:

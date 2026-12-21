@@ -23,7 +23,7 @@ use fastbrowse_core::protocol::{
 };
 use fastbrowse_core::safety::Redactor;
 use fastbrowse_core::schema::Schema;
-use fastbrowse_core::telemetry::Ledger;
+use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -32,12 +32,65 @@ use crate::{
     redacted, redacted_error, redacted_receipt, redacting, refused, sink, stop_then, unfinished_start,
 };
 
+#[derive(Clone)]
+struct StoppedResources {
+    browser_used: Option<BrowserUsed>,
+    browser_cost: Vec<CostLine>,
+    recordings: Vec<PathBuf>,
+}
+
+struct SessionResources {
+    browser_session: Option<BrowserSession>,
+    owned: Option<Owned>,
+    metering_task: Option<tokio::task::JoinHandle<()>>,
+    recording: Filming,
+    warning_task: Option<WarningTask>,
+    warning_stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    stopped: Option<StoppedResources>,
+}
+
+impl SessionResources {
+    async fn stop(&mut self, task: &RunTask, chrome: &LocalChrome) -> StoppedResources {
+        if let Some(stopped) = &self.stopped {
+            return stopped.clone();
+        }
+        if let Some(metering) = self.metering_task.take() {
+            metering.abort();
+        }
+        let footage = match self.recording.lock().await.take() {
+            Some(filming) => Some(filming.stop().await),
+            None => None,
+        };
+        if let Some(session) = self.browser_session.take() {
+            let _ = session.close().await;
+        }
+        if let Some(stop) = self.warning_stop_tx.take() {
+            let _ = stop.send(());
+        }
+        if let Some(warning) = self.warning_task.take() {
+            warning.finish().await;
+        }
+        let used = self.owned.as_ref().map(|owned| browser_used(owned, task, chrome));
+        let mut browser_cost = Vec::new();
+        let encoding = async move {
+            match footage {
+                Some(footage) => footage.encode().await,
+                None => Vec::new(),
+            }
+        };
+        let recordings = stop_then(self.owned.take(), &mut browser_cost, encoding).await;
+        let stopped = StoppedResources { browser_used: used, browser_cost, recordings };
+        self.stopped = Some(stopped.clone());
+        stopped
+    }
+}
+
 /// An open browser session driven turn by turn by an external caller.
 ///
 /// The session owns its [`AgentSession`], [`BrowserSession`], owned browser process or cloud session, continuous
-/// cloud metering task, recording, and warning task. Terminal outcomes (`done` accepted, `give_up`, budget stop,
-/// fatal error, or cancellation) release the browser and recording immediately and cache the redacted outcome so
-/// [`Session::close`] is idempotent.
+/// cloud metering task, lifetime budget watcher, recording, and warning task. Terminal outcomes (`done` accepted,
+/// `give_up`, budget stop — including while idle between client turns — fatal error, or cancellation) release the
+/// browser and recording immediately and cache the redacted outcome so [`Session::close`] is idempotent.
 pub struct Session {
     session_id: String,
     agent: Option<AgentSession>,
@@ -49,22 +102,25 @@ pub struct Session {
     http: Http,
     told: Told,
     ledger: Arc<Ledger>,
-    browser_session: Option<BrowserSession>,
-    owned: Option<Owned>,
-    metering_task: Option<tokio::task::JoinHandle<()>>,
-    recording: Filming,
-    warning_task: Option<WarningTask>,
-    warning_stop_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    resources: Arc<tokio::sync::Mutex<SessionResources>>,
+    turn_lock: Arc<tokio::sync::Mutex<()>>,
+    idle_budget_stop: Arc<Mutex<Option<Option<BudgetExceeded>>>>,
+    budget_task: Option<tokio::task::JoinHandle<()>>,
     _scratch: Scratch,
     closed: Option<SessionCloseResult>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Trip cancellation and stop metering on drop; callers such as `serve` still await `close()` explicitly so
-        // owned browsers and recordings finish cleanly.
+        // Trip cancellation and stop background tasks on drop; callers such as `serve` still await `close()`
+        // explicitly so owned browsers and recordings finish cleanly.
         self.cancel.trip();
-        if let Some(task) = self.metering_task.take() {
+        if let Some(task) = self.budget_task.take() {
+            task.abort();
+        }
+        if let Ok(mut resources) = self.resources.try_lock()
+            && let Some(task) = resources.metering_task.take()
+        {
             task.abort();
         }
     }
@@ -107,8 +163,23 @@ impl Session {
 
     /// Execute one or more browser actions in order through fastbrowse's gates and return the resulting page state.
     pub async fn act(&mut self, actions: Vec<SessionAction>) -> Result<SessionActResult, RunError> {
+        let _turn = self.turn_lock.clone().lock_owned().await;
         if self.closed.is_some() {
             return Err(RunError::Invalid("session is already closed".into()));
+        }
+        if let Some(stop) = self.take_idle_budget_stop() {
+            let redacted = self.finalize_idle_budget_stop(stop).await?;
+            return redact_act(
+                SessionActResult {
+                    session_id: self.session_id.clone(),
+                    stop_reason: fastbrowse_core::protocol::SessionStopReason::Terminal,
+                    stopped_at: None,
+                    ran: Vec::new(),
+                    page: SessionPage::default(),
+                    terminal_result: Some(redacted),
+                },
+                &self.redactor,
+            );
         }
         self.learn_in(&json!(actions));
         let Some(agent) = self.agent.as_mut() else {
@@ -152,8 +223,21 @@ impl Session {
         data: Option<Value>,
         cites: Vec<SessionDataCite>,
     ) -> Result<SessionDoneResult, RunError> {
+        let _turn = self.turn_lock.clone().lock_owned().await;
         if self.closed.is_some() {
             return Err(RunError::Invalid("session is already closed".into()));
+        }
+        if let Some(stop) = self.take_idle_budget_stop() {
+            let redacted = self.finalize_idle_budget_stop(stop).await?;
+            return redact_done(
+                SessionDoneResult {
+                    session_id: self.session_id.clone(),
+                    accepted: false,
+                    page: None,
+                    result: Some(redacted),
+                },
+                &self.redactor,
+            );
         }
         self.learn_in(&json!({ "answer": answer, "data": data, "cites": cites }));
         let Some(agent) = self.agent.as_mut() else {
@@ -192,8 +276,16 @@ impl Session {
         status: SessionGiveUpStatus,
         reason: String,
     ) -> Result<SessionGiveUpResult, RunError> {
+        let _turn = self.turn_lock.clone().lock_owned().await;
         if self.closed.is_some() {
             return Err(RunError::Invalid("session is already closed".into()));
+        }
+        if let Some(stop) = self.take_idle_budget_stop() {
+            let redacted = self.finalize_idle_budget_stop(stop).await?;
+            return redact_give_up(
+                SessionGiveUpResult { session_id: self.session_id.clone(), result: redacted },
+                &self.redactor,
+            );
         }
         self.learn_in(&json!(reason));
         let Some(agent) = self.agent.as_mut() else {
@@ -227,8 +319,14 @@ impl Session {
     /// Idempotently close the session, release its browser and recording, and return its redacted final result or
     /// cancellation receipt.
     pub async fn close(&mut self) -> SessionCloseResult {
+        let _turn = self.turn_lock.clone().lock_owned().await;
         if let Some(cached) = &self.closed {
             return cached.clone();
+        }
+        if let Some(stop) = self.take_idle_budget_stop()
+            && let Ok(redacted) = self.finalize_idle_budget_stop(stop).await
+        {
+            return SessionCloseResult { session_id: self.session_id.clone(), result: Some(redacted), receipt: None };
         }
         self.cancel.trip();
         let receipt = self.teardown_cancelled().await;
@@ -253,21 +351,48 @@ impl Session {
         redacted_error(error, &self.redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
+    fn take_idle_budget_stop(&self) -> Option<Option<BudgetExceeded>> {
+        self.idle_budget_stop.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    async fn finalize_idle_budget_stop(&mut self, stop: Option<BudgetExceeded>) -> Result<RunResult, RunError> {
+        let Some(agent) = self.agent.as_mut() else {
+            return Err(RunError::Invalid("session is already closed".into()));
+        };
+        let result = agent
+            .finalize_budget_stop(stop)
+            .await
+            .map_err(|error| self.redact_error(RunError::Invalid(error.to_string())))?;
+        let finalized = self.teardown_terminal(result).await?;
+        let redacted = redact_run_result(finalized, &self.redactor)?;
+        self.closed = Some(SessionCloseResult {
+            session_id: self.session_id.clone(),
+            result: Some(redacted.clone()),
+            receipt: None,
+        });
+        Ok(redacted)
+    }
+
     async fn teardown_terminal(&mut self, result: RunResult) -> Result<RunResult, RunError> {
-        if !self.attach
-            && !result.status.waits_on_person()
-            && let Some(filming) = self.recording.lock().await.as_mut()
-        {
-            let _ = filming.show_result(&redacted(&self.http.trace, &self.task.task), &card(&result)).await;
+        if !self.attach && !result.status.waits_on_person() {
+            let recording = {
+                let resources = self.resources.lock().await;
+                resources.stopped.is_none().then(|| resources.recording.clone())
+            };
+            if let Some(recording) = recording
+                && let Some(filming) = recording.lock().await.as_mut()
+            {
+                let _ = filming.show_result(&redacted(&self.http.trace, &self.task.task), &card(&result)).await;
+            }
         }
-        let (browser_used, browser_cost, recordings) = self.stop_resources().await;
+        let StoppedResources { browser_used, browser_cost, recordings } = self.stop_resources().await;
         let mut result = finish(result, None, &self.told, Vec::new(), browser_cost, recordings)?;
         result.browser = browser_used;
         Ok(result)
     }
 
     async fn teardown_cancelled(&mut self) -> CancellationReceipt {
-        let (browser_used, browser_cost, recordings) = self.stop_resources().await;
+        let StoppedResources { browser_used, browser_cost, recordings } = self.stop_resources().await;
         let mut lines = self.ledger.breakdown().lines;
         lines.extend(browser_cost);
         let receipt = match cancelled(&self.told, lines, recordings, browser_used, self.cancel.reason()) {
@@ -278,34 +403,47 @@ impl Session {
         redacted_receipt(receipt, &redactor)
     }
 
-    async fn stop_resources(&mut self) -> (Option<BrowserUsed>, Vec<CostLine>, Vec<PathBuf>) {
-        if let Some(task) = self.metering_task.take() {
+    async fn stop_resources(&mut self) -> StoppedResources {
+        if let Some(task) = self.budget_task.take() {
             task.abort();
         }
-        let footage = match self.recording.lock().await.take() {
-            Some(filming) => Some(filming.stop().await),
-            None => None,
-        };
-        if let Some(session) = self.browser_session.take() {
-            let _ = session.close().await;
-        }
-        if let Some(stop) = self.warning_stop_tx.take() {
-            let _ = stop.send(());
-        }
-        if let Some(task) = self.warning_task.take() {
-            task.finish().await;
-        }
-        let used = self.owned.as_ref().map(|owned| browser_used(owned, &self.task, &self.chrome));
-        let mut browser_cost = Vec::new();
-        let encoding = async move {
-            match footage {
-                Some(footage) => footage.encode().await,
-                None => Vec::new(),
+        self.resources.lock().await.stop(&self.task, &self.chrome).await
+    }
+}
+
+fn spawn_idle_budget_watcher(
+    deadline: Option<std::time::Instant>,
+    ledger: Arc<Ledger>,
+    resources: Arc<tokio::sync::Mutex<SessionResources>>,
+    turn_lock: Arc<tokio::sync::Mutex<()>>,
+    idle_budget_stop: Arc<Mutex<Option<Option<BudgetExceeded>>>>,
+    task: RunTask,
+    chrome: LocalChrome,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if deadline.is_none() && ledger.limits.max_dollars.is_none() {
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        let clock = async {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                None => std::future::pending().await,
             }
         };
-        let recordings = stop_then(self.owned.take(), &mut browser_cost, encoding).await;
-        (used, browser_cost, recordings)
-    }
+        let stop = tokio::select! {
+            () = clock => None,
+            reached = ledger.browser_reached() => Some(reached),
+        };
+        // Serialize with in-flight turns: if a turn was running it handles the same trigger through `run_scoped` and
+        // marks `resources.stopped`, so this watcher only tears down resources when the session is idle between turns.
+        let _turn = turn_lock.lock().await;
+        let mut res = resources.lock().await;
+        if res.stopped.is_some() {
+            return;
+        }
+        res.stop(&task, &chrome).await;
+        *idle_budget_stop.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stop);
+    }))
 }
 
 fn spawn_cloud_metering(
@@ -536,6 +674,33 @@ async fn open_unboxed(
     let outcome = host.cancel.guard(Box::pin(setup)).await.ok();
     match outcome {
         Some(Ok((agent, mut reply))) => {
+            let deadline = agent.deadline();
+            let resources = Arc::new(tokio::sync::Mutex::new(SessionResources {
+                browser_session,
+                owned,
+                metering_task,
+                recording,
+                warning_task,
+                warning_stop_tx,
+                stopped: None,
+            }));
+            let turn_lock: Arc<tokio::sync::Mutex<()>> = Arc::default();
+            let idle_budget_stop: Arc<Mutex<Option<Option<BudgetExceeded>>>> = Arc::default();
+            let budget_task = reply
+                .terminal_result
+                .is_none()
+                .then(|| {
+                    spawn_idle_budget_watcher(
+                        deadline,
+                        ledger.clone(),
+                        resources.clone(),
+                        turn_lock.clone(),
+                        idle_budget_stop.clone(),
+                        task.clone(),
+                        chrome.clone(),
+                    )
+                })
+                .flatten();
             let mut session = Session {
                 session_id: session_id.clone(),
                 agent: Some(agent),
@@ -547,12 +712,10 @@ async fn open_unboxed(
                 http,
                 told,
                 ledger,
-                browser_session,
-                owned,
-                metering_task,
-                recording,
-                warning_task,
-                warning_stop_tx,
+                resources,
+                turn_lock,
+                idle_budget_stop,
+                budget_task,
                 _scratch: scratch,
                 closed: None,
             };
@@ -634,6 +797,19 @@ async fn open_unboxed(
                         result: Some(redacted.clone()),
                         receipt: None,
                     };
+                    let resources = Arc::new(tokio::sync::Mutex::new(SessionResources {
+                        browser_session: None,
+                        owned: None,
+                        metering_task: None,
+                        recording,
+                        warning_task: None,
+                        warning_stop_tx: None,
+                        stopped: Some(StoppedResources {
+                            browser_used: None,
+                            browser_cost: Vec::new(),
+                            recordings: Vec::new(),
+                        }),
+                    }));
                     let session = Session {
                         session_id: session_id.clone(),
                         agent: None,
@@ -645,12 +821,10 @@ async fn open_unboxed(
                         http,
                         told,
                         ledger,
-                        browser_session: None,
-                        owned: None,
-                        metering_task: None,
-                        recording,
-                        warning_task: None,
-                        warning_stop_tx: None,
+                        resources,
+                        turn_lock: Arc::default(),
+                        idle_budget_stop: Arc::default(),
+                        budget_task: None,
                         _scratch: scratch,
                         closed: Some(closed),
                     };
@@ -717,4 +891,71 @@ fn redact_give_up(mut reply: SessionGiveUpResult, redactor: &Mutex<Redactor>) ->
     let mut redacted = redact_wire(reply, redactor)?;
     redacted.result.final_frame = frame;
     Ok(redacted)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use fastbrowse_core::models::Limits;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn idle_budget_watcher_stops_resources_on_browser_dollar_limit_and_deadline() {
+        // 1. Cloud browser metering crossing max_dollars stops resources while idle between turns.
+        let ledger = Arc::new(Ledger::new(Limits { max_dollars: Some(0.05), ..Limits::default() }));
+        let resources = Arc::new(tokio::sync::Mutex::new(SessionResources {
+            browser_session: None,
+            owned: None,
+            metering_task: None,
+            recording: Arc::default(),
+            warning_task: None,
+            warning_stop_tx: None,
+            stopped: None,
+        }));
+        let turn_lock: Arc<tokio::sync::Mutex<()>> = Arc::default();
+        let idle_stop: Arc<Mutex<Option<Option<BudgetExceeded>>>> = Arc::default();
+        let watcher = spawn_idle_budget_watcher(
+            None,
+            ledger.clone(),
+            resources.clone(),
+            turn_lock,
+            idle_stop.clone(),
+            RunTask::default(),
+            LocalChrome::default(),
+        )
+        .expect("max_dollars spawns watcher");
+        ledger.meter_browser(0.10);
+        watcher.await.unwrap();
+        assert!(resources.lock().await.stopped.is_some());
+        assert!(idle_stop.lock().unwrap().as_ref().is_some_and(Option::is_some));
+
+        // 2. max_seconds deadline stops resources while idle without requiring another turn.
+        let ledger = Arc::new(Ledger::new(Limits { max_seconds: Some(0.02), ..Limits::default() }));
+        let resources = Arc::new(tokio::sync::Mutex::new(SessionResources {
+            browser_session: None,
+            owned: None,
+            metering_task: None,
+            recording: Arc::default(),
+            warning_task: None,
+            warning_stop_tx: None,
+            stopped: None,
+        }));
+        let turn_lock: Arc<tokio::sync::Mutex<()>> = Arc::default();
+        let idle_stop: Arc<Mutex<Option<Option<BudgetExceeded>>>> = Arc::default();
+        let watcher = spawn_idle_budget_watcher(
+            Some(Instant::now() + Duration::from_millis(20)),
+            ledger,
+            resources.clone(),
+            turn_lock,
+            idle_stop.clone(),
+            RunTask::default(),
+            LocalChrome::default(),
+        )
+        .expect("deadline spawns watcher");
+        watcher.await.unwrap();
+        assert!(resources.lock().await.stopped.is_some());
+        assert!(idle_stop.lock().unwrap().as_ref().is_some_and(Option::is_none));
+    }
 }

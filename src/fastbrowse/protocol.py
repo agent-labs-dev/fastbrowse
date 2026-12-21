@@ -4,11 +4,13 @@ JSON-RPC 2.0, one message per line. Every shape that crosses the pipe is a model
 types generated for the JavaScript SDK are read from one definition.
 """
 
+from __future__ import annotations
+
 from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr
 
 from fastbrowse.models import (
     Authorization,
@@ -21,7 +23,11 @@ from fastbrowse.models import (
     Limits,
     LocalChrome,
     Operation,
+    RunResult,
     SecretRef,
+    SessionActionOutcome,
+    SessionGiveUpStatus,
+    SessionStopReason,
     StepEvent,
     StepResult,
 )
@@ -320,3 +326,297 @@ class RunAuthorizeParams(BaseModel):
     """The decision model's probability that the step cannot be undone."""
     requested: float | None
     """The decision model's probability that the task asks for the step."""
+
+
+class ClickAction(Params):
+    tool: Literal["click"]
+    id: str
+
+
+class TypeAction(Params):
+    tool: Literal["type"]
+    id: str
+    text: str
+
+
+class EditAction(Params):
+    tool: Literal["edit"]
+    id: str
+    old: str
+    new: str
+
+
+class TypeSecretAction(Params):
+    tool: Literal["type_secret"]
+    id: str
+    name: str
+
+
+class SelectAction(Params):
+    tool: Literal["select"]
+    id: str
+    option: str
+
+
+class KeyAction(Params):
+    tool: Literal["key"]
+    id: str
+    key: str
+
+
+class ScrollAction(Params):
+    tool: Literal["scroll"]
+    id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    down: bool
+
+
+class GotoAction(Params):
+    tool: Literal["goto"]
+    url: str
+
+
+class DragAction(Params):
+    tool: Literal["drag"]
+    id: str
+    to: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class UploadAction(Params):
+    tool: Literal["upload"]
+    id: str
+    file: str
+
+
+class HoverAction(Params):
+    tool: Literal["hover"]
+    id: str
+
+
+class SwitchTabAction(Params):
+    tool: Literal["switch_tab"]
+    tab: str
+
+
+class BackAction(Params):
+    tool: Literal["back"]
+
+
+class ReadTextAction(Params):
+    tool: Literal["read_text"]
+    page: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    from_: int = Field(alias="from", ge=0, title="From")
+    lines: int = Field(ge=0)
+    find: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ReadControlsAction(Params):
+    tool: Literal["read_controls"]
+    from_: int = Field(alias="from", ge=0, title="From")
+    count: int = Field(ge=0)
+
+
+class CloseAction(Params):
+    tool: Literal["close"]
+
+
+class ScreenshotAction(Params):
+    tool: Literal["screenshot"]
+
+
+class WaitAction(Params):
+    tool: Literal["wait"]
+    seconds: float
+
+
+class DialogAction(Params):
+    tool: Literal["dialog"]
+
+
+type SessionAction = (
+    ClickAction
+    | TypeAction
+    | EditAction
+    | TypeSecretAction
+    | SelectAction
+    | KeyAction
+    | ScrollAction
+    | GotoAction
+    | DragAction
+    | UploadAction
+    | HoverAction
+    | SwitchTabAction
+    | BackAction
+    | ReadTextAction
+    | ReadControlsAction
+    | CloseAction
+    | ScreenshotAction
+    | WaitAction
+    | DialogAction
+)
+
+
+class SessionRanAction(BaseModel):
+    """One action from a `session/act` request that ran, paired with its input index and outcome."""
+
+    index: int = Field(ge=0)
+    action: SessionAction
+    outcome: SessionActionOutcome
+
+
+class SessionPage(BaseModel):
+    """The masked page state returned to an external driver after opening, acting, or a refused `done`."""
+
+    url: str
+    title: str
+    rendered: str
+    notices: tuple[str, ...]
+    screenshot: Image | None
+    step: int = Field(ge=0)
+
+
+class SessionDataCite(Params):
+    """The passages one top-level field of `data` came from, quoted verbatim from shown pages."""
+
+    field: str
+    quotes: tuple[str, ...]
+
+
+class SessionClaim(Params):
+    """One claim supplied by an external driver at `session/done`, citing verbatim page quotes."""
+
+    text: str
+    quotes: tuple[str, ...]
+    pages: tuple[str, ...] = ()
+    tally: JsonValue | None = None
+    within: JsonValue | None = None
+
+
+class SessionOpenParams(Params):
+    """Open an externally driven browser session and return the initial masked page."""
+
+    session_id: str = Field(min_length=1)
+    secrets: tuple[SecretRef, ...] = ()
+    frames: bool = False
+    until: bool = False
+    authorize: bool = False
+    task: str
+    start: str | None = None
+    context: str | None = None
+    """Background the run may use and never reads as the task, such as where the request came from."""
+    inputs: dict[str, str] | None = None
+    attachments: tuple[RunAttachment, ...] = ()
+    limits: Limits | None = None
+    authorization: Authorization | None = None
+    output_schema: dict[str, Any] | None = None
+    """The shape of `RunResult.data`, as JSON Schema draft 2020-12 with an object at its root."""
+    downloads: Path | None = None
+    record: Path | None = None
+    cursor: bool | None = None
+    """Draw the agent's cursor inside the page, so whoever watches the browser, its live view or a recording sees
+    where each action lands. Unset draws it wherever the page can be seen, true in every run, false never. The model
+    never sees it."""
+    local: bool = False
+    """A browser on this machine instead of a Browser Use Cloud browser: the user's own Chrome through the fastbrowse
+    extension, or a Chrome the run starts when `launch`, a headed window or a kept profile asks for one."""
+    launch: bool = False
+    """Start a separate local Chrome instead of driving the user's own through the extension. Implies `local`."""
+    chrome: LocalChrome | None = None
+    """Which local Chrome, and how. A headed window or a kept profile implies `launch`."""
+    cloud_profile: str | None = None
+    cdp_url: str | None = None
+    cdp_port: int | None = Field(default=None, ge=0, le=65535)
+    attach: bool = False
+    target_match: str | None = None
+    foreground: bool = False
+    """Bring the run's tab and its browser window to the front, to watch it. Otherwise a visible window stays in
+    the background."""
+    proxy_country: str | None = None
+    viewport: tuple[U32, U32] | None = None
+    cloud_extensions: tuple[str, ...] = ()
+    cloud_timeout_minutes: U32 | None = None
+    """How long a cloud browser may live; 60 minutes when none is given."""
+    allowed_origins: tuple[str, ...] | None = None
+    """The only origins the run may open, each exact."""
+    fetch: bool = False
+    """Read every page over HTTP and start no browser."""
+    browser: bool = False
+    """Start a browser from the first step, rather than reading over HTTP until the task needs one."""
+    extension: bool = False
+    """Drive the user's own browser through the fastbrowse extension, in a tab group of the run's own."""
+    extension_browser: str | None = None
+    """Which browser the extension is connected in, by the label its popup shows, when there is more than one.
+    Implies `extension`."""
+
+
+class SessionOpenResult(BaseModel):
+    """The reply of `session/open`: the initial masked page and any immediate terminal result."""
+
+    session_id: str
+    page: SessionPage
+    terminal_result: RunResult | None
+
+
+class SessionActParams(Params):
+    """Execute one or more browser actions in an open session."""
+
+    session_id: str = Field(min_length=1)
+    actions: tuple[SessionAction, ...] = Field(min_length=1)
+
+
+class SessionActResult(BaseModel):
+    """The reply of `session/act`: which actions ran, why the batch stopped, and the resulting page."""
+
+    session_id: str
+    stop_reason: SessionStopReason
+    stopped_at: int | None = Field(ge=0)
+    ran: tuple[SessionRanAction, ...]
+    page: SessionPage
+    terminal_result: RunResult | None
+
+
+class SessionDoneParams(Params):
+    """Propose completion of an open session with cited claims and optional structured data."""
+
+    session_id: str = Field(min_length=1)
+    answer: tuple[SessionClaim, ...] = ()
+    numbered: bool = False
+    data: JsonValue | None = None
+    cites: tuple[SessionDataCite, ...] = ()
+
+
+class SessionDoneResult(BaseModel):
+    """The reply of `session/done`: either an accepted terminal `RunResult`, or a refusal with notices."""
+
+    session_id: str
+    accepted: bool
+    page: SessionPage | None
+    result: RunResult | None
+
+
+class SessionGiveUpParams(Params):
+    """End an open session with a non-complete status and reason."""
+
+    session_id: str = Field(min_length=1)
+    status: SessionGiveUpStatus
+    reason: str
+
+
+class SessionGiveUpResult(BaseModel):
+    """The reply of `session/give_up`: the terminal `RunResult`."""
+
+    session_id: str
+    result: RunResult
+
+
+class SessionCloseParams(Params):
+    """Close an open session and release its browser and recording."""
+
+    session_id: str = Field(min_length=1)
+
+
+class SessionCloseResult(BaseModel):
+    """The reply of `session/close`: the final `RunResult` or a `CancellationReceipt`."""
+
+    session_id: str
+    result: RunResult | None
+    receipt: CancellationReceipt | None

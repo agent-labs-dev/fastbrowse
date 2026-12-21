@@ -497,12 +497,30 @@ impl AgentSession {
         &self.ledger
     }
 
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
     pub fn is_terminal(&self) -> bool {
         self.terminal.is_some()
     }
 
     pub fn terminal_result(&self) -> Option<&RunResult> {
         self.terminal.as_ref()
+    }
+
+    /// Finalize a session whose budget or deadline expired while idle between client turns, after the host already
+    /// stopped the browser.
+    pub async fn finalize_budget_stop(&mut self, stop: Option<BudgetExceeded>) -> Result<RunResult, AgentError> {
+        if let Some(result) = self.terminal.clone() {
+            return Ok(result);
+        }
+        let budget_result = self.budget_result(stop);
+        let finalized = self.finalize_result(budget_result, false).await;
+        let mut redacted = self.redact_typed(&finalized)?;
+        redacted.final_frame = finalized.final_frame;
+        self.terminal = Some(redacted.clone());
+        Ok(redacted)
     }
 
     fn budget_result(&self, stop: Option<BudgetExceeded>) -> RunResult {
@@ -541,14 +559,19 @@ impl AgentSession {
             let blocked = blocked_without_browser(self.agent.redact(&message));
             return self.finalize_result(blocked, false).await;
         }
-        let ledger = self.ledger.clone();
-        let stopped = crate::batches::knowing(
+        // Keep stop reporting (`composed_partial`, output-intent judgment) inside the same deadline and
+        // `browser_reached` guard as `Agent::run` so a hung provider cannot hold the session past budget.
+        let stopped = match run_scoped(
             self.known.clone(),
-            jev_spend(Lines::Ledger(ledger.clone()), Some(ledger), async {
-                self.agent.stopped(flow, self.state.as_mut(), &self.ledger).await
-            }),
+            self.ledger.clone(),
+            self.deadline,
+            Box::pin(async { self.agent.stopped(flow, self.state.as_mut(), &self.ledger).await }),
         )
-        .await;
+        .await
+        {
+            Ok(stopped) => stopped,
+            Err(stop) => self.budget_result(stop),
+        };
         self.finalize_result(stopped, false).await
     }
 
@@ -619,6 +642,7 @@ async fn run_scoped<T>(
     deadline: Option<Instant>,
     work: impl Future<Output = T>,
 ) -> Result<T, Option<BudgetExceeded>> {
+    let work = Box::pin(work);
     let scoped = jev_spend(Lines::Ledger(ledger.clone()), Some(ledger.clone()), async {
         let clock = async {
             match deadline {
