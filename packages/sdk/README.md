@@ -108,9 +108,12 @@ to it with the schema's error to rewrite.
 
 `run` also takes `context`, `inputs`, `attachments` as bytes, `downloads`, `record`, `onFrame` (JPEG frames of the
 active tab; none are sent without it), and the browser choices `chrome`, `cloudProfile`, `cdpUrl`, `cdpPort`,
-`attach`, `targetMatch`, `foreground`, `proxyCountry`, `viewport`, `cloudExtensions` and `cloudTimeoutMinutes`.
+`attach`, `targetMatch`, `foreground`, `proxyCountry`, `cloudNoProxy`, `viewport`, `cloudExtensions`,
+`cloudTimeoutMinutes` (60 minutes by default, 1 to 240), `cloudRegion` (`'us'` or `'eu'`), `cloudAllowResizing`,
+`cloudNetworkPolicyId`, `cloudSolveCaptchas`, `cloudPdfRendererEnabled` and `cloudMetadata` (up to 10 entries).
 `Fastbrowse.start` takes the browser choices as defaults for every run, and a run passes `null` for one to go
-without that default.
+without that default. `liveViewerUrl(liveUrl, { readOnly, ui, fit, stats })` formats a Browser Use Cloud 60fps
+viewer URL with query parameters before `#wss=...` while preserving the fragment byte-for-byte.
 
 A run reads pages over HTTP until the task needs a browser. `fetch: true` never starts one, and `browser: true`
 starts one from the first step; the server refuses the two together. A fetched page can only follow links and scroll, so the

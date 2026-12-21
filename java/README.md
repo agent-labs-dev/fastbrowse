@@ -63,7 +63,9 @@ values stay in your process and are asked for as they are typed; `until`, a chec
 from `tools.jackson.databind`. The
 [project README](https://github.com/agent-labs-dev/fastbrowse) covers the statuses, citations and costs.
 
-`BrowserOptions` also takes `cloudExtensions` and `cloudTimeoutMinutes` for a cloud browser. A run reads pages over
+`BrowserOptions` also takes `cloudExtensions`, `cloudTimeoutMinutes` (60 by default, 1 to 240), `cloudRegion` (`US` or
+`EU`), `cloudAllowResizing`, `cloudNetworkPolicyId`, `cloudSolveCaptchas`, `cloudPdfRendererEnabled`, `cloudNoProxy`
+and `cloudMetadata` for a cloud browser. A run reads pages over
 HTTP until the task needs a browser: `RunOptions.builder().fetch(true)` never starts one, and `browserFirst(true)`
 starts one from the first step (the protocol's `browser` field; `browser(...)` says which browser). The server refuses
 the two together. `allowedOrigins` limits the documents a run may open, read and control to those exact origins; it
