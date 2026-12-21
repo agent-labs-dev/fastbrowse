@@ -40,13 +40,27 @@ def test_a_record_cut_short_is_dropped_without_printing_it(tmp_path: Path) -> No
     results = tmp_path / "results.jsonl"
     results.write_text('{"task": "t"}\n{"details": {"browsers": [{"live_url": "' + LINK)
     printed = clean(tmp_path)
-    assert results.read_text() == '{"task": "t"}'
+    assert results.read_text() == '{"task": "t"}\n'
     assert LINK not in printed
+
+
+@pytest.mark.parametrize("unreadable", ["9" * 5000, "[" * 100_000 + "]" * 100_000])
+def test_a_record_python_cannot_load_does_not_stop_the_sweep(tmp_path: Path, unreadable: str) -> None:
+    (tmp_path / "a.jsonl").write_text('{"live_url": ' + unreadable + "}\n")
+    later = tmp_path / "b.json"
+    later.write_text(json.dumps({"live_url": LINK}))
+    clean(tmp_path)
+    assert json.loads(later.read_text()) == {}
 
 
 @pytest.mark.parametrize(
     ("workflow", "job", "uploads"),
-    [("benchmark-campaign", "campaign", 1), ("official-benchmarks", "official", 2), ("paper-campaign", "run", 2)],
+    [
+        ("benchmark-campaign", "campaign", 1),
+        ("ci", "realsite", 1),
+        ("official-benchmarks", "official", 2),
+        ("paper-campaign", "run", 2),
+    ],
 )
 def test_no_run_is_uploaded_unless_its_links_were_dropped(workflow: str, job: str, uploads: int) -> None:
     steps = yaml.safe_load((REPO / f".github/workflows/{workflow}.yml").read_text())["jobs"][job]["steps"]
