@@ -50,6 +50,8 @@ from fastbrowse.models import (
     CloudBrowser,
     CloudBrowserError,
     CloudBrowserUnavailable,
+    CloudDownloadList,
+    CloudProxyView,
     ConfigurationError,
     CostBreakdown,
     CostComponent,
@@ -795,12 +797,12 @@ async def open_cloud_browser(arguments: dict[str, Any], *, origin: str | None = 
     core: Any = importlib.import_module("fastbrowse._native")
     viewport = arguments["viewport"]
     metadata = arguments.get("metadata")
-    region = arguments.get("region", "us")
+    region = arguments.get("region")
     options = {
         **{name: arguments[name] for name in ("browser_api_key", "profile", "timeout_minutes", "proxy_country")},
         "extensions": list(arguments["extensions"]),
         "viewport": None if viewport is None else list(viewport),
-        "region": str(region),
+        "region": None if region is None else str(region),
         "allow_resizing": bool(arguments.get("allow_resizing", False)),
         "network_policy_id": arguments.get("network_policy_id"),
         "solve_captchas": bool(arguments.get("solve_captchas", True)),
@@ -847,6 +849,70 @@ def live_viewer_url(
     """Format a Browser Use Cloud live viewer URL on the Rust core."""
     core: Any = importlib.import_module("fastbrowse._native")
     return str(core.live_viewer_url(live_url, read_only=read_only, ui=ui, fit=fit, stats=stats))
+
+
+async def cloud_browser_proxy(
+    browser: CloudBrowser,
+    browser_api_key: str,
+    *,
+    origin: str | None = None,
+) -> CloudProxyView:
+    """Read the current proxy configuration of a kept cloud browser without stopping it."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    try:
+        raw = await core.cloud_browser_proxy(browser_api_key, browser.id, region=str(browser.region), origin=origin)
+    except core.CloudFailed as exc:
+        raise _cloud_error(exc) from None
+    return CloudProxyView.model_validate_json(raw)
+
+
+async def update_cloud_browser_proxy(
+    browser: CloudBrowser,
+    browser_api_key: str,
+    update: dict[str, Any],
+    *,
+    origin: str | None = None,
+) -> CloudProxyView:
+    """Update the proxy configuration of a kept cloud browser without stopping it."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    payload = {key: value for key, value in update.items() if value is not None}
+    try:
+        raw = await core.update_cloud_browser_proxy(
+            browser_api_key,
+            browser.id,
+            json.dumps(payload),
+            region=str(browser.region),
+            origin=origin,
+        )
+    except core.CloudFailed as exc:
+        raise _cloud_error(exc) from None
+    return CloudProxyView.model_validate_json(raw)
+
+
+async def cloud_browser_downloads(
+    browser: CloudBrowser,
+    browser_api_key: str,
+    *,
+    limit: int | None = None,
+    cursor: str | None = None,
+    include_urls: bool = False,
+    origin: str | None = None,
+) -> CloudDownloadList:
+    """List files downloaded by a kept cloud browser without stopping it."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    try:
+        raw = await core.cloud_browser_downloads(
+            browser_api_key,
+            browser.id,
+            limit=limit,
+            cursor=cursor,
+            include_urls=include_urls,
+            region=str(browser.region),
+            origin=origin,
+        )
+    except core.CloudFailed as exc:
+        raise _cloud_error(exc) from None
+    return CloudDownloadList.model_validate_json(raw)
 
 
 def program_path() -> str | None:

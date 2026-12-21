@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use fastbrowse_browser::adapters::browser_use_cloud::{
-    BrowserUseCloudBrowser, BrowserUseCloudError, BrowserUseCloudOptions, BrowserUseRegion, LiveViewOptions,
-    live_viewer_url as build_live_viewer_url, real_time, region_origin,
+    BrowserUseCloudBrowser, BrowserUseCloudError, BrowserUseCloudOptions, BrowserUseRegion, CloudProxyUpdate,
+    LiveViewOptions, live_viewer_url as build_live_viewer_url, real_time, region_origin,
 };
+use fastbrowse_clients::environment::Settings;
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use serde::Deserialize;
@@ -40,7 +41,7 @@ struct Options {
     proxy_country: Option<String>,
     viewport: Option<(i64, i64)>,
     #[serde(default)]
-    region: BrowserUseRegion,
+    region: Option<BrowserUseRegion>,
     #[serde(default)]
     allow_resizing: bool,
     #[serde(default)]
@@ -94,7 +95,12 @@ pub fn open_cloud_browser(py: Python<'_>, options: &str) -> PyResult<Py<PyAny>> 
             u32::try_from(height).map_err(|_| out_of_range("viewport"))?,
         )),
     };
-    let region = options.region;
+    let region = match options.region {
+        Some(region) => region,
+        None => {
+            Settings::load().map_err(|error| PyValueError::new_err(error.to_string()))?.cloud_region.unwrap_or_default()
+        }
+    };
     let cloud_options = BrowserUseCloudOptions {
         proxy_country: options.proxy_country,
         timeout_minutes,
@@ -168,4 +174,99 @@ pub fn stop_cloud_browser(
 #[pyo3(signature = (live_url, *, read_only=false, ui=None, fit=false, stats=false))]
 pub fn live_viewer_url(live_url: &str, read_only: bool, ui: Option<bool>, fit: bool, stats: bool) -> String {
     build_live_viewer_url(live_url, LiveViewOptions { read_only, ui, fit, stats })
+}
+
+/// Read the current proxy state (`GET /browsers/{id}/proxy`) of a kept Browser Use Cloud browser without stopping it.
+#[pyfunction]
+#[pyo3(signature = (browser_api_key, browser_id, *, region=None, origin=None))]
+pub fn cloud_browser_proxy(
+    py: Python<'_>,
+    browser_api_key: &str,
+    browser_id: &str,
+    region: Option<String>,
+    origin: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    let region = parse_region(region.as_deref())?;
+    let (clock, sleep) = real_time();
+    let cloud = BrowserUseCloudBrowser::inspect_with_seams(
+        browser_api_key,
+        browser_id,
+        &self::origin(origin, region),
+        clock,
+        sleep,
+    );
+    let reading = async move { cloud.get_proxy().await };
+    let fetched = awaitable(py, reading, |py, view| {
+        let view = view.map_err(failed)?;
+        let encoded = serde_json::to_string(&view).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(encoded.into_pyobject(py)?.into_any().unbind())
+    })?;
+    Ok(fetched.unbind())
+}
+
+/// Update the proxy state (`PATCH /browsers/{id}/proxy`) of a kept Browser Use Cloud browser without stopping it.
+#[pyfunction]
+#[pyo3(signature = (browser_api_key, browser_id, update_json, *, region=None, origin=None))]
+pub fn update_cloud_browser_proxy(
+    py: Python<'_>,
+    browser_api_key: &str,
+    browser_id: &str,
+    update_json: &str,
+    region: Option<String>,
+    origin: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    let region = parse_region(region.as_deref())?;
+    let update: CloudProxyUpdate =
+        serde_json::from_str(update_json).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let (clock, sleep) = real_time();
+    let cloud = BrowserUseCloudBrowser::inspect_with_seams(
+        browser_api_key,
+        browser_id,
+        &self::origin(origin, region),
+        clock,
+        sleep,
+    );
+    let updating = async move { cloud.update_proxy(update).await };
+    let updated = awaitable(py, updating, |py, view| {
+        let view = view.map_err(failed)?;
+        let encoded = serde_json::to_string(&view).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(encoded.into_pyobject(py)?.into_any().unbind())
+    })?;
+    Ok(updated.unbind())
+}
+
+/// List downloaded files (`GET /browsers/{id}/downloads`) of a kept Browser Use Cloud browser without stopping it.
+#[pyfunction]
+#[pyo3(signature = (browser_api_key, browser_id, *, limit=None, cursor=None, include_urls=false, region=None, origin=None))]
+#[allow(clippy::too_many_arguments)]
+pub fn cloud_browser_downloads(
+    py: Python<'_>,
+    browser_api_key: &str,
+    browser_id: &str,
+    limit: Option<i64>,
+    cursor: Option<String>,
+    include_urls: bool,
+    region: Option<String>,
+    origin: Option<String>,
+) -> PyResult<Py<PyAny>> {
+    let region = parse_region(region.as_deref())?;
+    let limit = match limit {
+        None => None,
+        Some(limit) => Some(u32::try_from(limit).map_err(|_| out_of_range("limit"))?),
+    };
+    let (clock, sleep) = real_time();
+    let cloud = BrowserUseCloudBrowser::inspect_with_seams(
+        browser_api_key,
+        browser_id,
+        &self::origin(origin, region),
+        clock,
+        sleep,
+    );
+    let listing = async move { cloud.downloads(limit, cursor.as_deref(), include_urls).await };
+    let listed = awaitable(py, listing, |py, downloads| {
+        let downloads = downloads.map_err(failed)?;
+        let encoded = serde_json::to_string(&downloads).map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(encoded.into_pyobject(py)?.into_any().unbind())
+    })?;
+    Ok(listed.unbind())
 }

@@ -167,6 +167,12 @@ test('liveViewerUrl preserves the fragment byte-for-byte and replaces duplicate 
   );
   const bare = 'https://live.browser-use.com/#wss=wss://x?token=t';
   assert.equal(liveViewerUrl(bare), bare);
+  const encoded =
+    'https://live.browser-use.com/view?keep=a%20b&read%4Fnly=false&u%69=true&f%69t=0&st%61ts=false#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3D1';
+  assert.equal(
+    liveViewerUrl(encoded, { readOnly: true, ui: false, fit: true, stats: true }),
+    'https://live.browser-use.com/view?keep=a%20b&readOnly=true&ui=false&fit=1&stats=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3D1',
+  );
 });
 
 test('the server refuses fetch and browser together, so both reach it', async () => {

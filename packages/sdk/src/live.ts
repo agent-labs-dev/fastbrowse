@@ -10,6 +10,14 @@ export interface LiveViewOptions {
   stats?: boolean;
 }
 
+function decodeQueryKey(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Format a Browser Use Cloud live viewer URL with query parameters placed before `#wss=...`,
  * preserving the `#wss=...` fragment byte-for-byte and replacing any existing duplicate viewer query parameters.
@@ -29,8 +37,12 @@ export function liveViewerUrl(liveUrl: string, options: LiveViewOptions = {}): s
       if (!part) continue;
       const eq = part.indexOf('=');
       const key = eq === -1 ? part : part.slice(0, eq);
+      const decoded = decodeQueryKey(key);
       const managed =
-        key === 'readOnly' || key === 'fit' || key === 'stats' || (key === 'ui' && options.ui !== undefined);
+        decoded === 'readOnly' ||
+        decoded === 'fit' ||
+        decoded === 'stats' ||
+        (decoded === 'ui' && options.ui !== undefined);
       if (!managed) pairs.push(part);
     }
   }

@@ -24,6 +24,9 @@ from fastbrowse.models import (
     Attachment,
     Authorization,
     CloudBrowser,
+    CloudDownloadList,
+    CloudProxyMode,
+    CloudProxyView,
     CloudRegion,
     EventHandler,
     FrameHandler,
@@ -90,7 +93,7 @@ async def open_cloud_browser(
     timeout_minutes: int = 15,
     proxy_country: str | None = "us",
     viewport: tuple[int, int] | None = None,
-    region: CloudRegion | Literal["us", "eu"] = CloudRegion.US,
+    region: CloudRegion | Literal["us", "eu"] | None = None,
     allow_resizing: bool = False,
     network_policy_id: str | None = None,
     solve_captchas: bool = True,
@@ -101,7 +104,8 @@ async def open_cloud_browser(
     its live view to a person.
 
     The options are `run_task`'s cloud ones without the `cloud_` prefix, and the browser is created with the
-    request `run_task` sends for its own. Pass `proxy_country=None` to disable the proxy (direct connection).
+    request `run_task` sends for its own. Pass `proxy_country=None` to disable the proxy (direct connection). When
+    `region` is omitted, `FASTBROWSE_CLOUD_REGION` is read from the environment or `.env` (defaulting to `"us"`).
     Pass the result's `cdp_url` to `run_task` with `attach=True` to run in
     it; the run then leaves the browser running. A start that fails or is cancelled stops the browser it created,
     and raises `CloudBrowserError`, or `CloudBrowserUnavailable` when the service could not be reached. Once this
@@ -117,6 +121,48 @@ async def stop_cloud_browser(browser: CloudBrowser, *, browser_api_key: str) -> 
     still fails raises `CloudBrowserError`, or `CloudBrowserUnavailable`, and the browser runs on to its timeout.
     """
     await native.stop_cloud_browser(browser, browser_api_key)
+
+
+async def cloud_browser_proxy(browser: CloudBrowser, *, browser_api_key: str) -> CloudProxyView:
+    """Read the current proxy configuration (`GET /browsers/{id}/proxy`) of a kept cloud browser."""
+    return await native.cloud_browser_proxy(browser, browser_api_key)
+
+
+async def update_cloud_browser_proxy(
+    browser: CloudBrowser,
+    *,
+    browser_api_key: str,
+    mode: CloudProxyMode | Literal["managed", "direct"] | None = None,
+    country: str | None = None,
+    target: str | None = None,
+    rotate: bool | None = None,
+) -> CloudProxyView:
+    """Update the proxy configuration (`PATCH /browsers/{id}/proxy`) of a kept cloud browser without restarting it."""
+    update = {
+        "mode": None if mode is None else str(mode),
+        "country": country,
+        "target": target,
+        "rotate": rotate,
+    }
+    return await native.update_cloud_browser_proxy(browser, browser_api_key, update)
+
+
+async def cloud_browser_downloads(
+    browser: CloudBrowser,
+    *,
+    browser_api_key: str,
+    limit: int | None = None,
+    cursor: str | None = None,
+    include_urls: bool = False,
+) -> CloudDownloadList:
+    """List files downloaded (`GET /browsers/{id}/downloads`) by a kept cloud browser."""
+    return await native.cloud_browser_downloads(
+        browser,
+        browser_api_key,
+        limit=limit,
+        cursor=cursor,
+        include_urls=include_urls,
+    )
 
 
 async def run_task(

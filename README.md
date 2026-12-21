@@ -367,6 +367,7 @@ browser no run owns and returns a `CloudBrowser` with its `id`, `cdp_url`, `live
 cloud options without the `cloud_` prefix (`profile=`, `extensions=`, `timeout_minutes=`, `region=`, `allow_resizing=`, `network_policy_id=`, `solve_captchas=`, `pdf_renderer_enabled=`, `metadata=`; pass `proxy_country=None` for a direct connection). Runs given
 its `cdp_url` with `attach=True` leave it running, and `stop_cloud_browser(browser, browser_api_key=...)` stops
 it in its region; until then it bills, up to its timeout. A start that fails or is cancelled stops the browser it created.
+`cloud_browser_proxy`, `update_cloud_browser_proxy` and `cloud_browser_downloads` inspect or update proxy routing and list downloads on a kept browser without stopping it.
 `live_viewer_url(browser.live_url, read_only=True, ui=False, fit=False, stats=False)` formats the 60fps live viewer URL with query parameters before `#wss=...` while preserving the fragment byte-for-byte.
 
 ```python

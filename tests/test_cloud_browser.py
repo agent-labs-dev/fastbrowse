@@ -12,7 +12,18 @@ from typing import Any
 import pytest
 
 import fastbrowse
-from fastbrowse import CloudBrowser, CloudBrowserError, CloudBrowserUnavailable, CloudRegion, live_viewer_url, native
+from fastbrowse import (
+    CloudBrowser,
+    CloudBrowserError,
+    CloudBrowserUnavailable,
+    CloudDownloadFile,
+    CloudDownloadList,
+    CloudProxyMode,
+    CloudProxyView,
+    CloudRegion,
+    live_viewer_url,
+    native,
+)
 
 EXTENSION = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
@@ -87,7 +98,7 @@ def arguments(**changes: Any) -> dict[str, Any]:
         "timeout_minutes": 15,
         "proxy_country": "us",
         "viewport": None,
-        "region": CloudRegion.US,
+        "region": None,
         "allow_resizing": False,
         "network_policy_id": None,
         "solve_captchas": True,
@@ -101,8 +112,15 @@ def test_the_kept_browser_api_is_public() -> None:
     for name in (
         "open_cloud_browser",
         "stop_cloud_browser",
+        "cloud_browser_proxy",
+        "update_cloud_browser_proxy",
+        "cloud_browser_downloads",
         "live_viewer_url",
         "CloudBrowser",
+        "CloudDownloadFile",
+        "CloudDownloadList",
+        "CloudProxyMode",
+        "CloudProxyView",
         "CloudRegion",
         "CloudBrowserError",
     ):
@@ -187,6 +205,16 @@ async def test_bad_options_are_refused_before_any_request(cloud: Cloud) -> None:
         await native.open_cloud_browser(arguments(extensions=["not-a-uuid"]), origin=cloud.origin)
     with pytest.raises(ValueError, match="timeout_minutes"):
         await native.open_cloud_browser(arguments(timeout_minutes=-1), origin=cloud.origin)
+    with pytest.raises(CloudBrowserError, match="credential"):
+        await native.open_cloud_browser(
+            arguments(metadata={"url": "https://ops:m3ta-pw@h.test/"}),
+            origin=cloud.origin,
+        )
+    with pytest.raises(CloudBrowserError, match="credential"):
+        await native.open_cloud_browser(
+            arguments(metadata={"https://ops:k3y-pw@h.test/": "v"}),
+            origin=cloud.origin,
+        )
     assert cloud.requests == []
 
 
@@ -226,6 +254,63 @@ async def test_v4_cloud_options_and_explicit_null_proxy(cloud: Cloud) -> None:
     }
 
 
+async def test_omitted_region_uses_fastbrowse_cloud_region_env(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FASTBROWSE_CLOUD_REGION", "eu")
+    cloud.answer = lambda method, path: (200, created(cloud, "wss://cdp.test/browser/eu"))
+    browser = await native.open_cloud_browser(arguments(), origin=cloud.origin)
+    assert browser.region is CloudRegion.EU
+
+
+async def test_kept_browser_proxy_and_downloads_leave_browser_running(cloud: Cloud) -> None:
+    def serve(method: str, path: str) -> Reply:
+        if method == "GET" and path == "/api/v4/browsers/kept/proxy":
+            return 200, {"mode": "managed", "country": "us", "exitIp": "198.51.100.7"}
+        if method == "PATCH" and path == "/api/v4/browsers/kept/proxy":
+            return 200, {"mode": "direct", "country": None, "exitIp": "203.0.113.9"}
+        if method == "GET" and path.startswith("/api/v4/browsers/kept/downloads"):
+            return 200, {
+                "files": [
+                    {
+                        "path": "report.pdf",
+                        "size": 1024,
+                        "lastModified": "2026-12-21T10:00:00Z",
+                        "url": "https://downloads.test/report.pdf?sig=1",
+                    }
+                ],
+                "nextCursor": "next-1",
+                "hasMore": True,
+            }
+        return 404, None
+
+    cloud.answer = serve
+    browser = CloudBrowser(id="kept", cdp_url="wss://cdp.test/kept", region=CloudRegion.EU)
+    proxy = await native.cloud_browser_proxy(browser, "key", origin=cloud.origin)
+    assert proxy == CloudProxyView(mode=CloudProxyMode.MANAGED, country="us", exit_ip="198.51.100.7")
+    updated = await native.update_cloud_browser_proxy(browser, "key", {"mode": "direct"}, origin=cloud.origin)
+    assert updated == CloudProxyView(mode=CloudProxyMode.DIRECT, country=None, exit_ip="203.0.113.9")
+    downloads = await native.cloud_browser_downloads(
+        browser, "key", limit=10, cursor="cur/1", include_urls=True, origin=cloud.origin
+    )
+    assert downloads == CloudDownloadList(
+        files=(
+            CloudDownloadFile(
+                path="report.pdf",
+                size=1024,
+                last_modified="2026-12-21T10:00:00Z",
+                url="https://downloads.test/report.pdf?sig=1",
+            ),
+        ),
+        next_cursor="next-1",
+        has_more=True,
+    )
+    await asyncio.sleep(0.1)
+    assert cloud.calls() == [
+        "GET /api/v4/browsers/kept/proxy",
+        "PATCH /api/v4/browsers/kept/proxy",
+        "GET /api/v4/browsers/kept/downloads?limit=10&cursor=cur%2F1&includeUrls=true",
+    ]
+
+
 def test_live_viewer_url_preserves_fragment_and_replaces_duplicates() -> None:
     raw = "https://live.browser-use.com/view?keep=1&readOnly=false&ui=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb"
     preview = live_viewer_url(raw, read_only=True, ui=False)
@@ -236,4 +321,8 @@ def test_live_viewer_url_preserves_fragment_and_replaces_duplicates() -> None:
     assert fitted == (
         "https://live.browser-use.com/view?keep=1&ui=false&fit=1&stats=true"
         "#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb"
+    )
+    encoded = "https://live.browser-use.com/view?keep=a%20b&read%4Fnly=false&u%69=true#wss=wss%3A%2F%2Flive.test"
+    assert live_viewer_url(encoded, read_only=True, ui=False) == (
+        "https://live.browser-use.com/view?keep=a%20b&readOnly=true&ui=false#wss=wss%3A%2F%2Flive.test"
     )

@@ -490,7 +490,7 @@ async fn browser_choices_that_contradict_each_other_are_errors_before_any_browse
         (
             task(|o, _| {
                 o.local = true;
-                o.cloud_extensions = vec!["x".into()];
+                o.cloud_extensions = vec!["6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f".into()];
             }),
             "cloud_extensions",
         ),
@@ -656,6 +656,45 @@ async fn browser_choices_that_contradict_each_other_are_errors_before_any_browse
                 o.cloud_network_policy_id = Some("not-a-uuid".into());
             }),
             "cloud_network_policy_id takes a network policy ID, which is a UUID",
+        ),
+        (
+            task(|o, _| {
+                o.cloud_extensions = vec!["not-a-uuid".into()];
+            }),
+            "cloud_extensions takes extension IDs, which are UUIDs",
+        ),
+        (
+            task(|o, _| {
+                o.cloud_region = Some(fastbrowse_core::models::CloudRegion::Eu);
+                o.viewport = Some((200, 200));
+            }),
+            "viewport must be between 320x320 and 6144x3456",
+        ),
+        (
+            task(|o, h| {
+                o.cloud_network_policy_id = Some("6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f".into());
+                h.open_browser = Some(Arc::new(|| Box::pin(async { panic!("open_browser must not be called") })));
+            }),
+            "cloud_network_policy_id cannot be applied to a browser handed through open_browser",
+        ),
+        (
+            task(|o, h| {
+                o.cloud_metadata = Some([("tag".into(), "s3cr3t-v4l".into())].into_iter().collect());
+                h.secrets = Some(Arc::new(ScopedSecrets::per_secret([(
+                    "token".to_string(),
+                    (SecretValue::from("s3cr3t-v4l"), vec!["https://example.test".to_string()]),
+                )])));
+            }),
+            "cloud_metadata holds a credential",
+        ),
+        (
+            task(|o, h| {
+                o.cloud_metadata = Some([("tag".into(), "s3tt-pw".into())].into_iter().collect());
+                let mut settings = h.settings.clone().unwrap_or_default();
+                settings.llm_base_url = Some("https://ops:s3tt-pw@proxy.test/v1".into());
+                h.settings = Some(settings);
+            }),
+            "cloud_metadata holds a credential",
         ),
         (
             task(|o, _| {
@@ -1238,7 +1277,7 @@ async fn cloud_browser_options_do_not_fetch_from_the_hosts_network_first() {
                 "cloud_network_policy_id" => {
                     o.cloud_network_policy_id = Some("6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f".into());
                 }
-                _ => o.cloud_extensions = vec!["extension-id".into()],
+                _ => o.cloud_extensions = vec!["6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f".into()],
             }
             h.http =
                 Some(Http::new(Arc::new(move |_: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
@@ -1256,6 +1295,27 @@ async fn cloud_browser_options_do_not_fetch_from_the_hosts_network_first() {
             "{result:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_invalid_cloud_viewport_is_refused_before_any_http_read_while_local_allows_it() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = requests.clone();
+    let options = task(|o, h| {
+        o.start = Some("https://example.test/static".into());
+        o.viewport = Some((200, 200));
+        h.http = Some(Http::new(Arc::new(move |_: Request| -> BoxFuture<'static, Result<Response, TransportError>> {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(Response::new(200, "<p>Static content.</p>").with_header("content-type", "text/html"))
+            })
+        })));
+    });
+    let error = run(options).await.unwrap_err().to_string();
+    assert!(error.contains("viewport must be between 320x320 and 6144x3456"), "{error}");
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "invalid cloud viewport must not read over HTTP first");
+    let local = RunTask { task: "read".into(), launch: true, viewport: Some((200, 200)), ..RunTask::default() };
+    assert!(fastbrowse_run::check(&local, false).is_ok());
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use fastbrowse_agent::agent::{Agent, Resume, RunOptions};
 use fastbrowse_browser::adapters::browser_use_cloud::{
     BrowserUseCloudBrowser, BrowserUseCloudOptions, MAX_METADATA_ENTRIES, MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES,
-    parse_uuid,
+    parse_uuid, validate_extensions, validate_viewport,
 };
 use fastbrowse_browser::adapters::local_chrome::LocalChromeProcess;
 use fastbrowse_browser::error::BrowserError;
@@ -557,6 +557,17 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
         && metadata.len() > MAX_METADATA_ENTRIES
     {
         return refuse(format!("{} takes at most {MAX_METADATA_ENTRIES} entries", names(Field::CloudMetadata)));
+    }
+    if !task.cloud_extensions.is_empty()
+        && let Err(error) = validate_extensions(&task.cloud_extensions)
+    {
+        return refuse(error.to_string());
+    }
+    if !cloud.is_empty()
+        && let Some(viewport) = task.viewport
+        && let Err(error) = validate_viewport(viewport)
+    {
+        return refuse(error.to_string());
     }
     let origins = match &task.allowed_origins {
         None => None,
@@ -1371,8 +1382,18 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     // resolver itself refused a fetch run for an empty `ScopedSecrets` that serve and the CLI accept.
     let secrets = host.secrets.as_ref().is_some_and(|secrets| !secrets.available().is_empty());
     let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string())?;
-    if host.open_browser.is_some() && task.viewport.is_some() {
-        return Err(RunError::Invalid("viewport cannot be applied to a browser handed through open_browser".into()));
+    if host.open_browser.is_some() {
+        let mut shaping: Vec<&str> =
+            cloud_fields(&task).into_iter().filter_map(|(field, on)| on.then_some(field.sdk_name())).collect();
+        if task.viewport.is_some() {
+            shaping.push(Field::Viewport.sdk_name());
+        }
+        if !shaping.is_empty() {
+            return Err(RunError::Invalid(format!(
+                "{} cannot be applied to a browser handed through open_browser",
+                shaping.join(", ")
+            )));
+        }
     }
     if task.fetch && host.browser_api_key.is_some() {
         return Err(RunError::Invalid("fetch starts no browser, so it cannot be combined with browser_api_key".into()));
@@ -1389,6 +1410,22 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     // come before the agent, and each took an address's credentials as the caller wrote them (#1381).
     learn_credentials(&redactor, &settings);
     settings.validate_credentials(&mut redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    // Re-check cloud_metadata after declared secrets and settings credentials are learnt so a secret value or a
+    // provider credential from settings cannot leak into cloud session labels.
+    if let Some(metadata) = &task.cloud_metadata {
+        let value =
+            serde_json::to_value(metadata).map_err(|_| RunError::Invalid("cloud_metadata cannot be read".into()))?;
+        let held = redactor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .holds_typed(&fastbrowse_core::schema::Ty::map(fastbrowse_core::schema::Ty::Str), &value);
+        if held {
+            return Err(RunError::Invalid(
+                "cloud_metadata holds a credential; only task, start, context, inputs and cdp_url may carry an address's credentials"
+                    .into(),
+            ));
+        }
+    }
     let (warning_task, warning_tx, warning_stop_tx) = host
         .on_event
         .clone()
@@ -1418,6 +1455,14 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     let default_region = settings.cloud_region;
     let mut fetch_spent: Vec<CostLine> = Vec::new();
     let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
+    if host.open_browser.is_none()
+        && task.chrome.is_none()
+        && on_cloud(&task, &chrome)
+        && let Some(viewport) = task.viewport
+        && let Err(error) = validate_viewport(viewport)
+    {
+        return Err(RunError::Invalid(error.to_string()));
+    }
     let mut limits = task.limits.clone();
     let mut resume = None;
     let mut handed_cookies = Vec::new();

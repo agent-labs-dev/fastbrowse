@@ -472,6 +472,39 @@ class CloudRegion(StrEnum):
     EU = "eu"
 
 
+class CloudProxyMode(StrEnum):
+    """Proxy routing mode on a Browser Use Cloud browser."""
+
+    MANAGED = "managed"
+    DIRECT = "direct"
+    CUSTOM = "custom"
+
+
+class CloudProxyView(Frozen):
+    """Current proxy configuration of a running Browser Use Cloud browser."""
+
+    mode: CloudProxyMode
+    country: str | None = None
+    exit_ip: str | None = None
+
+
+class CloudDownloadFile(Frozen):
+    """A file downloaded by a Browser Use Cloud browser."""
+
+    path: str
+    size: int
+    last_modified: str
+    url: str | None = None
+
+
+class CloudDownloadList(Frozen):
+    """Paginated downloads returned for a Browser Use Cloud browser."""
+
+    files: tuple[CloudDownloadFile, ...]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
 class CloudBrowserError(RuntimeError):
     """Browser Use Cloud refused to start or stop a browser."""
 

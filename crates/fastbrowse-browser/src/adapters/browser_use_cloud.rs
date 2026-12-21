@@ -240,6 +240,54 @@ pub struct LiveViewOptions {
     pub stats: bool,
 }
 
+/// Validate a Browser Use Cloud viewport against the service's documented bounds (`320..=6144` x `320..=3456`).
+pub fn validate_viewport(viewport: (u32, u32)) -> Result<(), BrowserUseCloudError> {
+    let (width, height) = viewport;
+    if !(MIN_VIEWPORT_WIDTH..=MAX_VIEWPORT_WIDTH).contains(&width)
+        || !(MIN_VIEWPORT_HEIGHT..=MAX_VIEWPORT_HEIGHT).contains(&height)
+    {
+        return Err(BrowserUseCloudError::Error(format!(
+            "viewport must be between {MIN_VIEWPORT_WIDTH}x{MIN_VIEWPORT_HEIGHT} and \
+             {MAX_VIEWPORT_WIDTH}x{MAX_VIEWPORT_HEIGHT}, got {width}x{height}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate Browser Use Cloud extension UUIDs: canonical UUIDs, distinct, and at most `MAX_EXTENSIONS`.
+pub fn validate_extensions(extensions: &[String]) -> Result<Vec<String>, BrowserUseCloudError> {
+    extension_ids(extensions)
+}
+
+/// Percent-decode a query key for case-sensitive parameter name matching without touching unrelated raw pairs.
+fn percent_decode_key(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Build a Browser Use Cloud live viewer URL with query options placed before `#wss=...`, preserving the fragment
 /// byte-for-byte and replacing any existing duplicate viewer query parameters rather than appending duplicates.
 pub fn live_viewer_url(live_url: &str, options: LiveViewOptions) -> String {
@@ -259,7 +307,9 @@ pub fn live_viewer_url(live_url: &str, options: LiveViewOptions) -> String {
                 continue;
             }
             let key = part.split_once('=').map_or(part, |(k, _)| k);
-            let managed = matches!(key, "readOnly" | "fit" | "stats") || (key == "ui" && options.ui.is_some());
+            let decoded = percent_decode_key(key);
+            let managed =
+                matches!(decoded.as_str(), "readOnly" | "fit" | "stats") || (decoded == "ui" && options.ui.is_some());
             if !managed {
                 pairs.push(part.to_owned());
             }
@@ -321,6 +371,8 @@ pub struct BrowserUseCloudBrowser {
     api: Arc<Api>,
     body: String,
     state: Shared,
+    /// Whether dropping this handle stops the remote browser. Non-owning inspect handles leave a kept browser running.
+    owned: bool,
     creating: Option<JoinHandle<Result<View, BrowserUseCloudError>>>,
     stopping: Option<JoinHandle<Result<(), BrowserUseCloudError>>>,
     connection: Option<BrowserConnection>,
@@ -349,14 +401,8 @@ impl BrowserUseCloudBrowser {
                 options.timeout_minutes
             )));
         }
-        if let Some((width, height)) = options.viewport
-            && (!(MIN_VIEWPORT_WIDTH..=MAX_VIEWPORT_WIDTH).contains(&width)
-                || !(MIN_VIEWPORT_HEIGHT..=MAX_VIEWPORT_HEIGHT).contains(&height))
-        {
-            return Err(BrowserUseCloudError::Error(format!(
-                "viewport must be between {MIN_VIEWPORT_WIDTH}x{MIN_VIEWPORT_HEIGHT} and \
-                 {MAX_VIEWPORT_WIDTH}x{MAX_VIEWPORT_HEIGHT}, got {width}x{height}"
-            )));
+        if let Some(viewport) = options.viewport {
+            validate_viewport(viewport)?;
         }
         let network_policy_id = match &options.network_policy_id {
             Some(id) => Some(uuid(id).ok_or_else(|| {
@@ -368,6 +414,18 @@ impl BrowserUseCloudBrowser {
             return Err(BrowserUseCloudError::Error(format!(
                 "a cloud browser takes at most {MAX_METADATA_ENTRIES} metadata entries"
             )));
+        }
+        if !options.metadata.is_empty() {
+            // `open_cloud_browser` does not pass through `run_task`'s `admit()`, so reject credentials here as well.
+            let metadata_value = json!(&options.metadata);
+            let redactor = fastbrowse_core::safety::learnt(&metadata_value);
+            if redactor
+                .holds_typed(&fastbrowse_core::schema::Ty::map(fastbrowse_core::schema::Ty::Str), &metadata_value)
+            {
+                return Err(BrowserUseCloudError::Error(
+                    "cloud_metadata holds a credential; credentials must not be placed in cloud metadata".into(),
+                ));
+            }
         }
         let mut body: Vec<(&str, Value)> = vec![("timeout", json!(options.timeout_minutes))];
         if !options.extensions.is_empty() {
@@ -415,6 +473,7 @@ impl BrowserUseCloudBrowser {
             api: Arc::new(api),
             body: ordered_object(&body),
             state: Shared::default(),
+            owned: true,
             creating: None,
             stopping: None,
             connection: None,
@@ -435,6 +494,34 @@ impl BrowserUseCloudBrowser {
 
     /// `running` against another origin, with the clock and sleep swapped, as `with_seams` is.
     pub fn running_with_seams(api_key: &str, browser_id: &str, origin: &str, clock: Clock, sleep: Sleep) -> Self {
+        Self::attached_with_seams(api_key, browser_id, origin, clock, sleep, true)
+    }
+
+    /// A non-owning handle for inspecting or updating a kept browser (`get_proxy`, `update_proxy`, `downloads`):
+    /// dropping it never stops the remote browser.
+    pub fn inspect(api_key: &str, browser_id: &str) -> Self {
+        Self::inspect_in_region(api_key, browser_id, BrowserUseRegion::Us)
+    }
+
+    /// [`inspect`] in a specific Browser Use Cloud region.
+    pub fn inspect_in_region(api_key: &str, browser_id: &str, region: BrowserUseRegion) -> Self {
+        let (clock, sleep) = real_time();
+        Self::inspect_with_seams(api_key, browser_id, region_origin(region), clock, sleep)
+    }
+
+    /// [`inspect`] against another origin, with the clock and sleep swapped.
+    pub fn inspect_with_seams(api_key: &str, browser_id: &str, origin: &str, clock: Clock, sleep: Sleep) -> Self {
+        Self::attached_with_seams(api_key, browser_id, origin, clock, sleep, false)
+    }
+
+    fn attached_with_seams(
+        api_key: &str,
+        browser_id: &str,
+        origin: &str,
+        clock: Clock,
+        sleep: Sleep,
+        owned: bool,
+    ) -> Self {
         let api = Api {
             root: API_V4.replacen(API_ORIGIN, origin, 1),
             api_key: api_key.to_owned(),
@@ -448,6 +535,7 @@ impl BrowserUseCloudBrowser {
             api: Arc::new(api),
             body: String::new(),
             state: Arc::new(Mutex::new(state)),
+            owned,
             creating: None,
             stopping: None,
             connection: None,
@@ -461,6 +549,7 @@ impl BrowserUseCloudBrowser {
             .connection
             .take()
             .ok_or_else(|| BrowserUseCloudError::Error("the cloud browser is not running".into()))?;
+        self.owned = false;
         lock(&self.state).browser_id = None;
         Ok(connection)
     }
@@ -673,6 +762,9 @@ impl BrowserUseCloudBrowser {
 
 impl Drop for BrowserUseCloudBrowser {
     fn drop(&mut self) {
+        if !self.owned {
+            return;
+        }
         let known = self.state.lock().map(|state| state.browser_id.is_some()).unwrap_or(false);
         if self.stopping.is_some() || (!known && self.creating.is_none()) {
             return;
@@ -1134,10 +1226,7 @@ fn uuid(text: &str) -> Option<String> {
         return None;
     }
     let value = hex.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
-    let (negative, value) = match value.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, value.strip_prefix('+').unwrap_or(value)),
-    };
+    let value = value.strip_prefix('+').unwrap_or(value);
     let value = value
         .strip_prefix("0x")
         .or_else(|| value.strip_prefix("0X"))
@@ -1148,10 +1237,6 @@ fn uuid(text: &str) -> Option<String> {
     }
     let digits: String = value.chars().filter(|&c| c != '_').collect();
     let number = u128::from_str_radix(&digits, 16).ok().filter(|_| digits.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    // `0 <= int < 1 << 128`: a negative value is out of range unless it is zero.
-    if negative && number != 0 {
-        return None;
-    }
     let hex = format!("{number:032x}");
     Some(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
 }
@@ -1659,6 +1744,13 @@ mod tests {
         assert!(
             BrowserUseCloudBrowser::new("key", too_many).err().unwrap().to_string().contains("at most 10 metadata")
         );
+        for (key, value) in [("url", "https://ops:m3ta-pw@h.test/"), ("https://ops:k3y-pw@h.test/", "ok")] {
+            let options =
+                BrowserUseCloudOptions { metadata: BTreeMap::from([(key.into(), value.into())]), ..Default::default() };
+            let error = BrowserUseCloudBrowser::new("key", options).err().unwrap();
+            assert!(error.to_string().contains("credential"), "{key}: {error}");
+            assert!(!error.to_string().contains("-pw"), "{key}: {error}");
+        }
     }
 
     #[test]
@@ -1673,10 +1765,13 @@ mod tests {
         assert_eq!(eu.api.root, "https://api.eu.browser-use.com/api/v4");
         let running_eu = BrowserUseCloudBrowser::running_in_region("key", "b1", BrowserUseRegion::Eu);
         assert_eq!(running_eu.api.root, "https://api.eu.browser-use.com/api/v4");
+        let inspect_eu = BrowserUseCloudBrowser::inspect_in_region("key", "b1", BrowserUseRegion::Eu);
+        assert_eq!(inspect_eu.api.root, "https://api.eu.browser-use.com/api/v4");
+        assert!(!inspect_eu.owned);
     }
 
-    #[tokio::test]
-    async fn kept_browser_proxy_and_downloads_endpoints_work() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kept_browser_proxy_and_downloads_endpoints_work_without_stopping_on_drop() {
         let server = FakeServer::start(|r, _| match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/api/v4/browsers/kept/proxy") => {
                 reply(200, serde_json::json!({"mode": "managed", "country": "us", "exitIp": "198.51.100.7"}))
@@ -1702,7 +1797,7 @@ mod tests {
         .await;
         let waits = Waits::default();
         let kept =
-            BrowserUseCloudBrowser::running_with_seams("key", "kept", &server.base, waits.clock(), waits.sleep());
+            BrowserUseCloudBrowser::inspect_with_seams("key", "kept", &server.base, waits.clock(), waits.sleep());
         let proxy = kept.get_proxy().await.unwrap();
         assert_eq!(
             proxy,
@@ -1731,6 +1826,8 @@ mod tests {
         assert_eq!(downloads.next_cursor.as_deref(), Some("next/token+1="));
         assert!(kept.downloads(Some(0), None, false).await.is_err());
         assert!(kept.downloads(Some(101), None, false).await.is_err());
+        drop(kept);
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         let paths: Vec<_> = server.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect();
         assert_eq!(
@@ -1751,6 +1848,11 @@ mod tests {
         assert_eq!(
             watch,
             "https://live.browser-use.com/view?foo=1&readOnly=true&ui=false#wss=wss%3A%2F%2Flive.test%2Fws%3Ftoken%3Da%2Bb%3D1"
+        );
+        let encoded = "https://live.browser-use.com/view?keep=a%20b&read%4Fnly=false&u%69=true&f%69t=0&st%61ts=false#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3D1";
+        assert_eq!(
+            live_viewer_url(encoded, LiveViewOptions { read_only: true, ui: Some(false), fit: true, stats: true }),
+            "https://live.browser-use.com/view?keep=a%20b&readOnly=true&ui=false&fit=1&stats=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3D1"
         );
         let fitted = live_viewer_url(&watch, LiveViewOptions { read_only: false, ui: None, fit: true, stats: true });
         assert_eq!(
