@@ -6,8 +6,11 @@ CEF has no updater, and Nebula desktop's Electron code could not share its work.
 forwards a `sessionId` both ways.
 
 The core runs as a `fastbrowse serve` sidecar the app spawns over stdio (#1679). The app is one more serve client
-(#1682). The app's main process plays the extension's part of the relay protocol over `webContents.debugger`, so the
-extension shim drives the app's tabs unchanged, under the same `ALLOWED_METHODS`. The authorization gate, secret
+(#1682). The app's main process plays the extension's part of the relay protocol over `webContents.debugger` through
+the `fastbrowse/electron` subpath export of `packages/sdk` (#1700), with the pure browser-safe panel reducer exported
+at `fastbrowse/electron/panel` and zero runtime dependency on `electron`, so Nebula desktop and the standalone app share
+the same relay, host socket, secret store, run history and run controller while each owns its own window, partitions
+and permission policy. The extension shim drives those tabs unchanged, under the same `ALLOWED_METHODS`. The authorization gate, secret
 resolution and image gate stay in the core, where no transport can skip them. Each run uses a named persistent
 partition. The app keeps secrets in the OS keychain through `safeStorage` and answers serve's `secrets/resolve`
 (#1680). A person signing in by hand in the pane is preferred to storing a password.

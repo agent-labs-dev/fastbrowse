@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { PanelMessage } from '../src/ipc.ts';
-import { initial, type PanelState, reduce } from '../src/panel.ts';
+import { initial, type PanelMessage, type PanelState, reduce } from 'fastbrowse/electron/panel';
 
 const run = (messages: PanelMessage[]): PanelState => messages.reduce(reduce, initial);
 const step = (over: Record<string, unknown>): PanelMessage => ({

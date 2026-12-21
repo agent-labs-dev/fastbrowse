@@ -4,9 +4,11 @@ An Electron app that runs a fastbrowse task in its own window, with the run besi
 accepted are in [ADR 0006](../../docs/adr/0006-desktop-app-on-electron-over-serve.md).
 
 The main process does two jobs. It starts `fastbrowse serve` over stdio through the [TypeScript SDK](../../packages/sdk)
-and runs tasks as a serve client. It also plays the extension's part of the relay protocol on a private socket, mapping
-tab operations and CDP commands onto the app's tabs through `webContents.debugger`, so the core's extension shim drives
-the app unchanged. The relay passes only the extension's own `allowed-methods.json`, and never `Target.getTargets`.
+and runs tasks as a serve client. It also plays the extension's part of the relay protocol on a private socket through
+`fastbrowse/electron`, mapping tab operations and CDP commands onto the app's tabs through `webContents.debugger`, so
+the core's extension shim drives the app unchanged. The relay passes only the packaged allowlist from
+`allowedMethods()` (copied from the extension's own `allowed-methods.json`), and never `Target.getTargets`. The
+renderer uses the browser-safe `fastbrowse/electron/panel` reducer.
 
 The run panel shows:
 

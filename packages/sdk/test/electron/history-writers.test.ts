@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { RunHistory } from '../src/history.ts';
+import { RunHistory } from 'fastbrowse/electron';
 
 test('separate app processes preserve every run when their writes overlap', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fbhist-writers-'));
@@ -14,7 +14,7 @@ test('separate app processes preserve every run when their writes overlap', asyn
   const writers = 4;
   const runsPerWriter = 50;
   const source = `
-    import { RunHistory, entryOf } from ${JSON.stringify(new URL('../src/history.ts', import.meta.url).href)};
+    import { RunHistory, entryOf } from ${JSON.stringify(new URL('../../dist/electron/index.js', import.meta.url).href)};
     const history = new RunHistory(process.argv[1]);
     process.send('ready');
     process.once('message', () => {

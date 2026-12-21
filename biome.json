@@ -6,6 +6,7 @@
       "crates/fastbrowse-browser/js/snapshot.js",
       "crates/fastbrowse-browser/extension/*.js",
       "packages/sdk/**/*.ts",
+      "packages/sdk/**/*.mjs",
       "!packages/sdk/dist",
       "!packages/sdk/src/protocol.ts",
       "apps/desktop/**/*.ts",

@@ -1,4 +1,4 @@
-// Runs the person has made, kept on disk so the app remembers them. Each record holds what the run ended as, its
+// Runs the person has made, kept on disk so the host remembers them. Each record holds what the run ended as, its
 // recordings and its ledger (calls, tokens, dollars) from the core's own cost lines. A recording is a file the core
 // wrote, so only its path is kept and the panel opens it by the run and its place in the list, never by a path.
 
@@ -16,9 +16,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import type { CostBreakdown, RunResult, Status } from 'fastbrowse';
-
-import type { Ending, Ledger, RunRecord } from './ipc.ts';
+import type { CostBreakdown, RunResult, Status } from '../protocol.ts';
+import type { Ending, Ledger, RunRecord } from './types.ts';
 
 /** What a run cost, added up from the core's cost lines. A line without a price adds to `unpriced`, not to dollars. */
 export function ledgerOf(cost: CostBreakdown): Ledger {
@@ -111,7 +110,7 @@ export class RunHistory {
   readonly #legacy: string;
   readonly #dir: string;
   readonly #newId: () => string;
-  /** What was wrong with the history on disk when it was opened, for the app to log. Empty when nothing was. */
+  /** What was wrong with the history on disk when it was opened, for the host to log. Empty when nothing was. */
   readonly problems: string[] = [];
 
   /**
