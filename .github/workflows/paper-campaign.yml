@@ -336,6 +336,10 @@ jobs:
           kill "$mirror_pid" 2> /dev/null || true
           wait "$mirror_pid" 2> /dev/null || true
           exit "$status"
+      - name: Drop live view links
+        id: links
+        if: always()
+        run: python3 scripts/drop_live_links.py "$PRIVATE_RUN"
       - name: Write the public run projection
         if: always()
         env:
@@ -353,7 +357,7 @@ jobs:
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.links.outcome == 'success'
         with:
           name: paper-${{ env.NAME }}
           path: ${{ runner.temp }}/public/${{ env.NAME }}/
@@ -367,7 +371,7 @@ jobs:
           test -d "$PRIVATE_RUN" || { echo "::warning::no private run was written"; exit 0; }
           tar -C "$(dirname "$PRIVATE_RUN")" -czf - "$(basename "$PRIVATE_RUN")" | age -r "$RECIPIENT" -o "$RUNNER_TEMP/$NAME.tar.gz.age"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.links.outcome == 'success'
         with:
           name: paper-private-${{ env.NAME }}
           path: ${{ runner.temp }}/${{ env.NAME }}.tar.gz.age

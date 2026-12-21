@@ -1,0 +1,59 @@
+"""A run's files leave CI without the live view links of its cloud browsers."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+LINK = "https://live.example/#wss=browser-1"
+
+
+def clean(directory: Path) -> str:
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts/drop_live_links.py"), str(directory)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout
+
+
+def test_every_row_and_trial_result_keeps_the_browser_id_and_loses_the_link(tmp_path: Path) -> None:
+    row = {"task": "t", "details": {"browsers": [{"browser_id": "browser-1", "live_url": LINK}]}}
+    plain = {"task": "u", "answer": "a\u2028b"}
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in (row, plain)))
+    trial = tmp_path / "trials/t/0/result.json"
+    trial.parent.mkdir(parents=True)
+    trial.write_text(json.dumps(row, indent=2))
+    clean(tmp_path)
+    cleaned = {"task": "t", "details": {"browsers": [{"browser_id": "browser-1"}]}}
+    assert [json.loads(line) for line in results.read_text().split("\n") if line] == [cleaned, plain]
+    assert json.loads(trial.read_text()) == cleaned
+
+
+def test_a_record_cut_short_is_dropped_without_printing_it(tmp_path: Path) -> None:
+    results = tmp_path / "results.jsonl"
+    results.write_text('{"task": "t"}\n{"details": {"browsers": [{"live_url": "' + LINK)
+    printed = clean(tmp_path)
+    assert results.read_text() == '{"task": "t"}'
+    assert LINK not in printed
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "uploads"),
+    [("benchmark-campaign", "campaign", 1), ("official-benchmarks", "official", 2), ("paper-campaign", "run", 2)],
+)
+def test_no_run_is_uploaded_unless_its_links_were_dropped(workflow: str, job: str, uploads: int) -> None:
+    steps = yaml.safe_load((REPO / f".github/workflows/{workflow}.yml").read_text())["jobs"][job]["steps"]
+    dropped = next(index for index, step in enumerate(steps) if step.get("id") == "links")
+    assert "drop_live_links.py" in steps[dropped]["run"] and steps[dropped]["if"] == "always()"
+    found = [(index, step) for index, step in enumerate(steps) if "upload-artifact" in step.get("uses", "")]
+    assert len(found) == uploads
+    for index, step in found:
+        assert index > dropped
+        assert "steps.links.outcome == 'success'" in step["if"] or "success()" in step["if"]
