@@ -382,6 +382,17 @@ async fn extension_and_cloud_refusals_name_the_cli_flags() {
         "{error}"
     );
 
+    // A refusal that does not ask for --headed or --profile to be dropped says nothing of a separate Chrome, though
+    // one of them was passed.
+    for argv in [
+        &["task", "--json", "--headed", "--cdp-url", "ws://browser.test/devtools", "--cdp-port", "9222"][..],
+        &[" ", "--json", "--headed"],
+        &["task", "--json", "--fetch", "--extension", "--headed"],
+    ] {
+        let error = cli(argv).await.json()["error"].as_str().unwrap().to_string();
+        assert!(!error.contains("docs/cli.md"), "{error}");
+    }
+
     // A cloud run has no running browser to pick a tab in, and the CLI cannot attach over DevTools.
     for flag in [&["--attach"][..], &["--target-match", "x"]] {
         let mut argv = vec!["task", "--json", "--cloud"];

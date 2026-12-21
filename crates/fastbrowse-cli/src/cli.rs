@@ -675,10 +675,12 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         ..RunTask::default()
     };
     let secrets_given = !args.secret.is_empty() || args.bitwarden.is_some();
-    fastbrowse_run::check_named(&task, secrets_given, &|field| flag_name(field, args)).map_err(|error| {
+    fastbrowse_run::check_named(&task, secrets_given, &|field| flag_name(field, args)).map_err(|refusal| {
         // Dropping --profile or --headed leaves the run in the person's own Chrome, and a cloud browser cannot reach
         // localhost, so the refusal alone left a caller who needs a separate browser with no way forward (#1842).
-        ConfigurationError(if extension && (args.headed || args.profile.is_some()) {
+        let own_chrome = refusal.drop.iter().any(|field| matches!(field, Field::ChromeHeaded | Field::ChromeProfile));
+        let error = refusal.error;
+        ConfigurationError(if own_chrome {
             format!(
                 "{error}. For a separate local Chrome, headless with its own profile, use the Python SDK: {OWN_CHROME}"
             )

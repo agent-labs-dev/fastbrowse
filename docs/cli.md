@@ -291,6 +291,7 @@ async def main() -> None:
         "Read the page title",
         start="http://localhost:3000",
         chrome=LocalChrome(),  # headless, with a fresh profile deleted after the run
+        browser=True,  # start Chrome at once rather than reading the page over HTTP first
         limits=Limits(max_dollars=0.10),
     )
     print(result.status, result.answer)
@@ -302,11 +303,10 @@ asyncio.run(main())
 Save it as `read_title.py`, set the CLI's model keys in the environment or `.env`, and run it with Chrome installed:
 
 ```sh
-uv run --no-project --with fastbrowse python read_title.py
+uv run --no-project --python 3.13 --with fastbrowse python read_title.py
 ```
 
-To keep a sign-in between runs, pass `LocalChrome(profile=Path("chrome-profile"))` (`from pathlib import Path`), and
-add `headed=True` to sign in by hand in a visible window.
+To keep a sign-in between runs, pass `LocalChrome(profile=Path("chrome-profile"))` (`from pathlib import Path`).
 
 On a cloud browser, `--cloud --cloud-profile prof_1234` runs as a [Browser Use Cloud](https://cloud.browser-use.com)
 profile someone signed in once. The run inherits its cookies and no model sees a credential.
