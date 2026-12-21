@@ -684,6 +684,78 @@ async fn test_a_fill_of_several_lines_lands_in_an_editor_that_draws_each_as_a_pa
     assert_eq!(refused.outcome, StepOutcome::Failed, "{refused:?}");
 }
 
+/// An editor that keeps its own lines, as one built on Slate does: it cancels what the browser inserts and adds the
+/// characters to the line it is on, each line break as a space, and only a paste is split into lines. It
+/// follows the page's selection late, but catches up before it handles an input. `paste` is what it does with a paste.
+async fn model_editor(h: &Harness, paste: &str) {
+    h.goto("/dispatch.html").await;
+    let html = "<h3>Edit message</h3><div id=ed contenteditable=true role=textbox aria-label=Message></div>";
+    let script = format!(
+        "document.body.innerHTML = {}; const ed = document.getElementById('ed'); \
+         let lines = ['Old post', 'second line'], selected = false; window.keys = []; \
+         window.saved = () => lines.join('\\n'); \
+         const draw = () => ed.replaceChildren(...lines.map(line => {{ const div = document.createElement('div'); \
+             div.textContent = line || '\\ufeff'; return div; }})); \
+         const sync = () => {{ const s = getSelection(); selected = !s.isCollapsed && ed.contains(s.anchorNode); }}; \
+         const clear = () => {{ if (selected) lines = ['']; selected = false; }}; \
+         let late; document.addEventListener('selectionchange', () => {{ clearTimeout(late); late = setTimeout(sync, 100); }}); \
+         ed.addEventListener('keydown', e => keys.push(e.key)); \
+         ed.addEventListener('beforeinput', e => {{ e.preventDefault(); sync(); clear(); \
+             if (e.inputType === 'insertText') lines[lines.length - 1] += e.data.replaceAll('\\n', ' '); draw(); }}); \
+         ed.addEventListener('paste', e => {{ {paste} }}); draw();",
+        serde_json::to_string(html).unwrap()
+    );
+    eval_active(&h.page, &script).await;
+}
+
+const PASTES_LINES: &str = "e.preventDefault(); clear(); \
+    const [first, ...rest] = e.clipboardData.getData('text/plain').split('\\n'); \
+    lines[lines.length - 1] += first; lines.push(...rest); draw();";
+
+/// An inline edit of a chat message was saved with every line break of the new text replaced by a space: the editor
+/// took the inserted text as one line (#1839).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_of_several_lines_keeps_them_in_an_editor_that_inserts_text_as_one_line() {
+    let Some(h) = harness().await else { return };
+    let text = "**Release 2**\n\nFirst paragraph.\n\n- one\n- two";
+    model_editor(&h, PASTES_LINES).await;
+    let observation = h.observe().await;
+    let result = h.page.act(&fill(find(&observation, "Message"), text), &observation).await.unwrap();
+    let saved = eval_active(&h.page, "saved()").await;
+    let keys = eval_active(&h.page, "keys").await;
+    h.close().await;
+    assert_eq!(saved, json!(text), "{result:?}");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    // Enter, with or without Shift, can send what is typed.
+    assert!(!keys.as_array().unwrap().contains(&json!("Enter")), "{keys}");
+}
+
+/// An editor that splits no paste either keeps the text as one line, and the fill says that is what happened: told only
+/// that the field did not retain the text, beside a field showing it, a run could not tell what was wrong (#1839). The
+/// value it left is reported as a capture reads it, so a later read of the draft is known for the run's own (#1840).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_whose_line_breaks_are_lost_reports_what_the_field_holds() {
+    let Some(h) = harness().await else { return };
+    model_editor(&h, "").await;
+    let observation = h.observe().await;
+    let text = "First paragraph.\n\n- one";
+    let result = h.page.act(&fill(find(&observation, "Message"), text), &observation).await.unwrap();
+    let saved = eval_active(&h.page, "saved()").await;
+    let capture = h.page.capture().await.unwrap();
+    h.close().await;
+    assert_eq!(saved, json!("First paragraph.  - one"), "{result:?}");
+    assert_eq!(result.outcome, StepOutcome::Failed, "{result:?}");
+    assert_eq!(result.detail.as_deref(), Some("the field holds the supplied text without its line breaks"));
+    let landed = result.landed.expect("the field the text was left in");
+    let block = capture.blocks.iter().find(|block| capture.text.contains("- one") && block.control_context.is_some());
+    let context = block.and_then(|block| block.control_context.as_ref()).expect("the draft's block");
+    assert_eq!(context.document.as_deref(), Some(landed.document.as_str()));
+    assert!(
+        context.held.iter().any(|held| held.element == landed.element && Some(&*held.value) == landed.value.as_deref()),
+        "{landed:?} {context:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_unnamed_editor_is_named_by_what_precedes_it_not_its_live_preview() {
     let Some(h) = harness().await else { return };

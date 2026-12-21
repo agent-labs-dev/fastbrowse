@@ -429,9 +429,17 @@ impl Notes {
     /// document and id, never by its URL (a same-document navigation keeps the document) or the quote's words; a value
     /// the typing did not leave (the site replaced it, or another source wrote it) is not the run's typing.
     pub fn typed_by_step(&self, evidence: &Evidence) -> Option<usize> {
+        self.typed_within(evidence, self.steps_taken(evidence)?)
+    }
+
+    /// Whether this quote, not yet recorded as read, is of the run's own latest typing, still in its field.
+    pub(crate) fn is_draft(&self, evidence: &Evidence) -> bool {
+        self.typed_within(evidence, usize::MAX).is_some()
+    }
+
+    fn typed_within(&self, evidence: &Evidence, taken: usize) -> Option<usize> {
         let control = evidence.control_context.as_ref()?;
         let document = control.document.as_deref()?;
-        let taken = self.steps_taken(evidence)?;
         control
             .held
             .iter()

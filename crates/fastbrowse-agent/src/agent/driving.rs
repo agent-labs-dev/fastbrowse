@@ -469,6 +469,7 @@ impl Agent {
             pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
             set,
+            left_text: act.outcome != StepOutcome::Executed && act.landed.is_some(),
             // A step that dispatched nothing submitted nothing.
             submitted: decision
                 .target
@@ -487,12 +488,14 @@ impl Agent {
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
-            && let Some(text) = &entry.text
+            && let Some(left) = landed.value.as_deref().map(|value| self.mask(value)).or_else(|| entry.text.clone())
             && entry.changed_site()
         {
-            // The control is the one the browser reported the text in, which a later read of that control reports.
+            // The control is the one the browser reported the text in, which a later read of that control reports, as
+            // is what it was left holding: an editor draws its paragraphs in its own spacing, and compared with the
+            // characters typed, the run's draft read as the site's text (#1840).
             let step = state.history.iter().filter(|entry| entry.changed_site()).count();
-            state.notes.remember_typing(step, &landed.document, &landed.element, text);
+            state.notes.remember_typing(step, &landed.document, &landed.element, &left);
         }
         if let Some(value) = state.history.last().and_then(|entry| entry.text.clone()) {
             self.event("typed", || {

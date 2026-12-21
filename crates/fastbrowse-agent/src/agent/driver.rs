@@ -117,6 +117,8 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
+    /// The notes the quotes of the done being judged were read into.
+    pub(super) cited: Vec<String>,
     /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
     /// again stands as its reading.
     pub(super) counts_told: HashSet<String>,
@@ -597,7 +599,9 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
-a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
+a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. It is \
+refused too when the task asks for text to be saved, sent or otherwise taken by the site and every quote is text you \
+typed, still in its field: quote where the site shows it took it. A \
 refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
 which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
 from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
@@ -1712,6 +1716,7 @@ impl Agent {
                         .collect();
                 }
                 state.chat.answer = None;
+                state.chat.cited.clear();
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
@@ -1784,6 +1789,7 @@ impl Agent {
                     let note = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| ids[at].clone());
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
+                    state.chat.cited.clone_from(&ids);
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)
@@ -2568,6 +2574,16 @@ mod tests {
         assert!(SYSTEM.contains(
             "A task that asks for a form to be filled in and leaves sending, saving or creating what it holds to the \
              person is carried out once every field it names holds what it gives, with that control left unpressed."
+        ));
+    }
+
+    /// A run ended complete quoting its own draft beside a save the site had refused (#1840): done is refused for it
+    /// now, and the driver is told it can be.
+    #[test]
+    fn the_system_prompt_says_a_draft_is_no_evidence_the_site_took_it() {
+        assert!(SYSTEM.contains(
+            "refused too when the task asks for text to be saved, sent or otherwise taken by the site and every quote \
+             is text you typed, still in its field: quote where the site shows it took it."
         ));
     }
 

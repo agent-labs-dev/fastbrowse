@@ -628,6 +628,10 @@ fn test_an_action_after_the_typing_may_have_sent_it() {
     assert_eq!(unsent_fact(&[typed_into("Reference"), pressed.clone()], &page), None);
     let failed = HistoryEntry { outcome: StepOutcome::Failed, ..pressed };
     assert!(unsent_fact(&[typed_into("Reference"), failed], &page).is_some());
+    let unfilled = HistoryEntry { outcome: StepOutcome::Failed, ..typed_into("Reference") };
+    assert_eq!(unsent_fact(std::slice::from_ref(&unfilled), &page), None);
+    let left = HistoryEntry { left_text: true, ..unfilled };
+    assert!(unsent_fact(&[left], &page).is_some(), "a failed fill that left its text");
 }
 
 /// Two threads to reply in: the first reply's "Your reply was posted." still showed beside the second thread's open
@@ -6229,8 +6233,11 @@ async fn a_done_on_a_text_task_with_no_answer_is_refused() {
 /// the typing ended, or None when it reported none.
 async fn typed_run(landed: Option<&str>) -> RunState {
     let page = LeavingPage {
-        landed: landed
-            .map(|element| fastbrowse_core::page::FillReceiver { element: element.into(), document: "doc-1".into() }),
+        landed: landed.map(|element| fastbrowse_core::page::FillReceiver {
+            element: element.into(),
+            document: "doc-1".into(),
+            value: None,
+        }),
         expected: Operation::Fill,
         now: std::sync::Mutex::new(Observation { document_key: "parent-doc".into(), ..observation(&[field("Date")]) }),
         left: observation(&[Control { value: Some("2026-11-04".into()), ..field("Date") }]),

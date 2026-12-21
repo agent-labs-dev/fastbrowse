@@ -592,9 +592,7 @@ impl CdpPage {
         let (outcome, mut detail, failure) = dispatched?;
         let no_click = std::mem::take(&mut self.state.lock().unwrap().no_click);
         let landed = match action.operation {
-            Operation::Fill => {
-                self.state.lock().unwrap().fill_receiver.take().filter(|_| outcome == StepOutcome::Executed)
-            }
+            Operation::Fill => self.state.lock().unwrap().fill_receiver.take(),
             _ => None,
         };
         if outcome == StepOutcome::Executed
@@ -638,7 +636,7 @@ impl CdpPage {
                 page_changed: self.session.pending_dialog().is_some(),
                 detail,
                 moved: false,
-                landed: None,
+                landed,
                 no_click: false,
             });
         }
@@ -1244,21 +1242,20 @@ impl CdpPage {
                 self.evaluate(session_id, &watch_insert_js(local_id, text)).await?;
                 self.session.send("Input.insertText", json!({"text": text}), Some(session_id)).await?;
             }
-            // Whether the field asks for suggestions comes back with the check, so an ordinary field's fill does not
-            // pay a round trip to learn it has none to wait for.
-            let check = format!(
-                "((ok, e) => [!!ok, !!ok && !!e && {}(e)])({}, window.__fastbrowse?.nodes.get({local_id}))",
-                *SUGGESTS_JS,
-                landed_js(local_id, text)
-            );
-            let landed = self.evaluate(session_id, &check).await?;
-            let (landed, wants) = match landed.as_array().map(Vec::as_slice) {
-                Some([Value::Bool(landed), Value::Bool(wants)]) => (*landed, *wants),
-                _ => return Err(bad("tuple[bool, bool]")),
-            };
-            suggests = wants;
-            if landed {
-                self.state.lock().unwrap().fill_receiver = receiver;
+            let mut left = self.fill_left(session_id, local_id, text, receiver.as_ref()).await?;
+            if left.unbroken && !secret {
+                self.paste_lines(target, keyboard, local_id, text).await?;
+                left = self.fill_left(session_id, local_id, text, receiver.as_ref()).await?;
+            }
+            suggests = left.suggests;
+            // A fill that failed can still leave its text in the field, which a later read must tell from the site's.
+            let left_text =
+                receiver.as_ref().is_some_and(|receiver| left.value.is_some() && left.value != receiver.value);
+            if left.landed || left_text {
+                let value = left.value.filter(|_| !secret);
+                self.state.lock().unwrap().fill_receiver = receiver.map(|receiver| FillReceiver { value, ..receiver });
+            }
+            if left.landed {
                 break;
             }
             // An editor that took focus after the hand-off looked, and so never got the text, is typed into once more,
@@ -1275,11 +1272,12 @@ impl CdpPage {
             match handed {
                 Some(handed) if attempt == 0 && handed != local_id => local_id = handed,
                 _ => {
-                    return Ok((
-                        StepOutcome::Failed,
-                        Some("field did not retain the supplied text".into()),
-                        Some(StepFailure::BrowserError),
-                    ));
+                    let detail = if left.unbroken {
+                        "the field holds the supplied text without its line breaks"
+                    } else {
+                        "field did not retain the supplied text"
+                    };
+                    return Ok((StepOutcome::Failed, Some(detail.into()), Some(StepFailure::BrowserError)));
                 }
             }
         }
@@ -1300,10 +1298,84 @@ impl CdpPage {
              const registry = window.__fastbrowse; \
              if (!registry || !e || !(e.isContentEditable || ['INPUT', 'TEXTAREA'].includes(e.tagName))) return null; \
              if (!registry.ids.has(e)) registry.ids.set(e, registry.next++); \
-             return [registry.ids.get(e), String(performance.timeOrigin)]; })()";
+             registry.nodes.set(registry.ids.get(e), e); \
+             return [registry.ids.get(e), String(performance.timeOrigin), e.value ?? e.innerText]; })()";
         let result = self.evaluate(&target.0, script).await.ok()?;
-        let [id, document] = result.as_array()?.as_slice() else { return None };
-        Some(FillReceiver { element: format!("{}:{}", target.1, id.as_i64()?), document: document.as_str()?.into() })
+        let [id, document, value] = result.as_array()?.as_slice() else { return None };
+        Some(FillReceiver {
+            element: format!("{}:{}", target.1, id.as_i64()?),
+            document: document.as_str()?.into(),
+            value: value.as_str().map(str::to_owned),
+        })
+    }
+
+    /// What inserting `text` into the field `local_id` left there and in `receiver`, the editable that had focus.
+    async fn fill_left(
+        &self,
+        session_id: &str,
+        local_id: i64,
+        text: &str,
+        receiver: Option<&FillReceiver>,
+    ) -> Result<FillLeft, BrowserError> {
+        let receiver = receiver.and_then(|receiver| receiver.element.rsplit(':').next()).unwrap_or("null");
+        // Whether the field asks for suggestions comes back with the check, so an ordinary field's fill does not pay a
+        // round trip to learn it has none to wait for.
+        let check = format!(
+            "((ok, e, r, text) => {{ const run = t => t.replace(/\\s+/g, ''); \
+             return [!!ok, !!ok && !!e && {}(e), \
+             !ok && !!e?.isConnected && e.isContentEditable && text.includes('\\n') && run(text) !== '' && \
+             run(e.innerText) === run(text), r?.isConnected ? r.value ?? r.innerText : null]; }})\
+             ({}, window.__fastbrowse?.nodes.get({local_id}), window.__fastbrowse?.nodes.get({receiver}), {})",
+            *SUGGESTS_JS,
+            landed_js(local_id, text),
+            py_json(&json!(text))
+        );
+        let left = self.evaluate(session_id, &check).await?;
+        match left.as_array().map(Vec::as_slice) {
+            Some([Value::Bool(landed), Value::Bool(suggests), Value::Bool(unbroken), value]) => Ok(FillLeft {
+                landed: *landed,
+                suggests: *suggests,
+                unbroken: *unbroken,
+                value: value.as_str().map(str::to_owned),
+            }),
+            _ => Err(bad("tuple[bool, bool, bool, str | None]")),
+        }
+    }
+
+    /// Paste `text` over what the editor `local_id` holds, for an editor that keeps its own lines: it takes inserted
+    /// text as one run of a line, breaks and all, and splits only a paste into lines, so a chat message edited in one
+    /// was saved with a space for every line break (#1839). Enter is not pressed for a break, since it can send.
+    ///
+    /// The paste is the page's own event with its own data, so the person's clipboard is neither read nor written. An
+    /// editor that does not handle it is given the inserted text back.
+    async fn paste_lines(
+        &self,
+        target: &Target,
+        keyboard: bool,
+        local_id: i64,
+        text: &str,
+    ) -> Result<(), BrowserError> {
+        let session_id = target.0.as_str();
+        if !self.focus(session_id, local_id, true, false, false, true).await?
+            || self.keys_reach(target, keyboard, Some(local_id)).await?.is_some()
+        {
+            return Ok(());
+        }
+        // Such an editor follows the page's selection late, but catches up before it handles an input. Deleting the
+        // selected text first makes it do so: pasted straight away, the text joined what the editor still held.
+        self.press_key(session_id, Key::Chord { modifiers: 0, key: "Backspace".into() }).await?;
+        let script = format!(
+            "((e, text) => {{ if (!e?.isConnected || e.getRootNode().activeElement !== e) return null; \
+             const clipboardData = new DataTransfer(); clipboardData.setData('text/plain', text); \
+             return !e.dispatchEvent(new ClipboardEvent('paste', \
+             {{clipboardData, bubbles: true, cancelable: true, composed: true}})); }})\
+             (window.__fastbrowse?.nodes.get({local_id}), {})",
+            py_json(&json!(text))
+        );
+        if self.evaluate(session_id, &script).await? == Value::Bool(false) {
+            self.session.send("Input.insertText", json!({"text": text}), Some(session_id)).await?;
+        }
+        Ok(())
     }
 
     /// Commit an ISO value to a native date/time input the way its own picker would.
@@ -1328,8 +1400,11 @@ impl CdpPage {
             Value::Null => (StepOutcome::Stale, Some("target disconnected".into()), Some(StepFailure::TargetGone)),
             Value::String(document) => {
                 // The value was set on this field directly, so it is the one that took it.
-                self.state.lock().unwrap().fill_receiver =
-                    Some(FillReceiver { element: format!("{}:{local_id}", target.1), document });
+                self.state.lock().unwrap().fill_receiver = Some(FillReceiver {
+                    element: format!("{}:{local_id}", target.1),
+                    document,
+                    value: Some(value.into()),
+                });
                 (StepOutcome::Executed, None, None)
             }
             _ => (
@@ -2639,6 +2714,17 @@ const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; i
 /// the insert reached and the value the armed field held before it.
 const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const watch = reg?.insertWatch; \
      if (reg) reg.insertWatch = null; watch?.off(); return watch?.seen; }";
+
+/// What a fill left on the page.
+struct FillLeft {
+    /// The field holds the text, by [`landed_js`].
+    landed: bool,
+    suggests: bool,
+    /// The field is an editor that took every character of the text but not its lines.
+    unbroken: bool,
+    /// The value of the editable that had focus as the text went in, when it is still on the page.
+    value: Option<String>,
+}
 
 /// The script that starts watching for the insert of `text` into the field `local_id`.
 fn watch_insert_js(local_id: i64, text: &str) -> String {

@@ -1,0 +1,302 @@
+//! A done that rests on text the run typed, still in the field it was typed into, does not show the site took it.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use fastbrowse_agent::agent::{Agent, RunOptions};
+use fastbrowse_agent::scripted::{ScriptedJev, ScriptedLLM};
+use fastbrowse_core::BoxFuture;
+use fastbrowse_core::decision::{Answer, DecisionClient, DecisionError, DecisionProfile, Evaluation, Question};
+use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
+use fastbrowse_core::models::{
+    Artifact, CostBasis, CostComponent, CostLine, Held, LLMPurpose, Limits, Operation, RunResult, SourceControl,
+    Status, StepOutcome,
+};
+use fastbrowse_core::page::{ActResult, Action, Capture, FillReceiver, Observation, Page, PageResult};
+use fastbrowse_core::telemetry::Ledger;
+use serde_json::{Value, json};
+
+const OLD: &str = "Ship on Monday.";
+const NEW: &str = "Ship on Friday.\n\nBring snacks.";
+/// What the editor holds of [`NEW`]: it draws each paragraph with a margin, so its text is not the characters typed.
+const HELD: &str = "Ship on Friday.\n\n\nBring snacks.";
+
+/// A posted message open in an inline editor, whose draft shows beside a Save that the site refuses unless `saves`.
+#[derive(Default)]
+struct EditPage {
+    saves: bool,
+    /// The fill reports it failed, though the text it typed is in the editor.
+    fill_fails: bool,
+    drafted: AtomicBool,
+    saved: AtomicBool,
+    /// How many documents the page has been: each load is a new one, with the editor closed.
+    loads: Mutex<usize>,
+}
+
+impl EditPage {
+    fn editing(&self) -> bool {
+        !self.saved.load(Ordering::SeqCst) && *self.loads.lock().unwrap() < 2
+    }
+
+    fn document(&self) -> String {
+        format!("doc-{}", self.loads.lock().unwrap())
+    }
+
+    /// The page's paragraphs, each with whether it is in the editor.
+    fn paragraphs(&self) -> Vec<(&'static str, bool)> {
+        let message =
+            if self.editing() { self.drafted.load(Ordering::SeqCst) } else { self.saved.load(Ordering::SeqCst) };
+        let message = if message { NEW } else { OLD };
+        let shown = message.split("\n\n").map(|line| (line, self.editing()));
+        [("Team channel", false)].into_iter().chain(shown).collect()
+    }
+}
+
+impl Page for EditPage {
+    fn artifacts(&self) -> Vec<Artifact> {
+        Vec::new()
+    }
+    fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
+        let value = if self.drafted.load(Ordering::SeqCst) { HELD } else { OLD };
+        let control = |id: &str, role: &str, label: &str, operation: &str| {
+            json!({"id": id, "frame_id": null, "frame_origin": "https://example.test", "sensitive": false,
+                   "offscreen": false, "role": role, "label": label, "operations": [operation]})
+        };
+        let mut controls = Vec::new();
+        if self.editing() {
+            let mut editor = control("main:7", "textbox", "Message", "fill");
+            editor["value"] = json!(value);
+            controls = vec![editor, control("main:8", "button", "Save", "click")];
+        }
+        let text: Vec<&str> = self.paragraphs().into_iter().map(|(text, _)| text).collect();
+        let key = format!("{}-{}", self.document(), text.join("|"));
+        let document = self.document();
+        Box::pin(async move {
+            Ok(serde_json::from_value(json!({
+                "url": "https://example.test/", "title": "Team channel", "page_key": key, "document_key": document,
+                "captured_at": "2026-11-18T00:00:00Z", "viewport_text": text.join("\n"), "tabs": [],
+                "controls": controls
+            }))
+            .unwrap())
+        })
+    }
+    fn document_changed<'a>(&'a self, seen: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
+        Box::pin(async { Ok(seen.document_key != self.document()) })
+    }
+    fn navigate<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> BoxFuture<'a, PageResult<()>> {
+        *self.loads.lock().unwrap() += 1;
+        Box::pin(async { Ok(()) })
+    }
+    fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
+        let (mut text, mut blocks, mut contexts) = (String::new(), Vec::new(), Vec::new());
+        let held = if self.drafted.load(Ordering::SeqCst) { HELD } else { OLD };
+        for (at, (paragraph, editor)) in self.paragraphs().into_iter().enumerate() {
+            if at > 0 {
+                text.push_str("\n\n");
+            }
+            let start = text.len();
+            text.push_str(paragraph);
+            blocks.push(json!({"source_id": format!("p{at}"), "frame_id": null, "kind": "paragraph", "start": start,
+                               "end": text.len()}));
+            contexts.push(editor.then(|| SourceControl {
+                role: "textbox".into(),
+                label: "Message".into(),
+                context: None,
+                document: Some(self.document()),
+                held: vec![Held { element: "main:7".into(), value: held.into() }],
+            }));
+        }
+        Box::pin(async move {
+            let mut capture: Capture = serde_json::from_value(json!({
+                "url": "https://example.test/", "title": "Team channel", "captured_at": "2026-11-18T00:00:00Z",
+                "sha256": fastbrowse_core::py::sha256_hex(text.as_bytes()), "text": text, "blocks": blocks
+            }))
+            .unwrap();
+            for (block, context) in capture.blocks.iter_mut().zip(contexts) {
+                block.control_context = context;
+            }
+            Ok(capture)
+        })
+    }
+    fn act<'a>(&'a self, action: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
+        let fill = action.operation == Operation::Fill;
+        let failed = fill && self.fill_fails;
+        if fill {
+            self.drafted.store(true, Ordering::SeqCst);
+        } else {
+            self.saved.store(self.saves, Ordering::SeqCst);
+        }
+        let landed = fill.then(|| FillReceiver {
+            element: "main:7".into(),
+            document: self.document(),
+            value: Some(HELD.into()),
+        });
+        Box::pin(async move {
+            Ok(ActResult {
+                outcome: if failed { StepOutcome::Failed } else { StepOutcome::Executed },
+                failure: None,
+                page_changed: fill || self.saves,
+                detail: None,
+                moved: false,
+                landed,
+                no_click: false,
+            })
+        })
+    }
+    fn redrawn<'a>(&'a self, _: &'a Observation, _: f64, _: Option<&'a str>) -> BoxFuture<'a, PageResult<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+    fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn withhold_frames(&self, _: bool) {}
+    fn address(&self) -> BoxFuture<'_, PageResult<String>> {
+        Box::pin(async { Ok("https://example.test/".into()) })
+    }
+    fn response_status(&self) -> BoxFuture<'_, PageResult<Option<i64>>> {
+        Box::pin(async { Ok(Some(200)) })
+    }
+    fn lifecycle_mark(&self) -> u64 {
+        0
+    }
+    fn wait_for_lifecycle(&self, _: u64, _: f64) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// Answers each action turn from a script, keeping the last message each was sent.
+struct Driver(Mutex<VecDeque<Value>>, Mutex<Vec<String>>);
+
+impl LLMClient for Driver {
+    fn generate_value<'a>(
+        &'a self,
+        purpose: LLMPurpose,
+        messages: &'a [Message],
+        schema: &'a dyn ResponseSchema,
+        ledger: Option<&'a Ledger>,
+    ) -> BoxFuture<'a, Result<Generation<Value>, LLMError>> {
+        if purpose != LLMPurpose::Action {
+            return ScriptedLLM.generate_value(purpose, messages, schema, ledger);
+        }
+        self.1.lock().unwrap().push(messages.last().unwrap().content.to_string());
+        let turn = self.0.lock().unwrap().pop_front().expect("a scripted turn");
+        Box::pin(async move {
+            let data = schema.validate_json(&turn.to_string()).map_err(LLMError::schema)?;
+            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Metered, Some(0.0)) })
+        })
+    }
+}
+
+/// The scripted Jev, which reads the task as asking for what was typed to be saved when `.1`.
+struct Reads(ScriptedJev, bool);
+
+impl DecisionClient for Reads {
+    fn profile(&self) -> DecisionProfile {
+        self.0.profile()
+    }
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a Value,
+        questions: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = self.0.evaluate(state, questions).await?;
+            for (key, question) in questions {
+                let (Question::Choice(question), Some(Answer::Choice(answer))) =
+                    (question, evaluation.answers.get_mut(key))
+                else {
+                    continue;
+                };
+                if question.criteria.contains_key("no") {
+                    answer.choice = "no".into();
+                } else if question.criteria.contains_key("delivered") && self.1 {
+                    answer.choice = "delivered".into();
+                }
+            }
+            Ok(evaluation)
+        })
+    }
+}
+
+fn turn(action: Value) -> Value {
+    json!({"next": "", "actions": [action]})
+}
+
+fn edit() -> Value {
+    turn(json!({"tool": "type", "id": "1", "text": NEW}))
+}
+
+fn save() -> Value {
+    turn(json!({"tool": "click", "id": "2"}))
+}
+
+/// A done that quotes the new message, wherever the page shows it.
+fn done() -> Value {
+    turn(json!({"tool": "done", "answer": [
+        {"text": "The message says to ship on Friday.", "quotes": ["Ship on Friday."]},
+        {"text": "It asks for snacks.", "quotes": ["Bring snacks."]}
+    ]}))
+}
+
+fn give_up() -> Value {
+    turn(json!({"tool": "give_up", "status": "site_failed", "reason": "the save was refused"}))
+}
+
+/// The run's result and what the driver was told on each turn.
+async fn run(page: EditPage, delivers: bool, turns: Vec<Value>) -> (RunResult, Vec<String>) {
+    let driver = Arc::new(Driver(Mutex::new(turns.into_iter().collect()), Mutex::default()));
+    let result = Agent::new(Arc::new(page), Arc::new(Reads(ScriptedJev::new(Vec::new()), delivers)), driver.clone())
+        .run(
+            "Edit the message.",
+            RunOptions {
+                start: Some("https://example.test/".into()),
+                limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let told = driver.1.lock().unwrap().clone();
+    (result, told)
+}
+
+const REFUSED: &str = "done was refused: everything it quotes is text this run typed";
+
+/// A run whose fill was reported failed and whose save the site refused ended complete, citing the replacement text in
+/// the still open editor, while the posted message kept its old words (#1840).
+#[tokio::test]
+async fn test_a_draft_the_site_refused_to_save_does_not_complete_an_edit() {
+    for fill_fails in [true, false] {
+        let page = EditPage { fill_fails, ..Default::default() };
+        let (result, told) = run(page, true, vec![edit(), save(), done(), give_up()]).await;
+        assert_ne!(result.status, Status::Complete, "{result:?}");
+        assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
+    }
+}
+
+/// The same words quoted where the site published them are evidence, whether the editor closed on them or the page was
+/// opened again.
+#[tokio::test]
+async fn test_a_saved_edit_completes_on_the_published_text() {
+    let page = EditPage { saves: true, fill_fails: true, ..Default::default() };
+    let (result, told) = run(page, true, vec![edit(), save(), done()]).await;
+    assert_eq!(result.status, Status::Complete, "{told:?}");
+}
+
+/// A task that leaves saving to the person is done with the draft in the field.
+#[tokio::test]
+async fn test_a_draft_completes_a_task_that_asks_only_for_it_to_be_filled_in() {
+    let (result, told) = run(EditPage::default(), false, vec![edit(), done()]).await;
+    assert_eq!(result.status, Status::Complete, "{told:?}");
+}
+
+/// A done that quotes nothing says no more than a draft does, so it is refused while nothing has sent what was typed.
+#[tokio::test]
+async fn test_an_uncited_done_does_not_complete_an_unsent_edit() {
+    let page = EditPage { fill_fails: true, ..Default::default() };
+    let uncited = turn(json!({"tool": "done", "answer": []}));
+    let (result, told) = run(page, true, vec![edit(), uncited, give_up()]).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains("done was refused: No action has sent what was typed"), "{told:?}");
+}

@@ -61,8 +61,10 @@ impl Agent {
         let mut before: Vec<(usize, Vec<Fact>)> = Vec::new();
         // The fact is the evidence's text, which for a table row is the row under its header.
         let fact = |evidence: Evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::LlmQuote).answering();
+        let notes = &state.notes;
+        let draft = |evidence: &Evidence| notes.is_draft(evidence);
         for quote in quotes {
-            if let Some(evidence) = super::render::quoted_in(&capture, quote) {
+            if let Some(evidence) = super::render::quoted_in(&capture, quote, &draft) {
                 whole_current |= ranging.contains(quote);
                 let fact = fact(evidence);
                 ids.push(crate::memory::fact_id(&fact));
@@ -71,7 +73,7 @@ impl Agent {
                 .iter()
                 .enumerate()
                 .rev()
-                .find_map(|(at, page)| super::render::quoted_in(page, quote).map(|evidence| (at, evidence)))
+                .find_map(|(at, page)| super::render::quoted_in(page, quote, &draft).map(|evidence| (at, evidence)))
             {
                 if ranging.contains(quote) {
                     whole_before.insert(at);

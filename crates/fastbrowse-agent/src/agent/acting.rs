@@ -1514,6 +1514,26 @@ impl Agent {
         Ok(self.ask_choice(state, observation, question, criteria).await? == "confirm")
     }
 
+    /// Whether the task is done only once the site has taken what was typed, rather than once it is in its field.
+    pub(super) async fn asks_to_deliver(&self, state: &mut RunState, observation: &Observation) -> Step<bool> {
+        let criteria = IndexMap::from([
+            (
+                "typed".to_string(),
+                JsonValue::from(
+                    "The task asks only for text to be typed or filled in, or leaves saving or sending it to the person.",
+                ),
+            ),
+            (
+                "delivered".to_string(),
+                JsonValue::from(
+                    "The task asks for a change the site keeps or sends, such as text edited, saved, sent, posted or submitted.",
+                ),
+            ),
+        ]);
+        let question = "What does the task ask for what was typed?";
+        Ok(self.ask_choice(state, observation, question, criteria).await? == "delivered")
+    }
+
     /// The task and the steps taken, for a verdict on the page that turns on both. Sent neither, the site-failure
     /// question, which asks about a load unfinished across steps and the content the task is about, judged a page
     /// showing "Loading..." beside the stock count it was asked for a failure at 0.72.

@@ -165,6 +165,17 @@ impl Agent {
         {
             return Err(failure.stop().into());
         }
+        // The run's own text, still in the field it typed it into, shows what was typed and not that the site took it. A
+        // run whose save the site refused twice ended complete citing its replacement in the open editor, while the
+        // posted message kept its old words (#1840). Code knows whose text a quote is; Jev says whether the task wants
+        // more than the typing.
+        if let Some(reason) = self.draft_only(state, observation)
+            && self.asks_to_deliver(state, observation).await?
+        {
+            self.stop_at_wall(state, observation).await?;
+            self.refuse(state, reason);
+            return Ok(None);
+        }
         // A drawn page's answer may be only in its pixels, so it is read before the run treats "nothing read" as a
         // step short of the answer. Without this the run recovers on a page whose answer is in the image it shows.
         if intent != OutputIntent::Image {
@@ -202,6 +213,31 @@ impl Agent {
         });
         self.record_failure(state, observation, Operation::Done, reason, None, None, None, Decider::Code).await?;
         Ok(None)
+    }
+
+    /// Why a done rests on nothing but text the run typed and left in its field: every quote it cites is of that text,
+    /// or it cites none and no action has sent it. None when it cites anything else.
+    fn draft_only(&self, state: &RunState, observation: &Observation) -> Option<Notice> {
+        const ENDING: &str = " The task asks for more than typing it. Carry out what is left, then quote where the \
+            site shows it took the text, such as its notice, the published text, or the page opened again; or give_up \
+            when the site does not take it.";
+        if state.chat.cited.is_empty() {
+            let unsent = unsent_fact(&state.history, observation).filter(|_| state.chat.data.is_none())?;
+            return Some(Notice::new().quoted(self, &unsent).rule(ENDING));
+        }
+        let facts = state.notes.facts_by_id();
+        let typed = |id: &String| {
+            let evidence = facts.get(&state.notes.note_id(id)).and_then(|fact| fact.evidence.as_ref());
+            evidence.is_some_and(|evidence| state.notes.typed_by_step(evidence).is_some())
+        };
+        state.chat.cited.iter().all(typed).then(|| {
+            Notice::new()
+                .rule(
+                    "everything it quotes is text this run typed, still in its field, which shows what was typed and \
+                     not that the site took it.",
+                )
+                .rule(ENDING)
+        })
     }
 
     /// Read a drawn page's screenshot into the notes when nothing read answers the task.
