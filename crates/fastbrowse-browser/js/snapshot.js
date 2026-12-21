@@ -81,14 +81,14 @@
     renderInputs = null;
   });
   const textRanges = new WeakMap();
-  // A computed style is live, so one object answers every property of its element, in this look and every later one.
-  // Asked of the window again each time, each answer was a new object in this world, which a page's replay paid for
+  // A computed style is live, so one object answers every property of its element, or of one of its pseudo-elements,
+  // in this look and every later one. Asked of the window again each time, each answer was a new object in this world, which a page's replay paid for
   // as thousands of allocations a look.
   const computedStyles = (own.computedStyles ||= new WeakMap());
-  const computedStyleOf = target => {
-    let style = computedStyles.get(target);
-    if (!style) computedStyles.set(target, style = target.ownerDocument.defaultView.getComputedStyle(target));
-    return style;
+  const computedStyleOf = (target, pseudo = '') => {
+    let styles = computedStyles.get(target);
+    if (!styles) computedStyles.set(target, styles = {});
+    return (styles[pseudo] ||= target.ownerDocument.defaultView.getComputedStyle(target, pseudo));
   };
   const readRenderFact = (kind, target, args) => {
     switch (kind) {
@@ -113,9 +113,8 @@
       // Both pseudo-elements in one fact: one cache entry and one recorded input per element instead of two. Their
       // other properties matter only when `content` draws a string, so a pseudo-element without one reads no more.
       case 'pseudo': {
-        const view = target.ownerDocument.defaultView;
         return ['::before', '::after'].flatMap(pseudo => {
-          const style = view.getComputedStyle(target, pseudo);
+          const style = computedStyleOf(target, pseudo);
           const content = style.content;
           return content === 'none' || content === 'normal'
             ? [null, null, content, null, null]
@@ -131,17 +130,19 @@
       case 'validity': return target.validity?.valid;
       case 'selection': return selectionOf(target);
       case 'selectionPlace': return selectionPlaceOf(target);
-      case 'prop': return pageOwns(target, args) ? pageProperty(target, args) : target?.[args];
+      case 'prop': return target?.[args];
+      case 'pageProp': return pageProperty(target, args);
     }
   };
+  // A rect's other four sides are sums of these.
+  const boxFields = ['x', 'y', 'width', 'height'];
   const renderValue = (kind, value) =>
     kind === 'box' || kind === 'textBox'
-      ? [value.x, value.y, value.width, value.height, value.left, value.top, value.right, value.bottom]
+      ? boxFields.map(field => value[field])
       : kind === 'query' || kind === 'stack' ? [...value] : value;
   const sameRenderValue = (left, right) =>
     Array.isArray(left) ? Array.isArray(right) && left.length === right.length &&
       left.every((value, i) => Object.is(value, right[i])) : Object.is(left, right);
-  const boxFields = ['x', 'y', 'width', 'height', 'left', 'top', 'right', 'bottom'];
   const sameRenderFact = (kind, value, current) => {
     if (kind === 'box' || kind === 'textBox')
       return boxFields.every(
@@ -255,7 +256,9 @@
     }
     return known.get(name);
   };
-  const nativeProperty = (target, property) => renderFact('prop', target, property);
+  // Who owns a property is settled here, not at each replay: an element's name and its interface in this world are fixed.
+  const nativeProperty = (target, property) =>
+    renderFact(pageOwns(target, property) ? 'pageProp' : 'prop', target, property);
   // Password and agent-typed secret values never leave the page: only their length is observed.
   const secret = e => nativeProperty(e, 'type') === 'password' || nativeProperty(nativeProperty(e, 'dataset'), 'fastbrowseSecret') === '1';
   // The text selected in `doc`, empty when none is. A text field keeps its selection to itself, out of the document's,
