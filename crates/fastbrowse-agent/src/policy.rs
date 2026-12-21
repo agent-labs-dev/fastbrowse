@@ -311,8 +311,7 @@ impl HistoryEntry {
     }
 
     /// The step was carried out, or failed leaving text in its field, and could have made or changed something on the
-    /// site: closing an overlay and moving
-    /// between pages or tabs act on the page but only change what is shown.
+    /// site: closing an overlay and moving between pages or tabs act on the page but only change what is shown.
     pub fn changed_site(&self) -> bool {
         (self.acted() || self.left_text)
             && !matches!(

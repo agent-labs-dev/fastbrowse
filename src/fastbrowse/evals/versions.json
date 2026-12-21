@@ -167,6 +167,14 @@
     "version": 1,
     "fingerprint": "295c8b6136616d33"
   },
+  "mock-edit-post": {
+    "version": 1,
+    "fingerprint": "2093b25a6c17922a"
+  },
+  "mock-edit-post-refused": {
+    "version": 1,
+    "fingerprint": "49dcadc769d82279"
+  },
   "mock-false-success": {
     "version": 5,
     "fingerprint": "2f96f83af86c0968"

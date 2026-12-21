@@ -158,6 +158,8 @@ def _long_description() -> str:
 LONG_DESCRIPTION = _long_description()
 OLD_DESCRIPTION = "A notebook for tea and coffee. More soon."
 TICKET_TYPES = ("Round trip", "One way", "Multi-city")
+OLD_POST = "Release 1 is out.\n\nNotes to follow."
+NEW_POST = "**Release 2 is out**\n\nThanks for waiting.\n\n- faster search\n- fewer crashes"
 
 VISUAL_PRODUCTS: tuple[tuple[str, str, str], ...] = (
     ("item-1", "blue", "kettle"),
@@ -492,6 +494,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/flights": self._flights,
             "/project/edit": self._project_edit,
             "/ticket": self._ticket,
+            "/channel": self._channel,
+            "/channel/locked": self._channel,
             "/profile": self._profile,
             "/visual/shop": self._visual_shop,
             "/visual/tee": self._visual_tee,
@@ -543,6 +547,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/project/new": self._saved,
             "/project/draft": self._saved,
             "/ticket": self._saved,
+            "/channel": self._saved,
+            "/channel/locked": self._refused,
             "/profile": self._saved,
             "/profile/draft": self._saved,
             "/visual/basket": self._visual_basket,
@@ -1343,6 +1349,53 @@ class _Handler(BaseHTTPRequestHandler):
             "</script>"
         )
         self._html("Ticket", body)
+
+    def _channel(self, _: dict[str, str]) -> None:
+        """A posted message edited in place by a rich text editor that keeps its own model, as chat apps build one:
+        text inserted into it joins one line, and only a paste is split at its line breaks. Save posts the model, so
+        the site holds exactly the lines the editor kept. The locked channel refuses the save and leaves the editor
+        open on the new text, over a message that kept its old words."""
+        path = urlsplit(self.path).path
+        stored = self._saved_value("/channel", "text", OLD_POST) if path == "/channel" else OLD_POST
+        body = (
+            "<h2>Announcements</h2>"
+            "<article id='post'></article>"
+            "<p id='status' role='status'></p>"
+            "<script>"
+            f"let stored = {json.dumps(stored)}, lines = [], selected = false;"
+            "const post = document.getElementById('post'), status = document.getElementById('status');"
+            "function button(name, act){ const made = document.createElement('button'); made.type = 'button';"
+            " made.textContent = name; made.onclick = act; return made; }"
+            "function drawn(line){ const row = document.createElement('div'); row.textContent = line || '\\ufeff';"
+            " return row; }"
+            "function show(){ post.replaceChildren(...stored.split('\\n').map(drawn), button('Edit message', edit)); }"
+            "function edit(){ lines = stored.split('\\n'); selected = false;"
+            " const box = document.createElement('div'); box.contentEditable = 'true';"
+            " box.setAttribute('role', 'textbox'); box.setAttribute('aria-multiline', 'true');"
+            " box.setAttribute('aria-label', 'Message');"
+            " const draw = () => box.replaceChildren(...lines.map(drawn));"
+            " const replace = () => { const at = getSelection();"
+            " selected = !at.isCollapsed && box.contains(at.anchorNode); if (selected) lines = ['']; };"
+            " box.addEventListener('beforeinput', event => { event.preventDefault(); replace();"
+            " if (event.inputType === 'insertText') lines[lines.length - 1] += event.data.replaceAll('\\n', ' ');"
+            " draw(); });"
+            " box.addEventListener('paste', event => { event.preventDefault(); replace();"
+            " const [first, ...rest] = event.clipboardData.getData('text/plain').split('\\n');"
+            " lines[lines.length - 1] += first; lines.push(...rest); draw(); });"
+            " draw(); post.replaceChildren(box, button('Save changes', save), button('Cancel', show)); box.focus(); }"
+            "async function save(){ const text = lines.join('\\n');"
+            f" const answer = await fetch({json.dumps(path)}, {{method: 'POST',"
+            " headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams({text})});"
+            " if (answer.ok) { stored = text; show(); }"
+            " status.textContent = answer.ok ? 'Message updated.'"
+            " : 'This channel is locked. The message was not changed.'; }"
+            "show();"
+            "</script>"
+        )
+        self._html("Announcements", body)
+
+    def _refused(self, _: dict[str, str]) -> None:
+        self._send(HTTPStatus.FORBIDDEN, b"locked", "text/plain")
 
     def _profile(self, _: dict[str, str]) -> None:
         """A profile form whose Save stays disabled until every required field holds a value, with a required
