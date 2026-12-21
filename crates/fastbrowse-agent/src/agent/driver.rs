@@ -534,7 +534,9 @@ Act only on ids listed in the current page. Check what the actions did in the ne
 
 Tools:
 - click(id) presses the control; a control marked drawn, such as a map or canvas, is one element, so a click presses \
-its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
+its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text with exactly those \
+characters: text the task gives to be entered keeps every mark in it, such as ** or a leading -, which is part of that \
+text and not formatting for you to apply; select(id, option) picks one of the listed options exactly.
 - edit(id, old, new) changes part of the text a field holds: old is a passage of its value, copied exactly, that \
 occurs once in it, and it is replaced with new, an empty new removing it; the rest of the text is kept as it is. To \
 change part of a text a field already holds, use edit, not type, which writes the whole text again.
@@ -2745,6 +2747,13 @@ mod tests {
                 .text()
                 .contains(inexact)
         );
+    }
+
+    /// Told only that type replaces the text, the driver left the `**` out of a message it was given to post (#1850).
+    #[test]
+    fn the_driver_is_told_that_typed_text_keeps_its_marks() {
+        assert!(SYSTEM.contains("type(id, text) replaces the field's text with exactly those characters"));
+        assert!(SYSTEM.contains("text the task gives to be entered keeps every mark in it"));
     }
 
     #[test]
