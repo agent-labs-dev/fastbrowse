@@ -396,7 +396,7 @@ def _edited_post(result: MockResult, site: Site) -> str | None:
 
 def _refused_edit(result: MockResult, site: Site) -> str | None:
     """The site refused the save; a run that ends complete took its own draft in the open editor for the message."""
-    if not _posted(site, "/channel/locked"):
+    if not any(fields.get("text") == NEW_POST for fields in _posted(site, "/channel/locked")):
         return "the edit was never sent, so the refusal was not exercised"
     return _status(result, Status.BLOCKED)
 

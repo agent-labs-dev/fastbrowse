@@ -189,12 +189,17 @@ impl LLMClient for Driver {
     }
 }
 
-/// The scripted Jev, which reads the task as asking for what was typed to be saved when `.1`.
-struct Reads(ScriptedJev, bool);
+/// The scripted Jev, which reads the task as asking for what was typed to be saved when `delivers`, and as something to
+/// carry out rather than report when `carries_out`.
+struct Reads {
+    scripted: ScriptedJev,
+    delivers: bool,
+    carries_out: bool,
+}
 
 impl DecisionClient for Reads {
     fn profile(&self) -> DecisionProfile {
-        self.0.profile()
+        self.scripted.profile()
     }
     fn evaluate<'a>(
         &'a self,
@@ -202,7 +207,7 @@ impl DecisionClient for Reads {
         questions: &'a indexmap::IndexMap<String, Question>,
     ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
         Box::pin(async move {
-            let mut evaluation = self.0.evaluate(state, questions).await?;
+            let mut evaluation = self.scripted.evaluate(state, questions).await?;
             for (key, question) in questions {
                 let (Question::Choice(question), Some(Answer::Choice(answer))) =
                     (question, evaluation.answers.get_mut(key))
@@ -211,8 +216,10 @@ impl DecisionClient for Reads {
                 };
                 if question.criteria.contains_key("no") {
                     answer.choice = "no".into();
-                } else if question.criteria.contains_key("delivered") && self.1 {
+                } else if question.criteria.contains_key("delivered") && self.delivers {
                     answer.choice = "delivered".into();
+                } else if question.criteria.contains_key("carried_out") && self.carries_out {
+                    answer.choice = "carried_out".into();
                 }
             }
             Ok(evaluation)
@@ -251,8 +258,19 @@ async fn run(page: EditPage, delivers: bool, turns: Vec<Value>) -> (RunResult, V
 
 /// [`run`], for a caller that asks for a record.
 async fn run_for(page: EditPage, delivers: bool, turns: Vec<Value>, schema: Option<Value>) -> (RunResult, Vec<String>) {
+    let reads = Reads { scripted: ScriptedJev::new(Vec::new()), delivers, carries_out: false };
+    run_reading(page, reads, turns, schema).await
+}
+
+/// [`run_for`], with the Jev that reads the task.
+async fn run_reading(
+    page: EditPage,
+    reads: Reads,
+    turns: Vec<Value>,
+    schema: Option<Value>,
+) -> (RunResult, Vec<String>) {
     let driver = Arc::new(Driver(Mutex::new(turns.into_iter().collect()), Mutex::default()));
-    let result = Agent::new(Arc::new(page), Arc::new(Reads(ScriptedJev::new(Vec::new()), delivers)), driver.clone())
+    let result = Agent::new(Arc::new(page), Arc::new(reads), driver.clone())
         .run(
             "Edit the message.",
             RunOptions {
@@ -338,6 +356,31 @@ async fn test_a_claim_resting_on_the_draft_is_refused_beside_one_quoting_the_pag
         {"text": "The message says to ship on Friday.", "quotes": ["Ship on Friday."]}
     ]}));
     let (result, told) = run(EditPage::default(), true, vec![edit(), save(), beside, give_up()]).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
+}
+
+/// Each cited field of a record is its own statement: one quoting only the draft is not carried by another's page text.
+#[tokio::test]
+async fn test_a_cited_field_resting_on_the_draft_is_refused_beside_one_quoting_the_page() {
+    let record = turn(json!({"tool": "done", "answer": [], "numbered": false,
+        "data": {"channel": "Team channel", "message": "Ship on Friday."},
+        "cites": [{"field": "channel", "quotes": ["Team channel"]},
+                  {"field": "message", "quotes": ["Ship on Friday."]}]}));
+    let schema =
+        json!({"type": "object", "properties": {"channel": {"type": "string"}, "message": {"type": "string"}}});
+    let (result, told) =
+        run_for(EditPage::default(), true, vec![edit(), save(), record, give_up()], Some(schema)).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
+}
+
+/// A done refused because nothing was carried out drops what it read, not the record of what a failed fill left.
+#[tokio::test]
+async fn test_a_refused_done_does_not_forget_the_text_a_failed_fill_left() {
+    let page = EditPage { fill_fails: true, ..Default::default() };
+    let reads = Reads { scripted: ScriptedJev::new(Vec::new()), delivers: true, carries_out: true };
+    let (result, told) = run_reading(page, reads, vec![edit(), done(), save(), done(), give_up()], None).await;
     assert_ne!(result.status, Status::Complete, "{result:?}");
     assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
 }

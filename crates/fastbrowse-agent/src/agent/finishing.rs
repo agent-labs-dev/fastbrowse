@@ -108,7 +108,7 @@ impl Agent {
         // reading: refused here, a run asked to "open the page and fill the record" was refused every done and stalled.
         if !acted && state.chat.data.is_none() && matches!(intent, OutputIntent::CarriedOut) {
             // What was read did not do it, so it answers nothing yet.
-            state.notes = Notes::default();
+            state.notes.forget_reads();
             self.refuse(state, Notice::new().rule(reason));
             return Ok(None);
         }
@@ -217,7 +217,7 @@ impl Agent {
 
     /// Why a done rests on text the run typed and left in its field: it, or one of its claims, quotes nothing else, or
     /// it quotes nothing while no action has sent what was typed or a field still holds it. None when every claim
-    /// quotes other page text, or data states what it cites.
+    /// quotes other page text.
     async fn draft_only(&self, state: &RunState, observation: &Observation) -> Step<Option<Notice>> {
         const ENDING: &str = " The task asks for more than typing it. Carry out what is left, then quote where the \
             site shows it took the text, such as its notice, the published text, or the page opened again; or give_up \
@@ -227,8 +227,7 @@ impl Agent {
         match state.chat.rests_on_typing {
             Some(false) => return Ok(None),
             Some(true) => return Ok(Some(Notice::new().rule("it rests on ").rule(TYPED).rule(ENDING))),
-            // A record that states nothing, such as a receipt the run never found, is no more evidence than none.
-            None if state.chat.data.as_ref().is_some_and(|data| !states_nothing(data)) => return Ok(None),
+            // Data holding a value cites it, so a done that quotes nothing states none.
             None => {}
         }
         if let Some(unsent) = unsent_fact(&state.history, observation) {

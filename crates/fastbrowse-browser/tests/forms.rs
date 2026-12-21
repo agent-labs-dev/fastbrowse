@@ -772,6 +772,27 @@ async fn test_a_paste_is_judged_by_what_the_editor_holds_after_it() {
     h.close().await;
 }
 
+/// A field redrawn as it takes the text holds the draft under a new identity, which is the one to record.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_reports_the_field_that_replaced_the_one_it_typed_into() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<textarea aria-label=Message></textarea>'; \
+         document.querySelector('textarea').addEventListener('input', e => { const next = e.target.cloneNode(); \
+         next.value = e.target.value; e.target.replaceWith(next); next.focus(); }, {once: true})",
+    )
+    .await;
+    let observation = h.observe().await;
+    let result = h.page.act(&fill(find(&observation, "Message"), "Draft words"), &observation).await.unwrap();
+    let capture = h.page.capture().await.unwrap();
+    h.close().await;
+    let landed = result.landed.expect("the field the text was left in");
+    let context = capture.blocks.iter().find_map(|block| block.control_context.as_ref()).expect("the draft's block");
+    assert!(context.held.iter().any(|held| held.element == landed.element), "{landed:?} {context:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_unnamed_editor_is_named_by_what_precedes_it_not_its_live_preview() {
     let Some(h) = harness().await else { return };

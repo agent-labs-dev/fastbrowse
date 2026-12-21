@@ -6309,6 +6309,12 @@ async fn test_a_quote_is_the_runs_draft_by_what_its_field_held_when_shown_and_by
     assert!(state.notes.is_draft(&quote, "2026-11-04"));
     assert!(state.notes.is_draft(&quote, "Date: 2026-11-04"));
     assert!(!state.notes.is_draft(&quote, "Changes saved"));
+    // A held value keeps the U+FEFF an editor draws an empty line with, which a capture's blocks lose.
+    let held = vec![fastbrowse_core::models::Held { element: "field".into(), value: "Ship\n\u{feff}\nFriday".into() }];
+    quote.control_context =
+        quote.control_context.map(|control| fastbrowse_core::models::SourceControl { held, ..control });
+    state.notes.remember_typing(1, "doc-1", "field", "Ship\n\u{feff}\nFriday");
+    assert!(state.notes.is_draft(&quote, "Ship\n\nFriday"));
 }
 
 /// A step that typed into a control records the page, the document and the control the browser reported the text in,

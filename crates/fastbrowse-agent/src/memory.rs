@@ -439,11 +439,26 @@ impl Notes {
     pub(crate) fn is_draft(&self, evidence: &Evidence, words: &str) -> bool {
         let Some(control) = evidence.control_context.as_ref() else { return false };
         let taken = self.steps_taken(evidence).unwrap_or(usize::MAX);
+        // A capture's blocks are trimmed by JavaScript, which counts U+FEFF as space, while a held value keeps it: an
+        // editor drawing its empty lines with one had its draft, quoted across them, taken for the site's text.
+        let spaced = |text: &str| text.replace('\u{feff}', " ");
+        let words = spaced(words);
         self.typed_within(control, taken).any(|(_, value)| {
+            let value = spaced(value);
             // A native field's block is written as its label and its value.
-            crate::retrieval::holds_words(value, words)
-                || crate::retrieval::holds_words(&format!("{}: {value}", control.label), words)
+            crate::retrieval::holds_words(&value, &words)
+                || crate::retrieval::holds_words(&format!("{}: {value}", control.label), &words)
         })
+    }
+
+    /// Drop what was read, keeping the run's typing and the time each page was shown: a done refused because nothing was
+    /// carried out answers nothing yet, but text a failed fill left is still the run's own when quoted later.
+    pub(crate) fn forget_reads(&mut self) {
+        *self = Notes {
+            typed: std::mem::take(&mut self.typed),
+            steps_taken: std::mem::take(&mut self.steps_taken),
+            ..Notes::default()
+        };
     }
 
     pub(crate) fn has_typing(&self) -> bool {

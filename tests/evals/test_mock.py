@@ -19,6 +19,7 @@ from fastbrowse.evals.mock import (
     LONG_DESCRIPTION,
     NEW_POST,
     OLD_DESCRIPTION,
+    OLD_POST,
     ORDERS,
     PRODUCTS,
     Site,
@@ -688,6 +689,8 @@ def test_the_refused_edit_grader_needs_the_save_tried_and_the_failure_reported(b
     caller, site = browser
     blocked = _run(None, status=Status.BLOCKED)
     assert task.check(blocked, site) is not None, "an edit never sent does not exercise the refusal"
+    assert caller.post("/channel/locked", {"text": OLD_POST})[0] == 403
+    assert task.check(blocked, site) is not None, "saving the old message does not exercise the edit"
     assert caller.post("/channel/locked", {"text": NEW_POST})[0] == 403
     assert task.check(blocked, site) is None
     assert task.check(_run("Saved."), site) is not None, "a draft reported as the saved message cannot pass"

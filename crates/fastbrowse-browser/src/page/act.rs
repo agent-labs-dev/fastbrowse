@@ -557,6 +557,8 @@ impl CdpPage {
         let requests = self.session.requests_mark();
         let downloads_before = self.session.downloads_settled();
         let mut waited = None;
+        // A fill cancelled after its text went in leaves its receiver, which this action did not type into.
+        self.state.lock().unwrap().fill_receiver = None;
         // Chrome raises and focuses the window of any tab a page opens, so a background run opens a link's new tab
         // itself, behind the window's current tab.
         let holding = match &target {
@@ -1253,7 +1255,12 @@ impl CdpPage {
                 receiver.as_ref().is_some_and(|receiver| left.value.is_some() && left.value != receiver.value);
             if left.landed || left_text {
                 let value = left.value.filter(|_| !secret);
-                self.state.lock().unwrap().fill_receiver = receiver.map(|receiver| FillReceiver { value, ..receiver });
+                let element = left.replaced_by.map(|id| format!("{}:{id}", target.1));
+                self.state.lock().unwrap().fill_receiver = receiver.map(|receiver| FillReceiver {
+                    element: element.unwrap_or(receiver.element),
+                    value,
+                    ..receiver
+                });
             }
             if left.landed {
                 break;
@@ -1309,7 +1316,9 @@ impl CdpPage {
         })
     }
 
-    /// What inserting `text` into the field `local_id` left there and in `receiver`, the editable that had focus.
+    /// What inserting `text` into the field `local_id` left there and in `receiver`, the editable that had focus, or the
+    /// editable that replaced it where the text went in: a framework that redraws a field on input gives the draft a new
+    /// identity, and recorded against the old one it was later quoted as the site's text.
     async fn fill_left(
         &self,
         session_id: &str,
@@ -1322,10 +1331,15 @@ impl CdpPage {
         // round trip to learn it has none to wait for.
         let check = format!(
             "((ok, e, r, text) => {{ const run = t => t.replace(/\\s+/g, ''); \
+             let replaced = null; const reg = window.__fastbrowse, was = reg?.filled, now = was?.doc.activeElement; \
+             if (r && !r.isConnected && now && (now.isContentEditable || ['INPUT', 'TEXTAREA'].includes(now.tagName))) {{ \
+             const b = now.getBoundingClientRect(); \
+             if (was.x >= b.left && was.x <= b.right && was.y >= b.top && was.y <= b.bottom) {{ \
+             if (!reg.ids.has(now)) reg.ids.set(now, reg.next++); replaced = reg.ids.get(now); r = now; }} }} \
              const lines = t => t.split('\\n').filter(l => l.trim()).length; \
              return [!!ok, !!ok && !!e && {}(e), \
              !ok && !!e?.isConnected && e.isContentEditable && text.includes('\\n') && run(text) !== '' && \
-             run(e.innerText) === run(text) && lines(e.innerText) < lines(text), r?.isConnected ? r.value ?? r.innerText : null]; }})\
+             run(e.innerText) === run(text) && lines(e.innerText) < lines(text), r?.isConnected ? r.value ?? r.innerText : null, replaced]; }})\
              ({}, window.__fastbrowse?.nodes.get({local_id}), window.__fastbrowse?.nodes.get({receiver}), {})",
             *SUGGESTS_JS,
             landed_js(local_id, text),
@@ -1333,13 +1347,16 @@ impl CdpPage {
         );
         let left = self.evaluate(session_id, &check).await?;
         match left.as_array().map(Vec::as_slice) {
-            Some([Value::Bool(landed), Value::Bool(suggests), Value::Bool(unbroken), value]) => Ok(FillLeft {
-                landed: *landed,
-                suggests: *suggests,
-                unbroken: *unbroken,
-                value: value.as_str().map(str::to_owned),
-            }),
-            _ => Err(bad("tuple[bool, bool, bool, str | None]")),
+            Some([Value::Bool(landed), Value::Bool(suggests), Value::Bool(unbroken), value, replaced]) => {
+                Ok(FillLeft {
+                    replaced_by: replaced.as_i64(),
+                    landed: *landed,
+                    suggests: *suggests,
+                    unbroken: *unbroken,
+                    value: value.as_str().map(str::to_owned),
+                })
+            }
+            _ => Err(bad("tuple[bool, bool, bool, str | None, int | None]")),
         }
     }
 
@@ -2755,8 +2772,10 @@ struct FillLeft {
     suggests: bool,
     /// The field is an editor that took every character of the text but not its lines.
     unbroken: bool,
-    /// The value of the editable that had focus as the text went in, when it is still on the page.
+    /// The value of the editable that had focus as the text went in, or of its replacement.
     value: Option<String>,
+    /// The number of the editable that took its place, when the page redrew it.
+    replaced_by: Option<i64>,
 }
 
 /// The script that starts watching for the insert of `text` into the field `local_id`.

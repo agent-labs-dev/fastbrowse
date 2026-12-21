@@ -117,7 +117,7 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
-    /// Whether the done being judged, or one of its claims, quotes nothing but what the run typed and its field still
+    /// Whether the done being judged, or one of its claims or cited fields, quotes nothing but what the run typed and its field still
     /// holds. None when it quotes nothing.
     pub(super) rests_on_typing: Option<bool>,
     /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
@@ -604,7 +604,7 @@ claim has tally and within null.
 tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
 a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. It is \
 refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or one of its \
-claims, quotes only text you typed, still in its field, or quotes nothing while a field still holds it: quote where the \
+claims or cited fields, quotes only text you typed, still in its field, or quotes nothing while a field still holds it: quote where the \
 site shows it took it. A refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
 which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
 from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
@@ -1621,6 +1621,7 @@ impl Agent {
                 // evidence as a claim's quotes are: unchecked, a run ended complete on values no page showed.
                 state.chat.data = None;
                 let mut cited_quotes = Vec::new();
+                let mut cited_fields = Vec::new();
                 let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
@@ -1650,6 +1651,7 @@ impl Agent {
                         }
                     });
                     cited_quotes = cites.iter().flat_map(|cite| cite.quotes.iter().cloned()).collect();
+                    cited_fields = cites.iter().map(|cite| cite.quotes.as_slice()).collect();
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
@@ -1795,9 +1797,10 @@ impl Agent {
                     let draft = |quote: &String| read_as(quote).is_some_and(|(_, draft)| *draft);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
+                    let only_draft = |quoted: &[String]| !quoted.is_empty() && quoted.iter().all(draft);
                     state.chat.rests_on_typing = (!quotes.is_empty()).then(|| {
-                        quotes.iter().all(draft)
-                            || answer.iter().any(|claim| !claim.quotes().is_empty() && claim.quotes().iter().all(draft))
+                        only_draft(&quotes)
+                            || answer.iter().map(WrittenClaim::quotes).chain(cited_fields).any(only_draft)
                     });
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
@@ -2592,7 +2595,7 @@ mod tests {
     fn the_system_prompt_says_a_draft_is_no_evidence_the_site_took_it() {
         assert!(SYSTEM.contains(
             "refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or \
-             one of its claims, quotes only text you typed, still in its field, or quotes nothing while a field still \
+             one of its claims or cited fields, quotes only text you typed, still in its field, or quotes nothing while a field still \
              holds it: quote where the site shows it took it."
         ));
     }
