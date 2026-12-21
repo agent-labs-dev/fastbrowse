@@ -1589,6 +1589,11 @@ impl Redactor {
         self.rewrite_typed(ty, value, &|text| self.redact(text));
     }
 
+    /// Mask every free-text string in `value` according to `ty`, leaving enums, literals, dates, and binary images intact.
+    pub fn mask_typed(&self, ty: &crate::schema::Ty, value: &mut Value) {
+        self.rewrite_typed(ty, value, &|text| self.mask(text));
+    }
+
     /// Whether a string `redact_typed` would rewrite holds a credential this redactor knows or an address's userinfo.
     pub fn holds_typed(&self, ty: &crate::schema::Ty, value: &Value) -> bool {
         let mut written = value.clone();

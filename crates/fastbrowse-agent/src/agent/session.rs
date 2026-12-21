@@ -2,22 +2,32 @@
 //! machinery as [`Agent::run`].
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use fastbrowse_core::models::{Operation, RunResult, StepOutcome, UntilCheck};
+use fastbrowse_clients::validation::{Lines, jev_spend};
+use fastbrowse_core::models::{
+    BudgetResource, BudgetStop, FailureKind, Operation, RunResult, Status, StepOutcome, UntilCheck,
+};
 use fastbrowse_core::output_schema::OutputModel;
-use fastbrowse_core::page::Observation;
+use fastbrowse_core::page::{BrowserError, Observation};
 use fastbrowse_core::protocol::{
     SessionActResult, SessionAction, SessionActionOutcome, SessionClaim, SessionDataCite, SessionDoneResult,
     SessionGiveUpResult, SessionGiveUpStatus, SessionOpenResult, SessionPage, SessionRanAction, SessionStopReason,
 };
-use fastbrowse_core::telemetry::Ledger;
+use fastbrowse_core::schema::Schema;
+use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::driver::{Act, TerminalAct};
 use super::notice::Notice;
 use super::state::{Flow, RunState};
-use super::{Agent, RunOptions, finishing, over_spend, state};
+use super::{
+    Agent, RunOptions, blocked_without_browser, browsing_spend, finishing, out_of_browsing_time, over_spend, state,
+    time_limit,
+};
 use crate::batches::Known;
 use crate::error::AgentError;
 use crate::policy::HistoryEntry;
@@ -31,6 +41,7 @@ pub struct AgentSession {
     agent: Agent,
     state: Option<RunState>,
     ledger: Arc<Ledger>,
+    deadline: Option<Instant>,
     output_schema: Option<Arc<OutputModel>>,
     until: Option<UntilCheck>,
     known: Arc<Known>,
@@ -48,9 +59,19 @@ impl AgentSession {
         options: RunOptions,
     ) -> Result<(Self, SessionOpenResult), AgentError> {
         agent.admit(task, &options, None)?;
+        // Keep `session_id` verbatim once admitted so a mid-session secret never corrupts the correlation id.
+        agent.redactor().keep(&session_id);
         let ledger =
             options.ledger.clone().unwrap_or_else(|| Arc::new(Ledger::new(options.limits.clone().unwrap_or_default())));
-        agent.seen().artifact_start = agent.page.artifacts().len();
+        let began = Instant::now();
+        ledger.set_started(Some(began));
+        let deadline = ledger.limits.max_seconds.map(|seconds| began + Duration::from_secs_f64(seconds));
+        {
+            let mut seen = agent.seen();
+            seen.artifact_start = agent.page.artifacts().len();
+            seen.screenshot_artifacts.clear();
+            seen.screenshot_attempts.clear();
+        }
         if options.start.as_deref().is_some_and(|start| agent.redactor().holds_images_from(Some(start))) {
             agent.page.withhold_frames(true);
         }
@@ -60,6 +81,7 @@ impl AgentSession {
             agent,
             state: None,
             ledger: ledger.clone(),
+            deadline,
             output_schema: options.output_schema.clone(),
             until: options.until.clone(),
             known: known.clone(),
@@ -67,7 +89,7 @@ impl AgentSession {
             terminal: None,
         };
         let opening = options.start.clone();
-        let opened = crate::batches::knowing(known.clone(), async {
+        let opened = run_scoped(session.known.clone(), session.ledger.clone(), session.deadline, async {
             let open = async {
                 if let Some(url) = opening.as_deref() {
                     session.agent.trace.phase("open", session.agent.page.navigate(url, None)).await?;
@@ -112,16 +134,29 @@ impl AgentSession {
         })
         .await;
         match opened {
-            Ok((run_state, observation, page)) => {
+            Ok(Ok((run_state, observation, page))) => {
                 session.state = Some(run_state);
                 session.current_observation = Some(observation);
-                let reply = SessionOpenResult { session_id, page, terminal_result: None };
+                let reply = session.redact_open(SessionOpenResult { session_id, page, terminal_result: None })?;
                 Ok((session, reply))
             }
-            Err(flow) => {
+            Ok(Err(flow)) => {
                 let result = session.finalize_flow(flow).await;
-                let reply =
-                    SessionOpenResult { session_id, page: SessionPage::default(), terminal_result: Some(result) };
+                let reply = session.redact_open(SessionOpenResult {
+                    session_id,
+                    page: SessionPage::default(),
+                    terminal_result: Some(result),
+                })?;
+                Ok((session, reply))
+            }
+            Err(stop) => {
+                let budget_result = session.budget_result(stop);
+                let result = session.finalize_result(budget_result, false).await;
+                let reply = session.redact_open(SessionOpenResult {
+                    session_id,
+                    page: SessionPage::default(),
+                    terminal_result: Some(result),
+                })?;
                 Ok((session, reply))
             }
         }
@@ -140,22 +175,26 @@ impl AgentSession {
         let Some(mut observation) = self.current_observation.clone() else {
             return Err(AgentError::Invalid("session has no active page".into()));
         };
-        let known = self.known.clone();
         let mut ran = Vec::new();
         let mut stop_reason = SessionStopReason::Completed;
         let mut stopped_at = None;
         let mut already_observed = false;
         let mut terminal_flow: Option<Flow> = None;
-        let mut terminal_result: Option<RunResult> = None;
 
-        crate::batches::knowing(known, async {
+        let batch_outcome = run_scoped(self.known.clone(), self.ledger.clone(), self.deadline, async {
             let Some(state) = self.state.as_mut() else { return };
             state.chat.plan_from(&observation);
+            // Bounds how far through `actions` the batch may proceed (shrinks when `drop_after_reads` drops
+            // non-read actions planned behind leading reads).
+            let mut end = actions.len();
             for (index, action) in actions.iter().enumerate() {
+                if index >= end {
+                    stop_reason = SessionStopReason::Refused;
+                    stopped_at = Some(index);
+                    break;
+                }
                 if index > 0 {
-                    // Place the remaining batch in `chat.queue` so `observe_step` (quiet-action check) and `queued`
-                    // (page/modal/control change checks) enforce the exact same rules as `chat_loop`.
-                    state.chat.queue = actions[index..].iter().cloned().map(Act::Action).collect::<VecDeque<_>>();
+                    state.chat.queue = actions[index..end].iter().cloned().map(Act::Action).collect::<VecDeque<_>>();
                     match self.agent.observe_step(state).await {
                         Ok(next_obs) => {
                             observation = next_obs;
@@ -169,7 +208,6 @@ impl AgentSession {
                         }
                     }
                     if state.chat.queue.is_empty() {
-                        // `observe_step` dropped the queue (quiet action or steering).
                         stop_reason = SessionStopReason::Refused;
                         stopped_at = Some(index);
                         break;
@@ -181,10 +219,11 @@ impl AgentSession {
                     }
                 }
                 already_observed = false;
-                let remaining_after = actions.len().saturating_sub(index + 1);
-                state.chat.queue = actions[index + 1..].iter().cloned().map(Act::Action).collect::<VecDeque<_>>();
+                let remaining_after = end.saturating_sub(index + 1);
+                state.chat.queue = actions[index + 1..end].iter().cloned().map(Act::Action).collect::<VecDeque<_>>();
                 let before_history = state.history.len();
                 let before_notices = state.chat.notices.len();
+                let before_reads = state.chat.reads.len();
                 let before_redecided = state.redecided;
                 let counted = state.ledger.state().steps;
                 let dispatched = self
@@ -204,23 +243,14 @@ impl AgentSession {
                     }
                 }
                 match dispatched {
-                    Ok(Some(result)) => {
-                        ran.push(SessionRanAction {
-                            index,
-                            action: action.clone(),
-                            outcome: SessionActionOutcome::Executed,
-                        });
-                        stop_reason = SessionStopReason::Terminal;
-                        stopped_at = Some(index);
-                        terminal_result = Some(result);
-                        break;
-                    }
-                    Ok(None) => {
+                    Ok(_) => {
+                        let surviving = state.chat.queue.len();
                         let (outcome, early_stop) = classify_action(
                             action,
                             state,
                             before_history,
                             before_notices,
+                            before_reads,
                             before_redecided,
                             remaining_after,
                         );
@@ -229,6 +259,10 @@ impl AgentSession {
                             stop_reason = reason;
                             stopped_at = Some(index);
                             break;
+                        }
+                        if surviving < remaining_after {
+                            // `drop_after_reads` kept leading consecutive reads and truncated actions behind them.
+                            end = index + 1 + surviving;
                         }
                     }
                     Err(flow) => {
@@ -246,9 +280,10 @@ impl AgentSession {
         })
         .await;
 
-        if let Some(result) = terminal_result {
-            let final_result = self.finalize_result(result, true).await;
-            return Ok(SessionActResult {
+        if let Err(stop) = batch_outcome {
+            let budget_result = self.budget_result(stop);
+            let final_result = self.finalize_result(budget_result, false).await;
+            return self.redact_act(SessionActResult {
                 session_id: self.session_id.clone(),
                 stop_reason: SessionStopReason::Terminal,
                 stopped_at,
@@ -259,7 +294,7 @@ impl AgentSession {
         }
         if let Some(flow) = terminal_flow {
             let final_result = self.finalize_flow(flow).await;
-            return Ok(SessionActResult {
+            return self.redact_act(SessionActResult {
                 session_id: self.session_id.clone(),
                 stop_reason: SessionStopReason::Terminal,
                 stopped_at,
@@ -269,7 +304,7 @@ impl AgentSession {
             });
         }
 
-        let refreshed = crate::batches::knowing(self.known.clone(), async {
+        let refreshed = run_scoped(self.known.clone(), self.ledger.clone(), self.deadline, async {
             let Some(state) = self.state.as_mut() else {
                 return Err(Flow::Agent(AgentError::Invalid("session has no active state".into())));
             };
@@ -282,9 +317,9 @@ impl AgentSession {
         .await;
 
         match refreshed {
-            Ok((latest, page)) => {
+            Ok(Ok((latest, page))) => {
                 self.current_observation = Some(latest);
-                Ok(SessionActResult {
+                self.redact_act(SessionActResult {
                     session_id: self.session_id.clone(),
                     stop_reason,
                     stopped_at,
@@ -293,9 +328,21 @@ impl AgentSession {
                     terminal_result: None,
                 })
             }
-            Err(flow) => {
+            Ok(Err(flow)) => {
                 let final_result = self.finalize_flow(flow).await;
-                Ok(SessionActResult {
+                self.redact_act(SessionActResult {
+                    session_id: self.session_id.clone(),
+                    stop_reason: SessionStopReason::Terminal,
+                    stopped_at,
+                    ran,
+                    page: SessionPage::default(),
+                    terminal_result: Some(final_result),
+                })
+            }
+            Err(stop) => {
+                let budget_result = self.budget_result(stop);
+                let final_result = self.finalize_result(budget_result, false).await;
+                self.redact_act(SessionActResult {
                     session_id: self.session_id.clone(),
                     stop_reason: SessionStopReason::Terminal,
                     stopped_at,
@@ -307,8 +354,9 @@ impl AgentSession {
         }
     }
 
-    /// Propose completion with cited claims and optional structured data. A refused `done` keeps the session open and
-    /// returns the refusal notices on `page`; an accepted `done` (or terminal stop) finalizes the session.
+    /// Propose completion with cited claims and optional structured data. A refused `done` keeps the session open
+    /// (unless budget is exhausted) and returns the refusal notices on `page`; an accepted `done` (or terminal stop)
+    /// finalizes the session.
     pub async fn done(
         &mut self,
         answer: Vec<SessionClaim>,
@@ -320,53 +368,35 @@ impl AgentSession {
             return Err(AgentError::Invalid("session has already ended".into()));
         }
         self.agent.learn_credentials_in(&json!({ "answer": answer, "data": data, "cites": cites }));
-        let Some(observation) = self.current_observation.clone() else {
-            return Err(AgentError::Invalid("session has no active page".into()));
-        };
-        let mut written_claims = Vec::with_capacity(answer.len());
+        let mut parsed_claims = Vec::with_capacity(answer.len());
+        let mut bad_claim: Option<String> = None;
         for claim in answer {
             let value = serde_json::to_value(&claim).map_err(|error| AgentError::Invalid(error.to_string()))?;
             match serde_json::from_value::<WrittenClaim>(value) {
-                Ok(parsed) => written_claims.push(parsed),
+                Ok(parsed) => parsed_claims.push(parsed),
                 Err(error) => {
-                    if let Some(state) = self.state.as_mut() {
-                        state.chat.notices.push(
-                            Notice::new()
-                                .rule("done was refused: invalid claim: ")
-                                .quoted(&self.agent, &error.to_string())
-                                .rule("."),
-                        );
-                        let page = crate::batches::knowing(self.known.clone(), async {
-                            self.agent.prepare_external_page(state, &observation).await
-                        })
-                        .await;
-                        return match page {
-                            Ok(page) => Ok(SessionDoneResult {
-                                session_id: self.session_id.clone(),
-                                accepted: false,
-                                page: Some(page),
-                                result: None,
-                            }),
-                            Err(flow) => {
-                                let result = self.finalize_flow(flow).await;
-                                Ok(SessionDoneResult {
-                                    session_id: self.session_id.clone(),
-                                    accepted: false,
-                                    page: None,
-                                    result: Some(result),
-                                })
-                            }
-                        };
-                    }
-                    return Err(AgentError::Invalid(error.to_string()));
+                    bad_claim = Some(error.to_string());
+                    break;
                 }
             }
         }
-        let act = Act::Terminal(TerminalAct::Done { answer: written_claims, numbered, data, cites });
-        let outcome = crate::batches::knowing(self.known.clone(), async {
+        let outcome = run_scoped(self.known.clone(), self.ledger.clone(), self.deadline, async {
             let Some(state) = self.state.as_mut() else {
                 return Err(Flow::Agent(AgentError::Invalid("session has no active state".into())));
             };
+            // Refresh observation before completion checks so `until`, quotes, and `final_url` see the live page
+            // and budget limits are enforced identically to `chat_loop`.
+            let observation = self.agent.observe_step(state).await?;
+            if let Some(error) = bad_claim {
+                state.chat.notices.push(
+                    Notice::new().rule("done was refused: invalid claim: ").quoted(&self.agent, &error).rule("."),
+                );
+                state.ledger.state().steps += 1;
+                check_budget(state)?;
+                let page = self.agent.prepare_external_page(state, &observation).await?;
+                return Ok(Err((observation, page)));
+            }
+            let act = Act::Terminal(TerminalAct::Done { answer: parsed_claims, numbered, data, cites });
             let counted = state.ledger.state().steps;
             let dispatched =
                 self.agent.dispatch(state, &observation, act, self.output_schema.as_deref(), self.until.as_ref()).await;
@@ -379,31 +409,45 @@ impl AgentSession {
             match dispatched? {
                 Some(result) => Ok(Ok(result)),
                 None => {
+                    check_budget(state)?;
                     let page = self.agent.prepare_external_page(state, &observation).await?;
-                    Ok(Err(page))
+                    Ok(Err((observation, page)))
                 }
             }
         })
         .await;
         match outcome {
-            Ok(Ok(result)) => {
+            Ok(Ok(Ok(result))) => {
                 let result = self.finalize_result(result, true).await;
-                Ok(SessionDoneResult {
+                self.redact_done(SessionDoneResult {
                     session_id: self.session_id.clone(),
                     accepted: true,
                     page: None,
                     result: Some(result),
                 })
             }
-            Ok(Err(page)) => Ok(SessionDoneResult {
-                session_id: self.session_id.clone(),
-                accepted: false,
-                page: Some(page),
-                result: None,
-            }),
-            Err(flow) => {
+            Ok(Ok(Err((latest, page)))) => {
+                self.current_observation = Some(latest);
+                self.redact_done(SessionDoneResult {
+                    session_id: self.session_id.clone(),
+                    accepted: false,
+                    page: Some(page),
+                    result: None,
+                })
+            }
+            Ok(Err(flow)) => {
                 let result = self.finalize_flow(flow).await;
-                Ok(SessionDoneResult {
+                self.redact_done(SessionDoneResult {
+                    session_id: self.session_id.clone(),
+                    accepted: false,
+                    page: None,
+                    result: Some(result),
+                })
+            }
+            Err(stop) => {
+                let budget_result = self.budget_result(stop);
+                let result = self.finalize_result(budget_result, false).await;
+                self.redact_done(SessionDoneResult {
                     session_id: self.session_id.clone(),
                     accepted: false,
                     page: None,
@@ -427,7 +471,7 @@ impl AgentSession {
             return Err(AgentError::Invalid("session has no active page".into()));
         };
         let act = Act::Terminal(TerminalAct::GiveUp { status, reason });
-        let outcome = crate::batches::knowing(self.known.clone(), async {
+        let outcome = run_scoped(self.known.clone(), self.ledger.clone(), self.deadline, async {
             let Some(state) = self.state.as_mut() else {
                 return Err(Flow::Agent(AgentError::Invalid("session has no active state".into())));
             };
@@ -435,13 +479,14 @@ impl AgentSession {
         })
         .await;
         let result = match outcome {
-            Ok(Some(result)) => self.finalize_result(result, true).await,
-            Ok(None) => {
-                self.finalize_flow(Flow::Agent(AgentError::Invalid("give_up did not end the session".into()))).await
+            Ok(Err(flow)) => self.finalize_flow(flow).await,
+            Err(stop) => {
+                let budget_result = self.budget_result(stop);
+                self.finalize_result(budget_result, false).await
             }
-            Err(flow) => self.finalize_flow(flow).await,
+            Ok(Ok(_)) => unreachable!("TerminalAct::GiveUp always stops via Flow"),
         };
-        Ok(SessionGiveUpResult { session_id: self.session_id.clone(), result })
+        self.redact_give_up(SessionGiveUpResult { session_id: self.session_id.clone(), result })
     }
 
     pub fn session_id(&self) -> &str {
@@ -460,10 +505,49 @@ impl AgentSession {
         self.terminal.as_ref()
     }
 
+    fn budget_result(&self, stop: Option<BudgetExceeded>) -> RunResult {
+        let notes = self.state.as_ref().map(|state| state.notes.clone()).unwrap_or_default();
+        match stop {
+            None => {
+                let limit = self.ledger.stated().max_seconds.unwrap_or_default();
+                let mut result = self.agent.partial_result(
+                    &notes,
+                    self.state.as_ref(),
+                    &self.ledger,
+                    Status::BudgetExceeded,
+                    Some(time_limit(limit)),
+                    Some(BudgetStop { resource: BudgetResource::Seconds, limit }),
+                );
+                result.failure_kind = Some("Budget/seconds".into());
+                result
+            }
+            Some(reached) => {
+                let mut result = self.agent.partial_result(
+                    &notes,
+                    self.state.as_ref(),
+                    &self.ledger,
+                    Status::BudgetExceeded,
+                    Some(reached.to_string()),
+                    Some(reached.budget.clone()),
+                );
+                result.failure_kind = Some(reached.failure_kind());
+                result
+            }
+        }
+    }
+
     async fn finalize_flow(&mut self, flow: Flow) -> RunResult {
-        let stopped = crate::batches::knowing(self.known.clone(), async {
-            self.agent.stopped(flow, self.state.as_mut(), &self.ledger).await
-        })
+        if let Flow::Browser(BrowserError::NeedsBrowser(message)) = flow {
+            let blocked = blocked_without_browser(self.agent.redact(&message));
+            return self.finalize_result(blocked, false).await;
+        }
+        let ledger = self.ledger.clone();
+        let stopped = crate::batches::knowing(
+            self.known.clone(),
+            jev_spend(Lines::Ledger(ledger.clone()), Some(ledger), async {
+                self.agent.stopped(flow, self.state.as_mut(), &self.ledger).await
+            }),
+        )
         .await;
         self.finalize_result(stopped, false).await
     }
@@ -484,6 +568,80 @@ impl AgentSession {
         self.terminal = Some(result.clone());
         result
     }
+
+    fn redact_typed<T: Serialize + DeserializeOwned + Schema>(&self, value: &T) -> Result<T, AgentError> {
+        self.agent
+            .redactor()
+            .redacted(value)
+            .ok_or_else(|| AgentError::Invalid("the session reply could not be redacted, so it was withheld".into()))
+    }
+
+    fn redact_open(&self, mut reply: SessionOpenResult) -> Result<SessionOpenResult, AgentError> {
+        let frame = reply.terminal_result.as_mut().and_then(|r| r.final_frame.take());
+        let mut redacted = self.redact_typed(&reply)?;
+        if let Some(r) = redacted.terminal_result.as_mut() {
+            r.final_frame = frame;
+        }
+        Ok(redacted)
+    }
+
+    fn redact_act(&self, mut reply: SessionActResult) -> Result<SessionActResult, AgentError> {
+        let frame = reply.terminal_result.as_mut().and_then(|r| r.final_frame.take());
+        let mut redacted = self.redact_typed(&reply)?;
+        if let Some(r) = redacted.terminal_result.as_mut() {
+            r.final_frame = frame;
+        }
+        Ok(redacted)
+    }
+
+    fn redact_done(&self, mut reply: SessionDoneResult) -> Result<SessionDoneResult, AgentError> {
+        let frame = reply.result.as_mut().and_then(|r| r.final_frame.take());
+        let mut redacted = self.redact_typed(&reply)?;
+        if let Some(r) = redacted.result.as_mut() {
+            r.final_frame = frame;
+        }
+        Ok(redacted)
+    }
+
+    fn redact_give_up(&self, mut reply: SessionGiveUpResult) -> Result<SessionGiveUpResult, AgentError> {
+        let frame = reply.result.final_frame.take();
+        let mut redacted = self.redact_typed(&reply)?;
+        redacted.result.final_frame = frame;
+        Ok(redacted)
+    }
+}
+
+/// Run `work` inside the session's shared `Known` cache, `jev_spend` ledger scope, and `max_seconds` /
+/// `browser_reached` interrupt guard so decision spend and deadlines behave identically to `Agent::run`.
+async fn run_scoped<T>(
+    known: Arc<Known>,
+    ledger: Arc<Ledger>,
+    deadline: Option<Instant>,
+    work: impl Future<Output = T>,
+) -> Result<T, Option<BudgetExceeded>> {
+    let scoped = jev_spend(Lines::Ledger(ledger.clone()), Some(ledger.clone()), async {
+        let clock = async {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            done = work => Ok(done),
+            () = clock => Err(None),
+            reached = ledger.browser_reached() => Err(Some(reached)),
+        }
+    });
+    crate::batches::knowing(known, scoped).await
+}
+
+fn check_budget(state: &RunState) -> Result<(), Flow> {
+    state.ledger.check(0.0)?;
+    if let Some(stop) = out_of_browsing_time(state) {
+        return Err(Flow::Stop(stop));
+    }
+    browsing_spend(state)?;
+    Ok(())
 }
 
 fn classify_action(
@@ -491,6 +649,7 @@ fn classify_action(
     state: &RunState,
     before_history: usize,
     before_notices: usize,
+    before_reads: usize,
     before_redecided: bool,
     remaining_after: usize,
 ) -> (SessionActionOutcome, Option<SessionStopReason>) {
@@ -498,9 +657,11 @@ fn classify_action(
         return (SessionActionOutcome::Screenshot, Some(SessionStopReason::Screenshot));
     }
     if matches!(action, SessionAction::ReadText { .. } | SessionAction::ReadControls { .. }) {
-        let queue_dropped = remaining_after > 0 && state.chat.queue.len() < remaining_after;
-        let stop = queue_dropped.then_some(SessionStopReason::Refused);
-        return (SessionActionOutcome::Read, stop);
+        let produced_read = state.chat.reads.len() > before_reads;
+        if !produced_read && state.chat.notices.len() > before_notices {
+            return (SessionActionOutcome::Refused, Some(SessionStopReason::Refused));
+        }
+        return (SessionActionOutcome::Read, None);
     }
     if state.redecided && !before_redecided {
         return (SessionActionOutcome::Redrawn, Some(SessionStopReason::PageChanged));

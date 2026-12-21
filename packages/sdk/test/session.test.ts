@@ -35,12 +35,12 @@ function ask(method, params) {
   });
 }
 
-function makeResult(status, answer = null) {
+function makeResult(status, answer = null, data = null) {
   return {
     status,
     budget: null,
     answer,
-    data: null,
+    data,
     evidence: [],
     steps: [],
     cost: { lines: [] },
@@ -184,11 +184,15 @@ rl.on('line', async line => {
         },
       });
     }
-    const res = makeResult('complete', params.answer[0].text);
+    const res = makeResult('complete', params.answer[0].text, params.data ?? null);
     active.result = res;
     return send({ jsonrpc: '2.0', id, result: { session_id: active.id, accepted: true, page: null, result: res } });
   }
   if (method === 'session/give_up') {
+    if (params.reason === 'busy-once' && !active.retriedBusy) {
+      active.retriedBusy = true;
+      return send({ jsonrpc: '2.0', id, error: { code: -32001, message: 'session is busy' } });
+    }
     const res = makeResult(params.status === 'needs_login' ? 'needs_login' : 'blocked', null);
     active.result = res;
     return send({ jsonrpc: '2.0', id, result: { session_id: active.id, result: res } });
@@ -288,6 +292,56 @@ test('openSession rejects empty act batch before sending and supports giveUp + b
     assert.equal(gaveUp.result.status, 'needs_login');
     const closed = await session.close();
     assert.equal(closed.result?.status, 'needs_login');
+  } finally {
+    await fb.close();
+  }
+});
+
+test('openSession validates Standard Schema output on done and keeps callbacks alive after BUSY giveUp', async () => {
+  const server = sessionServer();
+  const fb = await Fastbrowse.start({ binaryPath: server.path });
+  try {
+    const outputSchema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: (value: unknown) => {
+          const record = value as { price: number };
+          return { value: { priceCents: record.price * 100 } };
+        },
+        jsonSchema: {
+          input: () => ({
+            type: 'object',
+            properties: { price: { type: 'number' } },
+            required: ['price'],
+          }),
+          output: () => ({
+            type: 'object',
+            properties: { price: { type: 'number' } },
+            required: ['price'],
+          }),
+        },
+      },
+    };
+    let untilCalls = 0;
+    const session = await fb.openSession('Read price', {
+      output: outputSchema,
+      until: () => {
+        untilCalls += 1;
+        return true;
+      },
+    });
+
+    // A non-terminal BUSY error on giveUp must not unregister callbacks for subsequent turns.
+    await assert.rejects(session.giveUp('needs_login', 'busy-once'), RpcError);
+
+    const done = await session.done({
+      answer: [{ text: 'Price is 42', quotes: ['Answer: 42'] }],
+      data: { price: 42 },
+    });
+    assert.equal(done.accepted, true);
+    assert.equal(untilCalls, 1);
+    assert.deepEqual(done.result?.output, { priceCents: 4200 });
   } finally {
     await fb.close();
   }

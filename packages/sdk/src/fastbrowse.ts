@@ -6,10 +6,11 @@ import { abortable } from './abort.ts';
 import { InProcess, loadAddon, readPdfsWith } from './addon.ts';
 import { Callbacks } from './callbacks.ts';
 import { resolveBinary } from './binary.ts';
-import { FastbrowseError, ProcessExitedError } from './errors.ts';
+import { FastbrowseError, ProcessExitedError, RpcError } from './errors.ts';
 import { type ExtensionStatus, readExtensionStatus } from './extension.ts';
 import { type OutputSchema, type TypedRunResult, withOutput } from './output.ts';
 import {
+  ErrorCode,
   type InitializeParams,
   type InitializeResult,
   Method,
@@ -63,7 +64,11 @@ export interface CloseOptions {
 /** Where runs go: a fastbrowse process, or the addon in this one. */
 interface Backend {
   run(runId: string, params: RunParams, options: RunOptions): Promise<RunResult>;
-  openSession(sessionId: string, params: SessionOpenParams, options: RunOptions): Promise<FastbrowseSession>;
+  openSession<Schema extends OutputSchema | undefined = undefined>(
+    sessionId: string,
+    params: SessionOpenParams,
+    options: RunOptions & { output?: Schema },
+  ): Promise<FastbrowseSession<Schema>>;
   close(gracePeriodMs: number): Promise<void>;
 }
 
@@ -171,7 +176,10 @@ export class Fastbrowse {
    * browser lifecycle, page observation, control numbering, Jev authorization gates, secret resolution/redaction,
    * frame holds, and quote-checked completion. No action LLM key is required.
    */
-  async openSession(task: string, options: RunOptions = {}): Promise<FastbrowseSession> {
+  async openSession<Schema extends OutputSchema | undefined = undefined>(
+    task: string,
+    options: RunOptions & { output?: Schema } = {},
+  ): Promise<FastbrowseSession<Schema>> {
     const sessionId = randomUUID();
     const params = sessionOpenParams(sessionId, task, this.#browser, options);
     return this.#backend.openSession(sessionId, params, options);
@@ -227,15 +235,19 @@ class Subprocess implements Backend {
       .finally(() => detach?.());
   }
 
-  async openSession(sessionId: string, params: SessionOpenParams, options: RunOptions): Promise<FastbrowseSession> {
+  async openSession<Schema extends OutputSchema | undefined = undefined>(
+    sessionId: string,
+    params: SessionOpenParams,
+    options: RunOptions & { output?: Schema },
+  ): Promise<FastbrowseSession<Schema>> {
     const { connection } = this.#server;
     const cancel = () =>
       void connection.request(Method.RUN_CANCEL, { run_id: sessionId } satisfies RunCancelParams).catch(() => {});
-    const unregister = this.#callbacks.register(sessionId, options, cancel);
+    const registered = this.#callbacks.register(sessionId, options, cancel);
     let detach: (() => void) | undefined;
     const cleanup = () => {
       detach?.();
-      unregister();
+      registered.unregister();
     };
     const send = () => {
       const reply = connection.request(Method.SESSION_OPEN, params) as Promise<SessionOpenResult>;
@@ -250,9 +262,28 @@ class Subprocess implements Backend {
     };
     try {
       const opened = await abortable(options.signal, send, cancel);
-      return new FastbrowseSession(opened, connection, options.signal, cancel, cleanup);
+      const failedResult = opened.terminal_result !== null ? registered.errorResult(opened.terminal_result) : undefined;
+      const rawTerminal = failedResult ?? opened.terminal_result;
+      const terminal =
+        rawTerminal !== null && options.output !== undefined
+          ? await withOutput(rawTerminal, options.output)
+          : rawTerminal;
+      return new FastbrowseSession(
+        opened,
+        terminal as Schema extends OutputSchema ? TypedRunResult<Schema> | null : RunResult | null,
+        connection,
+        options.signal,
+        options.output as Schema,
+        cancel,
+        cleanup,
+        registered.errorResult,
+      );
     } catch (error) {
+      const failure = registered.failure();
       cleanup();
+      if (failure !== undefined && error instanceof RpcError && error.code === ErrorCode.CANCELLED) {
+        throw new FastbrowseError(failure.message);
+      }
       throw error;
     }
   }

@@ -7,7 +7,7 @@
 //! The fourth entry point, beside the CLI, the MCP server and `run_task`. It is what the language SDKs start and
 //! talk to. The messages are in `fastbrowse_core::protocol`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +28,7 @@ use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text::repr;
 use fastbrowse_core::py::{base64, sha256_hex};
 use fastbrowse_core::safety::Redactor;
+use fastbrowse_core::schema::{Schema, Ty};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -196,6 +197,9 @@ impl Active {
     }
 }
 
+/// Maximum cached close results kept for idempotent `session/close` calls on a long-lived server.
+const MAX_CLOSED_SESSIONS: usize = 16;
+
 #[derive(Default)]
 struct State {
     closing: bool,
@@ -204,8 +208,9 @@ struct State {
     running: Option<Cancel>,
     /// Where `run/steer` text goes: the active run reads it at its driver's next turn.
     steering: Option<mpsc::UnboundedSender<Steer>>,
-    /// Cached close replies so `session/close` is idempotent after a terminal turn or an earlier close.
+    /// Bounded cache of close replies so `session/close` is idempotent without unbounded growth.
     closed_sessions: HashMap<String, SessionCloseResult>,
+    closed_order: VecDeque<String>,
     answering: Vec<JoinHandle<()>>,
     last_request_id: i64,
     pending: HashMap<i64, Question>,
@@ -370,8 +375,39 @@ impl Server {
             }
             Method::RunCancel => match read::<RunCancelParams>(known, params) {
                 Ok(cancel) => {
-                    if self.state().active.as_ref().map(Active::id) == Some(cancel.run_id.as_str()) {
-                        self.cancel_run();
+                    let idle_session = {
+                        let state = self.state();
+                        match state.active.as_ref() {
+                            Some(Active::Run(id)) if id == &cancel.run_id => {
+                                drop(state);
+                                self.cancel_run();
+                                None
+                            }
+                            Some(Active::Session(session)) if session.id == cancel.run_id => {
+                                let idle = (!session.in_flight).then(|| session.clone());
+                                drop(state);
+                                self.cancel_run();
+                                idle
+                            }
+                            _ => None,
+                        }
+                    };
+                    // Cancelling a session while it is idle between turns still tears down its browser and releases the
+                    // server instead of leaving an orphaned session behind.
+                    if let Some(active) = idle_session {
+                        let server = self.clone();
+                        let session_id = active.id.clone();
+                        self.poll_or_spawn(Box::pin(async move {
+                            let mut guard = active.handle.lock().await;
+                            if let Some(mut session) = guard.take() {
+                                let close = session.close().await;
+                                server.finish_session(&session_id, Some(close));
+                            } else {
+                                server.finish_session(&session_id, None);
+                            }
+                            drop(guard);
+                        }))
+                        .await;
                     }
                     self.respond(id.as_ref(), Value::Null).await;
                 }
@@ -411,6 +447,17 @@ impl Server {
     async fn respond(&self, id: Option<&RequestId>, result: Value) {
         if let Some(id) = id {
             self.write(&Response { jsonrpc: JsonRpc, id: id.clone(), result }).await;
+        }
+    }
+
+    async fn respond_typed<T: Schema + Serialize>(&self, id: Option<&RequestId>, result: &T, session_id: Option<&str>) {
+        if let Some(id) = id {
+            self.write_typed(
+                &Response { jsonrpc: JsonRpc, id: id.clone(), result: result.dump() },
+                &T::ty(),
+                session_id,
+            )
+            .await;
         }
     }
 
@@ -503,8 +550,15 @@ impl Server {
 
     fn finish_session(&self, session_id: &str, cached: Option<SessionCloseResult>) {
         let mut state = self.state();
-        if let Some(close) = cached {
-            state.closed_sessions.insert(session_id.to_string(), close);
+        if let Some(close) = cached
+            && state.closed_sessions.insert(session_id.to_string(), close).is_none()
+        {
+            state.closed_order.push_back(session_id.to_string());
+            while state.closed_order.len() > MAX_CLOSED_SESSIONS {
+                if let Some(oldest) = state.closed_order.pop_front() {
+                    state.closed_sessions.remove(&oldest);
+                }
+            }
         }
         if state.active.as_ref().map(Active::id) == Some(session_id) {
             state.active = None;
@@ -523,6 +577,7 @@ impl Server {
     }
 
     async fn poll_or_spawn(&self, mut work: BoxFuture<'static, ()>) {
+        self.state().answering.retain(|task| !task.is_finished());
         if std::future::poll_fn(|context| std::task::Poll::Ready(work.as_mut().poll(context))).await.is_pending() {
             let task = tokio::spawn(work);
             self.state().answering.push(task);
@@ -553,6 +608,7 @@ impl Server {
                 )),
                 None => {
                     state.closed_sessions.remove(&params.session_id);
+                    state.closed_order.retain(|existing| existing != &params.session_id);
                     state.active = Some(Active::Session(ActiveSession {
                         id: params.session_id.clone(),
                         context: context.clone(),
@@ -576,13 +632,16 @@ impl Server {
                 return self.refuse(id.as_ref(), refusal).await;
             }
         };
+        // Acquire the handle lock before spawning so a concurrent `session/close` cannot race past an opening
+        // session and clear `active` or return an empty close result before teardown completes.
+        let mut guard = handle.clone().lock_owned().await;
         let server = self.clone();
         let running: BoxFuture<'static, ()> = Box::pin(async move {
             let (task, host) = arguments;
             let outcome = server.0.runner.open_session(session_id.clone(), task, host).await;
             let failure = context.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             match outcome {
-                Ok((session, mut reply)) => {
+                Ok((mut session, mut reply)) => {
                     if let Some(result) = reply.terminal_result.as_mut() {
                         attach_final_frame(result);
                         let cached = SessionCloseResult {
@@ -591,14 +650,31 @@ impl Server {
                             receipt: None,
                         };
                         server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                        server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+                    } else if context.cancel.is_tripped() {
+                        // Cancelled just after open returned: tear down cleanly and cache the receipt for `close`.
+                        let close = session.close().await;
+                        let receipt = close.receipt.clone();
+                        server.finish_session(&session_id, Some(close));
+                        drop(guard);
+                        let error = RunError::Cancelled(receipt.unwrap_or_default());
+                        server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
                     } else {
-                        *handle.lock().await = Some(session);
+                        *guard = Some(session);
                         server.finish_session_step(&session_id);
+                        drop(guard);
+                        server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
                     }
-                    server.respond(id.as_ref(), reply.dump()).await;
                 }
                 Err(error) => {
-                    server.finish_session(&session_id, None);
+                    let cached = matches!(error, RunError::Cancelled(_)).then(|| SessionCloseResult {
+                        session_id: session_id.clone(),
+                        result: None,
+                        receipt: error.receipt().cloned(),
+                    });
+                    server.finish_session(&session_id, cached);
+                    drop(guard);
                     server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
                 }
             }
@@ -643,6 +719,7 @@ impl Server {
             let mut guard = active.handle.lock().await;
             let Some(session) = guard.as_mut() else {
                 server.finish_session(&session_id, None);
+                drop(guard);
                 let message = format!("session/act: session {} is not active", repr(&session_id));
                 return server.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
             };
@@ -658,24 +735,25 @@ impl Server {
                             receipt: None,
                         };
                         *guard = None;
-                        drop(guard);
+                        // Publish cached close BEFORE dropping `guard` so concurrent `session/close` always finds it.
                         server.finish_session(&session_id, Some(cached));
-                    } else {
                         drop(guard);
+                    } else {
                         server.finish_session_step(&session_id);
+                        drop(guard);
                     }
-                    server.respond(id.as_ref(), reply.dump()).await;
+                    server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
                 }
                 Err(error) => {
                     if matches!(error, RunError::Cancelled(_)) {
                         let receipt = error.receipt().cloned();
                         let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
                         *guard = None;
-                        drop(guard);
                         server.finish_session(&session_id, Some(cached));
-                    } else {
                         drop(guard);
+                    } else {
                         server.finish_session_step(&session_id);
+                        drop(guard);
                     }
                     server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
                 }
@@ -695,6 +773,7 @@ impl Server {
             let mut guard = active.handle.lock().await;
             let Some(session) = guard.as_mut() else {
                 server.finish_session(&session_id, None);
+                drop(guard);
                 let message = format!("session/done: session {} is not active", repr(&session_id));
                 return server.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
             };
@@ -710,24 +789,24 @@ impl Server {
                             receipt: None,
                         };
                         *guard = None;
-                        drop(guard);
                         server.finish_session(&session_id, Some(cached));
-                    } else {
                         drop(guard);
+                    } else {
                         server.finish_session_step(&session_id);
+                        drop(guard);
                     }
-                    server.respond(id.as_ref(), reply.dump()).await;
+                    server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
                 }
                 Err(error) => {
                     if matches!(error, RunError::Cancelled(_)) {
                         let receipt = error.receipt().cloned();
                         let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
                         *guard = None;
-                        drop(guard);
                         server.finish_session(&session_id, Some(cached));
-                    } else {
                         drop(guard);
+                    } else {
                         server.finish_session_step(&session_id);
+                        drop(guard);
                     }
                     server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
                 }
@@ -747,6 +826,7 @@ impl Server {
             let mut guard = active.handle.lock().await;
             let Some(session) = guard.as_mut() else {
                 server.finish_session(&session_id, None);
+                drop(guard);
                 let message = format!("session/give_up: session {} is not active", repr(&session_id));
                 return server.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
             };
@@ -761,16 +841,22 @@ impl Server {
                         receipt: None,
                     };
                     *guard = None;
-                    drop(guard);
                     server.finish_session(&session_id, Some(cached));
-                    server.respond(id.as_ref(), reply.dump()).await;
+                    drop(guard);
+                    server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
                 }
                 Err(error) => {
-                    let receipt = error.receipt().cloned();
-                    let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
-                    *guard = None;
-                    drop(guard);
-                    server.finish_session(&session_id, Some(cached));
+                    if matches!(error, RunError::Cancelled(_)) {
+                        let receipt = error.receipt().cloned();
+                        let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
+                        *guard = None;
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                    } else {
+                        // Keep live session active on non-cancelled error so browser/recording are not leaked.
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                    }
                     server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
                 }
             }
@@ -793,7 +879,7 @@ impl Server {
             }
         };
         if let Some(cached) = cached {
-            return self.respond(id.as_ref(), cached.dump()).await;
+            return self.respond_typed(id.as_ref(), &cached, Some(&session_id)).await;
         }
         let Some(active) = active else {
             let message = format!("session/close: session {} is not active", repr(&session_id));
@@ -805,16 +891,20 @@ impl Server {
             let mut guard = active.handle.lock().await;
             let reply = if let Some(mut session) = guard.take() {
                 let close = session.close().await;
-                drop(guard);
                 server.finish_session(&session_id, Some(close.clone()));
+                drop(guard);
                 close
             } else {
-                drop(guard);
                 let cached = server.state().closed_sessions.get(&session_id).cloned();
                 server.finish_session(&session_id, None);
-                cached.unwrap_or(SessionCloseResult { session_id: session_id.clone(), result: None, receipt: None })
+                drop(guard);
+                cached.unwrap_or(SessionCloseResult {
+                    session_id: session_id.clone(),
+                    result: None,
+                    receipt: Some(CancellationReceipt::default()),
+                })
             };
-            server.respond(id.as_ref(), reply.dump()).await;
+            server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
         });
         self.poll_or_spawn(running).await;
     }
@@ -985,6 +1075,28 @@ impl Server {
         let quoting: &[&[&str]] = &[&["result"], &["error", "message"], &["error", "data"], &["params", "event"]];
         // A run's id is echoed to be matched, like a request's, so only an event's own fields are masked.
         self.lock_learnt().mask_members(&mut message, if event { quoting } else { &quoting[..3] });
+        self.send_json(message).await;
+    }
+
+    /// Write a typed response whose `result` is masked according to its schema `ty`, keeping enum tags, binary images
+    /// (such as `SessionPage.screenshot`), and validated `session_id` intact even when an earlier message carried a
+    /// short credential.
+    async fn write_typed(&self, message: &impl Serialize, ty: &Ty, session_id: Option<&str>) {
+        let mut message = message.dump();
+        if let Some(result) = message.get_mut("result") {
+            let learnt = self.lock_learnt();
+            learnt.mask_typed(ty, result);
+            if let Some(sid) = session_id
+                && let Some(obj) = result.as_object_mut()
+                && obj.contains_key("session_id")
+            {
+                obj.insert("session_id".into(), Value::String(sid.to_string()));
+            }
+        }
+        self.send_json(message).await;
+    }
+
+    async fn send_json(&self, message: Value) {
         let mut line =
             fastbrowse_core::py::json::write(&message, fastbrowse_core::py::json::Style::PYDANTIC).into_bytes();
         line.push(b'\n');

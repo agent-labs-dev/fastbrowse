@@ -65,5 +65,12 @@ export type {
   WaitAction,
 } from './protocol.ts';
 export type { Attachment, AuthorizeRequest, BrowserOptions, RunOptions, Secrets } from './run.ts';
-export { FastbrowseSession, type SessionDoneInput } from './session.ts';
+export {
+  FastbrowseSession,
+  type SessionDoneInput,
+  type TypedSessionActResult,
+  type TypedSessionCloseResult,
+  type TypedSessionDoneResult,
+  type TypedSessionGiveUpResult,
+} from './session.ts';
 export { Steering } from './steering.ts';

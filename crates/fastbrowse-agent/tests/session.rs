@@ -10,7 +10,7 @@ use fastbrowse_core::decision::{
 };
 use fastbrowse_core::llm::ExternalLlm;
 use fastbrowse_core::models::{
-    Approval, Artifact, CostBasis, CostComponent, CostLine, Operation, SecretRef, SecretResolver, Status,
+    Approval, Artifact, CostBasis, CostComponent, CostLine, Limits, Operation, SecretRef, SecretResolver, Status,
 };
 use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation, Page};
 use fastbrowse_core::protocol::{
@@ -421,4 +421,74 @@ async fn external_session_resolves_secret_withholds_frames_and_redacts_echo() {
     assert_eq!(shot.stop_reason, SessionStopReason::Screenshot);
     assert!(shot.page.screenshot.is_none(), "screenshot must be withheld while secret shows on screen");
     assert!(shot.page.notices.iter().any(|n| n.contains("No screenshot was taken")), "{:?}", shot.page.notices);
+}
+
+#[tokio::test]
+async fn external_session_enforces_max_steps_on_refused_done_and_redacts_goto_credentials() {
+    let page = obs("https://shop.test/items", "doc1", "Total price is $42.00.", vec![]);
+    let mock = Arc::new(MockPage::new(vec![page]));
+    let jev = Arc::new(ScriptedDecision::new(0.0).with("reports", 0.9));
+    let agent = Agent::new(mock, jev, Arc::new(ExternalLlm));
+    let options =
+        RunOptions { limits: Some(Limits { max_steps: Some(2), ..Limits::default() }), ..RunOptions::default() };
+
+    let (mut session, _) = AgentSession::open(agent, "sess-budget".into(), "Read the price.", options).await.unwrap();
+
+    // Step 1: goto with embedded credentials must redact the password from `ran` and withhold screenshots.
+    let acted =
+        session.act(vec![SessionAction::Goto { url: "https://alice:hunter2@shop.test/items".into() }]).await.unwrap();
+    assert!(!serde_json::to_string(&acted).unwrap().contains("hunter2"), "credentials leaked in act result: {acted:?}");
+    assert_eq!(acted.ran.len(), 1);
+
+    // Step 2: refused done counts toward `max_steps` and ends the session with `budget_exceeded`.
+    let refused = session
+        .done(
+            vec![SessionClaim {
+                text: "Wrong price.".into(),
+                quotes: vec!["not on page".into()],
+                pages: vec![],
+                tally: None,
+                within: None,
+            }],
+            false,
+            None,
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(!refused.accepted);
+    let result = refused.result.expect("hitting max_steps on refused done must finalize session");
+    assert_eq!(result.status, Status::BudgetExceeded);
+    assert!(session.is_terminal());
+}
+
+#[tokio::test]
+async fn external_session_runs_consecutive_reads_before_stopping_at_following_action() {
+    let page = obs(
+        "https://shop.test/items",
+        "doc1",
+        "Line one of the catalog.\nLine two of the catalog.",
+        vec![Control::new("main:1", "button", "Buy", [Operation::Click])],
+    );
+    let mock = Arc::new(MockPage::new(vec![page]));
+    let jev = Arc::new(ScriptedDecision::new(0.0));
+    let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm));
+
+    let (mut session, _) =
+        AgentSession::open(agent, "sess-reads".into(), "Read the catalog.", RunOptions::default()).await.unwrap();
+
+    let acted = session
+        .act(vec![
+            SessionAction::ReadText { from: 0, page: None, lines: 10, find: None },
+            SessionAction::ReadText { from: 0, page: None, lines: 10, find: None },
+            SessionAction::Click { id: "1".into() },
+        ])
+        .await
+        .unwrap();
+    assert_eq!(acted.ran.len(), 2, "both leading reads must run before stopping at Click: {acted:?}");
+    assert_eq!(acted.ran[0].outcome, SessionActionOutcome::Read);
+    assert_eq!(acted.ran[1].outcome, SessionActionOutcome::Read);
+    assert_eq!(acted.stop_reason, SessionStopReason::Refused);
+    assert_eq!(acted.stopped_at, Some(2));
+    assert!(mock.actions.lock().unwrap().is_empty(), "Click behind reads must not run");
 }

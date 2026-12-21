@@ -1462,7 +1462,21 @@ impl Agent {
         if window.is_none() {
             state.read_urls.insert(observation.url.clone());
         }
-        let screenshot = state.chat.image.take().map(Image);
+        let screenshot = if self.images_withheld() || self.seen().secret_on_screen {
+            let had_image = state.chat.image.take().is_some();
+            state.chat.pictures.clear();
+            if self.images_withheld() && !state.chat.images_told {
+                state.chat.images_told = true;
+                notices.push(super::IMAGES_WITHHELD.to_string());
+                self.tell_images_held(state, ImagesHeldReason::AddressCredential).await;
+            } else if had_image && self.seen().secret_on_screen {
+                notices
+                    .push("No screenshot was taken: a secret shows on the page, and pixels cannot be masked.".into());
+            }
+            None
+        } else {
+            state.chat.image.take().map(Image)
+        };
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();

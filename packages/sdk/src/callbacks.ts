@@ -19,6 +19,14 @@ import {
 import type { Connection } from './rpc.ts';
 import type { AuthorizeRequest, RunOptions } from './run.ts';
 
+/** Handle returned by `Callbacks.register` for a long-lived session. */
+export interface RegisteredCallbacks {
+  unregister: () => void;
+  /** Non-null when `onEvent` or `onFrame` threw and cancelled the session. */
+  failure: () => { message: string; kind: string } | undefined;
+  /** Build the server-shaped error `RunResult` for a callback failure, preserving steps/cost/recordings when present. */
+  errorResult: (spent?: CancellationReceipt) => RunResult | undefined;
+}
 /** A run that is waiting on its reply. */
 interface Served {
   options: RunOptions;
@@ -91,13 +99,20 @@ export class Callbacks {
 
   /**
    * Register callbacks for a long-lived session before `session/open`, returning a handle that unregisters them once
-   * the session ends or closes.
+   * the session ends or closes and exposes any notification callback failure (`onEvent`/`onFrame`).
    */
-  register(sessionId: string, options: RunOptions, cancel: () => void): () => void {
+  register(sessionId: string, options: RunOptions, cancel: () => void): RegisteredCallbacks {
     const served: Served = { options, cancel };
     this.#runs.set(sessionId, served);
-    return () => {
-      if (this.#runs.get(sessionId) === served) this.#runs.delete(sessionId);
+    return {
+      unregister: () => {
+        if (this.#runs.get(sessionId) === served) this.#runs.delete(sessionId);
+      },
+      failure: () =>
+        served.failure !== undefined
+          ? { message: served.failure, kind: served.failureKind ?? `Callback/error/${ErrorCode.INTERNAL_ERROR}` }
+          : undefined,
+      errorResult: (spent?: CancellationReceipt) => (served.failure !== undefined ? endedBy(served, spent) : undefined),
     };
   }
 

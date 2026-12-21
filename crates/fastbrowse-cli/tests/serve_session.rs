@@ -416,3 +416,50 @@ async fn test_eof_closes_open_session_and_run_cancel_stops_in_flight_act() {
     assert_eq!(act_reply["error"]["code"], ErrorCode::Cancelled.code());
     assert!(closed_cancel.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn test_idle_run_cancel_closes_session_and_short_credential_preserves_enum_and_session_id() {
+    let closed = Arc::new(AtomicBool::new(false));
+    let runner = Arc::new(SessionRunner { closed: closed.clone(), gate: None });
+    let mut client = serving(runner, settings());
+
+    // Learn a short credential ("com") that is a substring of enum value "completed", then learn "sess" mid-session
+    // (a substring of session_id "sess-1"): neither the enum wire string nor session_id may be corrupted.
+    let opened = client
+        .result(
+            "session/open",
+            Some(json!({
+                "session_id": "sess-1",
+                "task": "Visit https://u:com@example.test/",
+                "local": true,
+                "launch": true
+            })),
+        )
+        .await;
+    assert_eq!(opened["session_id"], "sess-1");
+
+    let acted = client
+        .result(
+            "session/act",
+            Some(json!({
+                "session_id": "sess-1",
+                "actions": [{ "tool": "goto", "url": "https://u:sess@example.test/" }]
+            })),
+        )
+        .await;
+    assert_eq!(acted["session_id"], "sess-1");
+    assert_eq!(acted["stop_reason"], "completed");
+
+    // Cancelling while the session is idle between turns must close it and free the server.
+    let cancel = client.request("run/cancel", Some(json!({ "run_id": "sess-1" }))).await;
+    assert_eq!(cancel["result"], Value::Null);
+    assert!(closed.load(Ordering::SeqCst), "idle run/cancel must close the session");
+
+    let close_reply = client.result("session/close", Some(json!({ "session_id": "sess-1" }))).await;
+    assert!(close_reply["receipt"].is_object());
+
+    let reopened = client
+        .result("session/open", Some(json!({ "session_id": "s-next", "task": "Next", "local": true, "launch": true })))
+        .await;
+    assert_eq!(reopened["session_id"], "s-next");
+}
