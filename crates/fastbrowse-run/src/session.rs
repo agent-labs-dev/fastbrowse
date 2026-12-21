@@ -28,8 +28,9 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Cancel, Checked, Filming, Host, Owned, Refused, RunError, Scratch, Told, WarningTask, admit, attachments, browser,
-    browser_used, cancelled, captioned, card, checked, finish, is_loopback, learn_credentials, noting, on_cloud,
-    redacted, redacted_error, redacted_receipt, redacting, refused, sink, stop_then, unfinished_start,
+    browser_used, cancelled, captioned, card, check_cloud_metadata, check_cloud_viewport, checked, finish, is_loopback,
+    learn_credentials, noting, on_cloud, redacted, redacted_error, redacted_receipt, redacting, refused, sink,
+    stop_then, unfinished_start,
 };
 
 #[derive(Clone)]
@@ -496,6 +497,7 @@ async fn open_unboxed(
     let http = http.with_trace(trace);
     learn_credentials(&redactor, &settings);
     settings.validate_credentials(&mut redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    check_cloud_metadata(&task, &redactor)?;
     let (warning_task, warning_tx, warning_stop_tx) = host
         .on_event
         .clone()
@@ -524,6 +526,8 @@ async fn open_unboxed(
         },
     };
     let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
+    check_cloud_viewport(&task, &host, &chrome)?;
+    let default_region = settings.cloud_region;
     let told: Told = Arc::default();
     let ledger = Arc::new(Ledger::new(task.limits.clone().unwrap_or_default()));
     let scratch = Scratch::new().map_err(|error| RunError::Invalid(error.to_string()))?;
@@ -564,12 +568,13 @@ async fn open_unboxed(
                         .unwrap_or(false)
                 };
                 let (connection, answers_consent) = if task.wants_extension() {
-                    let (connection, started) = browser(&task, &host, &chrome, &http, &mut starting).await?;
+                    let (connection, started) =
+                        browser(&task, &host, &chrome, default_region, &http, &mut starting).await?;
                     owned = Some(started);
                     (connection, consent.await)
                 } else {
                     let (started, answers_consent) =
-                        tokio::join!(browser(&task, &host, &chrome, &http, &mut starting), consent);
+                        tokio::join!(browser(&task, &host, &chrome, default_region, &http, &mut starting), consent);
                     let (connection, started) = started?;
                     owned = Some(started);
                     (connection, answers_consent)

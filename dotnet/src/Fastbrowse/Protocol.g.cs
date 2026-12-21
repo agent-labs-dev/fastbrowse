@@ -259,6 +259,18 @@ public sealed record CloseAction
     public string? Tool { get; init; }
 }
 
+/// <summary>
+/// The Browser Use Cloud region a cloud browser runs in.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<CloudRegion>))]
+public enum CloudRegion
+{
+    [JsonStringEnumMemberName("us")]
+    Us,
+    [JsonStringEnumMemberName("eu")]
+    Eu,
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter<CostBasis>))]
 public enum CostBasis
 {
@@ -911,6 +923,27 @@ public sealed record RunParams
     [JsonPropertyName("cloud_timeout_minutes")]
     public long? CloudTimeoutMinutes { get; init; }
 
+    [JsonPropertyName("cloud_region")]
+    public CloudRegion? CloudRegion { get; init; }
+
+    [JsonPropertyName("cloud_allow_resizing")]
+    public bool? CloudAllowResizing { get; init; }
+
+    [JsonPropertyName("cloud_network_policy_id")]
+    public string? CloudNetworkPolicyId { get; init; }
+
+    [JsonPropertyName("cloud_solve_captchas")]
+    public bool? CloudSolveCaptchas { get; init; }
+
+    [JsonPropertyName("cloud_pdf_renderer_enabled")]
+    public bool? CloudPdfRendererEnabled { get; init; }
+
+    [JsonPropertyName("cloud_no_proxy")]
+    public bool? CloudNoProxy { get; init; }
+
+    [JsonPropertyName("cloud_metadata")]
+    public IReadOnlyDictionary<string, string>? CloudMetadata { get; init; }
+
     [JsonPropertyName("allowed_origins")]
     public IReadOnlyList<string>? AllowedOrigins { get; init; }
 
@@ -1378,6 +1411,27 @@ public sealed record SessionOpenParams
 
     [JsonPropertyName("cloud_timeout_minutes")]
     public long? CloudTimeoutMinutes { get; init; }
+
+    [JsonPropertyName("cloud_region")]
+    public CloudRegion? CloudRegion { get; init; }
+
+    [JsonPropertyName("cloud_allow_resizing")]
+    public bool? CloudAllowResizing { get; init; }
+
+    [JsonPropertyName("cloud_network_policy_id")]
+    public string? CloudNetworkPolicyId { get; init; }
+
+    [JsonPropertyName("cloud_solve_captchas")]
+    public bool? CloudSolveCaptchas { get; init; }
+
+    [JsonPropertyName("cloud_pdf_renderer_enabled")]
+    public bool? CloudPdfRendererEnabled { get; init; }
+
+    [JsonPropertyName("cloud_no_proxy")]
+    public bool? CloudNoProxy { get; init; }
+
+    [JsonPropertyName("cloud_metadata")]
+    public IReadOnlyDictionary<string, string>? CloudMetadata { get; init; }
 
     [JsonPropertyName("allowed_origins")]
     public IReadOnlyList<string>? AllowedOrigins { get; init; }

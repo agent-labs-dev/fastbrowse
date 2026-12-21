@@ -391,6 +391,13 @@ public final class Fastbrowse implements AutoCloseable {
                 .viewport(viewport)
                 .cloudExtensions(browser.cloudExtensions())
                 .cloudTimeoutMinutes(browser.cloudTimeoutMinutes() == null ? null : (long) browser.cloudTimeoutMinutes())
+                .cloudRegion(browser.cloudRegion())
+                .cloudAllowResizing(browser.cloudAllowResizing() ? true : null)
+                .cloudNetworkPolicyId(browser.cloudNetworkPolicyId())
+                .cloudSolveCaptchas(browser.cloudSolveCaptchas())
+                .cloudPdfRendererEnabled(browser.cloudPdfRendererEnabled())
+                .cloudNoProxy(browser.cloudNoProxy() ? true : null)
+                .cloudMetadata(browser.cloudMetadata())
                 .extension(browser.extension() ? true : null)
                 .extensionBrowser(browser.extensionBrowser())
                 .build();

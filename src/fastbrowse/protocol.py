@@ -17,6 +17,7 @@ from fastbrowse.models import (
     BrowserEvent,
     BrowserUsed,
     BrowserWarningEvent,
+    CloudRegion,
     CostBreakdown,
     Image,
     ImagesHeldEvent,
@@ -219,6 +220,13 @@ class RunParams(Params):
     cloud_extensions: tuple[str, ...] = ()
     cloud_timeout_minutes: U32 | None = None
     """How long a cloud browser may live; 60 minutes when none is given."""
+    cloud_region: CloudRegion | None = None
+    cloud_allow_resizing: bool = False
+    cloud_network_policy_id: str | None = None
+    cloud_solve_captchas: bool | None = None
+    cloud_pdf_renderer_enabled: bool | None = None
+    cloud_no_proxy: bool = False
+    cloud_metadata: dict[str, str] | None = None
     allowed_origins: tuple[str, ...] | None = None
     """The only origins the run may open, each exact."""
     fetch: bool = False
@@ -535,6 +543,13 @@ class SessionOpenParams(Params):
     cloud_extensions: tuple[str, ...] = ()
     cloud_timeout_minutes: U32 | None = None
     """How long a cloud browser may live; 60 minutes when none is given."""
+    cloud_region: CloudRegion | None = None
+    cloud_allow_resizing: bool = False
+    cloud_network_policy_id: str | None = None
+    cloud_solve_captchas: bool | None = None
+    cloud_pdf_renderer_enabled: bool | None = None
+    cloud_no_proxy: bool = False
+    cloud_metadata: dict[str, str] | None = None
     allowed_origins: tuple[str, ...] | None = None
     """The only origins the run may open, each exact."""
     fetch: bool = False

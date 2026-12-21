@@ -17,7 +17,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fastbrowse_agent::agent::{Agent, Resume, RunOptions};
-use fastbrowse_browser::adapters::browser_use_cloud::{BrowserUseCloudBrowser, BrowserUseCloudOptions};
+use fastbrowse_browser::adapters::browser_use_cloud::{
+    BrowserUseCloudBrowser, BrowserUseCloudOptions, MAX_METADATA_ENTRIES, MAX_TIMEOUT_MINUTES, MIN_TIMEOUT_MINUTES,
+    parse_uuid, validate_extensions, validate_viewport,
+};
 use fastbrowse_browser::adapters::local_chrome::LocalChromeProcess;
 use fastbrowse_browser::error::BrowserError;
 use fastbrowse_browser::extension::SCHEME;
@@ -33,9 +36,9 @@ use fastbrowse_core::decision::DecisionClient;
 use fastbrowse_core::llm::LLMClient;
 use fastbrowse_core::models::{
     Approver, ArtifactSink, Attachment, BrowserConnection, BrowserEvent, BrowserUsed, BrowserVia, BrowserWarningEvent,
-    BudgetResource, BudgetStop, Bytes, CostBasis, CostBreakdown, CostComponent, CostLine, Event, EventHandler,
-    FailureKind, FrameHandler, ImagesHeldEvent, ImagesHeldReason, Limits, LocalChrome, RunResult, SecretRef,
-    SecretResolver, Status, SteerInbox, StepResult, UntilCheck, WallKind,
+    BudgetResource, BudgetStop, Bytes, CloudRegion, CostBasis, CostBreakdown, CostComponent, CostLine, Event,
+    EventHandler, FailureKind, FrameHandler, ImagesHeldEvent, ImagesHeldReason, Limits, LocalChrome, RunResult,
+    SecretRef, SecretResolver, Status, SteerInbox, StepResult, UntilCheck, WallKind,
 };
 use fastbrowse_core::origins::parse_origins;
 use fastbrowse_core::output_schema::{OutputModel, output_model};
@@ -257,9 +260,16 @@ pub enum Field {
     TargetMatch,
     Foreground,
     ProxyCountry,
+    CloudNoProxy,
     CloudExtensions,
     Viewport,
     CloudTimeoutMinutes,
+    CloudRegion,
+    CloudAllowResizing,
+    CloudNetworkPolicyId,
+    CloudSolveCaptchas,
+    CloudPdfRendererEnabled,
+    CloudMetadata,
     Record,
     Cursor,
     Downloads,
@@ -290,9 +300,16 @@ impl Field {
             Self::TargetMatch => "target_match",
             Self::Foreground => "foreground",
             Self::ProxyCountry => "proxy_country",
+            Self::CloudNoProxy => "cloud_no_proxy",
             Self::CloudExtensions => "cloud_extensions",
             Self::Viewport => "viewport",
             Self::CloudTimeoutMinutes => "cloud_timeout_minutes",
+            Self::CloudRegion => "cloud_region",
+            Self::CloudAllowResizing => "cloud_allow_resizing",
+            Self::CloudNetworkPolicyId => "cloud_network_policy_id",
+            Self::CloudSolveCaptchas => "cloud_solve_captchas",
+            Self::CloudPdfRendererEnabled => "cloud_pdf_renderer_enabled",
+            Self::CloudMetadata => "cloud_metadata",
             Self::Record => "record",
             Self::Cursor => "cursor",
             Self::Downloads => "downloads",
@@ -336,6 +353,24 @@ pub fn check_named(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<()
     })
 }
 
+/// Every option that shapes only a Browser Use Cloud browser. Kept in one list so `fetch`, local Chrome, extension,
+/// attached CDP and missing-key checks all refuse the exact same set.
+fn cloud_fields(task: &RunTask) -> [(Field, bool); 11] {
+    [
+        (Field::CloudProfile, task.cloud_profile.is_some()),
+        (Field::ProxyCountry, task.proxy_country.is_some()),
+        (Field::CloudNoProxy, task.cloud_no_proxy),
+        (Field::CloudExtensions, !task.cloud_extensions.is_empty()),
+        (Field::CloudTimeoutMinutes, task.cloud_timeout_minutes.is_some()),
+        (Field::CloudRegion, task.cloud_region.is_some()),
+        (Field::CloudAllowResizing, task.cloud_allow_resizing),
+        (Field::CloudNetworkPolicyId, task.cloud_network_policy_id.is_some()),
+        (Field::CloudSolveCaptchas, task.cloud_solve_captchas.is_some()),
+        (Field::CloudPdfRendererEnabled, task.cloud_pdf_renderer_enabled.is_some()),
+        (Field::CloudMetadata, task.cloud_metadata.as_ref().is_some_and(|metadata| !metadata.is_empty())),
+    ]
+}
+
 fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, RunError> {
     let refuse = |message: String| Err(RunError::Invalid(message));
     if task.task.trim().is_empty() {
@@ -371,9 +406,16 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
             (Field::TargetMatch, task.target_match.is_some()),
             (Field::Foreground, task.foreground),
             (Field::ProxyCountry, task.proxy_country.is_some()),
+            (Field::CloudNoProxy, task.cloud_no_proxy),
             (Field::CloudExtensions, !task.cloud_extensions.is_empty()),
             (Field::Viewport, task.viewport.is_some()),
             (Field::CloudTimeoutMinutes, task.cloud_timeout_minutes.is_some()),
+            (Field::CloudRegion, task.cloud_region.is_some()),
+            (Field::CloudAllowResizing, task.cloud_allow_resizing),
+            (Field::CloudNetworkPolicyId, task.cloud_network_policy_id.is_some()),
+            (Field::CloudSolveCaptchas, task.cloud_solve_captchas.is_some()),
+            (Field::CloudPdfRendererEnabled, task.cloud_pdf_renderer_enabled.is_some()),
+            (Field::CloudMetadata, task.cloud_metadata.as_ref().is_some_and(|metadata| !metadata.is_empty())),
             (Field::Record, task.record.is_some()),
             (Field::Cursor, task.cursor == Some(true)),
             (Field::Downloads, task.downloads.is_some()),
@@ -403,12 +445,7 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
     }
     // A cloud profile or a country asked of a browser on this machine would run signed out, or browse from this
     // machine's address, and report neither.
-    let cloud = given(&[
-        (Field::CloudProfile, task.cloud_profile.is_some()),
-        (Field::ProxyCountry, task.proxy_country.is_some()),
-        (Field::CloudExtensions, !task.cloud_extensions.is_empty()),
-        (Field::CloudTimeoutMinutes, task.cloud_timeout_minutes.is_some()),
-    ]);
+    let cloud = given(&cloud_fields(task));
     // Only the options that were given are named: listing every one named options the caller never passed, and some
     // that an entry point (the CLI's `launch`) does not have.
     let on_machine = given(&[
@@ -426,19 +463,16 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
     }
     if extension {
         // The user's own browser is already running, signed in as they are: nothing here can start or shape it.
-        let other = given(&[
+        let mut other = given(&[
             (Field::Launch, task.launch),
             (Field::ChromeHeaded, chrome.headed),
             (Field::ChromeProfile, chrome.profile.is_some()),
             (Field::ChromeBinary, task.chrome.as_ref().is_some_and(|chrome| chrome.binary.is_some())),
             (Field::CdpUrl, task.cdp_url.is_some()),
             (Field::CdpPort, task.cdp_port.is_some()),
-            (Field::CloudProfile, task.cloud_profile.is_some()),
-            (Field::ProxyCountry, task.proxy_country.is_some()),
-            (Field::CloudExtensions, !task.cloud_extensions.is_empty()),
-            (Field::CloudTimeoutMinutes, task.cloud_timeout_minutes.is_some()),
-            (Field::Viewport, task.viewport.is_some()),
         ]);
+        other.extend(given(&cloud_fields(task)));
+        other.extend(given(&[(Field::Viewport, task.viewport.is_some())]));
         if !other.is_empty() {
             if task.local_means_extension() {
                 return refuse(format!(
@@ -457,17 +491,14 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
         }
     } else if handed {
         // Attaching replaces every option that shapes a started browser.
-        let shaping = given(&[
+        let mut shaping = given(&[
             (Field::Local, task.local),
             (Field::Launch, task.launch),
             (Field::ChromeHeaded, chrome.headed),
             (Field::ChromeProfile, chrome.profile.is_some()),
-            (Field::CloudProfile, task.cloud_profile.is_some()),
-            (Field::ProxyCountry, task.proxy_country.is_some()),
-            (Field::CloudExtensions, !task.cloud_extensions.is_empty()),
-            (Field::CloudTimeoutMinutes, task.cloud_timeout_minutes.is_some()),
-            (Field::Viewport, task.viewport.is_some()),
         ]);
+        shaping.extend(given(&cloud_fields(task)));
+        shaping.extend(given(&[(Field::Viewport, task.viewport.is_some())]));
         if !shaping.is_empty() {
             return refuse(format!(
                 "{} and {} attach to a browser already running; drop {}",
@@ -502,8 +533,44 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
             ));
         }
     }
+    if task.cloud_no_proxy && task.proxy_country.is_some() {
+        return refuse(format!(
+            "{} and {} cannot be combined: pass one",
+            names(Field::CloudNoProxy),
+            names(Field::ProxyCountry)
+        ));
+    }
     if let Some(country) = &task.proxy_country {
         country_code(country).map_err(|error| RunError::Invalid(format!("{}: {error}", names(Field::ProxyCountry))))?;
+    }
+    if let Some(minutes) = task.cloud_timeout_minutes
+        && !(MIN_TIMEOUT_MINUTES..=MAX_TIMEOUT_MINUTES).contains(&minutes)
+    {
+        return refuse(format!(
+            "{} must be between {MIN_TIMEOUT_MINUTES} and {MAX_TIMEOUT_MINUTES}, got {minutes}",
+            names(Field::CloudTimeoutMinutes)
+        ));
+    }
+    if let Some(policy_id) = &task.cloud_network_policy_id
+        && parse_uuid(policy_id).is_none()
+    {
+        return refuse(format!("{} takes a network policy ID, which is a UUID", names(Field::CloudNetworkPolicyId)));
+    }
+    if let Some(metadata) = &task.cloud_metadata
+        && metadata.len() > MAX_METADATA_ENTRIES
+    {
+        return refuse(format!("{} takes at most {MAX_METADATA_ENTRIES} entries", names(Field::CloudMetadata)));
+    }
+    if !task.cloud_extensions.is_empty()
+        && let Err(error) = validate_extensions(&task.cloud_extensions)
+    {
+        return refuse(error.to_string());
+    }
+    if !cloud.is_empty()
+        && let Some(viewport) = task.viewport
+        && let Err(error) = validate_viewport(viewport)
+    {
+        return refuse(error.to_string());
     }
     let origins = match &task.allowed_origins {
         None => None,
@@ -887,6 +954,8 @@ fn reads_first(task: &RunTask, chrome: &LocalChrome) -> bool {
             || task.cdp_port.is_some()
             || task.cloud_profile.is_some()
             || task.proxy_country.is_some()
+            || task.cloud_no_proxy
+            || task.cloud_network_policy_id.is_some()
             || !task.cloud_extensions.is_empty()
             || task.foreground
             || chrome.headed
@@ -906,11 +975,44 @@ pub fn on_cloud(task: &RunTask, chrome: &LocalChrome) -> bool {
         || chrome.profile.is_some())
 }
 
+/// Checked again once declared secrets and settings credentials are learnt, so neither a secret value nor a provider
+/// credential from settings can leak into cloud session labels.
+fn check_cloud_metadata(task: &RunTask, redactor: &Mutex<Redactor>) -> Result<(), RunError> {
+    let Some(metadata) = &task.cloud_metadata else { return Ok(()) };
+    let value =
+        serde_json::to_value(metadata).map_err(|_| RunError::Invalid("cloud_metadata cannot be read".into()))?;
+    let held = redactor
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .holds_typed(&fastbrowse_core::schema::Ty::map(fastbrowse_core::schema::Ty::Str), &value);
+    if held {
+        return Err(RunError::Invalid(
+            "cloud_metadata holds a credential; only task, start, context, inputs and cdp_url may carry an address's credentials"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The cloud's viewport bounds, for a run that only its settings put on the cloud.
+fn check_cloud_viewport(task: &RunTask, host: &Host, chrome: &LocalChrome) -> Result<(), RunError> {
+    if host.open_browser.is_none()
+        && task.chrome.is_none()
+        && on_cloud(task, chrome)
+        && let Some(viewport) = task.viewport
+        && let Err(error) = validate_viewport(viewport)
+    {
+        return Err(RunError::Invalid(error.to_string()));
+    }
+    Ok(())
+}
+
 /// The browser a run drives: one it is handed, a cloud browser, or local Chrome.
 async fn browser(
     task: &RunTask,
     host: &Host,
     chrome: &LocalChrome,
+    default_region: Option<CloudRegion>,
     http: &Http,
     starting: &mut Option<BrowserUseCloudBrowser>,
 ) -> Result<(BrowserConnection, Owned), Refused> {
@@ -962,13 +1064,8 @@ async fn browser(
         return Ok((connection, Owned::Handed));
     }
     let Some(key) = key else {
-        let cloud = [
-            ("cloud_profile", task.cloud_profile.is_some()),
-            ("proxy_country", task.proxy_country.is_some()),
-            ("cloud_extensions", !task.cloud_extensions.is_empty()),
-            ("cloud_timeout_minutes", task.cloud_timeout_minutes.is_some()),
-        ];
-        if let Some((name, _)) = cloud.iter().find(|(_, on)| *on) {
+        if let Some((field, _)) = cloud_fields(task).into_iter().find(|(_, on)| *on) {
+            let name = field.sdk_name();
             return Err(refused(
                 &format!("Options/{name}-needs-cloud-key"),
                 &format!("{name} belongs to a Browser Use Cloud browser, which needs a key"),
@@ -982,15 +1079,25 @@ async fn browser(
         let connection = BrowserConnection { foreground: connection.foreground || foreground, ..connection };
         return Ok((connection, Owned::Local(Box::new(process))));
     };
+    let defaults = BrowserUseCloudOptions::default();
+    let proxy_country = if task.cloud_no_proxy {
+        None
+    } else {
+        Some(task.proxy_country.as_deref().and_then(|code| country_code(code).ok()).unwrap_or_else(|| "us".into()))
+    };
     let options = BrowserUseCloudOptions {
-        proxy_country: Some(
-            task.proxy_country.as_deref().and_then(|code| country_code(code).ok()).unwrap_or_else(|| "us".into()),
-        ),
-        timeout_minutes: task.cloud_timeout_minutes.unwrap_or(BrowserUseCloudOptions::default().timeout_minutes),
+        proxy_country,
+        timeout_minutes: task.cloud_timeout_minutes.unwrap_or(defaults.timeout_minutes),
         profile: task.cloud_profile.clone(),
         viewport: task.viewport,
         extensions: task.cloud_extensions.clone(),
-        ..BrowserUseCloudOptions::default()
+        region: task.cloud_region.or(default_region).unwrap_or(defaults.region),
+        allow_resizing: task.cloud_allow_resizing,
+        network_policy_id: task.cloud_network_policy_id.clone(),
+        solve_captchas: task.cloud_solve_captchas.unwrap_or(defaults.solve_captchas),
+        pdf_renderer_enabled: task.cloud_pdf_renderer_enabled.unwrap_or(defaults.pdf_renderer_enabled),
+        metadata: task.cloud_metadata.clone().unwrap_or_default(),
+        ..defaults
     };
     let cloud = |error: fastbrowse_browser::adapters::browser_use_cloud::BrowserUseCloudError| Refused {
         unavailable: error.is_unavailable(),
@@ -1310,8 +1417,18 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     // resolver itself refused a fetch run for an empty `ScopedSecrets` that serve and the CLI accept.
     let secrets = host.secrets.as_ref().is_some_and(|secrets| !secrets.available().is_empty());
     let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string())?;
-    if host.open_browser.is_some() && task.viewport.is_some() {
-        return Err(RunError::Invalid("viewport cannot be applied to a browser handed through open_browser".into()));
+    if host.open_browser.is_some() {
+        let mut shaping: Vec<&str> =
+            cloud_fields(&task).into_iter().filter_map(|(field, on)| on.then_some(field.sdk_name())).collect();
+        if task.viewport.is_some() {
+            shaping.push(Field::Viewport.sdk_name());
+        }
+        if !shaping.is_empty() {
+            return Err(RunError::Invalid(format!(
+                "{} cannot be applied to a browser handed through open_browser",
+                shaping.join(", ")
+            )));
+        }
     }
     if task.fetch && host.browser_api_key.is_some() {
         return Err(RunError::Invalid("fetch starts no browser, so it cannot be combined with browser_api_key".into()));
@@ -1328,6 +1445,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     // come before the agent, and each took an address's credentials as the caller wrote them (#1381).
     learn_credentials(&redactor, &settings);
     settings.validate_credentials(&mut redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    check_cloud_metadata(&task, &redactor)?;
     let (warning_task, warning_tx, warning_stop_tx) = host
         .on_event
         .clone()
@@ -1354,8 +1472,10 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
         Some(llm) => llm,
         None => Arc::from(settings.llm(&http)?),
     };
+    let default_region = settings.cloud_region;
     let mut fetch_spent: Vec<CostLine> = Vec::new();
     let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
+    check_cloud_viewport(&task, &host, &chrome)?;
     let mut limits = task.limits.clone();
     let mut resume = None;
     let mut handed_cookies = Vec::new();
@@ -1395,7 +1515,11 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             let slot = ahead_starting.clone();
             let start = Box::pin(async move {
                 let mut slot = slot.lock().await;
-                after_access(host.check_access.as_ref(), browser(&task, &host, &chrome, &http, &mut slot)).await
+                after_access(
+                    host.check_access.as_ref(),
+                    browser(&task, &host, &chrome, default_region, &http, &mut slot),
+                )
+                .await
             });
             let (read, started) = read_beside_start(read, start).await;
             (read, Some(started))
@@ -1488,12 +1612,12 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
             (connection, consent.await)
         } else if task.wants_extension() {
             // The connected browser is found first, so with none the run ends before the consent check spends.
-            let (connection, started) = browser(&task, &host, &chrome, &http, &mut starting).await?;
+            let (connection, started) = browser(&task, &host, &chrome, default_region, &http, &mut starting).await?;
             owned = Some(started);
             (connection, consent.await)
         } else {
             let (started, answers_consent) =
-                tokio::join!(browser(&task, &host, &chrome, &http, &mut starting), consent);
+                tokio::join!(browser(&task, &host, &chrome, default_region, &http, &mut starting), consent);
             let (connection, started) = started?;
             owned = Some(started);
             (connection, answers_consent)
@@ -1997,7 +2121,8 @@ mod tests {
             ..Host::default()
         };
         let task = RunTask { task: "Read the page".into(), browser: true, ..RunTask::default() };
-        let (connection, _) = browser(&task, &host, &LocalChrome::default(), &http, &mut None).await.ok().unwrap();
+        let (connection, _) =
+            browser(&task, &host, &LocalChrome::default(), None, &http, &mut None).await.ok().unwrap();
         assert!(connection.cdp_url.contains("0pen"));
         let learnt = redactor.lock().unwrap();
         assert!(learnt.holds_credentials());

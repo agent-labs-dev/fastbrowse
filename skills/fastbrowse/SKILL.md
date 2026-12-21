@@ -45,7 +45,10 @@ fastbrowse recommends one `OPENROUTER_API_KEY` for its default LLM and its defau
 pick others with `FASTBROWSE_LLM_PROVIDER` and `FASTBROWSE_DECISION_SOURCE`. `AI_GATEWAY_API_KEY` serves the LLM when
 OpenRouter is absent, and Jev as a last resort; `TYPESAFE_API_KEY` is the direct Jev route. An OpenRouter pin in
 `FASTBROWSE_DECISION_MODEL` uses the model's catalog limits and image support. `--cloud` needs
-`BROWSER_USE_API_KEY`; the default needs Chrome with the extension.
+`BROWSER_USE_API_KEY`; the default needs Chrome with the extension. With `--cloud`, `--cloud-region` (`us` or `eu`, or
+`FASTBROWSE_CLOUD_REGION`), `--no-proxy`, `--cloud-network-policy-id`, `--cloud-allow-resizing`,
+`--no-cloud-solve-captchas`, `--no-cloud-pdf-renderer`, `--cloud-timeout-minutes` (1 to 240, default 60) and repeatable
+`--cloud-extension` configure the Browser Use Cloud v4 browser.
 A cloud browser cannot reach the caller's localhost. Check for configured keys without printing their values; if
 missing, ask the user to configure them outside the conversation.
 

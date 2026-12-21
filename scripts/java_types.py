@@ -42,8 +42,36 @@ BOXED = {"long": "Long", "double": "Double", "boolean": "Boolean"}
 # the shape before it is added as a set of its own, so no published constructor goes away.
 PUBLISHED_SHAPES = {
     "RunParams": [
-        {"launch", "authorize"},
-        {"authorize"},
+        {
+            "launch",
+            "authorize",
+            "cloud_region",
+            "cloud_allow_resizing",
+            "cloud_network_policy_id",
+            "cloud_solve_captchas",
+            "cloud_pdf_renderer_enabled",
+            "cloud_no_proxy",
+            "cloud_metadata",
+        },
+        {
+            "authorize",
+            "cloud_region",
+            "cloud_allow_resizing",
+            "cloud_network_policy_id",
+            "cloud_solve_captchas",
+            "cloud_pdf_renderer_enabled",
+            "cloud_no_proxy",
+            "cloud_metadata",
+        },
+        {
+            "cloud_region",
+            "cloud_allow_resizing",
+            "cloud_network_policy_id",
+            "cloud_solve_captchas",
+            "cloud_pdf_renderer_enabled",
+            "cloud_no_proxy",
+            "cloud_metadata",
+        },
     ],
     "CostLine": [
         {"images", "cache_read_tokens", "cache_write_tokens", "model"},

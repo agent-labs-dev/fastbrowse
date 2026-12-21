@@ -1,6 +1,7 @@
 export { AbortError, FastbrowseError, ProcessExitedError, RpcError } from './errors.ts';
 export type { ConnectedBrowser, ExtensionInstall, ExtensionStatus, UnreachableHost } from './extension.ts';
 export { type CloseOptions, Fastbrowse, type StartOptions } from './fastbrowse.ts';
+export { type LiveViewOptions, liveViewerUrl } from './live.ts';
 export {
   type JsonSchema,
   type OutputIssue,
@@ -21,6 +22,7 @@ export type {
   Citation,
   ClickAction,
   CloseAction,
+  CloudRegion,
   CostBreakdown,
   CostLine,
   DialogAction,
