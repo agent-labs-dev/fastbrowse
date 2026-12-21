@@ -1,11 +1,7 @@
 # AGENTS.md
 
-A browser agent driven by one LLM conversation: every page is indexed into the controls it has, and the LLM is
-shown them by number, with what its last actions did, and picks the actions to take. A decision
-model, [Jev](https://typesafe.ai) by default, answers the questions code gates on, such as whether a click is irreversible and whether the task
-asked for it. Code owns authorization gates, quote checks, secret resolution and cost limits, and states what it
-knows to the LLM instead of overruling it. The core is Rust in [crates/](crates); the Python package is a thin
-layer over it, so a behaviour change lands in the crates.
+The core is Rust in [crates/](crates); the Python package is a thin layer over it, so a behaviour change lands in the
+crates.
 
 ## Verify
 
@@ -65,24 +61,13 @@ A reviewer rejects a change that breaks one.
   page state, not the model's say-so.
 - **A model never sees a secret value.** Secrets reach a page by name, resolved at typing time and only for their
   declared origin (`https://*.site.com` covers that site's hosts, not any host ending in the same letters). They are
-  blanked from model input and redacted from text results; an address on an origin the secret was typed on keeps its
-  host and port. No model screenshot or PNG step frame is taken while a resolved secret shows as page text, checked
-  against the page as it is when the image is taken (the recorded action may be what put it there). Live JPEG frames
-  and recordings are held back from the first secret keystroke to the end of the run, whatever a reading says: pixels
-  cannot be checked at the moment a frame arrives, and a page can echo the value after the reading that last found it
-  clean. They are also held while observations reveal a resolved secret. Recordings keep their last clean frame.
-  Credentials written in an address (the start, task, context, inputs, a redirect) are secrets too. Serve and MCP learn
-  every string of every message a client sends, for the connection's life, and every binary entry its arguments and
-  environment, each as a whole address, before anything is settled or quoted; a run field other than the start, task, context, inputs and `cdp_url` that holds one is
-  refused at the door, as are a serve `run_id` and settings other than the base URLs. What leaves the run (every Jev
-  and LLM request, event, serve message, result, error, trace and log line) is redacted at its exit by its schema, keys
-  included. From the first one known to the end of the run, the run sends no image of the page: model screenshots,
-  step frames, the final frame, live frames and recordings pass one gate, since a page can paint its address where no
-  text check sees it, and Jev and the LLM are told no screenshot is taken and why. A cloud `live_url` is withheld
-  whenever images are held from the start (a credential, or a declared secret in the start); one learnt later cannot recall a view already given, a headed window shows the
-  page, and an embedder holding the browser (`connect_cdp`, `Page.screenshot`, `FrameTap`) is outside the gate.
-  Masking covers an address with a scheme, read to its last `@`, in each form [docs/design.md](docs/design.md) lists;
-  its limits are listed there.
+  blanked from model input, and everything that leaves the run (every Jev and LLM request, event, serve message,
+  result, error, trace and log line, keys included) is redacted; an address on an origin the secret was typed on keeps
+  its host and port. Credentials written in an address (the start, task, context, inputs, a redirect) are secrets too.
+  No text check can mask pixels, so every image path passes the same hold: no model screenshot or step frame while a
+  secret shows, no live frame or recording from the first secret keystroke, and no image at all once the run knows an
+  address credential. [docs/design.md](docs/design.md) ("Run events and images") has each form, gate and limit: read it
+  before changing capture, redaction or a protocol field, and update it with the change.
 - **Code owns authorization.** Jev classifies clicks, form-submitting Enter and dialog acceptance; code refuses an
   irreversible one unless the run is authorized and Jev judges the task asked for it, or the person approves that held
   step when the run has someone to ask (`approve`), and tells the driver why. A person's no, or no answer, refuses it
