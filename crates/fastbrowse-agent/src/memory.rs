@@ -1318,9 +1318,11 @@ mod tests {
             Fact { answers: true, text: "two rows".into(), evidence: None, basis: rows.to_vec(), ..page(&again) };
         assert!(notes.add(grouped));
         let kept = [fact_id(&quote(&first, 0)), fact_id(&quote(&first, 1))];
+        let supporting = notes.supporting();
+        let answer = supporting[0].0.clone();
         assert_eq!(
-            notes.expand_evidence_ids(rows.iter().map(String::as_str)),
-            kept,
+            notes.expand_evidence_ids(supporting.iter().map(|(key, _)| key.as_str())),
+            [kept[0].clone(), kept[1].clone(), answer],
             "the answer cites both rows it was read from"
         );
     }

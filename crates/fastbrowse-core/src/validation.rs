@@ -164,14 +164,14 @@ impl Validator {
         let mut issues = Vec::new();
         if model.forbid_extra {
             for key in input.keys() {
-                if !model.fields.iter().any(|field| field.key() == key) {
+                if !model.fields.iter().any(|field| field.name == *key) {
                     issues.push(Issue::new("extra_forbidden", "Extra inputs are not permitted").at(key.clone().into()));
                 }
             }
         }
         let mut output = Map::new();
         for field in &model.fields {
-            let key = field.key();
+            let key = field.name.as_str();
             match input.get(key) {
                 Some(item) => match self.check(&field.ty, item) {
                     Ok(checked) => {

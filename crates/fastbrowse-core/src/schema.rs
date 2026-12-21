@@ -127,10 +127,8 @@ pub struct ModelTy {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
-    /// The Python attribute name.
+    /// The name in JSON.
     pub name: String,
-    /// The name in JSON, when it is not `name`.
-    pub alias: Option<String>,
     pub ty: Ty,
     /// The default as JSON; `None` for a required field.
     pub default: Option<Value>,
@@ -144,15 +142,7 @@ pub struct Field {
 
 impl Field {
     pub fn required(name: &str, ty: Ty) -> Field {
-        Field {
-            name: name.into(),
-            alias: None,
-            ty,
-            default: None,
-            description: None,
-            exclude: false,
-            omitted_when_empty: false,
-        }
+        Field { name: name.into(), ty, default: None, description: None, exclude: false, omitted_when_empty: false }
     }
     pub fn default(name: &str, ty: Ty, default: impl Into<Value>) -> Field {
         Field { default: Some(default.into()), ..Field::required(name, ty) }
@@ -168,9 +158,6 @@ impl Field {
     pub fn doc(mut self, description: &str) -> Field {
         self.description = Some(description.into());
         self
-    }
-    pub fn key(&self) -> &str {
-        self.alias.as_deref().unwrap_or(&self.name)
     }
     pub fn is_required(&self) -> bool {
         self.default.is_none()
@@ -425,7 +412,7 @@ impl Generator {
                 _ => Map::new(),
             };
             if field.ty.titled() {
-                schema.insert("title".into(), text::title(field.key()).replace('_', " ").into());
+                schema.insert("title".into(), text::title(field.name.as_str()).replace('_', " ").into());
             }
             if let Some(description) = &field.description {
                 schema.insert("description".into(), description.clone().into());
@@ -434,9 +421,9 @@ impl Generator {
                 schema.insert("default".into(), default.clone());
             }
             if (serializing && !field.omitted_when_empty) || field.is_required() {
-                required.push(Value::from(field.key()));
+                required.push(Value::from(field.name.as_str()));
             }
-            properties.insert(field.key().to_string(), Value::Object(schema));
+            properties.insert(field.name.clone(), Value::Object(schema));
         }
         // pydantic's own order, which the final sort keeps for a model defined under the name `default`.
         let mut schema = Map::new();

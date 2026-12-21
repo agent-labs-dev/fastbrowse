@@ -244,7 +244,7 @@ fn task_addresses_match_python() {
     for case in functions["task_urls"].as_array().unwrap() {
         let task = text_of(case, "task");
         let start = case["start"].as_str();
-        let urls: Vec<Value> = task_urls(task, start, true).into_iter().map(Value::from).collect();
+        let urls: Vec<Value> = task_urls(task, start).into_iter().map(Value::from).collect();
         assert_eq!(Value::from(urls), case["urls"], "{task}");
     }
 }

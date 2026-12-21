@@ -338,7 +338,7 @@ impl Agent {
                 // made-up address safe is checked below for every address: no secret in it, and the navigation gate.
                 let Some(url) = decision.url.clone().filter(|url| {
                     crate::start::accept_start(url).is_some()
-                        || task_urls(&state.raw_task, state.caller_start.as_deref(), true).contains(url)
+                        || task_urls(&state.raw_task, state.caller_start.as_deref()).contains(url)
                         // An address the caller wrote with credentials is theirs to open as written (#1381); the
                         // driver saw it masked and `written_address` put it back.
                         || std::iter::once(state.raw_task.as_str())

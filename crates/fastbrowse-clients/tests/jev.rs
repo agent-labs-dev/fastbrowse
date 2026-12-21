@@ -380,56 +380,6 @@ async fn test_direct_encodes_all_question_types_and_estimates_usage() {
     assert_eq!(score.score, 1.99);
 }
 
-#[test]
-fn test_a_model_is_charged_for_the_pictures_its_route_sends_it() {
-    let png = |side: u32| {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend(side.to_be_bytes());
-        png.extend(side.to_be_bytes());
-        png
-    };
-    let images = Images::from([("ref-1".to_string(), png(280)), ("ref-2".to_string(), png(560))]);
-    let state = json!({"viewport_screenshot": "ref-1"});
-    let asked = questions([(
-        "target",
-        ChoiceQuestion::new("Which?", IndexMap::from([("e1".into(), json!({"what": "Buy", "look": "ref-2"}))])).into(),
-    )]);
-    let http = answering(|_| unreachable!("nothing is sent"));
-    let tokens = |model: &str| {
-        SystemOneClient::new("key", http.clone(), OPENROUTER_URL, model)
-            .openrouter()
-            .image_tokens(&state, &asked, &images)
-    };
-    // Jev reads the option's picture in place; another model is given only the screenshot.
-    assert_eq!(tokens("jev-1.14"), 213 + 813);
-    assert_eq!(tokens("~typesafe/jev-latest"), 213 + 813);
-    assert_eq!(tokens("google/gemini-decision-1"), 1120);
-    assert_eq!(tokens("liquid/d1.2"), 122);
-    assert_eq!(tokens("perplexity/pplx-decider-v1.2"), 79);
-    assert_eq!(tokens("microsoft/microsoft-decision-1.1"), 0, "no documented image token rule");
-    assert_eq!(tokens("parallel/decisions-fast"), 0, "a route OpenRouter lists without image input");
-    let custom = SystemOneClient::new("key", http, "https://custom.test", "vendor/jev-1.14").images();
-    assert_eq!(custom.image_tokens(&state, &asked, &images), 0);
-}
-
-#[test]
-fn test_clef_reserves_patches_and_markers_for_each_top_level_image() {
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    png.extend(320_u32.to_be_bytes());
-    png.extend(320_u32.to_be_bytes());
-    let images = Images::from([("sample".to_string(), png)]);
-    let client = SystemOneClient::new(
-        "key",
-        answering(|_| unreachable!("nothing is sent")),
-        OPENROUTER_URL,
-        "cloudflare/clef-flash",
-    )
-    .openrouter();
-    let state = json!(["sample", "sample", "sample mentioned in text", {"nested": "sample"}]);
-    let asked = questions([("q", noul("Red?")), ("q2", noul("Square?"))]);
-    assert_eq!(client.image_tokens(&state, &asked, &images), 2 * (10 * 10 + 3));
-}
-
 #[tokio::test]
 async fn test_question_keys_go_out_legal_and_answers_come_back_under_the_keys_asked() {
     let long = "x".repeat(70);
