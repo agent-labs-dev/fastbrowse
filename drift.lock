@@ -18,7 +18,7 @@ sig = "8218627c00e02c8c"
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-core/src/safety.rs"
-sig = "89cc7c0f48959420"
+sig = "75138cee74decf06"
 
 [[bindings]]
 doc = "blog/agent-credentials-scoped.md"
@@ -38,7 +38,7 @@ sig = "0609e08ea3bc0704"
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
 target = "skills/fastbrowse/SKILL.md"
-sig = "cf950866a99cc5ca"
+sig = "506e0a413450503c"
 
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"
@@ -63,7 +63,7 @@ sig = "be59c533adaf9c8e"
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
 target = "crates/fastbrowse-cli/src/options.rs"
-sig = "ea46c68716ad66ca"
+sig = "cc2c71a05d5c0ba7"
 
 [[bindings]]
 doc = "blog/browser-automation-cost-per-run.md"
