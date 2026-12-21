@@ -177,7 +177,9 @@ fastbrowse "Find my last order's delivery date. Do not change anything." \
 ```
 
 `--attach` drives the window you have open instead of a tab of its own, and `--target-match TEXT` picks the window
-whose title or URL contains `TEXT`.
+whose title or URL contains `TEXT`. If the extension cannot attach, the error identifies the selected tab
+by ID (such as `fbx-tab-7`) and includes the browser's reason. Open the page in a fresh tab and narrow
+the match so only the new tab matches.
 
 #### Watching and stopping a run
 

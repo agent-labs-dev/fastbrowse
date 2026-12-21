@@ -36,7 +36,8 @@ credentials, irreversible actions and spending under the control of code.
 - **Your own Chrome.** The CLI runs in the Chrome you are signed in to, through the
   [fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop),
   or in a Browser Use Cloud browser with `--cloud`. The SDKs also drive local Chrome and any Chromium browser or
-  Electron app that is already running.
+  Electron app that is already running. If the extension cannot attach to a selected tab, the error
+  includes its [tab ID](docs/cli.md#your-own-chrome).
 - **One agent, every interface.** A CLI, a Python library, Node and Go SDKs that need no Python, an MCP
   server, and a skill for coding agents.
 

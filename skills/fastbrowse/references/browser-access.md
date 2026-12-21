@@ -53,7 +53,8 @@ and `--cursor`. If the user reports Chrome taking their keyboard focus on Hyprla
 
 `--attach` drives a window the user has open instead of a tab of its own; `--target-match TEXT` selects a window
 by title or URL and implies attach. The window stays open after the run, but actions can change it. Treat
-cookies and other browser state as belonging to the user.
+cookies and other browser state as belonging to the user. If attachment fails, report the tab ID and
+browser reason. Confirm the intended tab before retrying with a narrower match.
 
 ```sh
 uvx --from fastbrowse fastbrowse \

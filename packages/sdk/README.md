@@ -26,6 +26,8 @@ Chrome instead. A process inside a sandbox reaches the extension only when the s
 directory and connect to its sockets; otherwise the run ends `error` and
 [names the refusal](../../docs/troubleshooting.md#the-extension-is-not-connected). Without either a run starts a Browser Use Cloud browser, which needs `BROWSER_USE_API_KEY`.
 
+If the extension fails to attach to an existing tab, use the tab ID in the error to find the target in the trace.
+
 This SDK always runs the agent on your machine, with your model keys, whichever browser it drives. To send the whole
 run to the hosted fastbrowse API instead, with its models and browser billed to your `FASTBROWSE_API_KEY` account, use
 the command line's [`--hosted`](../../docs/cli.md).
