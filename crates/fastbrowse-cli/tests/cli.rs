@@ -124,6 +124,71 @@ async fn test_a_preflight_error_under_json_still_leaves_a_result_on_stdout() {
 }
 
 #[tokio::test]
+async fn test_cloud_v4_flags_reach_run_task_and_validate_conflicts() {
+    let policy = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
+    let ext_a = "11111111-2222-4333-8444-555555555555";
+    let ext_b = "22222222-2222-4222-8222-222222222222";
+    let mut settings = model_settings();
+    settings.browser_use_api_key = Some(Secret::new("bu-key"));
+    let ran = cli_with(
+        &[
+            "t",
+            "--cloud",
+            "--cloud-region",
+            "eu",
+            "--cloud-allow-resizing",
+            "--cloud-network-policy-id",
+            policy,
+            "--no-cloud-solve-captchas",
+            "--no-cloud-pdf-renderer",
+            "--no-proxy",
+            "--cloud-timeout-minutes",
+            "90",
+            "--cloud-extension",
+            ext_a,
+            "--cloud-extension",
+            ext_b,
+        ],
+        settings.clone(),
+        &[],
+        RunResult { answer: Some("ok".into()), ..result(Status::Complete) },
+    )
+    .await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let task = &ran.call.expect("recorded run").task;
+    assert_eq!(task.cloud_region, Some(fastbrowse_core::models::CloudRegion::Eu));
+    assert!(task.cloud_allow_resizing);
+    assert_eq!(task.cloud_network_policy_id.as_deref(), Some(policy));
+    assert_eq!(task.cloud_solve_captchas, Some(false));
+    assert_eq!(task.cloud_pdf_renderer_enabled, Some(false));
+    assert!(task.cloud_no_proxy);
+    assert_eq!(task.cloud_timeout_minutes, Some(90));
+    assert_eq!(task.cloud_extensions, vec![ext_a.to_owned(), ext_b.to_owned()]);
+
+    let clash = cli_with(
+        &["t", "--cloud", "--no-proxy", "--proxy-country", "uk"],
+        settings.clone(),
+        &[],
+        RunResult { answer: Some("ok".into()), ..result(Status::Complete) },
+    )
+    .await;
+    assert_eq!(clash.code, 1);
+    assert!(clash.err.contains("--no-proxy") && clash.err.contains("--proxy-country"), "{}", clash.err);
+
+    let local_clash = cli(&["t", "--cloud-region", "eu"]).await;
+    assert_eq!(local_clash.code, 1);
+    assert!(local_clash.err.contains("--cloud-region"), "{}", local_clash.err);
+
+    let hosted_clash = cli(&["t", "--hosted", "--cloud-region", "eu", "--no-proxy"]).await;
+    assert_eq!(hosted_clash.code, 1);
+    assert!(
+        hosted_clash.err.contains("--cloud-region") && hosted_clash.err.contains("--no-proxy"),
+        "{}",
+        hosted_clash.err
+    );
+}
+
+#[tokio::test]
 async fn test_a_preflight_error_without_json_writes_nothing_to_stdout() {
     let ran = cli(&["t", "--start", "https://example.com", "--secret", "p=NOT_SET"]).await;
     assert_eq!(ran.out, "");

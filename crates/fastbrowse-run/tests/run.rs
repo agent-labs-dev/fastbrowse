@@ -589,6 +589,87 @@ async fn browser_choices_that_contradict_each_other_are_errors_before_any_browse
             }),
             "drop cloud_timeout_minutes",
         ),
+        (
+            task(|o, _| {
+                o.proxy_country = Some("de".into());
+                o.cloud_no_proxy = true;
+            }),
+            "cloud_no_proxy and proxy_country cannot be combined",
+        ),
+        (
+            task(|o, _| {
+                o.local = true;
+                o.cloud_region = Some(fastbrowse_core::models::CloudRegion::Eu);
+            }),
+            "cloud_region needs the cloud browser",
+        ),
+        (
+            task(|o, _| {
+                o.launch = true;
+                o.cloud_allow_resizing = true;
+            }),
+            "cloud_allow_resizing needs the cloud browser",
+        ),
+        (
+            task(|o, _| {
+                o.extension = true;
+                o.cloud_network_policy_id = Some("6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f".into());
+            }),
+            "drop cloud_network_policy_id",
+        ),
+        (
+            task(|o, _| {
+                o.cdp_port = Some(9222);
+                o.cloud_solve_captchas = Some(false);
+            }),
+            "drop cloud_solve_captchas",
+        ),
+        (
+            task(|o, _| {
+                o.local = true;
+                o.cloud_pdf_renderer_enabled = Some(false);
+            }),
+            "cloud_pdf_renderer_enabled needs the cloud browser",
+        ),
+        (
+            task(|o, _| {
+                o.local = true;
+                o.cloud_no_proxy = true;
+            }),
+            "cloud_no_proxy needs the cloud browser",
+        ),
+        (
+            task(|o, _| {
+                o.local = true;
+                o.cloud_metadata = Some([("env".into(), "test".into())].into_iter().collect());
+            }),
+            "cloud_metadata needs the cloud browser",
+        ),
+        (
+            task(|o, _| {
+                o.cloud_timeout_minutes = Some(241);
+            }),
+            "cloud_timeout_minutes must be between 1 and 240",
+        ),
+        (
+            task(|o, _| {
+                o.cloud_network_policy_id = Some("not-a-uuid".into());
+            }),
+            "cloud_network_policy_id takes a network policy ID, which is a UUID",
+        ),
+        (
+            task(|o, _| {
+                o.cloud_metadata = Some((0..11).map(|i| (format!("k{i}"), format!("v{i}"))).collect());
+            }),
+            "cloud_metadata takes at most 10 entries",
+        ),
+        (
+            task(|o, _| {
+                o.cloud_metadata =
+                    Some([("origin".into(), "https://ops:m3ta-pw@h.test/".into())].into_iter().collect());
+            }),
+            "cloud_metadata holds a credential",
+        ),
     ];
     for (options, expected) in cases {
         // Arguments that contradict each other are refused outright; a browser that cannot start ends the run.
@@ -1146,15 +1227,18 @@ fn an_empty_task_is_refused_before_provider_or_browser_setup() {
 
 #[tokio::test]
 async fn cloud_browser_options_do_not_fetch_from_the_hosts_network_first() {
-    for option in ["proxy_country", "cloud_extensions"] {
+    for option in ["proxy_country", "cloud_no_proxy", "cloud_network_policy_id", "cloud_extensions"] {
         let requests = Arc::new(AtomicUsize::new(0));
         let count = requests.clone();
         let options = task(|o, h| {
             o.start = Some("https://example.test/document".into());
-            if option == "proxy_country" {
-                o.proxy_country = Some("de".into());
-            } else {
-                o.cloud_extensions = vec!["extension-id".into()];
+            match option {
+                "proxy_country" => o.proxy_country = Some("de".into()),
+                "cloud_no_proxy" => o.cloud_no_proxy = true,
+                "cloud_network_policy_id" => {
+                    o.cloud_network_policy_id = Some("6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f".into());
+                }
+                _ => o.cloud_extensions = vec!["extension-id".into()],
             }
             h.http =
                 Some(Http::new(Arc::new(move |_: Request| -> BoxFuture<'static, Result<Response, TransportError>> {

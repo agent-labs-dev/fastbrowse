@@ -78,6 +78,10 @@ export type LLMPurpose =
   'compose' | 'image_read' | 'fill' | 'dates' | 'unobtainable' | 'groups' | 'action' | 'decision';
 export type JevPurpose = 'action' | 'authorization' | 'verify' | 'tally_need';
 /**
+ * The Browser Use Cloud region a cloud browser runs in.
+ */
+export type CloudRegion = 'us' | 'eu';
+/**
  * Every code an error reply can carry: the JSON-RPC standard ones, then this protocol's own.
  */
 export type ErrorCode = -32700 | -32600 | -32601 | -32602 | -32603 | -32001 | -32002 | -32003 | -32004;
@@ -517,6 +521,15 @@ export interface RunParams {
   viewport?: [number, number] | null;
   cloud_extensions?: string[];
   cloud_timeout_minutes?: number | null;
+  cloud_region?: CloudRegion | null;
+  cloud_allow_resizing?: boolean;
+  cloud_network_policy_id?: string | null;
+  cloud_solve_captchas?: boolean | null;
+  cloud_pdf_renderer_enabled?: boolean | null;
+  cloud_no_proxy?: boolean;
+  cloud_metadata?: {
+    [k: string]: string;
+  } | null;
   allowed_origins?: string[] | null;
   fetch?: boolean;
   browser?: boolean;
@@ -647,7 +660,7 @@ export const Method = {
   RUN_STEER: 'run/steer',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 export const ServerMethod = {
   RUN_AUTHORIZE: 'run/authorize',
   RUN_EVENT: 'run/event',

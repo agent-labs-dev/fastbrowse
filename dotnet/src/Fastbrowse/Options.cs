@@ -77,8 +77,29 @@ public sealed record BrowserOptions
     /// <summary>Up to three IDs of ready extensions on the Browser Use Cloud account, loaded into a cloud browser.</summary>
     public IReadOnlyList<string>? CloudExtensions { get; init; }
 
-    /// <summary>How long a cloud browser may live, in minutes: 15 when null, and the service allows up to 240.</summary>
+    /// <summary>How long a cloud browser may live, in minutes: 60 when null, and the service allows 1 to 240.</summary>
     public int? CloudTimeoutMinutes { get; init; }
+
+    /// <summary>The Browser Use Cloud region a cloud browser runs in (us or eu).</summary>
+    public CloudRegion? CloudRegion { get; init; }
+
+    /// <summary>Let the cloud live viewer resize the remote viewport; false by default.</summary>
+    public bool CloudAllowResizing { get; init; }
+
+    /// <summary>Optional Browser Use Cloud network policy UUID.</summary>
+    public string? CloudNetworkPolicyId { get; init; }
+
+    /// <summary>Whether Browser Use Cloud solves CAPTCHAs automatically; true when null.</summary>
+    public bool? CloudSolveCaptchas { get; init; }
+
+    /// <summary>Whether Browser Use Cloud's built-in PDF renderer is enabled; true when null.</summary>
+    public bool? CloudPdfRendererEnabled { get; init; }
+
+    /// <summary>Disable the cloud proxy for a direct connection; cannot be combined with <see cref="ProxyCountry"/>.</summary>
+    public bool CloudNoProxy { get; init; }
+
+    /// <summary>Optional key-value metadata labels attached to the cloud browser (at most 10 entries).</summary>
+    public IReadOnlyDictionary<string, string>? CloudMetadata { get; init; }
 
     /// <summary>Drive the user's own Chrome through the fastbrowse extension, in a tab group of the run's own.</summary>
     public bool Extension { get; init; }

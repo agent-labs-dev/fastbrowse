@@ -562,6 +562,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(connect_cdp, m)?)?;
     m.add_function(wrap_pyfunction!(cloud::open_cloud_browser, m)?)?;
     m.add_function(wrap_pyfunction!(cloud::stop_cloud_browser, m)?)?;
+    m.add_function(wrap_pyfunction!(cloud::live_viewer_url, m)?)?;
     m.add_function(wrap_pyfunction!(cli_main, m)?)?;
     m.add_function(wrap_pyfunction!(monotonic, m)?)?;
     m.add_function(wrap_pyfunction!(origin_of, m)?)?;

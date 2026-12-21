@@ -465,6 +465,13 @@ class LocalChrome(Frozen):
     every run starts from a fresh profile that is deleted afterwards."""
 
 
+class CloudRegion(StrEnum):
+    """The Browser Use Cloud region a cloud browser runs in."""
+
+    US = "us"
+    EU = "eu"
+
+
 class CloudBrowserError(RuntimeError):
     """Browser Use Cloud refused to start or stop a browser."""
 
@@ -482,6 +489,8 @@ class CloudBrowser(Frozen):
     """Browser-level DevTools WebSocket URL (`ws://` or `wss://`), for `run_task(cdp_url=..., attach=True)`."""
     live_url: str | None = None
     """The service's live view of the browser, when it gave one."""
+    region: CloudRegion = CloudRegion.US
+    """The Browser Use Cloud region the browser runs in."""
 
 
 def _as_base64(image: bytes) -> str:

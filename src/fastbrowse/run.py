@@ -9,7 +9,7 @@ every path out.
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel
@@ -24,6 +24,7 @@ from fastbrowse.models import (
     Attachment,
     Authorization,
     CloudBrowser,
+    CloudRegion,
     EventHandler,
     FrameHandler,
     Limits,
@@ -64,6 +65,23 @@ async def connect_cdp(
         yield page
 
 
+def live_viewer_url(
+    live_url: str,
+    *,
+    read_only: bool = False,
+    ui: bool | None = None,
+    fit: bool = False,
+    stats: bool = False,
+) -> str:
+    """Build a Browser Use Cloud 60fps live viewer URL with viewer options placed before `#wss=...`.
+
+    Preserves the `#wss=...` fragment byte-for-byte and replaces any existing duplicate viewer query parameters.
+    `read_only=True` blocks input in the viewer UI only; treat the URL as a full-control credential. `fit=True`
+    resizes the remote browser to its container and requires `allow_resizing=True` at creation.
+    """
+    return native.live_viewer_url(live_url, read_only=read_only, ui=ui, fit=fit, stats=stats)
+
+
 async def open_cloud_browser(
     *,
     browser_api_key: str,
@@ -72,12 +90,19 @@ async def open_cloud_browser(
     timeout_minutes: int = 15,
     proxy_country: str | None = "us",
     viewport: tuple[int, int] | None = None,
+    region: CloudRegion | Literal["us", "eu"] = CloudRegion.US,
+    allow_resizing: bool = False,
+    network_policy_id: str | None = None,
+    solve_captchas: bool = True,
+    pdf_renderer_enabled: bool = True,
+    metadata: Mapping[str, str] | None = None,
 ) -> CloudBrowser:
     """Start a Browser Use Cloud browser that outlives any run, for a caller that keeps one across runs or hands
     its live view to a person.
 
     The options are `run_task`'s cloud ones without the `cloud_` prefix, and the browser is created with the
-    request `run_task` sends for its own. Pass the result's `cdp_url` to `run_task` with `attach=True` to run in
+    request `run_task` sends for its own. Pass `proxy_country=None` to disable the proxy (direct connection).
+    Pass the result's `cdp_url` to `run_task` with `attach=True` to run in
     it; the run then leaves the browser running. A start that fails or is cancelled stops the browser it created,
     and raises `CloudBrowserError`, or `CloudBrowserUnavailable` when the service could not be reached. Once this
     returns, the browser bills until `stop_cloud_browser` stops it or `timeout_minutes` ends it.
@@ -113,6 +138,13 @@ async def run_task(
     viewport: tuple[int, int] | None = None,
     cloud_extensions: Sequence[str] = (),
     cloud_timeout_minutes: int | None = None,
+    cloud_region: CloudRegion | Literal["us", "eu"] | None = None,
+    cloud_allow_resizing: bool = False,
+    cloud_network_policy_id: str | None = None,
+    cloud_solve_captchas: bool | None = None,
+    cloud_pdf_renderer_enabled: bool | None = None,
+    cloud_no_proxy: bool = False,
+    cloud_metadata: Mapping[str, str] | None = None,
     jev: JevClient | None = None,
     llm: LLMClient | None = None,
     output_schema: type[BaseModel] | None = None,
@@ -168,8 +200,14 @@ async def run_task(
     touch, device scale or user agent. `cloud_extensions`
     lists up to three distinct extension IDs (UUIDs of ready extensions on that account) to load into the cloud
     browser; it is an error with a local or attached browser rather than ignored. `cloud_timeout_minutes` is how
-    long that browser may live (15 by default; the service allows up to 240), so a run that needs longer asks for it
-    rather than losing its browser. The other cloud options mean nothing for the other two browsers. `jev` and
+    long that browser may live (60 by default for runs, 15 for `open_cloud_browser`; the service allows 1 to 240), so
+    a run that needs longer asks for it rather than losing its browser. `cloud_region` picks `"us"` or `"eu"`
+    (defaulting to `FASTBROWSE_CLOUD_REGION` or `"us"`). `cloud_allow_resizing` lets the 60fps live viewer resize the
+    remote viewport (`fit=True`; off by default to preserve stealth dimensions). `cloud_network_policy_id` attaches a
+    Browser Use Cloud network policy UUID. `cloud_solve_captchas` and `cloud_pdf_renderer_enabled` default to True.
+    `cloud_no_proxy` disables the cloud proxy for a direct connection and cannot be combined with `proxy_country`.
+    `cloud_metadata` attaches up to 10 key-value labels (credentials are refused). The other cloud options mean
+    nothing for the other two browsers. `jev` and
     `llm` default to clients the Rust core builds from the environment, then `.env`, so an embedder that
     resolves its own credentials, or serves Jev from somewhere else, passes them instead.
     `http` is an `httpx.AsyncClient` the run's requests go through instead of the core's own; give the runs one of
@@ -232,7 +270,8 @@ async def run_task(
     Without `fetch`, a run reads the same way until the page refuses something only a browser can do, then runs the
     task again on the browser the other options describe, spending what the attempt left of `limits`, with the
     attempt's calls listed first in its cost. `browser` starts the browser from the first step, as do `record`,
-    `attach`, `target_match`, `cdp_url`, `cdp_port`, `proxy_country`, `cloud_extensions`, a signed-in profile,
+    `attach`, `target_match`, `cdp_url`, `cdp_port`, `proxy_country`, `cloud_no_proxy`, `cloud_network_policy_id`,
+    `cloud_extensions`, a signed-in profile,
     a headed window and `foreground`. A profile or headed window from settings also starts the browser first.
 
     `open_browser` is the caller's own browser, opened only if the run needs one: it returns the address of a tab in

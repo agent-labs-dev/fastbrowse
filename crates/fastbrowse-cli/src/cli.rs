@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use crate::open_chrome::Opened;
 use fastbrowse_clients::environment::ConfigurationError;
 use fastbrowse_core::config::Config;
-use fastbrowse_core::models::{Authorization, CostBasis, Event, FailureKind, Limits, LocalChrome, SecretValue, Status};
+use fastbrowse_core::models::{
+    Authorization, CloudRegion, CostBasis, Event, FailureKind, Limits, LocalChrome, SecretValue, Status,
+};
 use fastbrowse_core::protocol::{Base64Bytes, RunAttachment};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::{self, Style};
@@ -162,7 +164,15 @@ pub fn parser(build: &Build) -> Parser {
             Opt::value("--target-match"),
             Opt::flag("--foreground"),
             Opt::value("--proxy-country"),
+            Opt::flag("--no-proxy"),
             Opt::value("--viewport"),
+            Opt::value("--cloud-region"),
+            Opt::flag("--cloud-allow-resizing"),
+            Opt::value("--cloud-network-policy-id"),
+            Opt::flag("--no-cloud-solve-captchas"),
+            Opt::flag("--no-cloud-pdf-renderer"),
+            Opt::value("--cloud-timeout-minutes"),
+            Opt::append("--cloud-extension"),
             Opt::flag("--authorize"),
             Opt::append("--secret"),
             Opt::value("--bitwarden"),
@@ -210,7 +220,15 @@ pub struct Args {
     pub target_match: Option<String>,
     pub foreground: bool,
     pub proxy_country: Option<String>,
+    pub no_proxy: bool,
     pub viewport: Option<(u32, u32)>,
+    pub cloud_region: Option<CloudRegion>,
+    pub cloud_allow_resizing: bool,
+    pub cloud_network_policy_id: Option<String>,
+    pub no_cloud_solve_captchas: bool,
+    pub no_cloud_pdf_renderer: bool,
+    pub cloud_timeout_minutes: Option<i64>,
+    pub cloud_extension: Vec<String>,
     pub authorize: bool,
     pub secret: Vec<(String, String, Option<String>)>,
     pub bitwarden: Option<String>,
@@ -263,9 +281,12 @@ fn float_value(value: &str) -> Result<(), String> {
 
 pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
     let parsed: Parsed = parser(build).parse(argv, |flag, value| match flag {
-        "--cdp-port" | "--max-steps" | "--max-llm-calls" | "--max-jev-calls" => int_value(value),
+        "--cdp-port" | "--cloud-timeout-minutes" | "--max-steps" | "--max-llm-calls" | "--max-jev-calls" => {
+            int_value(value)
+        }
         "--max-dollars" | "--max-seconds" => float_value(value),
         "--proxy-country" => fastbrowse_run::country_code(value).map(drop),
+        "--cloud-region" => cloud_region_value(value).map(drop),
         "--viewport" => viewport_value(value),
         "--secret" => options::scoped_secret(value).map(drop),
         "--input" => named_input(value).map(drop),
@@ -289,7 +310,15 @@ pub fn parse(argv: &[String], build: &Build) -> Result<Args, Exit> {
         target_match: text("--target-match"),
         foreground: parsed.flag("--foreground"),
         proxy_country: parsed.value("--proxy-country").and_then(|value| fastbrowse_run::country_code(value).ok()),
+        no_proxy: parsed.flag("--no-proxy"),
         viewport: parsed.value("--viewport").and_then(|value| parse_viewport(value).ok()),
+        cloud_region: parsed.value("--cloud-region").and_then(|value| cloud_region_value(value).ok()),
+        cloud_allow_resizing: parsed.flag("--cloud-allow-resizing"),
+        cloud_network_policy_id: text("--cloud-network-policy-id"),
+        no_cloud_solve_captchas: parsed.flag("--no-cloud-solve-captchas"),
+        no_cloud_pdf_renderer: parsed.flag("--no-cloud-pdf-renderer"),
+        cloud_timeout_minutes: parsed.value("--cloud-timeout-minutes").and_then(py_int),
+        cloud_extension: parsed.all("--cloud-extension").to_vec(),
         authorize: parsed.flag("--authorize"),
         secret: parsed.all("--secret").iter().filter_map(|value| options::scoped_secret(value).ok()).collect(),
         bitwarden: text("--bitwarden"),
@@ -368,6 +397,11 @@ fn named_input(value: &str) -> Result<(String, String), String> {
         Some((name, input)) if !name.trim().is_empty() => Ok((name.trim().to_string(), input.to_string())),
         _ => Err(format!("expected NAME=VALUE, got {}", fastbrowse_core::py::text::repr(value))),
     }
+}
+
+fn cloud_region_value(value: &str) -> Result<CloudRegion, String> {
+    CloudRegion::parse(&value.trim().to_ascii_lowercase())
+        .ok_or_else(|| format!("{} is not a cloud region: expected us or eu", fastbrowse_core::py::text::repr(value)))
 }
 
 fn viewport_value(value: &str) -> Result<(), String> {
@@ -581,6 +615,14 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
                 .map_err(|_| ConfigurationError(format!("--cdp-port expects a port from 1 to 65535, got {port}")))
         })
         .transpose()?;
+    let cloud_timeout_minutes = args
+        .cloud_timeout_minutes
+        .map(|minutes| {
+            u32::try_from(minutes).map_err(|_| {
+                ConfigurationError(format!("--cloud-timeout-minutes must be between 1 and 240, got {minutes}"))
+            })
+        })
+        .transpose()?;
     let limits = limits(args)?;
     let settings = (context.settings)()?;
     let chrome = if args.cloud {
@@ -614,6 +656,14 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         foreground: args.foreground,
         viewport: args.viewport,
         proxy_country: args.proxy_country.clone(),
+        cloud_no_proxy: args.no_proxy,
+        cloud_region: args.cloud_region,
+        cloud_allow_resizing: args.cloud_allow_resizing,
+        cloud_network_policy_id: args.cloud_network_policy_id.clone(),
+        cloud_solve_captchas: args.no_cloud_solve_captchas.then_some(false),
+        cloud_pdf_renderer_enabled: args.no_cloud_pdf_renderer.then_some(false),
+        cloud_timeout_minutes,
+        cloud_extensions: args.cloud_extension.clone(),
         fetch: args.fetch,
         browser: args.browser,
         extension,
@@ -866,6 +916,14 @@ fn flag_name(field: Field, args: &Args) -> String {
         Field::TargetMatch => vec!["--target-match"],
         Field::Foreground => vec!["--foreground"],
         Field::ProxyCountry => vec!["--proxy-country"],
+        Field::CloudNoProxy => vec!["--no-proxy"],
+        Field::CloudRegion => vec!["--cloud-region"],
+        Field::CloudAllowResizing => vec!["--cloud-allow-resizing"],
+        Field::CloudNetworkPolicyId => vec!["--cloud-network-policy-id"],
+        Field::CloudSolveCaptchas => vec!["--no-cloud-solve-captchas"],
+        Field::CloudPdfRendererEnabled => vec!["--no-cloud-pdf-renderer"],
+        Field::CloudExtensions => vec!["--cloud-extension"],
+        Field::CloudTimeoutMinutes => vec!["--cloud-timeout-minutes"],
         Field::Viewport => vec!["--viewport"],
         Field::Record => vec!["--record"],
         Field::Cursor => vec!["--cursor"],
@@ -892,7 +950,7 @@ fn flag_name(field: Field, args: &Args) -> String {
             .into_iter()
             .filter_map(|(given, flag)| given.then_some(flag))
             .collect(),
-        Field::Launch | Field::ChromeBinary | Field::CloudExtensions | Field::CloudTimeoutMinutes => vec![],
+        Field::Launch | Field::ChromeBinary | Field::CloudMetadata => vec![],
         Field::AllowedOrigins => vec!["--allowed-origin"],
     };
     if flags.is_empty() { field.sdk_name().to_string() } else { flags.join(", ") }

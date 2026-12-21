@@ -344,6 +344,11 @@ With no browser argument, `run_task` starts a Browser Use Cloud browser with `BR
 
 - `chrome=LocalChrome()` runs local Chrome instead.
 - `cloud_extensions=[...]` loads up to three of your account's Browser Use Cloud extensions into a cloud browser.
+- `cloud_region="eu"` runs the cloud browser in Browser Use Cloud's EU region (default `us`, or `FASTBROWSE_CLOUD_REGION`).
+- `cloud_timeout_minutes=` sets the cloud browser lifetime from 1 to 240 minutes (default 60 for runs, 15 for `open_cloud_browser`).
+- `cloud_no_proxy=True` disables the cloud proxy for a direct connection (cannot be combined with `proxy_country=`).
+- `cloud_network_policy_id=` attaches a Browser Use Cloud network policy UUID, and `cloud_metadata={...}` attaches up to 10 key-value labels (credentials are refused).
+- `cloud_allow_resizing=True` lets the 60fps live viewer resize the remote viewport (off by default to keep stealth dimensions fixed). `cloud_solve_captchas=` and `cloud_pdf_renderer_enabled=` default to `True`.
 - `cdp_url=` or `cdp_port=` drives a browser already running: the run opens and closes its own tab and leaves the
   rest, though cookies the task sets can persist.
 - `attach=True`, `target_match=` and `foreground=True` work as the matching flags do.
@@ -358,10 +363,11 @@ the page draws.
 ### A cloud browser that outlives a run
 
 `open_cloud_browser(browser_api_key=...)` starts a Browser Use Cloud
-browser no run owns and returns a `CloudBrowser` with its `id`, `cdp_url` and `live_url`. It takes `run_task`'s
-cloud options without the `cloud_` prefix (`profile=`, `extensions=`, `timeout_minutes=` and the rest). Runs given
+browser no run owns and returns a `CloudBrowser` with its `id`, `cdp_url`, `live_url` and `region`. It takes `run_task`'s
+cloud options without the `cloud_` prefix (`profile=`, `extensions=`, `timeout_minutes=`, `region=`, `allow_resizing=`, `network_policy_id=`, `solve_captchas=`, `pdf_renderer_enabled=`, `metadata=`; pass `proxy_country=None` for a direct connection). Runs given
 its `cdp_url` with `attach=True` leave it running, and `stop_cloud_browser(browser, browser_api_key=...)` stops
-it; until then it bills, up to its timeout. A start that fails or is cancelled stops the browser it created.
+it in its region; until then it bills, up to its timeout. A start that fails or is cancelled stops the browser it created.
+`live_viewer_url(browser.live_url, read_only=True, ui=False, fit=False, stats=False)` formats the 60fps live viewer URL with query parameters before `#wss=...` while preserving the fragment byte-for-byte.
 
 ```python
 from fastbrowse import open_cloud_browser, run_task, stop_cloud_browser
@@ -510,8 +516,8 @@ The Python modules that 0.9 removed with the Python core have these replacements
 
 | 0.8 import | Now |
 |---|---|
-| `fastbrowse.adapters.browser_use_cloud.BrowserUseCloudBrowser` | `open_cloud_browser` to start one and `stop_cloud_browser` to stop it, without the `http=` and `allow_resizing=` arguments |
-| `fastbrowse.models.BrowserConnection` | `fastbrowse.CloudBrowser`, holding `id`, `cdp_url` and `live_url` |
+| `fastbrowse.adapters.browser_use_cloud.BrowserUseCloudBrowser` | `open_cloud_browser` to start one and `stop_cloud_browser` to stop it, without the `http=` argument |
+| `fastbrowse.models.BrowserConnection` | `fastbrowse.CloudBrowser`, holding `id`, `cdp_url`, `live_url` and `region` |
 | `fastbrowse.clients.environment.Settings` | `run_task(settings={...})`, keyed by the environment variable names |
 | `fastbrowse.adapters.totp` (`TotpError`, `one_time_code`) | `fastbrowse.totp` |
 

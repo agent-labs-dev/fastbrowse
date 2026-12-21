@@ -7,6 +7,7 @@ import {
   type ImagesHeldEvent,
   Fastbrowse,
   FastbrowseError,
+  liveViewerUrl,
   ProcessExitedError,
   RpcError,
   type RunOptions,
@@ -107,12 +108,19 @@ test('each option reaches the server under its wire name with its value intact',
     assert.deepEqual(await sent(fb, { cdpPort: 9222 }), { task: 'Add the kettle to the cart', cdp_port: 9222 });
 
     const extension = '0f4c7a52-3b1e-4d8a-9c6f-2e5b8d1a7c30';
+    const policy = '11111111-2222-4333-8444-555555555555';
     assert.deepEqual(
       await sent(fb, {
         cloudProfile: 'signed-in',
         proxyCountry: 'de',
         cloudExtensions: [extension],
         cloudTimeoutMinutes: 60,
+        cloudRegion: 'eu',
+        cloudAllowResizing: true,
+        cloudNetworkPolicyId: policy,
+        cloudSolveCaptchas: false,
+        cloudPdfRendererEnabled: false,
+        cloudMetadata: { env: 'staging' },
         browser: true,
       }),
       {
@@ -121,9 +129,20 @@ test('each option reaches the server under its wire name with its value intact',
         proxy_country: 'de',
         cloud_extensions: [extension],
         cloud_timeout_minutes: 60,
+        cloud_region: 'eu',
+        cloud_allow_resizing: true,
+        cloud_network_policy_id: policy,
+        cloud_solve_captchas: false,
+        cloud_pdf_renderer_enabled: false,
+        cloud_metadata: { env: 'staging' },
         browser: true,
       },
     );
+
+    assert.deepEqual(await sent(fb, { cloudNoProxy: true }), {
+      task: 'Add the kettle to the cart',
+      cloud_no_proxy: true,
+    });
 
     assert.deepEqual(await sent(fb, { fetch: true, allowedOrigins: ['https://shop.example'] }), {
       task: 'Add the kettle to the cart',
@@ -131,6 +150,23 @@ test('each option reaches the server under its wire name with its value intact',
       allowed_origins: ['https://shop.example'],
     });
   });
+});
+
+test('liveViewerUrl preserves the fragment byte-for-byte and replaces duplicate query params', () => {
+  const raw =
+    'https://live.browser-use.com/view?keep=1&readOnly=false&ui=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb';
+  const preview = liveViewerUrl(raw, { readOnly: true, ui: false });
+  assert.equal(
+    preview,
+    'https://live.browser-use.com/view?keep=1&readOnly=true&ui=false#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb',
+  );
+  const fitted = liveViewerUrl(preview, { fit: true, stats: true });
+  assert.equal(
+    fitted,
+    'https://live.browser-use.com/view?keep=1&ui=false&fit=1&stats=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb',
+  );
+  const bare = 'https://live.browser-use.com/#wss=wss://x?token=t';
+  assert.equal(liveViewerUrl(bare), bare);
 });
 
 test('the server refuses fetch and browser together, so both reach it', async () => {

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 import fastbrowse
-from fastbrowse import CloudBrowser, CloudBrowserError, CloudBrowserUnavailable, native
+from fastbrowse import CloudBrowser, CloudBrowserError, CloudBrowserUnavailable, CloudRegion, live_viewer_url, native
 
 EXTENSION = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
@@ -87,12 +87,25 @@ def arguments(**changes: Any) -> dict[str, Any]:
         "timeout_minutes": 15,
         "proxy_country": "us",
         "viewport": None,
+        "region": CloudRegion.US,
+        "allow_resizing": False,
+        "network_policy_id": None,
+        "solve_captchas": True,
+        "pdf_renderer_enabled": True,
+        "metadata": None,
     }
     return defaults | changes
 
 
 def test_the_kept_browser_api_is_public() -> None:
-    for name in ("open_cloud_browser", "stop_cloud_browser", "CloudBrowser", "CloudBrowserError"):
+    for name in (
+        "open_cloud_browser",
+        "stop_cloud_browser",
+        "live_viewer_url",
+        "CloudBrowser",
+        "CloudRegion",
+        "CloudBrowserError",
+    ):
         assert name in fastbrowse.__all__
 
 
@@ -110,6 +123,8 @@ async def test_a_kept_browser_is_started_as_a_run_starts_one_and_left_running(cl
         "timeout": 120,
         "proxyCountryCode": "us",
         "solveCaptchas": True,
+        "pdfRendererEnabled": True,
+        "allowResizing": False,
         "profileId": "profile-1",
         "browserScreenWidth": 1280,
         "browserScreenHeight": 800,
@@ -128,6 +143,8 @@ async def test_a_browser_with_extensions_is_created_and_stopped_by_its_stored_fi
         "extensionIds": [EXTENSION],
         "proxyCountryCode": "us",
         "solveCaptchas": True,
+        "pdfRendererEnabled": True,
+        "allowResizing": False,
         "browserScreenWidth": 1120,
         "browserScreenHeight": 780,
     }
@@ -178,3 +195,45 @@ async def test_a_stop_the_service_refuses_raises(cloud: Cloud) -> None:
     browser = CloudBrowser(id="gone", cdp_url="ws://x")
     with pytest.raises(CloudBrowserError, match="HTTP 404"):
         await native.stop_cloud_browser(browser, "key", origin=cloud.origin)
+
+
+async def test_v4_cloud_options_and_explicit_null_proxy(cloud: Cloud) -> None:
+    policy = "11111111-2222-4333-8444-555555555555"
+    cloud.answer = lambda method, path: (200, created(cloud, "wss://cdp.test/browser/v4"))
+    browser = await native.open_cloud_browser(
+        arguments(
+            proxy_country=None,
+            region=CloudRegion.EU,
+            allow_resizing=True,
+            network_policy_id=policy,
+            solve_captchas=False,
+            pdf_renderer_enabled=False,
+            metadata={"env": "staging"},
+        ),
+        origin=cloud.origin,
+    )
+    assert browser.region is CloudRegion.EU
+    assert cloud.requests[0][2] == {
+        "timeout": 15,
+        "proxyCountryCode": None,
+        "solveCaptchas": False,
+        "pdfRendererEnabled": False,
+        "allowResizing": True,
+        "networkPolicyId": policy,
+        "browserScreenWidth": 1120,
+        "browserScreenHeight": 780,
+        "metadata": {"env": "staging"},
+    }
+
+
+def test_live_viewer_url_preserves_fragment_and_replaces_duplicates() -> None:
+    raw = "https://live.browser-use.com/view?keep=1&readOnly=false&ui=true#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb"
+    preview = live_viewer_url(raw, read_only=True, ui=False)
+    assert preview == (
+        "https://live.browser-use.com/view?keep=1&readOnly=true&ui=false#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb"
+    )
+    fitted = live_viewer_url(preview, fit=True, stats=True)
+    assert fitted == (
+        "https://live.browser-use.com/view?keep=1&ui=false&fit=1&stats=true"
+        "#wss=wss%3A%2F%2Flive.test%2F%3Ftoken%3Da%2Bb"
+    )

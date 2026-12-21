@@ -15,6 +15,7 @@ from fastbrowse.models import (
     BrowserEvent,
     BrowserUsed,
     BrowserWarningEvent,
+    CloudRegion,
     CostBreakdown,
     Image,
     ImagesHeldEvent,
@@ -28,7 +29,7 @@ from fastbrowse.models import (
 
 # Changes only when the wire format does, so it is not the package version: a release that leaves the
 # messages alone leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-PROTOCOL_VERSION = 10
+PROTOCOL_VERSION = 11
 
 # Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request nobody sent.
 type RequestId = StrictInt | StrictStr
@@ -208,6 +209,13 @@ class RunParams(Params):
     cloud_extensions: tuple[str, ...] = ()
     cloud_timeout_minutes: U32 | None = None
     """How long a cloud browser may live; 60 minutes when none is given."""
+    cloud_region: CloudRegion | None = None
+    cloud_allow_resizing: bool = False
+    cloud_network_policy_id: str | None = None
+    cloud_solve_captchas: bool | None = None
+    cloud_pdf_renderer_enabled: bool | None = None
+    cloud_no_proxy: bool = False
+    cloud_metadata: dict[str, str] | None = None
     allowed_origins: tuple[str, ...] | None = None
     """The only origins the run may open, each exact."""
     fetch: bool = False
