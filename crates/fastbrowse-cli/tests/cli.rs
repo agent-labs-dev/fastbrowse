@@ -350,24 +350,36 @@ async fn extension_and_cloud_refusals_name_the_cli_flags() {
             ),
             "{error}"
         );
-        assert!(error.contains(expected) && !error.contains('_') && !error.contains("chrome."), "{error}");
+        assert!(error.contains(expected), "{error}");
+        // A refused profile or window says where a separate Chrome comes from; the link's anchor aside, the message
+        // names flags, never SDK fields.
+        let (refusal, pointer) = error.split_once(". For a separate local Chrome").unwrap_or((&error, ""));
+        assert!(!refusal.contains('_') && !refusal.contains("chrome."), "{error}");
+        assert_eq!(
+            pointer.ends_with("docs/cli.md#a-profile-of-its-own"),
+            expected == "--profile" || expected == "--headed"
+        );
     }
 
     let ran = cli(&["task", "--json", "--extension-browser", "Work", "--headed"]).await;
     let error = ran.json()["error"].as_str().unwrap().to_string();
-    assert_eq!(error, "--extension-browser drives the browser the fastbrowse extension is connected in; drop --headed");
+    assert!(error.starts_with(
+        "--extension-browser drives the browser the fastbrowse extension is connected in; drop --headed. "
+    ));
 
     // `--local` chose the extension, so the refusal names it rather than a flag that was never passed.
     let ran = cli(&["task", "--json", "--local", "--headed"]).await;
     let error = ran.json()["error"].as_str().unwrap().to_string();
-    assert_eq!(error, "--local drives the browser the fastbrowse extension is connected in; drop --headed");
+    assert!(error.starts_with("--local drives the browser the fastbrowse extension is connected in; drop --headed. "));
 
     // Only the given options are named as the ones to drop: never `launch`, which the CLI has no flag for.
     let ran = cli(&["task", "--json", "--headed", "--proxy-country", "uk"]).await;
     let error = ran.json()["error"].as_str().unwrap().to_string();
-    assert_eq!(
-        error,
-        "--proxy-country needs the cloud browser: drop it, or drop --headed (and FASTBROWSE_HEADED / FASTBROWSE_PROFILE)"
+    assert!(
+        error.starts_with(
+            "--proxy-country needs the cloud browser: drop it, or drop --headed (and FASTBROWSE_HEADED / FASTBROWSE_PROFILE). "
+        ),
+        "{error}"
     );
 
     // A cloud run has no running browser to pick a tab in, and the CLI cannot attach over DevTools.

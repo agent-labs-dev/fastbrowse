@@ -274,9 +274,39 @@ reproduce, use a separate Chrome profile with only fastbrowse installed.
 
 ### A profile of its own
 
-The extension uses the profile of the Chrome it is installed in, so sign in there. For a kept profile apart from
-your everyday Chrome, use an SDK: `chrome=LocalChrome(profile=..., headed=True)` in Python (see
-[Embed it](../README.md#embed-it)) keeps the sign-in between runs; the CLI refuses `--profile` and `--headed`.
+The extension uses the profile of the Chrome it is installed in, so sign in there. The CLI refuses `--profile` and
+`--headed`. For a Chrome apart from your everyday one, such as a disposable browser for an app served on
+`localhost`, use the Python SDK. This script reads a page from `http://localhost:3000` in headless Chrome, which
+needs no display and no extension:
+
+```python
+import asyncio
+
+from fastbrowse import run_task
+from fastbrowse.models import Limits, LocalChrome
+
+
+async def main() -> None:
+    result = await run_task(
+        "Read the page title",
+        start="http://localhost:3000",
+        chrome=LocalChrome(),  # headless, with a fresh profile deleted after the run
+        limits=Limits(max_dollars=0.10),
+    )
+    print(result.status, result.answer)
+
+
+asyncio.run(main())
+```
+
+Save it as `read_title.py`, set the CLI's model keys in the environment or `.env`, and run it with Chrome installed:
+
+```sh
+uv run --no-project --with fastbrowse python read_title.py
+```
+
+To keep a sign-in between runs, pass `LocalChrome(profile=Path("chrome-profile"))` (`from pathlib import Path`), and
+add `headed=True` to sign in by hand in a visible window.
 
 On a cloud browser, `--cloud --cloud-profile prof_1234` runs as a [Browser Use Cloud](https://cloud.browser-use.com)
 profile someone signed in once. The run inherits its cookies and no model sees a credential.
