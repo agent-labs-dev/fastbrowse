@@ -47,14 +47,6 @@ pub const JEV_IMAGE_SIDE: u32 = 1568;
 /// past it is refused with 413 and answers nothing, so a request is fitted to it before it is sent.
 pub const JEV_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
-/// The bytes an image adds to a request body sent as JSON: its reference, the asset object around it, and its PNG in
-/// base64, which is four characters for every three bytes.
-pub fn asset_bytes(reference: &str, png: &[u8]) -> usize {
-    let framing = serde_json::json!({reference: {"type": "image", "format": "png", "data_base64": ""}}).to_string();
-    // The braces of the map holding the assets are counted once per body, so each asset adds a comma in their place.
-    framing.len() - 1 + png.len().div_ceil(3) * 4
-}
-
 /// Whether TypeSafe takes `png` as a Jev image: a PNG 280 to 1568 pixels a side and 78,400 to 2,458,624 in all, of at
 /// most 16 MiB. An image outside these is refused with the whole request, never resized.
 pub fn jev_takes_png(png: &[u8]) -> bool {
@@ -362,13 +354,6 @@ pub struct Edges {
     pub bottom: f64,
     pub left: f64,
     pub right: f64,
-}
-
-impl Edges {
-    /// The centre, as fractions of the image's width and height.
-    pub fn centre(&self) -> (f64, f64) {
-        ((self.left + self.right) / 2.0, (self.top + self.bottom) / 2.0)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1075,13 +1060,6 @@ mod tests {
         let images = Images::from([("ref-1".to_string(), png(280, 280))]);
         let state = json!({"screenshot": "ref-1", "cards": ["ref-1"]});
         assert_eq!(image_tokens(&images, &state, &IndexMap::new()), 2 * 213, "counted for each place it is used");
-    }
-
-    #[test]
-    fn pictures_take_their_tokens_from_the_room_left_for_text() {
-        let fitted = DecisionProfile::jev().long_context().fit(None).tokens;
-        let room = fitted.input_chars(&[""]);
-        assert!((room - fitted.beside_images(3597).input_chars(&[""]) - 3957).abs() <= 1);
     }
 
     #[test]

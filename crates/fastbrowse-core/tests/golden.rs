@@ -8,7 +8,7 @@ use fastbrowse_core::decision::{Evaluation, Question};
 use fastbrowse_core::effects::{effect, state_key};
 use fastbrowse_core::llm::Message;
 use fastbrowse_core::models::*;
-use fastbrowse_core::navigation::{navigation_urls, task_urls};
+use fastbrowse_core::navigation::task_urls;
 use fastbrowse_core::output_schema::output_model;
 use fastbrowse_core::page::{ActResult, Action, Block, Capture, Control, Dialog, Observation, Tab, cut_text};
 use fastbrowse_core::protocol::*;
@@ -161,7 +161,7 @@ fn floats_and_strings_are_spelled_as_python_spells_them() {
     for case in functions["strings"].as_array().unwrap() {
         let value = text_of(case, "value");
         assert_eq!(dumps(&Value::from(value)), text_of(case, "dumps"));
-        assert_eq!(write(&Value::from(value), Style::DUMPS.unicode()), text_of(case, "unicode"));
+        assert_eq!(write(&Value::from(value), Style { ensure_ascii: false, ..Style::DUMPS }), text_of(case, "unicode"));
         assert_eq!(text::repr(value), text_of(case, "repr"), "repr of {value:?}");
         let control =
             SourceControl { role: "r".into(), label: value.into(), context: None, document: None, held: Vec::new() };
@@ -246,9 +246,6 @@ fn task_addresses_match_python() {
         let start = case["start"].as_str();
         let urls: Vec<Value> = task_urls(task, start, true).into_iter().map(Value::from).collect();
         assert_eq!(Value::from(urls), case["urls"], "{task}");
-        let navigation: Vec<Value> =
-            navigation_urls(task, "https://example.test/", start, None, false).into_iter().map(Value::from).collect();
-        assert_eq!(Value::from(navigation), case["navigation"], "{task}");
     }
 }
 

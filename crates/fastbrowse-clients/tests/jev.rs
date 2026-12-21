@@ -13,7 +13,7 @@ use fastbrowse_clients::system_one::{IMAGES_HEADER, OPENROUTER_MODEL, OPENROUTER
 use fastbrowse_clients::validation::{Lines, Paid, RETRY_DELAYS_SECONDS, jev_spend};
 use fastbrowse_clients::vercel::{GATEWAY_URL, VercelGatewayJevClient};
 use fastbrowse_core::decision::{
-    Answer, BoxQuestion, ChoiceAnswer, ChoiceQuestion, DecisionClient, DecisionError, Evaluation, Images,
+    Answer, BoxQuestion, ChoiceAnswer, ChoiceQuestion, DecisionClient, DecisionError, Edges, Evaluation, Images,
     JEV_DOLLARS_PER_INPUT_TOKEN, JEV_MODEL, JEV_REQUEST_BYTES, NoulAnswer, NoulQuestion, Question, ScoreQuestion,
 };
 use fastbrowse_core::models::{CostBasis, CostComponent, Limits};
@@ -299,7 +299,10 @@ async fn test_a_box_is_asked_without_criteria_and_read_as_its_edges() {
         let result = client.evaluate(&json!({"photo": "p"}), &asked).await;
         if let Some(expected) = valid {
             let Answer::Box(found) = &result.unwrap().answers["where"] else { panic!("a box") };
-            assert_eq!((found.edges.centre(), found.confidence), ((0.4, 0.2), expected));
+            assert_eq!(
+                (found.edges, found.confidence),
+                (Edges { top: 0.1, bottom: 0.3, left: 0.2, right: 0.6 }, expected)
+            );
         } else {
             assert!(result.unwrap_err().to_string().contains("box edges cross"));
         }

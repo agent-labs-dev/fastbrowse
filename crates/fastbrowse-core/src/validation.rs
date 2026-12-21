@@ -14,11 +14,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::llm::ResponseSchema;
 use crate::py::dump::Dump;
 use crate::py::json::{Style, scalar_repr, write};
 use crate::py::{lax, text};
-use crate::schema::{ModelTy, Schema, Ty, json_schema};
+use crate::schema::{ModelTy, Schema, Ty};
 
 /// One error as `ValidationError.json(include_input=False, include_url=False)` writes it.
 pub fn line_error(kind: &str, loc: Vec<Value>, msg: &str, ctx: Option<Value>) -> Value {
@@ -52,16 +51,10 @@ pub fn json_invalid(text: &str, error: &serde_json::Error) -> Value {
     line_error("json_invalid", vec![], &format!("Invalid JSON: {reason}"), Some(json!({"error": reason})))
 }
 
-/// `TypeAdapter(ty).validate_python(value)` as JSON mode reads it: the value `model_dump(mode="json")` would write,
-/// fields under their Python names, or every error in pydantic's order.
-pub fn validate(ty: &Ty, value: &Value) -> Result<Value, Vec<Value>> {
-    Validator { by_alias: false }.run(ty, value)
-}
-
-/// `model_validate_json(text)`, failing with `errors_json` of what pydantic reports.
-pub fn validate_json(ty: &Ty, text: &str) -> Result<Value, String> {
-    let value = parse(text)?;
-    validate(ty, &value).map_err(errors_json)
+/// `TypeAdapter(ty).validate_python(value)` as JSON mode reads it: the accepted value with fields under their JSON
+/// keys, for serde to read back, or every error in pydantic's order.
+fn validate(ty: &Ty, value: &Value) -> Result<Value, Vec<Value>> {
+    Validator.check(ty, value).map_err(|issues| issues.into_iter().map(Issue::written).collect())
 }
 
 fn parse(text: &str) -> Result<Value, String> {
@@ -72,7 +65,7 @@ fn parse(text: &str) -> Result<Value, String> {
 /// then reads the value pydantic would have accepted. What serde refuses after that is a model validator.
 pub fn validate_typed<T: Schema + DeserializeOwned>(text: &str) -> Result<T, String> {
     let value = parse(text)?;
-    let checked = Validator { by_alias: true }.run(&T::ty(), &value).map_err(errors_json)?;
+    let checked = validate(&T::ty(), &value).map_err(errors_json)?;
     serde_json::from_value::<T>(checked).map_err(|error| errors_json(vec![value_error(&error.to_string())]))
 }
 
@@ -80,35 +73,6 @@ pub fn validate_typed<T: Schema + DeserializeOwned>(text: &str) -> Result<T, Str
 fn value_error(message: &str) -> Value {
     let reason = message.strip_prefix("Value error, ").unwrap_or(message);
     line_error("value_error", vec![], &format!("Value error, {reason}"), Some(json!({ "error": reason })))
-}
-
-/// A model built at run time, Python's `create_model`: its name and schema on the wire, its validation pydantic's.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ModelSchema {
-    pub ty: Ty,
-}
-
-impl ModelSchema {
-    pub fn new(model: ModelTy) -> ModelSchema {
-        ModelSchema { ty: model.ty() }
-    }
-}
-
-impl ResponseSchema for ModelSchema {
-    fn name(&self) -> String {
-        match &self.ty {
-            Ty::Model(model) => model.name.clone(),
-            _ => "?".into(),
-        }
-    }
-
-    fn json_schema(&self) -> Value {
-        json_schema(&self.ty)
-    }
-
-    fn validate_json(&self, text: &str) -> Result<Value, String> {
-        validate_json(&self.ty, text)
-    }
 }
 
 /// `Typed<T>::validate_json`: the dump of the value pydantic accepts.
@@ -150,16 +114,9 @@ fn fail(issue: Issue) -> Checked {
     Err(vec![issue])
 }
 
-struct Validator {
-    /// Write fields under their JSON keys, for serde to read back, rather than their Python names as a dump does.
-    by_alias: bool,
-}
+struct Validator;
 
 impl Validator {
-    fn run(&self, ty: &Ty, value: &Value) -> Result<Value, Vec<Value>> {
-        self.check(ty, value).map_err(|issues| issues.into_iter().map(Issue::written).collect())
-    }
-
     fn check(&self, ty: &Ty, value: &Value) -> Checked {
         match ty {
             Ty::Str => string(value),
@@ -215,25 +172,16 @@ impl Validator {
         let mut output = Map::new();
         for field in &model.fields {
             let key = field.key();
-            let name = if self.by_alias { key } else { field.name.as_str() };
             match input.get(key) {
                 Some(item) => match self.check(&field.ty, item) {
                     Ok(checked) => {
-                        output.insert(name.to_string(), checked);
+                        output.insert(key.to_string(), checked);
                     }
                     Err(found) => issues.extend(found.into_iter().map(|issue| issue.at(key.into()))),
                 },
                 None => match &field.default {
                     Some(default) => {
-                        output.insert(name.to_string(), default.clone());
-                    }
-                    // A default factory builds an empty container; the schema writes no default for it.
-                    None if field.factory => {
-                        let empty = match &field.ty {
-                            Ty::Map(_) => Value::Object(Map::new()),
-                            _ => Value::Array(Vec::new()),
-                        };
-                        output.insert(name.to_string(), empty);
+                        output.insert(key.to_string(), default.clone());
                     }
                     None => issues.push(Issue::new("missing", "Field required").at(key.into())),
                 },
@@ -557,6 +505,10 @@ fn tag(option: &Ty) -> String {
 mod tests {
     use super::*;
     use crate::schema::Field;
+
+    fn validate_json(ty: &Ty, text: &str) -> Result<Value, String> {
+        validate(ty, &parse(text)?).map_err(errors_json)
+    }
 
     fn cite() -> Ty {
         ModelTy::frozen("_Cite", vec![Field::required("first", Ty::Str), Field::required("last", Ty::Str)]).ty()

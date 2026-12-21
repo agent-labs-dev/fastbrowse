@@ -135,8 +135,6 @@ pub struct Field {
     /// The default as JSON; `None` for a required field.
     pub default: Option<Value>,
     pub description: Option<String>,
-    /// `default_factory`: not required, and pydantic writes no default for it.
-    pub factory: bool,
     /// `exclude=True`: never written, so a serialization schema leaves it out.
     pub exclude: bool,
     /// `exclude_if` an empty value: written only when it holds something, so a serialization schema does not require
@@ -152,17 +150,12 @@ impl Field {
             ty,
             default: None,
             description: None,
-            factory: false,
             exclude: false,
             omitted_when_empty: false,
         }
     }
     pub fn default(name: &str, ty: Ty, default: impl Into<Value>) -> Field {
         Field { default: Some(default.into()), ..Field::required(name, ty) }
-    }
-    /// A field with a `default_factory`, which the schema leaves out of `required` and writes no default for.
-    pub fn factory(name: &str, ty: Ty) -> Field {
-        Field { factory: true, ..Field::required(name, ty) }
     }
     /// A field the model holds and never writes.
     pub fn excluded(self) -> Field {
@@ -180,7 +173,7 @@ impl Field {
         self.alias.as_deref().unwrap_or(&self.name)
     }
     pub fn is_required(&self) -> bool {
-        self.default.is_none() && !self.factory
+        self.default.is_none()
     }
 }
 

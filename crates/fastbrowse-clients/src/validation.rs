@@ -960,7 +960,7 @@ struct Frame {
 /// request is priced against before it is sent.
 ///
 /// Python keeps it in a context variable, which every task copies when it starts. A tokio task-local is not inherited
-/// by a spawned task, so a caller that spawns Jev calls hands them [`JevSpend::current`] through [`JevSpend::scope`].
+/// by a spawned task, so Jev calls stay on the task that opened the scope.
 #[derive(Debug, Clone)]
 pub struct JevSpend(Arc<Frame>);
 
@@ -971,10 +971,6 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl JevSpend {
     pub fn current() -> Option<JevSpend> {
         SPEND.try_with(Clone::clone).ok()
-    }
-
-    pub async fn scope<F: Future>(self, future: F) -> F::Output {
-        SPEND.scope(self, future).await
     }
 
     /// The run's ledger, for a decision client that reserves and records each of its own requests (`reserves` None).
