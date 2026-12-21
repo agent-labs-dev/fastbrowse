@@ -43,6 +43,13 @@ public record RunParams(
     @JsonProperty("viewport") List<Long> viewport,
     @JsonProperty("cloud_extensions") List<String> cloudExtensions,
     @JsonProperty("cloud_timeout_minutes") Long cloudTimeoutMinutes,
+    @JsonProperty("cloud_region") CloudRegion cloudRegion,
+    @JsonProperty("cloud_allow_resizing") Boolean cloudAllowResizing,
+    @JsonProperty("cloud_network_policy_id") String cloudNetworkPolicyId,
+    @JsonProperty("cloud_solve_captchas") Boolean cloudSolveCaptchas,
+    @JsonProperty("cloud_pdf_renderer_enabled") Boolean cloudPdfRendererEnabled,
+    @JsonProperty("cloud_no_proxy") Boolean cloudNoProxy,
+    @JsonProperty("cloud_metadata") Map<String, String> cloudMetadata,
     @JsonProperty("allowed_origins") List<String> allowedOrigins,
     @JsonProperty("fetch") Boolean fetch,
     @JsonProperty("browser") Boolean browser,
@@ -50,11 +57,15 @@ public record RunParams(
     @JsonProperty("extension_browser") String extensionBrowser) {
 
     public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
-        this(runId, secrets, frames, until, null, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+        this(runId, secrets, frames, until, null, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, null, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, null, null, null, null, null, null, null, allowedOrigins, fetch, browser, extension, extensionBrowser);
     }
 
     public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, Boolean launch, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
-        this(runId, secrets, frames, until, null, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+        this(runId, secrets, frames, until, null, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, null, null, null, null, null, null, null, allowedOrigins, fetch, browser, extension, extensionBrowser);
+    }
+
+    public RunParams(String runId, List<SecretRef> secrets, Boolean frames, Boolean until, Boolean authorize, String task, String start, String context, Map<String, String> inputs, List<RunAttachment> attachments, Limits limits, Authorization authorization, JsonNode outputSchema, String downloads, String record, Boolean cursor, Boolean local, Boolean launch, LocalChrome chrome, String cloudProfile, String cdpUrl, Long cdpPort, Boolean attach, String targetMatch, Boolean foreground, String proxyCountry, List<Long> viewport, List<String> cloudExtensions, Long cloudTimeoutMinutes, List<String> allowedOrigins, Boolean fetch, Boolean browser, Boolean extension, String extensionBrowser) {
+        this(runId, secrets, frames, until, authorize, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, null, null, null, null, null, null, null, allowedOrigins, fetch, browser, extension, extensionBrowser);
     }
 
     /** A builder for a {@code RunParams}, every field unset. */
@@ -93,6 +104,13 @@ public record RunParams(
         private List<Long> viewport;
         private List<String> cloudExtensions;
         private Long cloudTimeoutMinutes;
+        private CloudRegion cloudRegion;
+        private Boolean cloudAllowResizing;
+        private String cloudNetworkPolicyId;
+        private Boolean cloudSolveCaptchas;
+        private Boolean cloudPdfRendererEnabled;
+        private Boolean cloudNoProxy;
+        private Map<String, String> cloudMetadata;
         private List<String> allowedOrigins;
         private Boolean fetch;
         private Boolean browser;
@@ -246,6 +264,41 @@ public record RunParams(
             return this;
         }
 
+        public Builder cloudRegion(CloudRegion cloudRegion) {
+            this.cloudRegion = cloudRegion;
+            return this;
+        }
+
+        public Builder cloudAllowResizing(Boolean cloudAllowResizing) {
+            this.cloudAllowResizing = cloudAllowResizing;
+            return this;
+        }
+
+        public Builder cloudNetworkPolicyId(String cloudNetworkPolicyId) {
+            this.cloudNetworkPolicyId = cloudNetworkPolicyId;
+            return this;
+        }
+
+        public Builder cloudSolveCaptchas(Boolean cloudSolveCaptchas) {
+            this.cloudSolveCaptchas = cloudSolveCaptchas;
+            return this;
+        }
+
+        public Builder cloudPdfRendererEnabled(Boolean cloudPdfRendererEnabled) {
+            this.cloudPdfRendererEnabled = cloudPdfRendererEnabled;
+            return this;
+        }
+
+        public Builder cloudNoProxy(Boolean cloudNoProxy) {
+            this.cloudNoProxy = cloudNoProxy;
+            return this;
+        }
+
+        public Builder cloudMetadata(Map<String, String> cloudMetadata) {
+            this.cloudMetadata = cloudMetadata;
+            return this;
+        }
+
         public Builder allowedOrigins(List<String> allowedOrigins) {
             this.allowedOrigins = allowedOrigins;
             return this;
@@ -272,7 +325,7 @@ public record RunParams(
         }
 
         public RunParams build() {
-            return new RunParams(runId, secrets, frames, until, authorize, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, allowedOrigins, fetch, browser, extension, extensionBrowser);
+            return new RunParams(runId, secrets, frames, until, authorize, task, start, context, inputs, attachments, limits, authorization, outputSchema, downloads, record, cursor, local, launch, chrome, cloudProfile, cdpUrl, cdpPort, attach, targetMatch, foreground, proxyCountry, viewport, cloudExtensions, cloudTimeoutMinutes, cloudRegion, cloudAllowResizing, cloudNetworkPolicyId, cloudSolveCaptchas, cloudPdfRendererEnabled, cloudNoProxy, cloudMetadata, allowedOrigins, fetch, browser, extension, extensionBrowser);
         }
     }
 }

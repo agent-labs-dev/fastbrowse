@@ -2,8 +2,12 @@ usage: fastbrowse [-h] [--version] [--start START] [--context CONTEXT]
                   [--cloud | --local] [--hosted] [--headed]
                   [--profile PROFILE] [--cloud-profile ID] [--cdp-url URL]
                   [--cdp-port PORT] [--attach] [--target-match PATTERN]
-                  [--foreground] [--proxy-country CC]
-                  [--viewport WIDTHxHEIGHT] [--authorize]
+                  [--foreground] [--proxy-country CC] [--no-proxy]
+                  [--viewport WIDTHxHEIGHT] [--cloud-region REGION]
+                  [--cloud-allow-resizing] [--cloud-network-policy-id ID]
+                  [--no-cloud-solve-captchas] [--no-cloud-pdf-renderer]
+                  [--cloud-timeout-minutes MINUTES] [--cloud-extension ID]
+                  [--authorize]
                   [--secret NAME=ENV_VAR[@ORIGIN]] [--bitwarden ITEM]
                   [--input NAME=VALUE] [--file PATH] [--max-steps MAX_STEPS]
                   [--max-dollars MAX_DOLLARS] [--max-seconds SECONDS]
@@ -52,10 +56,33 @@ options:
   --proxy-country CC    country the cloud browser browses from, as Browser
                         Use's two-letter code, e.g. uk (default: us;
                         requires --cloud)
+  --no-proxy            disable the Browser Use Cloud proxy for a direct
+                        connection (requires --cloud; cannot be combined with
+                        --proxy-country)
   --viewport WIDTHxHEIGHT
                         screen size requested from cloud Chrome (requires
                         --cloud); this does not
                         emulate mobile, touch, device scale, or user agent
+  --cloud-region REGION
+                        Browser Use Cloud region: us or eu (default: us or
+                        FASTBROWSE_CLOUD_REGION; requires --cloud)
+  --cloud-allow-resizing
+                        let the cloud live viewer resize the remote viewport
+                        (requires --cloud; off by default)
+  --cloud-network-policy-id ID
+                        Browser Use Cloud network policy UUID to attach to
+                        the cloud browser (requires --cloud)
+  --no-cloud-solve-captchas
+                        disable Browser Use Cloud's built-in CAPTCHA solver
+                        (requires --cloud)
+  --no-cloud-pdf-renderer
+                        disable Browser Use Cloud's built-in PDF renderer
+                        (requires --cloud)
+  --cloud-timeout-minutes MINUTES
+                        how long the cloud browser may live, 1 to 240 minutes
+                        (default: 60; requires --cloud)
+  --cloud-extension ID  Browser Use Cloud extension UUID to load into the
+                        cloud browser (repeatable, up to 3; requires --cloud)
   --authorize           allow irreversible actions without confirmation
   --secret NAME=ENV_VAR[@ORIGIN]
                         secret from an environment variable, scoped to ORIGIN
@@ -118,10 +145,13 @@ options:
 Refused together: --fetch starts no browser, so it refuses --browser, --cloud,
 --local, --extension, --extension-browser, --headed, --profile,
 --cloud-profile, --cdp-url, --cdp-port, --attach, --target-match, --foreground,
---proxy-country, --viewport, --record, --downloads, --cursor, --open-chrome,
---secret, --bitwarden, --input, --file and --authorize. --cloud refuses
---headed, --profile, --cdp-url, --cdp-port, --extension, --extension-browser,
---attach, --target-match and --open-chrome. --hosted takes only the task,
+--proxy-country, --no-proxy, --viewport, --cloud-region, --cloud-allow-resizing,
+--cloud-network-policy-id, --no-cloud-solve-captchas, --no-cloud-pdf-renderer,
+--cloud-timeout-minutes, --cloud-extension, --record, --downloads, --cursor,
+--open-chrome, --secret, --bitwarden, --input, --file and --authorize. --cloud
+refuses --headed, --profile, --cdp-url, --cdp-port, --extension,
+--extension-browser, --attach, --target-match and --open-chrome. --no-proxy
+refuses --proxy-country. --hosted takes only the task,
 --start, --context, --authorize, --secret, --input, --max-steps,
 --max-seconds, --max-dollars, --output-schema, --allowed-origin and --json.
 

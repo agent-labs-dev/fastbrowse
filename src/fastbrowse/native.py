@@ -50,6 +50,8 @@ from fastbrowse.models import (
     CloudBrowser,
     CloudBrowserError,
     CloudBrowserUnavailable,
+    CloudDownloadList,
+    CloudProxyView,
     ConfigurationError,
     CostBreakdown,
     CostComponent,
@@ -101,6 +103,12 @@ _PLAIN = (
     "foreground",
     "proxy_country",
     "cloud_timeout_minutes",
+    "cloud_region",
+    "cloud_allow_resizing",
+    "cloud_network_policy_id",
+    "cloud_solve_captchas",
+    "cloud_pdf_renderer_enabled",
+    "cloud_no_proxy",
     "cursor",
     "fetch",
     "browser",
@@ -118,6 +126,7 @@ def run_task_json(task: str, arguments: dict[str, Any]) -> str:
     """The run as the `RunTask` JSON every entry point shares, which `fastbrowse._native.run_task` reads."""
     output_schema: type[BaseModel] | None = arguments["output_schema"]
     origins, viewport, inputs = arguments["allowed_origins"], arguments["viewport"], arguments["inputs"]
+    cloud_metadata = arguments["cloud_metadata"]
     return json.dumps(
         {
             "task": task,
@@ -127,6 +136,7 @@ def run_task_json(task: str, arguments: dict[str, Any]) -> str:
             "inputs": None if inputs is None else dict(inputs),
             "chrome": _dumped(arguments["chrome"]),
             "cloud_extensions": list(arguments["cloud_extensions"]),
+            "cloud_metadata": None if cloud_metadata is None else dict(cloud_metadata),
             "output_schema": None if output_schema is None else output_schema.model_json_schema(),
             "attachments": [
                 {"name": a.name, "mime_type": a.mime_type, "content": base64.b64encode(a.content).decode("ascii")}
@@ -786,10 +796,18 @@ async def open_cloud_browser(arguments: dict[str, Any], *, origin: str | None = 
     """`open_cloud_browser` with its `arguments` on the Rust core; `origin` stands in for Browser Use Cloud's."""
     core: Any = importlib.import_module("fastbrowse._native")
     viewport = arguments["viewport"]
+    metadata = arguments.get("metadata")
+    region = arguments.get("region")
     options = {
         **{name: arguments[name] for name in ("browser_api_key", "profile", "timeout_minutes", "proxy_country")},
         "extensions": list(arguments["extensions"]),
         "viewport": None if viewport is None else list(viewport),
+        "region": None if region is None else str(region),
+        "allow_resizing": bool(arguments.get("allow_resizing", False)),
+        "network_policy_id": arguments.get("network_policy_id"),
+        "solve_captchas": bool(arguments.get("solve_captchas", True)),
+        "pdf_renderer_enabled": bool(arguments.get("pdf_renderer_enabled", True)),
+        "metadata": None if metadata is None else dict(metadata),
         "origin": origin,
     }
     try:
@@ -805,7 +823,9 @@ async def open_cloud_browser(arguments: dict[str, Any], *, origin: str | None = 
         if opening.done() and not opening.cancelled() and opening.exception() is None:
             started = CloudBrowser.model_validate_json(opening.result())
             with contextlib.suppress(core.CloudFailed):
-                await core.stop_cloud_browser(arguments["browser_api_key"], started.id, origin=origin)
+                await core.stop_cloud_browser(
+                    arguments["browser_api_key"], started.id, region=str(started.region), origin=origin
+                )
         raise
 
 
@@ -813,9 +833,86 @@ async def stop_cloud_browser(browser: CloudBrowser, browser_api_key: str, *, ori
     """`stop_cloud_browser` on the Rust core; `origin` stands in for Browser Use Cloud's."""
     core: Any = importlib.import_module("fastbrowse._native")
     try:
-        await core.stop_cloud_browser(browser_api_key, browser.id, origin=origin)
+        await core.stop_cloud_browser(browser_api_key, browser.id, region=str(browser.region), origin=origin)
     except core.CloudFailed as exc:
         raise _cloud_error(exc) from None
+
+
+def live_viewer_url(
+    live_url: str,
+    *,
+    read_only: bool = False,
+    ui: bool | None = None,
+    fit: bool = False,
+    stats: bool = False,
+) -> str:
+    """Format a Browser Use Cloud live viewer URL on the Rust core."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    return str(core.live_viewer_url(live_url, read_only=read_only, ui=ui, fit=fit, stats=stats))
+
+
+async def cloud_browser_proxy(
+    browser: CloudBrowser,
+    browser_api_key: str,
+    *,
+    origin: str | None = None,
+) -> CloudProxyView:
+    """Read the current proxy configuration of a kept cloud browser without stopping it."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    try:
+        raw = await core.cloud_browser_proxy(browser_api_key, browser.id, region=str(browser.region), origin=origin)
+    except core.CloudFailed as exc:
+        raise _cloud_error(exc) from None
+    return CloudProxyView.model_validate_json(raw)
+
+
+async def update_cloud_browser_proxy(
+    browser: CloudBrowser,
+    browser_api_key: str,
+    update: dict[str, Any],
+    *,
+    origin: str | None = None,
+) -> CloudProxyView:
+    """Update the proxy configuration of a kept cloud browser without stopping it."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    payload = {key: value for key, value in update.items() if value is not None}
+    try:
+        raw = await core.update_cloud_browser_proxy(
+            browser_api_key,
+            browser.id,
+            json.dumps(payload),
+            region=str(browser.region),
+            origin=origin,
+        )
+    except core.CloudFailed as exc:
+        raise _cloud_error(exc) from None
+    return CloudProxyView.model_validate_json(raw)
+
+
+async def cloud_browser_downloads(
+    browser: CloudBrowser,
+    browser_api_key: str,
+    *,
+    limit: int | None = None,
+    cursor: str | None = None,
+    include_urls: bool = False,
+    origin: str | None = None,
+) -> CloudDownloadList:
+    """List files downloaded by a kept cloud browser without stopping it."""
+    core: Any = importlib.import_module("fastbrowse._native")
+    try:
+        raw = await core.cloud_browser_downloads(
+            browser_api_key,
+            browser.id,
+            limit=limit,
+            cursor=cursor,
+            include_urls=include_urls,
+            region=str(browser.region),
+            origin=origin,
+        )
+    except core.CloudFailed as exc:
+        raise _cloud_error(exc) from None
+    return CloudDownloadList.model_validate_json(raw)
 
 
 def program_path() -> str | None:

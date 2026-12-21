@@ -6,8 +6,28 @@ the agent, and returns what the run could prove. `traced` collects the trace of 
 browser across runs. Everything under them is importable, and stable only in the sense that the tests cover it.
 """
 
-from fastbrowse.models import Citation, CloudBrowser, CloudBrowserError, CloudBrowserUnavailable, RunResult
-from fastbrowse.run import connect_cdp, open_cloud_browser, run_task, stop_cloud_browser
+from fastbrowse.models import (
+    Citation,
+    CloudBrowser,
+    CloudBrowserError,
+    CloudBrowserUnavailable,
+    CloudDownloadFile,
+    CloudDownloadList,
+    CloudProxyMode,
+    CloudProxyView,
+    CloudRegion,
+    RunResult,
+)
+from fastbrowse.run import (
+    cloud_browser_downloads,
+    cloud_browser_proxy,
+    connect_cdp,
+    live_viewer_url,
+    open_cloud_browser,
+    run_task,
+    stop_cloud_browser,
+    update_cloud_browser_proxy,
+)
 from fastbrowse.telemetry import traced
 
 __all__ = [
@@ -15,10 +35,19 @@ __all__ = [
     "CloudBrowser",
     "CloudBrowserError",
     "CloudBrowserUnavailable",
+    "CloudDownloadFile",
+    "CloudDownloadList",
+    "CloudProxyMode",
+    "CloudProxyView",
+    "CloudRegion",
     "RunResult",
+    "cloud_browser_downloads",
+    "cloud_browser_proxy",
     "connect_cdp",
+    "live_viewer_url",
     "open_cloud_browser",
     "run_task",
     "stop_cloud_browser",
     "traced",
+    "update_cloud_browser_proxy",
 ]

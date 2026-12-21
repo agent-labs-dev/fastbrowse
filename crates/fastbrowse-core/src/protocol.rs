@@ -3,6 +3,7 @@
 //!
 //! JSON-RPC 2.0, one message per line, each written as `model_dump_json()` writes it.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
@@ -10,15 +11,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::models::{
-    Authorization, BrowserUsed, CostBreakdown, Event, Image, Limits, LocalChrome, Operation, RunResult, SecretRef,
-    StepResult,
+    Authorization, BrowserUsed, CloudRegion, CostBreakdown, Event, Image, Limits, LocalChrome, Operation, RunResult,
+    SecretRef, StepResult,
 };
 use crate::py::{base64, lax};
 use crate::schema::{Field, Mode, ModelTy, Schema, Ty, definitions};
 
 /// Changes only when the wire format does, so it is not the package version: a release that leaves the messages alone
 /// leaves this alone, and an SDK can tell a binary it cannot talk to from one that is merely newer.
-pub const PROTOCOL_VERSION: i64 = 10;
+pub const PROTOCOL_VERSION: i64 = 11;
 
 /// `StrictInt | StrictStr`. Strict, because JSON-RPC echoes the id back and a `true` read as 1 would answer a request
 /// nobody sent.
@@ -339,6 +340,27 @@ pub struct RunTask {
     /// How long a cloud browser may live; 60 minutes when none is given.
     #[serde(default)]
     pub cloud_timeout_minutes: Option<u32>,
+    /// The Browser Use Cloud region a cloud browser runs in (`us` or `eu`).
+    #[serde(default)]
+    pub cloud_region: Option<CloudRegion>,
+    /// Let the cloud live viewer resize the remote viewport; off by default to preserve stealth dimensions.
+    #[serde(default)]
+    pub cloud_allow_resizing: bool,
+    /// Optional Browser Use Cloud network policy UUID to attach to the cloud browser.
+    #[serde(default)]
+    pub cloud_network_policy_id: Option<String>,
+    /// Whether Browser Use Cloud solves CAPTCHAs automatically; true when none is given.
+    #[serde(default, deserialize_with = "lax::opt_boolean")]
+    pub cloud_solve_captchas: Option<bool>,
+    /// Whether Browser Use Cloud's built-in PDF renderer is enabled; true when none is given.
+    #[serde(default, deserialize_with = "lax::opt_boolean")]
+    pub cloud_pdf_renderer_enabled: Option<bool>,
+    /// Disable the Browser Use Cloud proxy (direct connection, serializing `proxyCountryCode: null`).
+    #[serde(default)]
+    pub cloud_no_proxy: bool,
+    /// Optional key-value metadata labels attached to the Browser Use Cloud browser (at most 10 entries).
+    #[serde(default)]
+    pub cloud_metadata: Option<BTreeMap<String, String>>,
     /// The only origins the run may open, each exact.
     #[serde(default)]
     pub allowed_origins: Option<Vec<String>>,
@@ -729,6 +751,13 @@ pub fn run_task_fields() -> Vec<Field> {
         Field::default("viewport", Ty::optional(Ty::Tuple(vec![count(u32::MAX), count(u32::MAX)])), none()),
         Field::default("cloud_extensions", Ty::list(Ty::Str), empty()),
         Field::default("cloud_timeout_minutes", Ty::optional(count(u32::MAX)), none()),
+        Field::default("cloud_region", Ty::optional(CloudRegion::ty()), none()),
+        Field::default("cloud_allow_resizing", Ty::Bool, false),
+        Field::default("cloud_network_policy_id", text(), none()),
+        Field::default("cloud_solve_captchas", Ty::optional(Ty::Bool), none()),
+        Field::default("cloud_pdf_renderer_enabled", Ty::optional(Ty::Bool), none()),
+        Field::default("cloud_no_proxy", Ty::Bool, false),
+        Field::default("cloud_metadata", Ty::optional(Ty::map(Ty::Str)), none()),
         Field::default("allowed_origins", Ty::optional(Ty::list(Ty::Str)), none()),
         Field::default("fetch", Ty::Bool, false),
         Field::default("browser", Ty::Bool, false),

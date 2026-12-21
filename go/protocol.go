@@ -6,7 +6,7 @@ package fastbrowse
 import "encoding/json"
 
 // ProtocolVersion is the version of the wire format this client speaks.
-const ProtocolVersion = 10
+const ProtocolVersion = 11
 
 // What a client can ask of the server.
 const (
@@ -137,6 +137,14 @@ type Citation struct {
 	Quote    string `json:"quote"`
 	DeepLink string `json:"deep_link"`
 }
+
+// The Browser Use Cloud region a cloud browser runs in.
+type CloudRegion string
+
+const (
+	CloudRegionUs CloudRegion = "us"
+	CloudRegionEu CloudRegion = "eu"
+)
 
 type CostBasis string
 
@@ -437,40 +445,47 @@ type RunFrame struct {
 // The reply is the `RunResult`. No API key is among the fields: model and browser keys come from the
 // environment the server inherited.
 type RunParams struct {
-	RunID               string            `json:"run_id"`
-	Secrets             []SecretRef       `json:"secrets,omitempty"`
-	Frames              bool              `json:"frames,omitempty"`
-	Until               bool              `json:"until,omitempty"`
-	Authorize           bool              `json:"authorize,omitempty"`
-	Task                string            `json:"task"`
-	Start               *string           `json:"start,omitempty"`
-	Context             *string           `json:"context,omitempty"`
-	Inputs              map[string]string `json:"inputs,omitempty"`
-	Attachments         []RunAttachment   `json:"attachments,omitempty"`
-	Limits              *Limits           `json:"limits,omitempty"`
-	Authorization       *Authorization    `json:"authorization,omitempty"`
-	OutputSchema        json.RawMessage   `json:"output_schema,omitempty"`
-	Downloads           *string           `json:"downloads,omitempty"`
-	Record              *string           `json:"record,omitempty"`
-	Cursor              *bool             `json:"cursor,omitempty"`
-	Local               bool              `json:"local,omitempty"`
-	Launch              bool              `json:"launch,omitempty"`
-	Chrome              *LocalChrome      `json:"chrome,omitempty"`
-	CloudProfile        *string           `json:"cloud_profile,omitempty"`
-	CDPURL              *string           `json:"cdp_url,omitempty"`
-	CDPPort             *int64            `json:"cdp_port,omitempty"`
-	Attach              bool              `json:"attach,omitempty"`
-	TargetMatch         *string           `json:"target_match,omitempty"`
-	Foreground          bool              `json:"foreground,omitempty"`
-	ProxyCountry        *string           `json:"proxy_country,omitempty"`
-	Viewport            *[2]int64         `json:"viewport,omitempty"`
-	CloudExtensions     []string          `json:"cloud_extensions,omitempty"`
-	CloudTimeoutMinutes *int64            `json:"cloud_timeout_minutes,omitempty"`
-	AllowedOrigins      []string          `json:"allowed_origins,omitempty"`
-	Fetch               bool              `json:"fetch,omitempty"`
-	Browser             bool              `json:"browser,omitempty"`
-	Extension           bool              `json:"extension,omitempty"`
-	ExtensionBrowser    *string           `json:"extension_browser,omitempty"`
+	RunID                   string            `json:"run_id"`
+	Secrets                 []SecretRef       `json:"secrets,omitempty"`
+	Frames                  bool              `json:"frames,omitempty"`
+	Until                   bool              `json:"until,omitempty"`
+	Authorize               bool              `json:"authorize,omitempty"`
+	Task                    string            `json:"task"`
+	Start                   *string           `json:"start,omitempty"`
+	Context                 *string           `json:"context,omitempty"`
+	Inputs                  map[string]string `json:"inputs,omitempty"`
+	Attachments             []RunAttachment   `json:"attachments,omitempty"`
+	Limits                  *Limits           `json:"limits,omitempty"`
+	Authorization           *Authorization    `json:"authorization,omitempty"`
+	OutputSchema            json.RawMessage   `json:"output_schema,omitempty"`
+	Downloads               *string           `json:"downloads,omitempty"`
+	Record                  *string           `json:"record,omitempty"`
+	Cursor                  *bool             `json:"cursor,omitempty"`
+	Local                   bool              `json:"local,omitempty"`
+	Launch                  bool              `json:"launch,omitempty"`
+	Chrome                  *LocalChrome      `json:"chrome,omitempty"`
+	CloudProfile            *string           `json:"cloud_profile,omitempty"`
+	CDPURL                  *string           `json:"cdp_url,omitempty"`
+	CDPPort                 *int64            `json:"cdp_port,omitempty"`
+	Attach                  bool              `json:"attach,omitempty"`
+	TargetMatch             *string           `json:"target_match,omitempty"`
+	Foreground              bool              `json:"foreground,omitempty"`
+	ProxyCountry            *string           `json:"proxy_country,omitempty"`
+	Viewport                *[2]int64         `json:"viewport,omitempty"`
+	CloudExtensions         []string          `json:"cloud_extensions,omitempty"`
+	CloudTimeoutMinutes     *int64            `json:"cloud_timeout_minutes,omitempty"`
+	CloudRegion             *CloudRegion      `json:"cloud_region,omitempty"`
+	CloudAllowResizing      bool              `json:"cloud_allow_resizing,omitempty"`
+	CloudNetworkPolicyID    *string           `json:"cloud_network_policy_id,omitempty"`
+	CloudSolveCaptchas      *bool             `json:"cloud_solve_captchas,omitempty"`
+	CloudPdfRendererEnabled *bool             `json:"cloud_pdf_renderer_enabled,omitempty"`
+	CloudNoProxy            bool              `json:"cloud_no_proxy,omitempty"`
+	CloudMetadata           map[string]string `json:"cloud_metadata,omitempty"`
+	AllowedOrigins          []string          `json:"allowed_origins,omitempty"`
+	Fetch                   bool              `json:"fetch,omitempty"`
+	Browser                 bool              `json:"browser,omitempty"`
+	Extension               bool              `json:"extension,omitempty"`
+	ExtensionBrowser        *string           `json:"extension_browser,omitempty"`
 }
 
 type RunResult struct {

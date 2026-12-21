@@ -212,10 +212,27 @@ async fn test_the_browser_is_the_cloud_one_unless_the_run_asks_for_another() {
 
 #[tokio::test]
 async fn test_cloud_options_reach_the_cloud_browser() {
-    let call = received(json!({"cloud_profile": "prof_1", "proxy_country": "UK"})).await;
+    let policy = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
+    let call = received(json!({
+        "cloud_profile": "prof_1",
+        "proxy_country": "UK",
+        "cloud_region": "eu",
+        "cloud_allow_resizing": true,
+        "cloud_network_policy_id": policy,
+        "cloud_solve_captchas": false,
+        "cloud_pdf_renderer_enabled": false,
+        "cloud_metadata": {"env": "prod"},
+    }))
+    .await;
     assert_eq!(call.host.browser_api_key.as_deref(), Some("bu"));
     assert_eq!(call.task.cloud_profile.as_deref(), Some("prof_1"));
     assert_eq!(call.task.proxy_country.as_deref(), Some("UK"));
+    assert_eq!(call.task.cloud_region, Some(fastbrowse_core::models::CloudRegion::Eu));
+    assert!(call.task.cloud_allow_resizing);
+    assert_eq!(call.task.cloud_network_policy_id.as_deref(), Some(policy));
+    assert_eq!(call.task.cloud_solve_captchas, Some(false));
+    assert_eq!(call.task.cloud_pdf_renderer_enabled, Some(false));
+    assert_eq!(call.task.cloud_metadata.as_ref().and_then(|m| m.get("env")).map(String::as_str), Some("prod"));
 }
 
 #[tokio::test]
@@ -360,6 +377,12 @@ async fn test_invalid_params_are_refused_before_run_task_is_called() {
         ),
         (run_params("run-1", json!({"viewport": [1280]})), "viewport"),
         (run_params("run-1", json!({"proxy_country": "gb"})), "proxy_country"),
+        (run_params("run-1", json!({"proxy_country": "uk", "cloud_no_proxy": true})), "cloud_no_proxy"),
+        (run_params("run-1", json!({"cloud_region": "ap"})), "cloud_region"),
+        (run_params("run-1", json!({"local": true, "cloud_region": "eu"})), "cloud_region needs the cloud"),
+        (run_params("run-1", json!({"local": true, "cloud_no_proxy": true})), "cloud_no_proxy needs the cloud"),
+        (run_params("run-1", json!({"cloud_timeout_minutes": 0})), "cloud_timeout_minutes"),
+        (run_params("run-1", json!({"cloud_network_policy_id": "bad"})), "cloud_network_policy_id"),
         (run_params("run-1", json!({"local": true, "cloud_profile": "prof_1"})), "cloud_profile needs the cloud"),
         (run_params("run-1", json!({"local": true, "proxy_country": "uk"})), "proxy_country needs the cloud"),
         (run_params("run-1", json!({"cdp_url": "ws://b.test/devtools", "cdp_port": 9222})), "cdp_port both"),
