@@ -13,11 +13,14 @@ import {
   type RunResult,
 } from 'fastbrowse';
 
-import type { PanelMessage } from '../src/ipc.ts';
-import { partitionFor } from '../src/relay.ts';
-import { RunHistory } from '../src/history.ts';
-import { RunController, type ServeClient } from '../src/runs.ts';
-import { SecretStore } from '../src/secrets.ts';
+import {
+  type PanelMessage,
+  partitionFor,
+  RunController,
+  RunHistory,
+  SecretStore,
+  type ServeClient,
+} from 'fastbrowse/electron';
 
 const result = (status: RunResult['status'], over: Partial<RunResult> = {}) =>
   ({

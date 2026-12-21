@@ -1,5 +1,5 @@
-// The relay's socket: where the core's extension shim finds the app. It writes a host record next to a private
-// socket, as the extension's native host does, and speaks the shim's JSON lines on every connection.
+// The relay's socket: where the core's extension shim finds an Electron host. It writes a host record next to a
+// private socket, as the extension's native host does, and speaks the shim's JSON lines on every connection.
 
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod } from 'node:fs/promises';
@@ -13,6 +13,11 @@ export interface HostIdentity {
   label: string;
   browser: string;
   version: string;
+}
+
+export interface HostOptions {
+  /** Partition to bind to each incoming connection. Defaults to the relay's current profile partition. */
+  partition?: string | (() => string);
 }
 
 /** Where a host listens: a Unix socket in the host directory, or a named pipe on Windows. */
@@ -55,7 +60,12 @@ export interface Host {
  * Listen for runs in `dir`, which must be private to this user, and serve each connection from `relay`. The record is
  * written to a dot file and renamed into place once the socket listens, so a scan never reads half of one.
  */
-export async function startHost(dir: string, identity: HostIdentity, relay: Relay): Promise<Host> {
+export async function startHost(
+  dir: string,
+  identity: HostIdentity,
+  relay: Relay,
+  options?: HostOptions,
+): Promise<Host> {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const socket = socketPath(dir, identity.browserId);
   const record = join(dir, `${identity.browserId}.json`);
@@ -66,7 +76,8 @@ export async function startHost(dir: string, identity: HostIdentity, relay: Rela
     const send = (message: Record<string, unknown>) => {
       if (!connection.destroyed) connection.write(`${JSON.stringify(message)}\n`);
     };
-    const run = relay.connect(send);
+    const partition = typeof options?.partition === 'function' ? options.partition() : options?.partition;
+    const run = partition === undefined ? relay.connect(send) : relay.connect(send, { partition });
     const lines = new Lines(message => void run.receive(message));
     connection.on('data', (chunk: string) => lines.push(chunk));
     connection.on('close', () => {

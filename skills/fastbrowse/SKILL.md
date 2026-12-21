@@ -120,3 +120,6 @@ A receipt has no success status or answer; unpriced charges remain `unknown`. An
 may carry it in `_meta["fastbrowse.ai/cancellation"]`; client cancellation notifications have none.
 
 CLI usage errors may have no JSON result. Check the error and `--help` rather than inventing a status or answer.
+
+Electron apps embedding fastbrowse's `WebContentsView` relay, host, controller, history, secret store, and panel state
+reducer import them from `fastbrowse/electron` (main process) and `fastbrowse/electron/panel` (renderer).

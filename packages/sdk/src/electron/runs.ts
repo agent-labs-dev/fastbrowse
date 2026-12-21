@@ -1,26 +1,20 @@
-// One run at a time, as a serve client. The run is the SDK's `run` with this app as its extension browser; what the
-// person sees and does about it (approve, decline, steer, stop) passes through here as the SDK's own callbacks. The
-// app only carries the person's answer to `run/authorize`: whether a step is held, and whether the task asked for
-// it, is the core's to decide.
+// One run at a time, as a serve client. The run is the SDK's `run` with the host's relay as its extension browser;
+// what the person sees and does about it (approve, decline, steer, stop) passes through here as the SDK's own
+// callbacks. The controller only carries the person's answer to `run/authorize`: whether a step is held, and whether
+// the task asked for it, is the core's to decide.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-import {
-  AbortError,
-  ProcessExitedError,
-  RpcError,
-  type AuthorizeRequest,
-  type RunOptions,
-  type RunResult,
-  Steering,
-} from 'fastbrowse';
-
-import { partitionFor } from './relay.ts';
-import type { Ending, PanelMessage, StartRequest } from './ipc.ts';
+import { AbortError, ProcessExitedError, RpcError } from '../errors.ts';
+import type { RunResult } from '../protocol.ts';
+import type { AuthorizeRequest, RunOptions } from '../run.ts';
+import { Steering } from '../steering.ts';
 import { entryOf, type RunHistory, type Spent } from './history.ts';
+import { partitionFor } from './relay.ts';
 import type { SecretStore } from './secrets.ts';
+import type { Ending, PanelMessage, StartRequest } from './types.ts';
 
 /** The part of the SDK's `Fastbrowse` the controller uses. */
 export interface ServeClient {
@@ -28,7 +22,7 @@ export interface ServeClient {
 }
 
 export interface RunControllerOptions {
-  /** The serve client, started on first use so an app that never runs a task starts no sidecar. */
+  /** The serve client, started on first use so a host that never runs a task starts no sidecar. */
   client: () => Promise<ServeClient>;
   /** Called when the serve process is gone, so the next run starts another rather than reuse a dead client. */
   dropClient: (reason: string) => void;
@@ -36,7 +30,7 @@ export interface RunControllerOptions {
   history: RunHistory;
   /** The folder a run's recordings are written to. */
   recordingsDir: string;
-  /** The label the app's host record carries, which the run names as its extension browser. */
+  /** The label the host record carries, which the run names as its extension browser. */
   browserLabel: string;
   /** Make tabs open in the named profile's partition from now on. */
   useProfile: (partition: string) => void;

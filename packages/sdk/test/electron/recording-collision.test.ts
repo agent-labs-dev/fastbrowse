@@ -6,9 +6,7 @@ import { test } from 'node:test';
 
 import type { RunResult } from 'fastbrowse';
 
-import { RunHistory } from '../src/history.ts';
-import { RunController } from '../src/runs.ts';
-import { SecretStore } from '../src/secrets.ts';
+import { RunController, RunHistory, SecretStore } from 'fastbrowse/electron';
 
 test('app instances starting in the same millisecond preserve each recording', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fb-recording-collision-'));

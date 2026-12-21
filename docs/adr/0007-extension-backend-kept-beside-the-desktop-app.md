@@ -12,9 +12,9 @@ user, not only for people who skip the app.
 
 What the two share is already shared. The core's extension shim ([shim.rs](../../crates/fastbrowse-browser/src/extension/shim.rs)),
 the relay messages ([protocol.rs](../../crates/fastbrowse-browser/src/extension/protocol.rs)) and `allowed-methods.json`
-are one implementation. The app's [relay.ts](../../apps/desktop/src/relay.ts) answers the same messages over
-`webContents.debugger`, and its [host.ts](../../apps/desktop/src/host.ts) writes its own host record and listens on its
-own socket, so it does not use `fastbrowse native-host`. Retiring the extension would remove only the extension itself
+are one implementation. The Electron relay ([relay.ts](../../packages/sdk/src/electron/relay.ts)) answers the same
+messages over `webContents.debugger`, and its host socket ([host.ts](../../packages/sdk/src/electron/host.ts)) writes
+its own host record and listens on its own socket, so it does not use `fastbrowse native-host`. Retiring the extension would remove only the extension itself
 ([background.js](../../crates/fastbrowse-browser/extension/background.js), its popup and store listing) and
 `fastbrowse native-host`. The shim and protocol stay, because the app depends on them.
 

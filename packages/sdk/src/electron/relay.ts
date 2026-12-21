@@ -1,14 +1,18 @@
-// The extension's half of the relay protocol, played by the app's main process (crates/fastbrowse-browser/src/
+// The extension's half of the relay protocol, played by an Electron host's main process (crates/fastbrowse-browser/src/
 // extension/protocol.rs). The core's extension shim dials the host socket and sends tab operations and CDP commands;
-// this maps them onto the app's tabs and their `webContents.debugger`, so the shim drives the app unchanged under
+// this maps them onto the host's tabs and their `webContents.debugger`, so the shim drives the host unchanged under
 // the same allowed methods. It decides nothing about authorization or secrets: those gates stay in the core.
-import type { LoadURLOptions, PostBody } from 'electron';
+//
+// Connections on one `Relay` share one pane (so `listTabs({ all: true })` sees every tab on that relay). A host that
+// wants strict tab isolation between concurrent sessions creates one `Relay` and `startHost` per boundary.
+
+import { allowedMethods } from './allowed-methods.ts';
 
 /** The relay contract's version, which the core compares in `hello`. */
 export const RELAY_PROTOCOL = 1;
 
 /**
- * Never forwarded, whatever the allowed list says. On an Electron tab it lists the app's own window and its panel
+ * Never forwarded, whatever the allowed list says. On an Electron tab it lists the host's own window and its panel
  * as targets a run could attach to; the shim answers it itself from the run's tabs.
  */
 const NEVER_RELAYED = new Set(['Target.getTargets']);
@@ -27,31 +31,61 @@ export interface DebuggerLike extends Emitter {
   sendCommand(method: string, params?: object, sessionId?: string): Promise<unknown>;
 }
 
-/** The part of Electron's `WebContents` the relay uses. */
+/** Raw bytes posted to a popup window, structurally matching Electron's `UploadRawData`. */
+export interface UploadRawDataLike {
+  type: 'rawData';
+  bytes: Buffer;
+}
+
+/** File payload posted to a popup window, structurally matching Electron's `UploadFile`. */
+export interface UploadFileLike {
+  type: 'file';
+  filePath: string;
+  length?: number;
+  modificationTime?: number;
+  offset?: number;
+}
+
+export type PostDataItem = UploadRawDataLike | UploadFileLike;
+
+/** Structurally matches Electron's `PostBody` without depending on the `electron` package. */
+export interface PostBodyLike {
+  boundary?: string;
+  contentType: string;
+  data: PostDataItem[];
+}
+
+/** Structurally matches the subset of Electron's `LoadURLOptions` the relay passes to `loadURL`. */
+export interface LoadURLOptionsLike {
+  extraHeaders?: string;
+  postData?: PostDataItem[];
+}
+
 /** What a page's request for a window carries: the address, and the form it submitted when it targeted the window. */
 export interface WindowOpen {
   url: string;
-  postBody?: PostBody;
+  postBody?: PostBodyLike;
 }
 
 /** How a form that targets a new window loads there: the fields it posted, under the content type it was sent with. */
-function loadOptions(postBody: PostBody | undefined): LoadURLOptions | undefined {
+function loadOptions(postBody: PostBodyLike | undefined): LoadURLOptionsLike | undefined {
   if (!postBody) return undefined;
   const type = postBody.boundary ? `${postBody.contentType}; boundary=${postBody.boundary}` : postBody.contentType;
   return { postData: postBody.data, extraHeaders: `Content-Type: ${type}` };
 }
 
+/** The part of Electron's `WebContents` the relay uses. */
 export interface WebContentsLike extends Emitter {
   debugger: DebuggerLike;
   getURL(): string;
   getTitle(): string;
-  loadURL(url: string, options?: LoadURLOptions): Promise<void>;
+  loadURL(url: string, options?: LoadURLOptionsLike): Promise<void>;
   setWindowOpenHandler(handler: (details: WindowOpen) => { action: 'deny' }): void;
   isDestroyed(): boolean;
   close(): void;
 }
 
-/** Where the app's tabs live: the window that shows them. */
+/** Where the host's tabs live: the window or view container that shows them. */
 export interface Surface {
   /** Make a tab in the window, in the persistent partition `partition`, and return its page. */
   open(tabId: number, partition: string, background: boolean): WebContentsLike;
@@ -68,13 +102,31 @@ export interface TabSummary {
   openerTabId?: number;
 }
 
+export interface RelayIdentity {
+  browserId: string;
+  label: string;
+  browser: string;
+  version: string;
+  userAgent: string;
+}
+
 export interface RelayOptions {
   surface: Surface;
-  /** The CDP methods the relay passes on: the extension's `allowed-methods.json`. */
-  allowed: ReadonlySet<string>;
-  /** Identifies this app to the core, as the extension's popup label does. */
-  identity: { browserId: string; label: string; browser: string; version: string; userAgent: string };
+  /** The CDP methods the relay passes on. Defaults to the packaged `allowedMethods()`. */
+  allowed?: ReadonlySet<string>;
+  /** Identifies this host to the core, as the extension's popup label does. */
+  identity: RelayIdentity;
   appVersion: string;
+}
+
+export interface ConnectOptions {
+  /** Persistent partition for tabs opened on this connection. Defaults to the relay's current profile partition. */
+  partition?: string;
+}
+
+export interface RelayConnection {
+  receive: (message: unknown) => Promise<void>;
+  close: () => void;
 }
 
 type Message = Record<string, unknown> & { id?: number; op?: string };
@@ -97,6 +149,8 @@ interface Tab {
 interface Run {
   conn: number;
   send: Send;
+  /** Partition pinned to this connection when `connect` named one; otherwise `#partition` is read on open. */
+  partition: string | undefined;
   tabs: Set<number>;
 }
 
@@ -109,7 +163,10 @@ export function partitionFor(profile: string): string {
 }
 
 export class Relay {
-  readonly #options: RelayOptions;
+  readonly #surface: Surface;
+  readonly #allowed: ReadonlySet<string>;
+  readonly #identity: RelayIdentity;
+  readonly #appVersion: string;
   readonly #tabs = new Map<number, Tab>();
   readonly #runs = new Map<number, Run>();
   readonly #listeners = new Set<() => void>();
@@ -118,10 +175,14 @@ export class Relay {
   #nextConn = 1;
 
   constructor(options: RelayOptions) {
-    this.#options = options;
+    this.#surface = options.surface;
+    const source = options.allowed ?? allowedMethods();
+    this.#allowed = new Set([...source].filter(method => !NEVER_RELAYED.has(method)));
+    this.#identity = options.identity;
+    this.#appVersion = options.appVersion;
   }
 
-  /** The persistent partition tabs open in from now on: one named profile per run. */
+  /** The default persistent partition new connections open tabs in when `connect` does not specify one. */
   useProfile(partition: string): void {
     this.#partition = partition;
   }
@@ -136,9 +197,9 @@ export class Relay {
   }
 
   /** A run's connection. `receive` takes each message the run sends; `close` is its socket ending. */
-  connect(send: Send): { receive: (message: unknown) => Promise<void>; close: () => void } {
+  connect(send: Send, options?: ConnectOptions): RelayConnection {
     const conn = this.#nextConn++;
-    this.#runs.set(conn, { conn, send, tabs: new Set() });
+    this.#runs.set(conn, { conn, send, partition: options?.partition, tabs: new Set() });
     return {
       receive: message => this.#receive(conn, message as Message),
       close: () => this.#release(conn),
@@ -147,7 +208,7 @@ export class Relay {
 
   /** The person picked a tab. */
   show(tabId: number): void {
-    if (this.#tabs.has(tabId)) this.#options.surface.show(tabId);
+    if (this.#tabs.has(tabId)) this.#surface.show(tabId);
   }
 
   /**
@@ -180,11 +241,11 @@ export class Relay {
   readonly #ops: Record<string, (run: Run, message: Message) => Promise<Record<string, unknown> | null>> = {
     hello: async () => ({
       protocol: RELAY_PROTOCOL,
-      extensionVersion: this.#options.appVersion,
+      extensionVersion: this.#appVersion,
       // Tells the core not to close a run's tabs when it ends: they stay for the person, and keepTab is its notice.
       keepsRunTabs: true,
-      methods: [...this.#options.allowed],
-      ...this.#options.identity,
+      methods: [...this.#allowed],
+      ...this.#identity,
     }),
     ping: async () => ({}),
     newTab: async (run, { url, background }) => {
@@ -214,12 +275,12 @@ export class Relay {
       return {};
     },
     activate: async (run, { tabId }) => {
-      this.#options.surface.show(this.#owned(run, tabId).id);
+      this.#surface.show(this.#owned(run, tabId).id);
       return {};
     },
     cdp: async (run, { tabId, sessionId, method, params }) => {
       const tab = this.#owned(run, tabId);
-      if (typeof method !== 'string' || NEVER_RELAYED.has(method) || !this.#options.allowed.has(method)) {
+      if (typeof method !== 'string' || NEVER_RELAYED.has(method) || !this.#allowed.has(method)) {
         throw new Error(`${method} is not relayed by the fastbrowse app`);
       }
       if (!tab.attached) throw new Error(`tab ${tab.id} is detached`);
@@ -250,7 +311,7 @@ export class Relay {
   /** A tab and its view, owned by a run or, with no `conn`, by the person. */
   #create(conn: number | undefined, opener: number | undefined, partition: string, background: boolean): Tab {
     const id = this.#nextTab++;
-    const wc = this.#options.surface.open(id, partition, background);
+    const wc = this.#surface.open(id, partition, background);
     const tab: Tab = { id, wc, conn, opener, partition, attached: false, fetch: undefined };
     this.#tabs.set(id, tab);
     this.#watch(tab);
@@ -259,10 +320,15 @@ export class Relay {
   }
 
   /** Make a tab, load a blank page, and only then attach: a view with no renderer answers no renderer command. */
-  async #open(run: Run, opener: number | undefined, background: boolean): Promise<Tab> {
+  async #open(run: Run, opener: number | undefined, background: boolean, partition?: string): Promise<Tab> {
     // A hidden view is not rendered, so a run that sees no page cannot read it. The run's first tab is always shown,
     // whatever tab of an earlier run the person left in front; a later background tab stays behind the one on show.
-    const tab = this.#create(run.conn, opener, this.#partition, background && run.tabs.size > 0);
+    const tab = this.#create(
+      run.conn,
+      opener,
+      partition ?? run.partition ?? this.#partition,
+      background && run.tabs.size > 0,
+    );
     const { wc } = tab;
     run.tabs.add(tab.id);
     try {
@@ -296,7 +362,7 @@ export class Relay {
     wc.on('did-navigate', updated);
     wc.on('did-navigate-in-page', updated);
     wc.on('page-title-updated', updated);
-    // A page that opens a window gets a tab the app makes, since a WebContents cannot adopt a native popup. As in the
+    // A page that opens a window gets a tab the host makes, since a WebContents cannot adopt a native popup. As in the
     // extension it is attached, and given the opener's request interception, before the run hears of it.
     wc.setWindowOpenHandler(open => {
       this.#popup(tab, open).catch(() => {});
@@ -314,7 +380,7 @@ export class Relay {
         .catch(() => {});
       return;
     }
-    const tab = await this.#open(run, opener.id, false);
+    const tab = await this.#open(run, opener.id, false, opener.partition);
     if (opener.fetch) {
       await tab.wc.debugger.sendCommand('Fetch.enable', opener.fetch);
       tab.fetch = opener.fetch;
@@ -339,7 +405,7 @@ export class Relay {
     this.#tabs.delete(tab.id);
     if (tab.conn !== undefined) this.#runs.get(tab.conn)?.tabs.delete(tab.id);
     tab.conn = undefined;
-    this.#options.surface.remove(tab.id);
+    this.#surface.remove(tab.id);
     this.#changed();
   }
 

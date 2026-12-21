@@ -1,8 +1,6 @@
 import { EventEmitter } from 'node:events';
 
-import type { LoadURLOptions } from 'electron';
-
-import type { DebuggerLike, Surface, WebContentsLike, WindowOpen } from '../src/relay.ts';
+import type { DebuggerLike, LoadURLOptionsLike, Surface, WebContentsLike, WindowOpen } from 'fastbrowse/electron';
 
 export class FakeDebugger extends EventEmitter implements DebuggerLike {
   attached = false;
@@ -28,7 +26,7 @@ export class FakeContents extends EventEmitter implements WebContentsLike {
   title = '';
   destroyed = false;
   readonly loads: string[] = [];
-  readonly loadOptions: (LoadURLOptions | undefined)[] = [];
+  readonly loadOptions: (LoadURLOptionsLike | undefined)[] = [];
   /** Held until a test lets the load finish, to close a run's socket while its tab loads. */
   loadGate: Promise<void> | undefined;
   openHandler: ((details: WindowOpen) => { action: 'deny' }) | undefined;
@@ -38,7 +36,7 @@ export class FakeContents extends EventEmitter implements WebContentsLike {
   getTitle(): string {
     return this.title;
   }
-  async loadURL(url: string, options?: LoadURLOptions): Promise<void> {
+  async loadURL(url: string, options?: LoadURLOptionsLike): Promise<void> {
     await this.loadGate;
     this.loads.push(url);
     this.loadOptions.push(options);

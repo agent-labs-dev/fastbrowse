@@ -38,7 +38,7 @@ sig = "0609e08ea3bc0704"
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
 target = "skills/fastbrowse/SKILL.md"
-sig = "cf950866a99cc5ca"
+sig = "f293c42e141dfd61"
 
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"

@@ -4,8 +4,9 @@ import { join } from 'node:path';
 
 import { BrowserWindow, session, WebContentsView } from 'electron';
 
+import type { Surface, WebContentsLike } from 'fastbrowse/electron';
+
 import { paneBounds } from './layout.ts';
-import type { Surface, WebContentsLike } from './relay.ts';
 
 export class AppWindow implements Surface {
   readonly window: BrowserWindow;

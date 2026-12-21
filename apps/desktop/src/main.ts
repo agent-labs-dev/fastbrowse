@@ -2,20 +2,16 @@
 // person watches, and a serve client, through the SDK, for the runs. The core decides what a run may do; this opens
 // the tabs it drives, shows what it did, and carries the person's answers back.
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { app, ipcMain, safeStorage, session, shell } from 'electron';
 import { Fastbrowse } from 'fastbrowse';
+import { Relay, RunController, RunHistory, SecretStore, startHost } from 'fastbrowse/electron';
 
-import { RunHistory } from './history.ts';
-import { startHost } from './host.ts';
 import { Channel, type AppApi, type PanelMessage, registerIpc } from './ipc.ts';
-import { Relay } from './relay.ts';
-import { RunController } from './runs.ts';
-import { SecretStore } from './secrets.ts';
 import { startOptions } from './sidecar.ts';
 import { AppWindow } from './window.ts';
 
@@ -24,7 +20,6 @@ const dist = import.meta.dirname;
 
 async function main(): Promise<void> {
   await app.whenReady();
-  const allowed = new Set<string>(JSON.parse(readFileSync(join(dist, 'allowed-methods.json'), 'utf8')));
   const browserId = `fbapp${randomBytes(6).toString('hex')}`;
   // A private directory of its own, so no other fastbrowse on this machine finds this app by scanning for browsers, and
   // short, since a Unix socket's path may not be long.
@@ -42,7 +37,6 @@ async function main(): Promise<void> {
   };
   const relay = new Relay({
     surface: win,
-    allowed,
     identity: { ...identity, userAgent: session.defaultSession.getUserAgent() },
     appVersion: app.getVersion(),
   });
