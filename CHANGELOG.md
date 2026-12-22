@@ -11,6 +11,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-22
+
+- Jev 1.16 is the default on every route but AIMLAPI: OpenRouter asks `jev-1.16`, direct TypeSafe `jev-1.16.0` and the AI Gateway `typesafe-ai/jev-1.16.0`, while AIMLAPI keeps `typesafe/jev-1.14`, the newest it lists. It keeps the limits and standard price of 1.14. `FASTBROWSE_DECISION_MODEL` pins another release.
 - A page that replaces browser built-ins no longer changes how it is read ([#1780](https://github.com/agent-labs-dev/fastbrowse/issues/1780)). Every reading of a page now runs in a world of its own with the browser's built-ins, so a page that replaces `Node.prototype.contains`, as Salesforce's Lightning pages do, is read and clicked as any other. A page that serves its document in a CSP sandbox without scripts is read as having no script listeners. A field, switch or submit button a page builds as a custom element is read through the page's own class when the run acts too, so a fill that went in is no longer reported as one the field did not keep, and filling it again replaces its text. A page that changes how its values turn into JSON no longer has text that listens only for a double click offered as a button.
 - An action cut off by a navigation is not run a second time ([#1780](https://github.com/agent-labs-dev/fastbrowse/issues/1780)). The run sent an action's script again whenever the page it ran in was lost, even after it had started, so a choice in a multiple-choice list could be made and then undone while the step said it was done. It is now sent again only when the page was gone before the script started.
 - A page that navigates under an action, or takes away the frame the action was in, no longer ends the run. A navigation that landed while the run was measuring a control ended it with a browser error, as did an embedded frame from another site that was removed before the action or closed by it. The step now says what is known: nothing was sent and the control is gone, the field was pressed and nothing was typed, or the action was sent and whether it took effect is not known. Text for a field whose page has been replaced is no longer typed into whatever the next page has focused.
@@ -2563,7 +2566,8 @@ Fixed in the same release, from tasks that failed in the field:
 - First release: a browser agent that picks its next action from the controls the page actually has, with an
   LLM to plan and read, and code owning verification, safety and secrets.
 
-[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.13.1...HEAD
+[unreleased]: https://github.com/agent-labs-dev/fastbrowse/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.14.0
 [0.13.1]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.13.1
 [0.13.0]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.13.0
 [0.12.2]: https://github.com/agent-labs-dev/fastbrowse/releases/tag/v0.12.2
