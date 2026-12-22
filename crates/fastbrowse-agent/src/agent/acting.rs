@@ -1409,12 +1409,13 @@ impl Agent {
     /// once, as the sign-in questions do.
     pub(super) fn output_questions(&self) -> IndexMap<String, Question> {
         // An imperative to read is not work with no report: "Read the page title" was judged carried out at 0.51, and
-        // the run ended complete with no answer (#1847).
+        // the run ended complete with no answer (#1847). Reading that leads to a step is part of the step: told only
+        // that reading is not carrying out, Jev judged "Read the verification code and enter it" to ask for text.
         let criteria = IndexMap::from([
             (
                 "text".to_string(),
                 JsonValue::from(
-                    "The task asks to be told text, such as a value, a name or a list, or asks to read or find something out, and does not ask for an image.",
+                    "The task asks to be told text, such as a value, a name or a list, or asks to find something out, or to read something with no further step, and does not ask for an image.",
                 ),
             ),
             ("image".to_string(), JsonValue::from("The task asks only for an image or screenshot as its report.")),
@@ -1425,7 +1426,7 @@ impl Agent {
             (
                 "carried_out".to_string(),
                 JsonValue::from(
-                    "The task only asks for something to be carried out, such as opening, clicking, submitting or confirming, with no report. Reading is not carrying something out.",
+                    "The task only asks for something to be carried out, such as opening, clicking, submitting or confirming, with no report. Reading is carrying something out only when it leads to such a step.",
                 ),
             ),
         ]);

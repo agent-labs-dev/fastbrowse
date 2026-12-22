@@ -3298,8 +3298,12 @@ impl DecisionClient for IntentJev {
             ["text", "image", "text_image", "carried_out"]
         );
         // "Read the page title" was judged carried out, and the run ended complete with no answer (#1847).
-        assert!(question.criteria["text"].to_string().contains("asks to read or find something out"));
-        assert!(question.criteria["carried_out"].to_string().contains("Reading is not carrying something out."));
+        assert!(question.criteria["text"].to_string().contains("to read something with no further step"));
+        assert!(
+            question.criteria["carried_out"]
+                .to_string()
+                .contains("Reading is carrying something out only when it leads to such a step.")
+        );
         let mut answers: IndexMap<String, Answer> = questions
             .iter()
             .filter_map(|(key, question)| {
