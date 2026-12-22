@@ -343,9 +343,10 @@ metadata alone does not count as progress.
 Jev's answer that a note is a record is a leaning from the note's text, not proof, so code's value for a claim the
 driver wrote is advice and never refuses or changes the answer. When code works out another count, total or extreme
 than the claim writes, cannot work its tally out, or finds a data value that no claim's tally worked out, the first
-such `done` waits while the driver is told, with the records code used quoted to it. The answer it sends next stands as
-written. A claim whose value code did not confirm cites only what the driver quoted, never code's records, so one that
-quotes nothing is still refused: a count of 0 cites the passage that shows there are none.
+such `done` waits while the driver is told, with the records code took quoted to it and code's own value left unsaid: told
+that value, the driver copied it over its own right one. The answer it sends next stands as written. A claim whose value
+code did not confirm cites only what the driver quoted, never code's records, so one that quotes nothing is still refused: a
+count of 0 cites the passage that shows there are none.
 A composed claim whose tally code cannot work out, such as one whose value is not written once in its text, one that
 names its record twice, or one whose records Jev left unjudged, has no value of its own, so it is left out of the answer
 and the driver is told the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer

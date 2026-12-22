@@ -1410,7 +1410,7 @@ async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_wi
     let result = agent.run("How many images does the gallery hold?", options).await.expect("a result");
     let told = driver.told(1);
     assert!(told.contains("'The gallery holds 0 images.'"), "{told}");
-    assert!(told.contains("a count of none has one too, quoting what shows there are none"), "{told}");
+    assert!(told.contains("only through a tally, and these have none"), "{told}");
     assert!(!told.contains("partial answer"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("The gallery holds 0 images"));
@@ -1910,9 +1910,9 @@ async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
     let told = driver.told(3);
     assert!(
         told.contains(
-            "done is not refused, and its answer stands. Code checked it and found: Code works out another value than \
-             a claim writes, from every note read: the claim 'There are 6 quotes on the site.' writes '6' where code \
-             worked out '3' from these 3 records read: 'Quote 1a by Ann"
+            "done is not refused, and its answer stands. Code checked it and found: Code could not confirm a claim's \
+             value: the claim 'There are 6 quotes on the site.' writes '6', while code took these notes for records: \
+             'Quote 1a by Ann"
         ),
         "{told}"
     );
@@ -1935,7 +1935,7 @@ async fn test_a_count_of_none_quoting_nothing_goes_back_for_its_quote() {
     let told = driver.told(1);
     assert!(told.contains("done was refused: A count has no quote to rest on"), "{told}");
     assert!(told.contains("the passage that shows there are none"), "{told}");
-    assert!(told.contains("writes '0' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"), "{told}");
+    assert!(told.contains("writes '0', while code took this note for a record: 'Quote 1a by Ann"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("There are 0 quotes"), "{answer}");
@@ -1943,8 +1943,8 @@ async fn test_a_count_of_none_quoting_nothing_goes_back_for_its_quote() {
 
 /// Jev judged an addon header's thumbnail a gallery image from its metadata alone, and the driver, told nothing of
 /// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The advice names where each record
-/// read apart from the page's text sits on its page, and says code's count is a check made without the page, so the
-/// driver's count sent again stands.
+/// read apart from the page's text sits on its page, and says code judged it without the page, so the driver's count sent
+/// again stands.
 #[tokio::test]
 async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stands() {
     let page = "https://quotes.test/page/1/";
@@ -1966,13 +1966,13 @@ async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stand
     let told = driver.told(1);
     assert!(
         told.contains(&format!(
-            "from this 1 record read: {} (an element the page shows between 'Quote 1a by Ann Quote 1b by Bob Filler line 0 of page 1' \
+            "code took this note for a record: {} (an element the page shows between 'Quote 1a by Ann Quote 1b by Bob Filler line 0 of page 1' \
              and 'Filler line 1 of page 1",
             fastbrowse_core::py::text::repr(THUMBNAIL)
         )),
         "{told}"
     );
-    assert!(told.contains("this is a check on your value, not a correction"), "{told}");
+    assert!(told.contains("where your reading of the page differs, yours is right"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("The gallery holds 0 images"), "{answer}");

@@ -814,6 +814,12 @@ const COMPOSITION: &str = "Write text as an array of parts, and each table cell 
 /// up as unsupported instead of writing 0 with a tally (#1764).
 const UNRANKED: &str = "A claim that names a record's place among records by a value it compares, such as the cheapest, or a count or total of records, has a tally, which code works out from every record on the pages it names and checks against an extreme a page states, even when the claim says it covers only what was shown; a count of none has one too, quoting what shows there are none, such as the list's heading; these have none";
 
+/// Said to the driver of such a claim it wrote, which stands. Said as the refusal was, that the claim has a tally, the
+/// driver added one for two release dates it had quoted, and 532 records were judged for it (#1885): 7 of 8 replays of
+/// that turn added one, and 1 of 16 told this.
+const UNCHECKED: &str = "Code checks a claim that names a record's place among records by a value it compares, or a count or total of records, only through a tally, and these have none, so it has not checked them";
+const UNCHECKED_END: &str = "A tally serves to find records you did not quote: where the claim ranges over only the records you quoted, such as which of two named records is later, send it again as it is.";
+
 /// Said of claims Jev left unanswered whether they need a tally.
 const UNASKED: &str = "Jev left unanswered whether these claims name a record's place among records by a value, or a count or total of several records, so they are not given as checked";
 
@@ -1653,22 +1659,21 @@ async fn worked_claims(
             (Some(Ok(done)), Some(tally))
                 if done.draft.is_none() && written_by_driver && done.value != tally.written =>
             {
-                // The records are quoted so the driver can see what code counted: told only "from the 2 records
-                // read", it copied 2, then 1, then 6 as notes were read, though each was an advert or a logo and its
-                // own answer of 0 was right (#1764).
+                // The records are quoted so the driver can see what code took for them, and code's own value is left
+                // unsaid: told it, the driver copied it over its own right one, in 12 of 12 replays of a turn where it
+                // had written that an empty gallery holds 0 images and code counted a header thumbnail (#1764).
                 let from = done.winner_ids.as_deref().map_or_else(
                     || match done.evidence_ids.len() {
-                        0 => "no record read".to_string(),
-                        1 => format!("this 1 record read: {}", listed(texts(&done.evidence_ids))),
-                        n => format!("these {n} records read: {}", listed(texts(&done.evidence_ids))),
+                        0 => "took no note for a record".to_string(),
+                        1 => format!("took this note for a record: {}", listed(texts(&done.evidence_ids))),
+                        _ => format!("took these notes for records: {}", listed(texts(&done.evidence_ids))),
                     },
-                    |winners| listed(texts(winners)),
+                    |winners| format!("found the extreme in: {}", listed(texts(winners))),
                 );
                 disagreed.push(format!(
-                    "the claim {} writes {} where code worked out {} from {from}",
+                    "the claim {} writes {}, while code {from}",
                     text::repr(&claim.text),
                     text::repr(&tally.written),
-                    text::repr(&done.value)
                 ));
                 as_written(&claim, &mut unshown, &mut uncited)
             }
@@ -1721,15 +1726,18 @@ async fn worked_claims(
     }
     if !disagreed.is_empty() {
         findings.push(format!(
-            "Code works out another value than a claim writes, from every note read: {}. Code takes for a record each \
-             note that a decision model, judging that note's text alone without the page around it, took for one the \
-             claim covers; it does not see where on the page a note sits, so this is a check on your value, not a \
-             correction.",
+            "Code could not confirm a claim's value: {}. These records are guesses: a small model picked each from \
+             that note's text alone, without the page around it, so some may be no record at all and others may be \
+             missing. You saw the page and it did not: where your reading of the page differs, yours is right.",
             disagreed.join("; ")
         ));
     }
     if !unranked.is_empty() {
-        findings.push(format!("{UNRANKED}: {}.", unranked.join("; ")));
+        let unranked = unranked.join("; ");
+        findings.push(match written_by_driver {
+            true => format!("{UNCHECKED}: {unranked}. {UNCHECKED_END}"),
+            false => format!("{UNRANKED}: {unranked}."),
+        });
     }
     if !unasked.is_empty() {
         findings.push(format!("{UNASKED}: {}.", unasked.join("; ")));
@@ -1755,17 +1763,9 @@ async fn worked_claims(
         })
         .collect();
     let data_finding = (!untallied_fields.is_empty()).then(|| {
-        let worked = if computed.is_empty() {
-            "no claim's tally works out such a value".to_string()
-        } else {
-            format!(
-                "code worked out {} from the claims' tallies",
-                computed.iter().map(|value| text::repr(value)).collect::<Vec<_>>().join(", ")
-            )
-        };
         format!(
-            "data states a record's place among records by a value, or a count or total of several records, that code \
-             did not work out: {}, where {worked}.",
+            "data states a record's place among records by a value, or a count or total of several records, that no \
+             claim's tally works out: {}.",
             untallied_fields.join("; ")
         )
     });
@@ -2492,7 +2492,6 @@ mod tests {
             assert_eq!(answer.advice.is_some(), differs, "{held}: {:?}", answer.advice);
             if let Some(advice) = answer.advice {
                 assert!(advice.contains("'price' holds '$489'"), "{advice}");
-                assert!(advice.contains("code worked out '$476'"), "{advice}");
             }
         }
     }
@@ -3912,7 +3911,7 @@ mod tests {
         let count = tallied("There is 1 quote by Ada.", "1", tally::Op::Count, "quote", None, vec![ids[0].clone()]);
         let sum =
             tallied("The products cost £5.", "£5", tally::Op::Sum, "product", Some("price"), vec![ids[2].clone()]);
-        for (claim, member, found) in [(count.clone(), "by Ada", "'2'"), (sum, "Product", "'£12'")] {
+        for (claim, member) in [(count.clone(), "by Ada"), (sum, "Product")] {
             let (text, quoted) = (claim.text.clone(), claim.evidence_ids.clone());
             let jev = Tallying::new(member, "£");
             let claims = vec![BoundClaim::from(claim)];
@@ -3921,7 +3920,7 @@ mod tests {
             assert_eq!(problem, None);
             assert_eq!(claims, [Claim::new(&text, quoted)]);
             let advice = advice.unwrap();
-            assert!(advice.contains(&format!("where code worked out {found} from these 2 records read")), "{advice}");
+            assert!(advice.contains("while code took these notes for records: "), "{advice}");
         }
         let mut bare = count;
         bare.evidence_ids.clear();
