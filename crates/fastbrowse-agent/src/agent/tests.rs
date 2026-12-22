@@ -8177,23 +8177,13 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
     let turns = llm.1.lock().unwrap().clone();
     let fetched = &turns[0];
     let resumed = &turns[1];
-    // The fetch run's turn and the reply it got are the start of the browser's first conversation, so the provider's
-    // cached prefix holds up to the page it was shown, which is cut to its title and address once the run moves on.
+    // The fetch run's turn and the reply it got are the start of the browser's first conversation, sent as they were,
+    // so the provider's cached prefix holds all of it.
     let kept = fetched.len() + 1;
     assert!(resumed.len() > kept, "the browser turn adds the switch and its page");
-    let (page, before) = fetched.split_last().unwrap();
-    for (before, after) in before.iter().zip(resumed) {
+    for (before, after) in fetched.iter().zip(resumed) {
         assert_eq!((&before.role, &before.content), (&after.role, &after.content));
     }
-    let cut = resumed[fetched.len() - 1].content.to_string();
-    let title = page.content.to_string();
-    let title = &title[..title.find("\nControls:").unwrap()];
-    let (head, named) = title.split_once("Page: ").unwrap();
-    let (name, address) = named.rsplit_once(' ').unwrap();
-    let line = format!(
-        "{head}(earlier page {name} at {address}: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
-    );
-    assert!(cut.starts_with(&line), "{cut}");
     assert!(
         resumed[kept - 1].content.contains(r#""tool":"click""#),
         "the fetch run's own reply: {:?}",

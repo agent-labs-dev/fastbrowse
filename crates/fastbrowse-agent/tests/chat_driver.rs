@@ -1091,27 +1091,43 @@ async fn test_a_screenshot_draws_no_number_where_the_layout_moved_under_it() {
     assert!(!png.pixels().any(|pixel| *pixel == image::Rgba([255, 0, 255, 255])));
 }
 
-/// Every earlier page stayed in each request until the model's context was full, so a run of long pages sent each of
-/// them again every turn (#1769): the request for a turn holds its own page whole and earlier pages as their title and
-/// address, read again by `read_text`.
+/// Cut to its title and address at the very next turn, a page was lost to a driver walking a list of 20, which took
+/// later pages for repeats and went back to earlier ones instead of answering (#1871): a page stays as it was shown
+/// while the conversation fits, and only then are the oldest named by address, read again by `read_text`.
 #[tokio::test]
-async fn test_a_turn_sends_its_own_page_whole_and_earlier_pages_by_address() {
+async fn test_an_earlier_page_stays_whole_until_the_next_turn_does_not_fit() {
     let offscreen = "comment ".repeat(4000);
-    let page = Arc::new(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() });
-    let turns = [json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}), give_up()];
-    let driver = Driver::new(turns);
-    run(page, driver.clone()).await;
+    let turns = || {
+        [
+            json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
+            json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
+            give_up(),
+        ]
+    };
+    let page = || Arc::new(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() });
+    let driver = Driver::new(turns());
+    run(page(), driver.clone()).await;
+    let second = {
+        let sent = driver.sent.lock().unwrap();
+        assert!(sent[2][1].content.contains(&offscreen), "the first page is still whole two turns on");
+        assert_eq!(sent[2][1].content, sent[0][1].content, "an earlier turn is sent as it was");
+        serde_json::to_vec(&sent[1]).unwrap().len() as i64
+    };
+
+    // Two such pages fit beside the rest of the request and three do not.
+    let driver = Arc::new(Driver { context: Some(second + 20_000), ..Arc::into_inner(Driver::new(turns())).unwrap() });
+    run(page(), driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
-    assert!(sent[0][1].content.contains(&offscreen), "the first page goes whole in its own turn");
-    let earlier = sent[1][1].content.as_str();
+    let oldest = sent[2][1].content.as_str();
     assert!(
-        !earlier.contains("comment comment")
-            && earlier.ends_with(
+        !oldest.contains("comment comment")
+            && oldest.ends_with(
                 "(earlier page \"Pick a date\" at https://example.test/: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
             ),
-        "{earlier}"
+        "{oldest}"
     );
-    assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
+    let kept = sent[2].iter().filter(|message| message.content.contains(&offscreen)).count();
+    assert_eq!(kept, 2, "only the oldest page goes, and the page in front of the model stays whole");
 }
 
 #[tokio::test]
@@ -2088,8 +2104,8 @@ async fn test_a_long_page_goes_as_its_window_with_the_rest_named_and_readable() 
     assert!(third.contains("read_controls shows controls 1 to 1 of 1") && third.contains("link \"Terms\""), "{third}");
 }
 
-/// A read stays in the turn it was read in after the page beside it is cut: cut with the page, the driver was shown
-/// none of the About text it had read, read it again, and went back and forth until its steps ran out (#1796).
+/// What the driver read stays in the turn it was read in, beside that turn's page: cut at the next turn, the driver
+/// was shown none of the About text it had read, read it again, and went back and forth until its steps ran out (#1796).
 #[tokio::test]
 async fn test_what_the_driver_read_stays_in_later_turns() {
     let driver = Driver::new([
@@ -2101,16 +2117,16 @@ async fn test_what_the_driver_read_stays_in_later_turns() {
     let sent = driver.sent.lock().unwrap();
     let earlier = sent[2].iter().rev().nth(2).unwrap().content.as_str();
     assert!(
-        earlier.contains(" its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)\nread_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
+        earlier.contains("Page text, lines 1 to 6 of 203")
+            && earlier.contains("read_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
         "{earlier}"
     );
-    assert!(!earlier.contains("Page text, lines 1 to 6 of 203"), "the page beside it is cut: {earlier}");
 }
 
-/// The line naming a cut page says read_text with its address reads it again without navigating, and so it does: a
-/// driver told less went back to a page it had seen to quote it, and switched between two pages (#1796).
+/// `read_text` takes the address of a page shown before and reads it without navigating, which is what the line naming a
+/// cut page tells the driver: told less, it went back to a page it had seen to quote it, and switched between two (#1796).
 #[tokio::test]
-async fn test_an_earlier_page_is_named_and_read_by_its_address_without_navigating() {
+async fn test_an_earlier_page_is_read_by_its_address_without_navigating() {
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
         json!({"next": "", "actions": [{"tool": "read_text", "page": "https://quotes.test/page/1/", "from": 1, "lines": 2}]}),
@@ -2120,13 +2136,7 @@ async fn test_an_earlier_page_is_named_and_read_by_its_address_without_navigatin
     run_quotes(page.clone(), driver.clone(), "Read the quotes.").await;
     let sent = driver.sent.lock().unwrap();
     let earlier = sent[1].iter().rev().nth(2).unwrap().content.as_str();
-    assert!(
-        earlier.contains(
-            "(earlier page \"Quotes\" at https://quotes.test/page/1/: its text is no longer shown here. \
-             read_text with that address reads it again without navigating, whatever page is in front of you)"
-        ) && !earlier.contains("Quote 1a by Ann"),
-        "{earlier}"
-    );
+    assert!(earlier.contains("Quote 1a by Ann"), "{earlier}");
     let read = sent[2].last().unwrap().content.as_str();
     assert!(read.contains("of https://quotes.test/page/1/:\nQuote 1a by Ann\nQuote 1b by Bob"), "{read}");
     assert_eq!(page.page(), 2, "the page in front stays page 2");

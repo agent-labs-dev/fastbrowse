@@ -95,16 +95,15 @@ pub(super) struct Chat {
     /// reuses `main:47` for another control, which kept the old number and was not marked new.
     numbers: HashMap<(String, String), usize>,
     ids: Vec<(String, String)>,
-    /// The latest turn's message and where its page render and its reads start and end in it. The next turn cuts that
-    /// page to its title and address, so the conversation holds the page in front of the model in full and each earlier
-    /// turn as what was done and what changed, as browser-use keeps only the latest state; `read_text` with an earlier
-    /// page's address reads it again. Kept until the model's whole context filled, every earlier page was sent again
-    /// with every later turn, a fifth of the driver's spend (#1769). What `read_text` and `read_controls` returned
-    /// stays: cut with the page, the driver was shown none of the About text it had asked for, asked for it again, and
-    /// looped between the two pages until its steps ran out (#1796).
-    page: Option<Shown>,
-    /// The reads earlier turns keep, oldest first: each is cut to a line naming it, oldest first, when the conversation
-    /// would not otherwise fit the driver model's context.
+    /// Each turn's message that still holds its page in full, oldest first, and where the page render and the reads
+    /// start and end in it. A page stays as it was shown until the next turn would not fit the model's context, and is
+    /// only then cut to its title and address. Cut at the very next turn, a driver walking a list of 20 pages lost what
+    /// it had read: it took later pages for repeats of the first and went back to earlier ones instead of answering
+    /// (#1871). Turns left as sent also stay in the provider's cached prefix.
+    pages: Vec<Shown>,
+    /// What earlier turns keep read once their page is cut, oldest first: each is cut to a line naming it when the
+    /// conversation would still not fit. A read was asked for, so it outlasts the pages: cut with its page, the driver
+    /// asked for the same About text again and again until its steps ran out (#1796).
     kept_reads: Vec<KeptReads>,
     /// Each page state the model was shown, as captured then: a value it saw before an action moved on, such as an
     /// order's total on the page Finish replaces, was not on the page done is called on, and the run ended
@@ -190,7 +189,7 @@ impl Chat {
         // A turn's page render and reads start at byte offsets, which a name replacing a value moves.
         let mut marks: HashMap<usize, Vec<&mut usize>> = HashMap::new();
         // The line that stands for a read once it no longer fits quotes its address, which the secret may be.
-        if let Some(shown) = &mut self.page {
+        for shown in &mut self.pages {
             shown.named = shown.named.map_plain(|plain| redactor.redact(plain));
             shown.cut = shown.cut.map_plain(|plain| redactor.redact(plain));
             marks.entry(shown.at).or_default().extend([&mut shown.page, &mut shown.reads, &mut shown.end]);
@@ -907,9 +906,9 @@ pub(super) fn read_key(observation: &Observation) -> (String, String, String) {
 /// turn, and an older one shows a page the model has moved on from.
 const KEPT_IMAGES: usize = 2;
 
-/// Where the latest turn's message holds its page and its reads: the page runs from byte `page` to `reads`, and the
+/// Where a turn's message holds its page and its reads: the page runs from byte `page` to `reads`, and the
 /// reads from there to `end`. `named` is the line naming each read, which stands for them once they no longer fit, and
-/// `cut` the line that stands for the page once a later turn comes.
+/// `cut` the line that stands for the page once it no longer fits.
 #[derive(Debug, Clone)]
 struct Shown {
     at: usize,
@@ -944,7 +943,7 @@ fn without_page(message: &Text, shown: &Shown) -> (Text, Option<KeptReads>) {
     (kept, held)
 }
 
-/// The line that stands for a page in the turns after the one that showed it, in code's words: a driver told only that
+/// The line that stands for a page once it no longer fits the model's context, in code's words: a driver told only that
 /// the page was "shown only in the turn it came in" clicked back to it to quote its text, twice in one run (#1796),
 /// where `read_text` with its address reads it without leaving the page in front. The title and address are the
 /// page's, so only they are plain text a secret is blanked from.
@@ -1483,11 +1482,10 @@ impl Agent {
     }
 
     /// Appends the turn's message, `content` then `page`, counted with the screenshot `png` attached to it after, kept
-    /// within the driver model's context window, the limit its provider lists. The page the last turn showed is cut to
-    /// its title and address first, since the model acts on the page in front of it; what it read there stays. Every
-    /// page shown in full overflowed the context once a long comment thread opened (hn-comments: a refused request
-    /// billed $1.66): what goes next is an earlier turn's screenshot, oldest first, then what an earlier turn read,
-    /// then this page's text outside the viewport, which a scroll still reaches. True when the page went whole.
+    /// within the driver model's context window, the limit its provider lists. With nothing taken out, the conversation
+    /// overflowed it once a long comment thread opened (hn-comments: a refused request billed $1.66): what goes is an
+    /// earlier turn's screenshot, oldest first, then an earlier turn's page, then what an earlier turn read, then this
+    /// page's text outside the viewport, which a scroll still reaches. True when the page went whole.
     #[allow(clippy::too_many_arguments)]
     async fn fit(
         &self,
@@ -1499,12 +1497,6 @@ impl Agent {
         shown: &Observation,
         seen: &HashSet<String>,
     ) -> Step<bool> {
-        if let Some(shown) = chat.page.take() {
-            let message = &mut chat.messages[shown.at].content;
-            let (cut, kept) = without_page(message, &shown);
-            *message = cut;
-            chat.kept_reads.extend(kept);
-        }
         let mut whole = true;
         let mut kept: Vec<usize> = held.iter().map(|read| read.lines.len()).collect();
         let shown_reads = |kept: &[usize], cut: bool| {
@@ -1528,6 +1520,14 @@ impl Agent {
                 let Some(message) = chat_images(&mut chat.messages).next() else { break };
                 message.images.clear();
                 message.content.push_rule(SCREENSHOT_REMOVED);
+            }
+            // Then an earlier turn's page, oldest first: `read_text` with its address reads it again.
+            while !fits(&chat.messages, &page, &reads) && !chat.pages.is_empty() {
+                let shown = chat.pages.remove(0);
+                let message = &mut chat.messages[shown.at].content;
+                let (cut, kept) = without_page(message, &shown);
+                *message = cut;
+                chat.kept_reads.extend(kept);
             }
             // What an earlier turn read goes next, oldest first, each named so it can be read again.
             while !fits(&chat.messages, &page, &reads) && !chat.kept_reads.is_empty() {
@@ -1589,7 +1589,7 @@ impl Agent {
             page_cut(&shown.title, &shown.url, |part| self.redact(part))
         };
         let (start, end) = (content.len() + page.len(), content.len() + page.len() + reads.len());
-        chat.page = Some(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named, cut });
+        chat.pages.push(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named, cut });
         chat.messages.push(Message::user(turn_text(content, &page, &reads)));
         Ok(whole)
     }
@@ -2307,7 +2307,7 @@ mod tests {
         chat.messages.push(Message::system(Text::default().rule("rules here")));
         chat.messages.push(Message::user(content));
         let end = chat.messages[1].content.len();
-        chat.page = Some(Shown { at: 1, page: start, reads: end, end, named: Text::default(), cut: Text::default() });
+        chat.pages.push(Shown { at: 1, page: start, reads: end, end, named: Text::default(), cut: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "rules here");
         let rewritten = &chat.messages[1].content;
@@ -2315,7 +2315,7 @@ mod tests {
             rewritten.as_str(),
             "Note: click(\"Sav[secret:pin] [secret:pin]\") was refused: the page lets nothing act on it.\nPag[secret:pin]: héllo h[secret:pin]r[secret:pin]"
         );
-        assert_eq!(&rewritten[chat.page.unwrap().page..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
+        assert_eq!(&rewritten[chat.pages[0].page..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
         assert!(rewritten.contains("was refused: the page lets nothing act on it."));
     }
 
@@ -2328,10 +2328,10 @@ mod tests {
         let mut chat = Chat::default();
         chat.messages.push(Message::user("é hello"));
         // Byte 1 is inside the 'é'.
-        chat.page = Some(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default(), cut: Text::default() });
+        chat.pages.push(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default(), cut: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "é h[secret:pin]llo");
-        assert_eq!(chat.page.unwrap().page, 1);
+        assert_eq!(chat.pages[0].page, 1);
     }
 
     /// Cutting a page out of an earlier turn keeps the notice before it, multibyte text included, and its words

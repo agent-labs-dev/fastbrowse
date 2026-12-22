@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A driver walking a long list keeps what it read ([#1871](https://github.com/agent-labs-dev/fastbrowse/issues/1871)). Each earlier page was cut to its title and address at the next turn, so on a list of 20 pages the driver took later pages for repeats of the first and went back to earlier ones. Earlier pages now stay as they were shown until the next turn would not fit the model's context, and only then are the oldest named by address. A turn left as sent also stays in the provider's cached prefix.
 - Fewer done calls are refused for quoting what is not page text ([#1880](https://github.com/agent-labs-dev/fastbrowse/issues/1880)). The driver is told that a control's label is often not the page's writing, to find the page's own words with `read_text`, and never to quote a page's address, which every quote is already cited with.
 - A list of names is no longer asked for a tally it cannot have ([#1882](https://github.com/agent-labs-dev/fastbrowse/issues/1882)). The question of whether a claim counts or totals records now asks first whether the claim writes such a number at all.
 - A written claim may name the record it is about twice, such as "of httpx and requests, the later release is httpx" ([#1883](https://github.com/agent-labs-dev/fastbrowse/issues/1883)). Code keeps a record's name as written, so it substitutes nothing and no longer refuses the claim.
