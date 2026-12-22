@@ -193,5 +193,15 @@ public sealed record RunOptions
     public Action<byte[]>? OnFrame { get; init; }
 }
 
-/// <summary>One thing a run did: the browser opening, then each step. Exactly one of the two is set.</summary>
-public sealed record Event(BrowserEvent? Browser, StepEvent? Step);
+/// <summary>
+/// One thing a run did or could not do: the browser opening, each step, a browser warning, and images being held back.
+/// Exactly one of the four is set.
+/// </summary>
+public sealed record Event(BrowserEvent? Browser, StepEvent? Step)
+{
+    /// <summary>Something the browser could not do, named by closed codes.</summary>
+    public BrowserWarningEvent? BrowserWarning { get; init; }
+
+    /// <summary>The run started holding its images back.</summary>
+    public ImagesHeldEvent? ImagesHeld { get; init; }
+}
