@@ -44,14 +44,23 @@ def test_a_sealed_run_still_matches_its_seal(tmp_path: Path) -> None:
     (run / "manifest.json").write_text(json.dumps({"run_id": "r"}))
     (run / "results.jsonl").write_text(json.dumps({"live_url": LINK}) + "\n")
     (run / "untouched.json").write_text("{}")
+    (run / "edited.json").write_text(json.dumps({"score": 0, "live_url": LINK}))
+    # A workspace's own files of these names are no seal.
+    workspace = run / "trials/t/0/workspace"
+    workspace.mkdir(parents=True)
+    (workspace / "manifest.json").write_text("{}")
+    (workspace / "upload.json").write_text("{}")
     sealed = seal(run, dataset="d", note="n", meta={})
     (run / "untouched.json").write_text('{"edited": true}')
+    (run / "edited.json").write_text(json.dumps({"score": 1, "live_url": LINK}))
     clean(tmp_path)
     now = _inventory(run)
     held = json.loads((run / "upload.json").read_text())["files"]
     assert held["results.jsonl"] == now["results.jsonl"] != sealed.files["results.jsonl"]
     # A file the sweep did not write keeps its sealed hash, so a change to it is still refused.
     assert held["untouched.json"] == sealed.files["untouched.json"] != now["untouched.json"]
+    # So does one that was changed before the sweep rewrote it.
+    assert held["edited.json"] == sealed.files["edited.json"] != now["edited.json"]
 
 
 def test_a_record_cut_short_is_dropped_without_printing_it(tmp_path: Path) -> None:
