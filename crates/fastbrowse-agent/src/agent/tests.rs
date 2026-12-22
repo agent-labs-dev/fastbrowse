@@ -127,6 +127,12 @@ fn the_driver_is_told_a_tallys_kind_of_record_is_singular() {
 }
 
 #[test]
+fn the_driver_is_told_a_requested_passage_is_written_whole() {
+    // Told a claim is one sentence, the driver answered a long comment with its opening or its subject (#1848).
+    assert!(super::driver::SYSTEM.contains("is written in text whole, from its first word to its last"));
+}
+
+#[test]
 fn result_normalizes_evidence_to_the_latest_capture() {
     let read = |sha: &str, start: u32, at: &str| {
         serde_json::from_value(json!({
