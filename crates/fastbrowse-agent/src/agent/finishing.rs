@@ -6,7 +6,7 @@ use fastbrowse_core::py::text;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-use super::helpers::unsent_fact;
+use super::helpers::{unsent_fact, unsent_fields};
 use super::notice::Notice;
 use super::state::{FailureCause, OutputIntent, RunState, SiteFailure, Step, Stop};
 use super::{Agent, Outcome};
@@ -86,7 +86,7 @@ impl Agent {
         until: Option<&UntilCheck>,
     ) -> Step<Option<RunResult>> {
         // A form filled and left unsent is an ending of its own when that is where the task said to stop and ask.
-        if let Some(unsent) = unsent_fact(&state.history, observation)
+        if let Some(unsent) = unsent_fact(&unsent_fields(&state.history, observation))
             && self.stops_to_confirm(state, observation).await?
         {
             return Err(Stop::new(Status::NeedsInput, "Confirm/unsent-form", unsent).into());
@@ -169,9 +169,7 @@ impl Agent {
         // run whose save the site refused twice ended complete citing its replacement in the open editor, while the
         // posted message kept its old words (#1840). Code knows whose text a quote is; Jev says whether the task wants
         // more than the typing.
-        if let Some(reason) = self.draft_only(state, observation).await?
-            && self.asks_to_deliver(state, observation).await?
-        {
+        if let Some(reason) = self.undelivered(state, observation).await? {
             self.stop_at_wall(state, observation).await?;
             self.refuse(state, reason);
             return Ok(None);
@@ -215,33 +213,63 @@ impl Agent {
         Ok(None)
     }
 
-    /// Why a done rests on text the run typed and left in its field: it, or one of its claims, quotes nothing else, or
-    /// it quotes nothing while no action has sent what was typed or a field still holds it. None when every claim
-    /// quotes other page text.
-    async fn draft_only(&self, state: &RunState, observation: &Observation) -> Step<Option<Notice>> {
-        const ENDING: &str = " The task asks for more than typing it. Carry out what is left, then quote where the \
-            site shows it took the text, such as its notice, the published text, or the page opened again; or give_up \
-            when the site does not take it.";
+    /// Why a done rests on text the run typed and left in a field, when the task wants that field's text taken by the
+    /// site: one of its claims quotes nothing else, no action has sent what was typed, or, when it quotes no page text
+    /// but such drafts, a field still holds it. None when every claim quotes other page text, or the task wants no more
+    /// than the typing.
+    async fn undelivered(&self, state: &mut RunState, observation: &Observation) -> Step<Option<Notice>> {
         const TYPED: &str = "text this run typed, still in its field, which shows what was typed and not that the site \
             took it.";
-        match state.chat.rests_on_typing {
-            Some(false) => return Ok(None),
-            Some(true) => return Ok(Some(Notice::new().rule("it rests on ").rule(TYPED).rule(ENDING))),
-            // Data holding a value cites it, so a done that quotes nothing states none.
-            None => {}
+        let mut quotes_page = false;
+        if let Some(cited) = state.chat.rests_on_typing.clone() {
+            if cited.typed_by.is_empty() {
+                return Ok(None);
+            }
+            quotes_page = cited.quotes_page;
+            let why = Notice::new().rule("it rests on ").rule(TYPED);
+            if let Some(refusal) = self.wanted_more(state, observation, typed_into(state, cited.typed_by), why).await? {
+                return Ok(Some(refusal));
+            }
         }
-        if let Some(unsent) = unsent_fact(&state.history, observation) {
-            return Ok(Some(Notice::new().quoted(self, &unsent).rule(ENDING)));
+        // Data holding a value cites it, so a done that quotes nothing states none.
+        let unsent = unsent_fields(&state.history, observation);
+        if let Some(fact) = unsent_fact(&unsent) {
+            let why = Notice::new().quoted(self, &fact);
+            if let Some(refusal) = self.wanted_more(state, observation, unsent, why).await? {
+                return Ok(Some(refusal));
+            }
         }
         // A click after the typing is no sign the site took it: a refused save leaves the field as typed.
-        if !state.notes.has_typing() {
+        if quotes_page || !state.notes.has_typing() {
             return Ok(None);
         }
         let capture = self.capture(observation).await?;
-        let mut controls = capture.blocks.iter().filter_map(|block| block.control_context.as_ref());
-        Ok(controls
-            .any(|control| state.notes.holds_typing(control))
-            .then(|| Notice::new().rule("a field still holds ").rule(TYPED).rule(ENDING)))
+        let controls = capture.blocks.iter().filter_map(|block| block.control_context.as_ref());
+        let held: Vec<usize> = controls.flat_map(|control| state.notes.typing_held(control)).collect();
+        let why = Notice::new().rule("a field still holds ").rule(TYPED);
+        self.wanted_more(state, observation, typed_into(state, held), why).await
+    }
+
+    /// `why` as a refusal naming the first of `fields` whose text the task wants the site to take; None when it wants
+    /// none taken.
+    async fn wanted_more(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        fields: Vec<String>,
+        why: Notice,
+    ) -> Step<Option<Notice>> {
+        for field in crate::memory::unique(fields) {
+            if self.asks_to_deliver(state, observation, &field).await? {
+                return Ok(Some(
+                    why.rule(" The task asks for more than typing it into ").quoted(self, &text::repr(&field)).rule(
+                        ". Carry out what is left, then quote where the site shows it took the text, such as its \
+                         notice, the published text, or the page opened again; or give_up when the site does not take it.",
+                    ),
+                ));
+            }
+        }
+        Ok(None)
     }
 
     /// Read a drawn page's screenshot into the notes when nothing read answers the task.
@@ -443,6 +471,12 @@ pub(super) fn sent_by_last(history: &[crate::policy::HistoryEntry]) -> Vec<Strin
         .unwrap_or_default()
 }
 
+/// The field each of `steps`, counted as `steps_changing_site` counts them, typed into.
+fn typed_into(state: &RunState, steps: Vec<usize>) -> Vec<String> {
+    let taken: Vec<_> = state.history.iter().filter(|entry| entry.changed_site()).collect();
+    steps.into_iter().filter_map(|step| taken.get(step.checked_sub(1)?)?.target.clone()).collect()
+}
+
 /// A field's latest state: the step that directly targeted it, what it was left holding as recorded, and the text a
 /// fill typed.
 type Left = (Option<usize>, String, Option<String>);
@@ -457,28 +491,33 @@ struct Sent {
     typed: Vec<String>,
 }
 
-/// Each commit the executed steps sent, with what it entered in its form, and the fields left changed after them.
+/// Each commit the executed steps sent, with what it entered in its form, and the fields left changed after them, by a
+/// failed fill that left text too.
 /// `latest_sent` counts the latest step as a commit even before it records one: the step being noted is the commit.
 fn walk(history: &[crate::policy::HistoryEntry], latest_sent: bool) -> (Vec<Sent>, Fields<'_>) {
     // Each field's latest value, with its form and the step that directly targeted it.
     let mut changed = Fields::new();
     let mut committed = Vec::new();
-    for (index, entry) in history.iter().enumerate().filter(|(_, entry)| entry.outcome == StepOutcome::Executed) {
+    for (index, entry) in history
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.outcome == StepOutcome::Executed || entry.left_text.is_some())
+    {
         let form = entry.form.as_ref();
         let mut put = |form, field, left, was_target: bool, typed| {
             let key = (form, field);
             changed.shift_remove(&key);
             changed.insert(key, (was_target.then_some(index), left, typed));
         };
-        match (entry.operation, &entry.text, entry.target.as_deref()) {
+        match (entry.operation, entry.entered(), entry.target.as_deref()) {
             (Some(Operation::Fill | Operation::Select), Some(text), Some(target)) => {
-                put(form, target, text::repr(text), true, Some(text.clone()))
+                put(form, target, text::repr(text), true, Some(text.to_string()))
             }
             _ => entry.set.iter().for_each(|field| {
                 put(field.form.as_ref(), field.label.as_str(), field.value.clone(), field.was_target, None);
             }),
         }
-        let last = latest_sent && index + 1 == history.len();
+        let last = latest_sent && index + 1 == history.len() && entry.outcome == StepOutcome::Executed;
         let Some(commit) = entry.commit.or(last.then_some(crate::policy::Commit::Taken)) else { continue };
         let step = match (entry.operation, entry.target.as_deref()) {
             (Some(operation), Some(target)) => format!("{operation} {}", text::repr(target)),

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use fastbrowse_core::citations::table_blocks;
 use fastbrowse_core::effects::ShownPiece;
-use fastbrowse_core::models::{Evidence, FactReader, Link};
+use fastbrowse_core::models::{Evidence, FactReader, Link, SourceControl};
 use fastbrowse_core::page::{Block, BlockKind, Capture};
 use fastbrowse_core::py::text;
 
@@ -101,7 +101,30 @@ pub(crate) fn quoted(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -
             .iter()
             .find(|table| table.start == block.start && table.start < table.row && table.row <= start)
             .map_or(start, |table| table.start);
-        Some(evidence(&page, block, start, end))
+        let mut cited = evidence(&page, block, start, end);
+        // Told only of its first block's fields, a quote from the page's text into a field the run typed into read as
+        // the site's throughout (#1854).
+        for control in covered[1..].iter().filter_map(|other| other.control_context.as_ref()) {
+            if control.held.is_empty() {
+                continue;
+            }
+            let context = cited.control_context.get_or_insert_with(|| SourceControl {
+                role: "editable".into(),
+                label: String::new(),
+                context: None,
+                document: None,
+                held: Vec::new(),
+            });
+            if context.document.is_none() {
+                context.document.clone_from(&control.document);
+            }
+            for held in &control.held {
+                if !context.held.contains(held) {
+                    context.held.push(held.clone());
+                }
+            }
+        }
+        Some(cited)
     };
     let first = |mut spans: Box<dyn Iterator<Item = Evidence> + '_>| {
         let first = spans.next()?;
@@ -455,6 +478,32 @@ mod tests {
         let draft = |evidence: &Evidence| evidence.source_id != "b1";
         assert_eq!(quoted(&page, "Ship Friday", &draft).expect("on the page").source_id, "b1");
         assert_eq!(quoted(&page, "Bring snacks", &draft).expect("on the page").source_id, "b2");
+    }
+
+    /// "Thank you" above a field the run typed 17 into was the whole of what "Thank you Amount: 17" was known to hold, so
+    /// the figure counted as one the site stated (#1854).
+    #[test]
+    fn a_quote_running_into_a_field_carries_what_the_field_holds() {
+        use fastbrowse_core::models::Held;
+
+        let mut page = capture("Thank you\n\nAmount: 17\n\nTip: 2", &[(0, 9), (11, 21), (23, 29)]);
+        for (block, label, element, value) in [(1, "Amount", "main:7", "17"), (2, "Tip", "main:8", "2")] {
+            page.blocks[block].control_context = Some(SourceControl {
+                role: "textbox".into(),
+                label: label.into(),
+                context: None,
+                document: Some("doc-1".into()),
+                held: vec![Held { element: element.into(), value: value.into() }],
+            });
+        }
+        let mut notes = crate::memory::Notes::default();
+        notes.remember_capture(&page, 1);
+        notes.remember_typing(1, "doc-1", "main:8", "2");
+        let quote = |words: &str| quoted(&page, words, &|_| false).expect("on the page");
+        assert_eq!(notes.typed_by_step(&quote("Thank you Amount: 17 Tip: 2")), Some(1));
+        assert_eq!(notes.typed_by_step(&quote("Amount: 17 Tip: 2")), Some(1));
+        assert_eq!(notes.typed_by_step(&quote("Thank you Amount: 17")), None, "the site filled this field");
+        assert_eq!(quote("Thank you").control_context, None);
     }
 
     #[test]

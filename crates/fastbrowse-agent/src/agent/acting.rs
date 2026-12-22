@@ -62,7 +62,7 @@ enum Chosen {
 type Asked<'a> = (&'a str, String, IndexMap<String, JsonValue>);
 
 /// What a control that submits a form saves, from the run's own steps: each field of that form the run filled, with
-/// the value it held before and the value typed, and the control the run clicked to open the form. The form's text
+/// the value it held before and the value typed or, by a fill that failed, left, and the control the run clicked to open the form. The form's text
 /// says only what the fields hold now, so a save over another item's value read as the edit the task asked for.
 /// None when the control submits nothing or the run filled nothing in its form.
 fn form_changes(
@@ -96,7 +96,9 @@ fn form_changes(
     // same field.
     let mut filled: IndexMap<&str, (&str, &str)> = IndexMap::new();
     let mut opener: Option<&HistoryEntry> = None;
-    for entry in history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed) {
+    for entry in
+        history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed || entry.left_text.is_some())
+    {
         if entry.document_key.as_deref().is_some_and(|key| key != document_key) {
             continue;
         }
@@ -120,7 +122,7 @@ fn form_changes(
             continue;
         };
         if let (Some(Operation::Fill | Operation::Select), Some(typed), Some(before)) =
-            (entry.operation, entry.text.as_deref(), entry.before.as_deref())
+            (entry.operation, entry.entered(), entry.before.as_deref())
             && typed != "<secret>"
         {
             filled.entry(field.id.as_str()).and_modify(|(_, earlier)| *earlier = before).or_insert((typed, before));
@@ -1514,24 +1516,31 @@ impl Agent {
         Ok(self.ask_choice(state, observation, question, criteria).await? == "confirm")
     }
 
-    /// Whether the task is done only once the site has taken what was typed, rather than once it is in its field.
-    pub(super) async fn asks_to_deliver(&self, state: &mut RunState, observation: &Observation) -> Step<bool> {
+    /// Whether the task is done only once the site has taken the text typed into `field`, rather than once it is there.
+    /// Asked of each field by name: asked once of the whole task, a draft the task wanted left alone was refused because
+    /// something else was to be saved.
+    pub(super) async fn asks_to_deliver(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        field: &str,
+    ) -> Step<bool> {
         let criteria = IndexMap::from([
             (
                 "typed".to_string(),
                 JsonValue::from(
-                    "The task asks only for text to be typed or filled in, or leaves saving or sending it to the person.",
+                    "The task asks only for this text to be typed or filled in, or leaves saving or sending it to the person.",
                 ),
             ),
             (
                 "delivered".to_string(),
                 JsonValue::from(
-                    "The task asks for a change the site keeps or sends, such as text edited, saved, sent, posted or submitted.",
+                    "The task asks for this text to be a change the site keeps or sends, such as text edited, saved, sent, posted or submitted.",
                 ),
             ),
         ]);
-        let question = "What does the task ask for what was typed?";
-        Ok(self.ask_choice(state, observation, question, criteria).await? == "delivered")
+        let question = format!("What does the task ask for the text typed into {}?", text::repr(field));
+        Ok(self.ask_choice(state, observation, &question, criteria).await? == "delivered")
     }
 
     /// The task and the steps taken, for a verdict on the page that turns on both. Sent neither, the site-failure
@@ -1739,7 +1748,7 @@ fn unclicked_commit<'a>(
 /// none of the words (#1631).
 pub(super) fn steps_taken(history: &[HistoryEntry], open: Option<(&str, &str)>) -> Text {
     let mut steps = Text::default();
-    for entry in history.iter().filter(|entry| entry.outcome == StepOutcome::Executed) {
+    for entry in history.iter().filter(|entry| entry.outcome == StepOutcome::Executed || entry.left_text.is_some()) {
         // Back, Escape and a wait have no target, and are the steps the page shows no trace of.
         let Some(operation) = entry.operation else { continue };
         let typed = entry.text.as_deref().filter(|text| *text != "<secret>");
@@ -1751,6 +1760,15 @@ pub(super) fn steps_taken(history: &[HistoryEntry], open: Option<(&str, &str)>) 
             if let Some(text) = typed {
                 steps.push_rule(" with ");
                 steps.push_plain(&text::repr(text));
+            }
+        }
+        // Left out as a step that failed, the text a save would send was never told to its authorization (#1856).
+        if let Some(left) = &entry.left_text {
+            steps.push_rule(", which failed but left the field holding ");
+            if left == "<secret>" {
+                steps.push_rule("a secret value");
+            } else {
+                steps.push_plain(&text::repr(left));
             }
         }
         if let Some((name, _)) =

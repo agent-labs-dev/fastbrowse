@@ -16,7 +16,8 @@ use fastbrowse_core::decision::Edges;
 use fastbrowse_core::effects::Drawing;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{
-    ImagesHeldReason, LLMPurpose, Operation, RunResult, Status, Steer, StepChoice, StepOutcome, UntilCheck,
+    ImagesHeldReason, LLMPurpose, Operation, RunResult, SourceControl, Status, Steer, StepChoice, StepOutcome,
+    UntilCheck,
 };
 use fastbrowse_core::page::{Control, Observation, Unread};
 use fastbrowse_core::py::text;
@@ -53,6 +54,15 @@ impl Source {
         matches!(self, Source::Page { capture: page, .. } if page.sha256 == capture.sha256
             && crate::memory::address(&page.url) == crate::memory::address(&capture.url))
     }
+}
+
+/// What a done's quotes rest on of the text the run typed and its fields still hold.
+#[derive(Debug, Clone)]
+pub(super) struct Drafts {
+    /// The steps that typed all that some claim or cited field quotes; empty when each quotes other page text.
+    pub(super) typed_by: Vec<usize>,
+    /// Some quote is of other page text.
+    pub(super) quotes_page: bool,
 }
 
 /// The conversation a run holds with the driver model.
@@ -117,9 +127,8 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
-    /// Whether the done being judged, or one of its claims or cited fields, quotes nothing but what the run typed and its field still
-    /// holds. None when it quotes nothing.
-    pub(super) rests_on_typing: Option<bool>,
+    /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
+    pub(super) rests_on_typing: Option<Drafts>,
     /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
     /// again stands as its reading.
     pub(super) counts_told: HashSet<String>,
@@ -222,10 +231,17 @@ impl Chat {
 
     /// Keeps `capture` for `read_text` and a done's quotes as the latest page shown, once per address and text:
     /// another address with the same text is a page of its own, which a result names by its address. A page state
-    /// shown again moves to the end, since `read_text` reads the latest: after A, B and A again it returned B.
+    /// shown again moves to the end, since `read_text` reads the latest: after A, B and A again it returned B. The same
+    /// text in a field is another state: an editor opened on a published text dropped the page that had shown it
+    /// published.
     pub(super) fn keep(&mut self, capture: fastbrowse_core::page::Capture) {
-        let place = crate::memory::address(&capture.url);
-        self.shown.retain(|shown| shown.sha256 != capture.sha256 || crate::memory::address(&shown.url) != place);
+        fn state<'a>(page: &'a fastbrowse_core::page::Capture) -> impl PartialEq + 'a {
+            let fields = page.blocks.iter().map(|block| block.control_context.as_ref());
+            let held = |field: &'a SourceControl| field.held.iter().map(|held| &held.value).collect();
+            let fields: Vec<Option<Vec<_>>> = fields.map(|field| field.map(held)).collect();
+            (&page.sha256, crate::memory::address(&page.url), fields)
+        }
+        self.shown.retain(|shown| state(shown) != state(&capture));
         // A page shown again is met again: its notes are replayed after what was shown between.
         let read = match self.sources.iter().position(|source| source.is(&capture)) {
             Some(at) => match self.sources.remove(at) {
@@ -1797,13 +1813,20 @@ impl Agent {
                     };
                     let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
                     let note = |quote: &String| read_as(quote).map(|(id, _)| id.clone());
-                    let draft = |quote: &String| read_as(quote).is_some_and(|(_, draft)| *draft);
+                    let draft = |quote: &String| read_as(quote).and_then(|(_, typed_by)| *typed_by);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
-                    let only_draft = |quoted: &[String]| !quoted.is_empty() && quoted.iter().all(draft);
-                    state.chat.rests_on_typing = (!quotes.is_empty()).then(|| {
-                        only_draft(&quotes)
-                            || answer.iter().map(WrittenClaim::quotes).chain(cited_fields).any(only_draft)
+                    // The steps that typed all a claim quotes, or none when it quotes other page text too.
+                    let typed_by = |quoted: &[String]| quoted.iter().map(draft).collect::<Option<Vec<usize>>>();
+                    state.chat.rests_on_typing = (!quotes.is_empty()).then(|| Drafts {
+                        typed_by: answer
+                            .iter()
+                            .map(WrittenClaim::quotes)
+                            .chain(cited_fields)
+                            .filter_map(typed_by)
+                            .flatten()
+                            .collect(),
+                        quotes_page: typed_by(&quotes).is_none(),
                     });
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {

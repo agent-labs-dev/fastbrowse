@@ -10,8 +10,8 @@ use fastbrowse_core::BoxFuture;
 use fastbrowse_core::decision::{Answer, DecisionClient, DecisionError, DecisionProfile, Evaluation, Question};
 use fastbrowse_core::llm::{Generation, LLMClient, LLMError, Message, ResponseSchema};
 use fastbrowse_core::models::{
-    Artifact, CostBasis, CostComponent, CostLine, Held, LLMPurpose, Limits, Operation, RunResult, SourceControl,
-    Status, StepOutcome,
+    Artifact, Authorization, CostBasis, CostComponent, CostLine, Held, LLMPurpose, Limits, Operation, RunResult,
+    SourceControl, Status, StepOutcome,
 };
 use fastbrowse_core::output_schema::output_model;
 use fastbrowse_core::page::{ActResult, Action, Capture, FillReceiver, Observation, Page, PageResult};
@@ -23,12 +23,20 @@ const NEW: &str = "Ship on Friday.\n\nBring snacks.";
 /// What the editor holds of [`NEW`]: it draws each paragraph with a margin, so its text is not the characters typed.
 const HELD: &str = "Ship on Friday.\n\n\nBring snacks.";
 
+const NOTE: &str = "Ask Sam about parking.";
+
 /// A posted message open in an inline editor, whose draft shows beside a Save that the site refuses unless `saves`.
 #[derive(Default)]
 struct EditPage {
     saves: bool,
     /// The fill reports it failed, though the text it typed is in the editor.
     fill_fails: bool,
+    /// The new words also stand on the page, as a proposal, until the editor holds them.
+    proposed: bool,
+    /// A Notes field stands beside the message, in the page for the whole run.
+    notes: bool,
+    noted: AtomicBool,
+    reopened: AtomicBool,
     drafted: AtomicBool,
     saved: AtomicBool,
     /// How many documents the page has been: each load is a new one, with the editor closed.
@@ -37,20 +45,25 @@ struct EditPage {
 
 impl EditPage {
     fn editing(&self) -> bool {
-        !self.saved.load(Ordering::SeqCst) && *self.loads.lock().unwrap() < 2
+        (!self.saved.load(Ordering::SeqCst) || self.reopened.load(Ordering::SeqCst)) && *self.loads.lock().unwrap() < 2
     }
 
     fn document(&self) -> String {
         format!("doc-{}", self.loads.lock().unwrap())
     }
 
-    /// The page's paragraphs, each with whether it is in the editor.
-    fn paragraphs(&self) -> Vec<(&'static str, bool)> {
+    /// The page's paragraphs, each with the field it is in.
+    fn paragraphs(&self) -> Vec<(&'static str, Option<&'static str>)> {
         let message =
             if self.editing() { self.drafted.load(Ordering::SeqCst) } else { self.saved.load(Ordering::SeqCst) };
         let message = if message { NEW } else { OLD };
-        let shown = message.split("\n\n").map(|line| (line, self.editing()));
-        [("Team channel", false)].into_iter().chain(shown).collect()
+        let editor = self.editing().then_some("Message");
+        let shown = message.split("\n\n").map(|line| (line, editor));
+        let proposed = self.proposed && !self.drafted.load(Ordering::SeqCst);
+        let proposal = proposed.then_some(NEW).into_iter().flat_map(|text| text.split("\n\n"));
+        let noted = self.noted.load(Ordering::SeqCst).then_some((NOTE, Some("Notes")));
+        let channel = std::iter::once(("Team channel", None));
+        channel.chain(proposal.map(|line| (line, None))).chain(shown).chain(noted).collect()
     }
 }
 
@@ -68,7 +81,18 @@ impl Page for EditPage {
         if self.editing() {
             let mut editor = control("main:7", "textbox", "Message", "fill");
             editor["value"] = json!(value);
-            controls = vec![editor, control("main:8", "button", "Save", "click")];
+            editor["form_id"] = json!("message");
+            let mut save = control("main:8", "button", "Save", "click");
+            save["form_id"] = json!("message");
+            save["submit_semantics"] = json!("{}");
+            controls = vec![editor, save];
+        } else if self.saved.load(Ordering::SeqCst) {
+            controls = vec![control("main:9", "button", "Edit", "click")];
+        }
+        if self.notes {
+            let mut notes = control("main:6", "textbox", "Notes", "fill");
+            notes["value"] = json!(if self.noted.load(Ordering::SeqCst) { NOTE } else { "" });
+            controls.push(notes);
         }
         let text: Vec<&str> = self.paragraphs().into_iter().map(|(text, _)| text).collect();
         let key = format!("{}-{}", self.document(), text.join("|"));
@@ -92,7 +116,7 @@ impl Page for EditPage {
     fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
         let (mut text, mut blocks, mut contexts) = (String::new(), Vec::new(), Vec::new());
         let held = if self.drafted.load(Ordering::SeqCst) { HELD } else { OLD };
-        for (at, (paragraph, editor)) in self.paragraphs().into_iter().enumerate() {
+        for (at, (paragraph, field)) in self.paragraphs().into_iter().enumerate() {
             if at > 0 {
                 text.push_str("\n\n");
             }
@@ -100,12 +124,15 @@ impl Page for EditPage {
             text.push_str(paragraph);
             blocks.push(json!({"source_id": format!("p{at}"), "frame_id": null, "kind": "paragraph", "start": start,
                                "end": text.len()}));
-            contexts.push(editor.then(|| SourceControl {
+            contexts.push(field.map(|label| SourceControl {
                 role: "textbox".into(),
-                label: "Message".into(),
+                label: label.into(),
                 context: None,
                 document: Some(self.document()),
-                held: vec![Held { element: "main:7".into(), value: held.into() }],
+                held: vec![match label {
+                    "Notes" => Held { element: "main:6".into(), value: NOTE.into() },
+                    _ => Held { element: "main:7".into(), value: held.into() },
+                }],
             }));
         }
         Box::pin(async move {
@@ -123,15 +150,17 @@ impl Page for EditPage {
     fn act<'a>(&'a self, action: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
         let fill = action.operation == Operation::Fill;
         let failed = fill && self.fill_fails;
-        if fill {
-            self.drafted.store(true, Ordering::SeqCst);
-        } else {
-            self.saved.store(self.saves, Ordering::SeqCst);
+        let noting = action.target_id.as_deref() == Some("main:6");
+        match action.target_id.as_deref() {
+            Some("main:6") => self.noted.store(true, Ordering::SeqCst),
+            Some("main:9") => self.reopened.store(true, Ordering::SeqCst),
+            _ if fill => self.drafted.store(true, Ordering::SeqCst),
+            _ => self.saved.store(self.saves, Ordering::SeqCst),
         }
         let landed = fill.then(|| FillReceiver {
-            element: "main:7".into(),
+            element: if noting { "main:6" } else { "main:7" }.into(),
             document: self.document(),
-            value: Some(HELD.into()),
+            value: Some(if noting { NOTE } else { HELD }.into()),
         });
         Box::pin(async move {
             Ok(ActResult {
@@ -195,6 +224,17 @@ struct Reads {
     scripted: ScriptedJev,
     delivers: bool,
     carries_out: bool,
+    /// The one field whose text `delivers` is about; None for every field.
+    field: Option<&'static str>,
+    /// What each question was asked about.
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Default for Reads {
+    fn default() -> Self {
+        let scripted = ScriptedJev::new(Vec::new());
+        Reads { scripted, delivers: false, carries_out: false, field: None, asked: Arc::default() }
+    }
 }
 
 impl DecisionClient for Reads {
@@ -209,6 +249,7 @@ impl DecisionClient for Reads {
         Box::pin(async move {
             let mut evaluation = self.scripted.evaluate(state, questions).await?;
             for (key, question) in questions {
+                self.asked.lock().unwrap().push(serde_json::to_string(question).unwrap());
                 let (Question::Choice(question), Some(Answer::Choice(answer))) =
                     (question, evaluation.answers.get_mut(key))
                 else {
@@ -216,8 +257,11 @@ impl DecisionClient for Reads {
                 };
                 if question.criteria.contains_key("no") {
                     answer.choice = "no".into();
-                } else if question.criteria.contains_key("delivered") && self.delivers {
-                    answer.choice = "delivered".into();
+                } else if question.criteria.contains_key("delivered") {
+                    let about = self
+                        .field
+                        .is_none_or(|field| serde_json::to_string(&question.instructions).unwrap().contains(field));
+                    answer.choice = if self.delivers && about { "delivered" } else { "typed" }.into();
                 } else if question.criteria.contains_key("carried_out") && self.carries_out {
                     answer.choice = "carried_out".into();
                 }
@@ -258,7 +302,7 @@ async fn run(page: EditPage, delivers: bool, turns: Vec<Value>) -> (RunResult, V
 
 /// [`run`], for a caller that asks for a record.
 async fn run_for(page: EditPage, delivers: bool, turns: Vec<Value>, schema: Option<Value>) -> (RunResult, Vec<String>) {
-    let reads = Reads { scripted: ScriptedJev::new(Vec::new()), delivers, carries_out: false };
+    let reads = Reads { delivers, ..Default::default() };
     run_reading(page, reads, turns, schema).await
 }
 
@@ -275,6 +319,7 @@ async fn run_reading(
             "Edit the message.",
             RunOptions {
                 start: Some("https://example.test/".into()),
+                authorization: Some(Authorization { irreversible_actions: true }),
                 limits: Some(Limits { max_steps: Some(10), ..Default::default() }),
                 output_schema: schema.map(|schema| Arc::new(output_model(&schema).unwrap())),
                 ..Default::default()
@@ -379,8 +424,64 @@ async fn test_a_cited_field_resting_on_the_draft_is_refused_beside_one_quoting_t
 #[tokio::test]
 async fn test_a_refused_done_does_not_forget_the_text_a_failed_fill_left() {
     let page = EditPage { fill_fails: true, ..Default::default() };
-    let reads = Reads { scripted: ScriptedJev::new(Vec::new()), delivers: true, carries_out: true };
+    let reads = Reads { delivers: true, carries_out: true, ..Default::default() };
     let (result, told) = run_reading(page, reads, vec![edit(), done(), save(), done(), give_up()], None).await;
     assert_ne!(result.status, Status::Complete, "{result:?}");
     assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
+}
+
+/// An editor opened again on the saved message holds the words the run typed, after the page had shown them published.
+/// They were read off the newest page alone, so a done was refused over a save the site had taken.
+#[tokio::test]
+async fn test_a_saved_edit_completes_with_the_editor_open_again() {
+    let page = EditPage { saves: true, ..Default::default() };
+    let reopen = turn(json!({"tool": "click", "id": "3"}));
+    let (result, told) = run(page, true, vec![edit(), save(), reopen, done()]).await;
+    assert_eq!(result.status, Status::Complete, "{told:?}");
+}
+
+/// The same words on a page from before they were typed show nothing about whether the site took them.
+#[tokio::test]
+async fn test_words_shown_before_they_were_typed_do_not_complete_an_edit() {
+    let page = EditPage { proposed: true, ..Default::default() };
+    let (result, told) = run(page, true, vec![edit(), save(), done(), give_up()]).await;
+    assert_ne!(result.status, Status::Complete, "{result:?}");
+    assert!(told.last().unwrap().contains(REFUSED), "{told:?}");
+}
+
+/// A message saved and a note left in its field, each quoted: only the field whose text the task wants the site to take
+/// holds a done back. Jev was asked about the whole task, so the note was refused over the message's save.
+#[tokio::test]
+async fn test_a_draft_the_task_leaves_alone_does_not_hold_back_a_saved_edit() {
+    let note = turn(json!({"tool": "type", "id": "3", "text": NOTE}));
+    let both = turn(json!({"tool": "done", "answer": [
+        {"text": "The message says to ship on Friday.", "quotes": ["Ship on Friday."]},
+        {"text": "The note asks about parking.", "quotes": [NOTE]}
+    ]}));
+    for (field, completes) in [("Message", true), ("Notes", false)] {
+        let page = EditPage { saves: true, notes: true, ..Default::default() };
+        let reads = Reads { delivers: true, field: Some(field), ..Default::default() };
+        let turns = vec![note.clone(), edit(), save(), both.clone(), give_up()];
+        let (result, told) = run_reading(page, reads, turns, None).await;
+        assert_eq!(result.status == Status::Complete, completes, "{field}: {told:?}");
+        if !completes {
+            let last = told.last().unwrap();
+            assert!(last.contains(REFUSED) && last.contains("Notes"), "{told:?}");
+        }
+    }
+}
+
+/// The save sends the text a failed fill left in its form, so the question that authorizes it states that text: it was
+/// authorized without the words it would publish (#1856).
+#[tokio::test]
+async fn test_a_save_is_judged_with_the_text_a_failed_fill_left() {
+    for fill_fails in [true, false] {
+        let page = EditPage { saves: true, fill_fails, ..Default::default() };
+        let reads = Reads { delivers: true, ..Default::default() };
+        let asked = reads.asked.clone();
+        run_reading(page, reads, vec![edit(), save(), done()], None).await;
+        let asked = asked.lock().unwrap();
+        let gate = asked.iter().find(|question| question.contains("the run replaced")).expect("a question on the save");
+        assert!(gate.contains(OLD) && gate.contains("Bring snacks."), "{gate}");
+    }
 }

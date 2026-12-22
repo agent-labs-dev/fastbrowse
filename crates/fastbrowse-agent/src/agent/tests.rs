@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::acting::gate_questions;
-use super::helpers::{describe, unsent_fact};
+use super::helpers::{describe, unsent_fields};
 use super::state::{Edits, FailureCause, Flow, RunState, SiteFailure};
 use super::{Agent, Outcome};
 use crate::memory::{Fact, Notes};
@@ -617,7 +617,7 @@ fn test_a_typed_value_stays_unsent_through_reads_and_settings() {
     };
     let refused = HistoryEntry::new(Some(Operation::Done), None, StepOutcome::Failed, false);
     let history = [typed_into("Reference"), typed_into("Note"), tick, read, refused];
-    let fact = unsent_fact(&history, &page).expect("a fact");
+    let fact = super::helpers::unsent_fact(&unsent_fields(&history, &page)).expect("a fact");
     assert!(fact.contains("into Reference:"), "{fact}");
 }
 
@@ -625,13 +625,13 @@ fn test_a_typed_value_stays_unsent_through_reads_and_settings() {
 fn test_an_action_after_the_typing_may_have_sent_it() {
     let page = observation(&[holding("Reference", "REF-1")]);
     let pressed = HistoryEntry::new(Some(Operation::Click), Some("Send"), StepOutcome::Executed, false);
-    assert_eq!(unsent_fact(&[typed_into("Reference"), pressed.clone()], &page), None);
+    assert!(unsent_fields(&[typed_into("Reference"), pressed.clone()], &page).is_empty());
     let failed = HistoryEntry { outcome: StepOutcome::Failed, ..pressed };
-    assert!(unsent_fact(&[typed_into("Reference"), failed], &page).is_some());
+    assert_eq!(unsent_fields(&[typed_into("Reference"), failed], &page), ["Reference"]);
     let unfilled = HistoryEntry { outcome: StepOutcome::Failed, ..typed_into("Reference") };
-    assert_eq!(unsent_fact(std::slice::from_ref(&unfilled), &page), None);
-    let left = HistoryEntry { left_text: true, ..unfilled };
-    assert!(unsent_fact(&[left], &page).is_some(), "a failed fill that left its text");
+    assert!(unsent_fields(std::slice::from_ref(&unfilled), &page).is_empty());
+    let left = HistoryEntry { left_text: Some("REF-1".into()), ..unfilled };
+    assert_eq!(unsent_fields(&[left], &page), ["Reference"], "a failed fill that left its text");
 }
 
 /// Two threads to reply in: the first reply's "Your reply was posted." still showed beside the second thread's open
@@ -6306,15 +6306,15 @@ async fn test_a_quote_is_the_runs_draft_by_what_its_field_held_when_shown_and_by
     quote.control_context = Some(control);
     state.notes.remember_shown(&page, 1);
     state.notes.remember_typing(2, "doc-1", "field", "2026-12-01");
-    assert!(state.notes.is_draft(&quote, "2026-11-04"));
-    assert!(state.notes.is_draft(&quote, "Date: 2026-11-04"));
-    assert!(!state.notes.is_draft(&quote, "Changes saved"));
+    assert_eq!(state.notes.drafted_by_step(&quote, "2026-11-04"), Some(1));
+    assert_eq!(state.notes.drafted_by_step(&quote, "Date: 2026-11-04"), Some(1));
+    assert_eq!(state.notes.drafted_by_step(&quote, "Changes saved"), None);
     // A held value keeps the U+FEFF an editor draws an empty line with, which a capture's blocks lose.
     let held = vec![fastbrowse_core::models::Held { element: "field".into(), value: "Ship\n\u{feff}\nFriday".into() }];
     quote.control_context =
         quote.control_context.map(|control| fastbrowse_core::models::SourceControl { held, ..control });
     state.notes.remember_typing(1, "doc-1", "field", "Ship\n\u{feff}\nFriday");
-    assert!(state.notes.is_draft(&quote, "Ship\n\nFriday"));
+    assert_eq!(state.notes.drafted_by_step(&quote, "Ship\n\nFriday"), Some(1));
 }
 
 /// A step that typed into a control records the page, the document and the control the browser reported the text in,
@@ -6791,6 +6791,36 @@ fn a_save_ignores_fills_from_before_the_form_was_last_opened() {
     assert!(action.contains("which held 'Second old', with 'Second new'"), "{action}");
     assert!(action.contains("clicking 'Edit second'"), "{action}");
     assert!(!action.contains("First"), "{action}");
+}
+
+/// A fill that failed but left its text in the field is what the save sends: left out as a failed step, the save was
+/// authorized without the text it would publish (#1856).
+#[test]
+fn a_save_states_the_text_a_failed_fill_left() {
+    let field = Control { form_id: Some("form".into()), ..holding("Message", "Ship Friday Bring snacks") };
+    let save = Control { form_id: Some("form".into()), submit_semantics: Some("{}".into()), ..button("Save") };
+    let asked = |left: Option<&str>| {
+        let filled = HistoryEntry {
+            outcome: StepOutcome::Failed,
+            form_id: field.form_id.clone(),
+            left_text: left.map(str::to_string),
+            before: Some("Ship Monday".into()),
+            ..typed_into(&describe(&field))
+        };
+        let controls = [field.clone(), save.clone()];
+        let steps = super::acting::steps_taken(std::slice::from_ref(&filled), None).as_str().to_string();
+        let (_, action, _) =
+            gate_questions(&[filled], Operation::Click, &save, None, &controls, "document", None, &unmasked);
+        (steps, action)
+    };
+    let (steps, action) = asked(Some("Ship Friday Bring snacks"));
+    assert!(action.contains("which held 'Ship Monday', with 'Ship Friday Bring snacks'"), "{action}");
+    assert!(steps.contains("which failed but left the field holding 'Ship Friday Bring snacks'"), "{steps}");
+    let (steps, action) = asked(Some("<secret>"));
+    assert!(!action.contains("the run replaced"), "{action}");
+    assert!(steps.contains("left the field holding a secret value"), "{steps}");
+    let (steps, action) = asked(None);
+    assert!(steps.is_empty() && !action.contains("the run replaced"), "{steps}{action}");
 }
 
 #[test]

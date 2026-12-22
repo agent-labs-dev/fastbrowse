@@ -455,8 +455,12 @@ impl Agent {
         if act.outcome == StepOutcome::Executed && observation.dialog.is_none() {
             state.dialog_form.clone_from(&form);
         }
+        let left_text = act.landed.as_ref().filter(|_| act.outcome != StepOutcome::Executed).map(|landed| {
+            let left = landed.value.as_deref().filter(|_| !action.secret);
+            left.map_or_else(|| "<secret>".to_string(), |value| self.mask(value))
+        });
         // The field's value when the step began, which a later save states beside what the run typed over it.
-        let before = typed.as_ref().and(decision.target.as_ref()).and_then(|target| {
+        let before = typed.as_ref().or(left_text.as_ref()).and(decision.target.as_ref()).and_then(|target| {
             let held = observation.controls.iter().find(|c| c.id == target.id).filter(|c| !c.sensitive)?;
             Some(self.mask(held.value.as_deref().unwrap_or_default()))
         });
@@ -469,7 +473,7 @@ impl Agent {
             pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
             set,
-            left_text: act.outcome != StepOutcome::Executed && act.landed.is_some(),
+            left_text,
             // A step that dispatched nothing submitted nothing.
             submitted: decision
                 .target

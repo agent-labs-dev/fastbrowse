@@ -433,22 +433,23 @@ impl Notes {
         self.typed_within(control, self.steps_taken(evidence)?).map(|(step, _)| step).max()
     }
 
-    /// Whether `words`, quoted in `evidence`, lie within what the run typed and the field still held when the page was
-    /// read. A block can hold more than its field, as a table row does beside an edited cell, and the site's own words
-    /// there are not the run's. A page not yet read is judged against the latest typing.
-    pub(crate) fn is_draft(&self, evidence: &Evidence, words: &str) -> bool {
-        let Some(control) = evidence.control_context.as_ref() else { return false };
+    /// The last step that typed `words`, quoted in `evidence`, when they lie within what the run typed and the field
+    /// still held when the page was read. A block can hold more than its field, as a table row does beside an edited
+    /// cell, and the site's own words there are not the run's. A page not yet read is judged against the latest typing.
+    pub(crate) fn drafted_by_step(&self, evidence: &Evidence, words: &str) -> Option<usize> {
+        let control = evidence.control_context.as_ref()?;
         let taken = self.steps_taken(evidence).unwrap_or(usize::MAX);
         // A capture's blocks are trimmed by JavaScript, which counts U+FEFF as space, while a held value keeps it: an
         // editor drawing its empty lines with one had its draft, quoted across them, taken for the site's text.
         let spaced = |text: &str| text.replace('\u{feff}', " ");
         let words = spaced(words);
-        self.typed_within(control, taken).any(|(_, value)| {
+        let drafts = self.typed_within(control, taken).filter(|(_, value)| {
             let value = spaced(value);
             // A native field's block is written as its label and its value.
             crate::retrieval::holds_words(&value, &words)
                 || crate::retrieval::holds_words(&format!("{}: {value}", control.label), &words)
-        })
+        });
+        drafts.map(|(step, _)| step).max()
     }
 
     /// Drop what was read, keeping the run's typing and the time each page was shown: a done refused because nothing was
@@ -465,9 +466,9 @@ impl Notes {
         !self.typed.is_empty()
     }
 
-    /// Whether a field `control` names still holds what the run typed into it.
-    pub(crate) fn holds_typing(&self, control: &SourceControl) -> bool {
-        self.typed_within(control, usize::MAX).next().is_some()
+    /// The step that typed what each field of `control` still holds, for those the run typed into.
+    pub(crate) fn typing_held<'a>(&'a self, control: &'a SourceControl) -> impl Iterator<Item = usize> {
+        self.typed_within(control, usize::MAX).map(|(step, _)| step)
     }
 
     /// The fields of `control` holding what the run had typed into them by step `taken`, each with that step.

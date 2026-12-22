@@ -58,14 +58,15 @@ pub(crate) fn dialog_question(task: &str, dialog: Option<&Dialog>) -> Option<Nou
     ))
 }
 
-/// The fact, when there is one, that fields on this page hold a value the run typed with no later action that could
-/// have sent it.
+/// The fields on this page that hold a value the run typed with no later action that could have sent it.
 ///
 /// A typed value sits in the page until something sends it, which neither the field nor a read of it shows: a read of
 /// a filled form quoted the value beside the form's unpressed button, and Jev took that for the task done.
-pub(crate) fn unsent_fact(history: &[HistoryEntry], observation: &Observation) -> Option<String> {
+pub(crate) fn unsent_fields(history: &[HistoryEntry], observation: &Observation) -> Vec<String> {
     let mut fields = Vec::new();
-    for entry in history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed || entry.left_text) {
+    for entry in
+        history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed || entry.left_text.is_some())
+    {
         match entry.operation {
             Some(Operation::Fill) => fields.extend(entry.target.iter().cloned()),
             Some(Operation::Read | Operation::Select | Operation::Scroll | Operation::ScrollUp | Operation::Wait) => {}
@@ -76,7 +77,11 @@ pub(crate) fn unsent_fact(history: &[HistoryEntry], observation: &Observation) -
     let shown = |field: &String| {
         observation.controls.iter().any(|c| describe(c) == *field && c.value.as_deref().is_some_and(|v| !v.is_empty()))
     };
-    let fields = unique(fields.into_iter().filter(shown).rev());
+    unique(fields.into_iter().filter(shown).rev())
+}
+
+/// What is said of [`unsent_fields`], when there are any.
+pub(crate) fn unsent_fact(fields: &[String]) -> Option<String> {
     (!fields.is_empty()).then(|| {
         format!(
             "No action has sent what was typed into {}: the page holds the typed value, and it reaches the site only once the form's own control sends it.",
