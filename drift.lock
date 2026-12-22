@@ -13,12 +13,12 @@ sig = "94085317be828ee7"
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-cli/src/mcp/mod.rs"
-sig = "8218627c00e02c8c"
+sig = "227d3b2020c47e7f"
 
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-core/src/safety.rs"
-sig = "7c701931ddbb3a0f"
+sig = "229b4bf730d19200"
 
 [[bindings]]
 doc = "blog/agent-credentials-scoped.md"
@@ -78,7 +78,7 @@ sig = "501f827e25282848"
 [[bindings]]
 doc = "blog/mcp-browser-tool.md"
 target = "crates/fastbrowse-cli/src/mcp/mod.rs"
-sig = "8218627c00e02c8c"
+sig = "227d3b2020c47e7f"
 
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"
