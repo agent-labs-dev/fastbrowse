@@ -21,7 +21,7 @@ use crate::validation::{
 
 pub const TYPESAFE_URL: &str = "https://api.typesafe.ai";
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api";
-pub const OPENROUTER_MODEL: &str = "jev-1.14";
+pub const OPENROUTER_MODEL: &str = "jev-1.16";
 /// The SDK base URL Telnyx documents; it serves only its own models, and rejects a request that names none.
 pub const TELNYX_URL: &str = "https://api.telnyx.com/v2/ai/typesafe";
 pub const TELNYX_MODEL: &str = "telnyx/decision-flash";
