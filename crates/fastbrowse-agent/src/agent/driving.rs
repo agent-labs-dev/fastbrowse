@@ -486,6 +486,9 @@ impl Agent {
             approved: sent && state.approved,
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
+        if let (Some(target), Some(landed)) = (&decision.target, &act.landed) {
+            state.chat.typed_into(&target.id, &landed.element);
+        }
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
             && let Some(text) = &entry.text
             && entry.changed_site()

@@ -71,6 +71,8 @@ pub(super) struct Chat {
     planned_ids: HashMap<String, ControlIdentity>,
     /// The modal that was open when the queue was planned.
     planned_modal: Option<String>,
+    /// The control the latest typing named, and the one the browser reported the text in (`Self::typed_into`).
+    typed: Option<(String, String)>,
     /// The ids of the controls that were disabled when the queue was planned. A planned click on a delete that an
     /// earlier action disabled ran anyway and was refused as no progress; one the page enables meanwhile still runs.
     planned_disabled: HashSet<String>,
@@ -1170,6 +1172,11 @@ impl Agent {
 }
 
 impl Chat {
+    /// Text the model asked to type into the control `named` went into `holder`, as the browser reported it.
+    pub(super) fn typed_into(&mut self, named: &str, holder: &str) {
+        self.typed = Some((named.into(), holder.into()));
+    }
+
     /// The next planned action, while the page it was planned on keeps the controls the plan names. A plan is dropped
     /// once a popup opens, a named control goes or changes, or the document changes, and the model is told: after a
     /// popup or redraw the ids it named may mean other controls. A field taking a value changes the page but no
@@ -1177,6 +1184,21 @@ impl Chat {
     fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
         let next = self.queue.front()?;
         let planned_on = self.planned_on.as_ref();
+        // A key pressed in the field just typed into runs while that field still holds focus. Typing opens a list of
+        // suggestions, and some sites swap the field for another as it takes text: dropped as a changed page, the Enter
+        // that would have submitted the text was never sent, and the model spent its turn on the suggestions instead.
+        if let Act::Key { id, .. } = next
+            && let Some((named, holder)) = &self.typed
+            && *named == self.id_of(&observation.document_key, id)
+            && planned_on
+                .is_some_and(|(url, document, _)| (url, document) == (&observation.url, &observation.document_key))
+            && observation.modal == self.planned_modal
+            && observation.controls.iter().any(|control| control.id == *holder && control.focused == Some(true))
+        {
+            let holder = self.number(&observation.document_key, &holder.clone());
+            let Some(Act::Key { key, .. }) = self.queue.pop_front() else { return None };
+            return Some(Act::Key { id: holder, key });
+        }
         // A field taking a value changes only the page key; a done or give_up planned behind actions that changed the
         // page would end the run on what the model has not seen, as a submission's error banner or a "Load more"'s
         // results add text and no control.
@@ -1437,6 +1459,7 @@ impl Agent {
         state.chat.planned_ids = identities(observation);
         state.chat.planned_modal = observation.modal.clone();
         state.chat.planned_disabled = disabled_ids(observation);
+        state.chat.typed = None;
         Ok(first)
     }
 
@@ -2424,6 +2447,30 @@ mod tests {
                 .mask_text(&read.named(1, str::to_string))
                 .contains("read_text showed lines 3 to 3 of 9 of https://b.t")
         );
+    }
+
+    /// Wikipedia swaps its search box for a combobox as it takes text and opens suggestions over the page, and the
+    /// planned Enter was dropped as a changed page.
+    #[test]
+    fn an_enter_planned_behind_typing_runs_on_the_field_that_holds_the_text() {
+        let search = Control::new("main:1", "searchbox", "Search", [Operation::Fill]);
+        let before = page(std::slice::from_ref(&search));
+        let combobox = Control::new("main:2", "combobox", "Search", [Operation::Fill]);
+        let focused = Control { focused: Some(true), ..combobox.clone() };
+        let suggestion = Control { layer: Some(1), ..Control::new("main:3", "option", "Result", [Operation::Click]) };
+        let after = page(&[focused, suggestion.clone()]);
+        let enter = || {
+            let mut chat = planned(&before, Vec::new());
+            let id = chat.number("d", "main:1");
+            chat.queue = vec![Act::Key { id, key: "Enter".into() }].into();
+            chat.typed_into("main:1", "main:2");
+            chat
+        };
+        let mut chat = enter();
+        let holder = chat.number("d", "main:2");
+        assert_eq!(chat.queued(&Redactor::new(), &after), Some(Act::Key { id: holder, key: "Enter".into() }));
+        // Focus moved off the field: the plan is dropped as before.
+        assert_eq!(enter().queued(&Redactor::new(), &page(&[combobox, suggestion])), None);
     }
 
     /// The driver clicked `*` for a Save the list left out, and was told its plan was dropped because the page changed,
