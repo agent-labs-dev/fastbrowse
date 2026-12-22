@@ -1285,12 +1285,14 @@ impl CdpPage {
     async fn report_unread_frame(&self, session_id: &str, seconds: f64) {
         let frame = self.session.frame_sessions().into_iter().find(|(_, session)| session == session_id);
         let origin = match &frame {
-            Some((frame, _)) => self
-                .session
-                .send("Target.getTargetInfo", json!({"targetId": frame}), None)
-                .await
-                .ok()
-                .and_then(|info| info["targetInfo"]["url"].as_str().and_then(origin_of)),
+            Some((frame, _)) => timeout(
+                secs(FRAME_RETRY_SECONDS),
+                self.session.send("Target.getTargetInfo", json!({"targetId": frame}), None),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|info| info["targetInfo"]["url"].as_str().and_then(origin_of)),
             None => None,
         };
         self.session.0.trace.event("frame_unread", || {

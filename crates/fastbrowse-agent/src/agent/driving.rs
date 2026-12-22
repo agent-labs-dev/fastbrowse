@@ -486,9 +486,11 @@ impl Agent {
             approved: sent && state.approved,
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
-        if let (Some(target), Some(landed)) = (&decision.target, &act.landed) {
-            state.chat.typed_into(&target.id, &landed.element);
-        }
+        let typed = state.history.last().and_then(|entry| entry.text.clone());
+        state.chat.ran(match (&decision.target, &act.landed) {
+            (Some(target), Some(_)) => typed.map(|text| (target.id.clone(), text)),
+            _ => None,
+        });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
             && let Some(text) = &entry.text
             && entry.changed_site()

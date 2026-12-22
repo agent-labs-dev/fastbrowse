@@ -2373,6 +2373,8 @@ mod tests {
             "Where does the number `claims.1.claim` gives for how many records there are, or for a total of their \
              values, come from? `claims.1.quotes` are the passages it quotes."
         ));
+        // "The third image is X" was read as a count, and done refused for a claim with nothing to count.
+        assert!(count.criteria.values().any(|criterion| criterion.to_string().contains("says where one stands")));
     }
 
     /// One state holding every claim of a long answer passed Jev's limit, so no question was sent and every claim was

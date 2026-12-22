@@ -598,6 +598,10 @@ impl Page for FetchedPage {
         (loaded.scripts || frames > 0).then_some(Unread { scripts: loaded.scripts, frames, browser: self.browser })
     }
 
+    fn can_browse(&self) -> bool {
+        self.browser
+    }
+
     fn needs_browser(&self, message: String) -> BrowserError {
         self.needed_browser.store(true, Ordering::Relaxed);
         BrowserError::NeedsBrowser(message)

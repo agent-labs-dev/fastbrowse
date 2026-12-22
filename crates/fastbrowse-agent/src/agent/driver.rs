@@ -71,7 +71,7 @@ pub(super) struct Chat {
     planned_ids: HashMap<String, ControlIdentity>,
     /// The modal that was open when the queue was planned.
     planned_modal: Option<String>,
-    /// The control the latest typing named, and the one the browser reported the text in (`Self::typed_into`).
+    /// The control the latest action named and the text it typed there, set only while that action was typing.
     typed: Option<(String, String)>,
     /// The ids of the controls that were disabled when the queue was planned. A planned click on a delete that an
     /// earlier action disabled ran anyway and was refused as no progress; one the page enables meanwhile still runs.
@@ -1172,9 +1172,28 @@ impl Agent {
 }
 
 impl Chat {
-    /// Text the model asked to type into the control `named` went into `holder`, as the browser reported it.
-    pub(super) fn typed_into(&mut self, named: &str, holder: &str) {
-        self.typed = Some((named.into(), holder.into()));
+    /// Notes what the action just run typed, as the control it named and the text; `None` for any other action.
+    pub(super) fn ran(&mut self, typed: Option<(String, String)>) {
+        self.typed = typed;
+    }
+
+    /// The control a key planned right behind typing is pressed on: the focused one holding that text, in the frame
+    /// document of the field the plan named.
+    fn holder_of_typed(&self, observation: &Observation, id: &str) -> Option<String> {
+        let (named, text) = self.typed.as_ref()?;
+        if *named != self.id_of(&observation.document_key, id) {
+            return None;
+        }
+        let frame = &self.planned_ids.get(named)?.frame;
+        observation
+            .controls
+            .iter()
+            .find(|control| {
+                control.focused == Some(true)
+                    && control.value.as_deref() == Some(text.as_str())
+                    && identity(control).frame == *frame
+            })
+            .map(|control| control.id.clone())
     }
 
     /// The next planned action, while the page it was planned on keeps the controls the plan names. A plan is dropped
@@ -1184,18 +1203,15 @@ impl Chat {
     fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
         let next = self.queue.front()?;
         let planned_on = self.planned_on.as_ref();
-        // A key pressed in the field just typed into runs while that field still holds focus. Typing opens a list of
-        // suggestions, and some sites swap the field for another as it takes text: dropped as a changed page, the Enter
-        // that would have submitted the text was never sent, and the model spent its turn on the suggestions instead.
+        // Typing opens a list of suggestions, and some sites swap the field for another as it takes text: dropped as a
+        // changed page, the Enter that would have submitted the text was never sent.
         if let Act::Key { id, .. } = next
-            && let Some((named, holder)) = &self.typed
-            && *named == self.id_of(&observation.document_key, id)
             && planned_on
                 .is_some_and(|(url, document, _)| (url, document) == (&observation.url, &observation.document_key))
             && observation.modal == self.planned_modal
-            && observation.controls.iter().any(|control| control.id == *holder && control.focused == Some(true))
+            && let Some(holder) = self.holder_of_typed(observation, id)
         {
-            let holder = self.number(&observation.document_key, &holder.clone());
+            let holder = self.number(&observation.document_key, &holder);
             let Some(Act::Key { key, .. }) = self.queue.pop_front() else { return None };
             return Some(Act::Key { id: holder, key });
         }
@@ -1868,13 +1884,6 @@ impl Agent {
                 }
                 return Err(stop.into());
             }
-            // Fetching the address just read answers with the same markup, so asking for it again is asking for a
-            // browser: a challenge page served as content was fetched twice and then worked around (#1873).
-            Act::Goto { url }
-                if self.page.over_http() && self.linked(state, &observation.url, url) == observation.url =>
-            {
-                return Err(self.page.needs_browser("the model asked to load the page again".into()).into());
-            }
             // A page fetched over HTTP was never drawn: a browser opens it to show it.
             Act::Screenshot if self.page.over_http() => {
                 return Err(self.page.needs_browser("the model asked to see the page as drawn".into()).into());
@@ -2456,14 +2465,16 @@ mod tests {
         let search = Control::new("main:1", "searchbox", "Search", [Operation::Fill]);
         let before = page(std::slice::from_ref(&search));
         let combobox = Control::new("main:2", "combobox", "Search", [Operation::Fill]);
+        let combobox = Control { value: Some("Gödel".into()), ..combobox };
         let focused = Control { focused: Some(true), ..combobox.clone() };
+        let focused_field = || focused.clone();
         let suggestion = Control { layer: Some(1), ..Control::new("main:3", "option", "Result", [Operation::Click]) };
-        let after = page(&[focused, suggestion.clone()]);
+        let after = page(&[focused.clone(), suggestion.clone()]);
         let enter = || {
             let mut chat = planned(&before, Vec::new());
             let id = chat.number("d", "main:1");
             chat.queue = vec![Act::Key { id, key: "Enter".into() }].into();
-            chat.typed_into("main:1", "main:2");
+            chat.ran(Some(("main:1".into(), "Gödel".into())));
             chat
         };
         let mut chat = enter();
@@ -2471,6 +2482,9 @@ mod tests {
         assert_eq!(chat.queued(&Redactor::new(), &after), Some(Act::Key { id: holder, key: "Enter".into() }));
         // Focus moved off the field: the plan is dropped as before.
         assert_eq!(enter().queued(&Redactor::new(), &page(&[combobox, suggestion])), None);
+        // A form that reused the field for its next step no longer holds the text, and takes no Enter meant for it.
+        let next_step = Control { value: Some(String::new()), label: "House number".into(), ..focused_field() };
+        assert_eq!(enter().queued(&Redactor::new(), &page(&[next_step])), None);
     }
 
     /// The driver clicked `*` for a Save the list left out, and was told its plan was dropped because the page changed,

@@ -997,6 +997,11 @@ pub trait Page: Send + Sync {
         None
     }
 
+    /// Whether `needs_browser` can be answered: a run told to only fetch has no browser to go on to.
+    fn can_browse(&self) -> bool {
+        true
+    }
+
     /// The error that ends this run's page and sends it on to a browser.
     fn needs_browser(&self, message: String) -> BrowserError {
         BrowserError::NeedsBrowser(message)

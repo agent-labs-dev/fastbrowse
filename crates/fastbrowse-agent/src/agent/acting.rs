@@ -366,6 +366,11 @@ impl Agent {
                 self.gate_download(state, observation, decision, &caller_link(&shown)).await?;
                 let irreversible = navigation_question(&shown);
                 self.gate_question(state, observation, decision, &shown, Some(irreversible), &action, None).await?;
+                // Fetching the address just read answers with the same markup, so asking for it again is asking for
+                // a browser: a challenge page served as content was fetched twice and then worked around (#1873).
+                if self.page.over_http() && self.page.can_browse() && url == observation.url {
+                    return Err(self.page.needs_browser("the model asked to load the page again".into()).into());
+                }
                 Ok(Action { url: Some(url), ..Action::new(Operation::Navigate) })
             }
             Operation::Click | Operation::Enter => {
