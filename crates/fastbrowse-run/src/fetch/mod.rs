@@ -132,6 +132,7 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
             in_viewport: screen_of(start as i64) == 0,
             fields: block.fields.into_iter().map(|field| field.shifted(start as i64)).collect(),
             between: None,
+            from_control: false,
         });
         offset += 2;
     }
