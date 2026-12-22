@@ -153,7 +153,7 @@ Or keep a separate decision model:
 # Decision model (self-hosted Jev or another System One host)
 export FASTBROWSE_DECISION_SOURCE=custom       # or ollama (defaults to http://localhost:11434)
 export FASTBROWSE_DECISION_BASE_URL=http://localhost:8080
-export FASTBROWSE_DECISION_MODEL=jev-1.14
+export FASTBROWSE_DECISION_MODEL=jev-1.16
 ```
 
 - **No API keys required:** Leave `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` unset if your servers
