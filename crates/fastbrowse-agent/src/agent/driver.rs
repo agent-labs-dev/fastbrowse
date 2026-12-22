@@ -118,9 +118,9 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
-    /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
-    /// again stands as its reading.
-    pub(super) counts_told: HashSet<String>,
+    /// Whether the model was told what code's checks found against a done's values. It is told once, and its next
+    /// done stands (#1764).
+    pub(super) advised: bool,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
     pub(super) record: Option<OutputModel>,
     /// The latest accepted done's `data`, as the caller's schema validated it.
@@ -595,21 +595,19 @@ of them the task lets count, such as \"by Albert Einstein\", or null for all; ne
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
 that groups them and the group this claim counts; else null; a ranking of groups by their counts, such as the three \
-authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code replaces with \
+authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code checks against \
 the value it computes; for a minimum or maximum that names the record, the record's name, which code keeps as written, so it may appear again; do not repeat any other written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
 claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
-a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
-refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
-which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
-from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
-write code's value. When one is not, do not copy code's value: for a total or an extreme, set tally.scope to the \
-records the task names and write the value of the records left; for a count, keep the count you read, with the \
-quotes it rests on. Code tells you a count's records once: written again, your count stands as your reading of its \
-quotes, and the answer says it is not a count code checked.
+tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, or a count quotes \
+nothing. Code's own value only advises you. When code works out another value than a tally's or than data holds, or a \
+minimum or maximum at another record than the one a claim names, or cannot work a tally out, done waits once while you \
+are told what it found. It quotes the records code counted, each judged a record from its text alone, without the page \
+around it, which does not prove it is one, and names where on its page a record read apart from the page's text sits. \
+Your answer stands: send done again as it is, quoting the passages each such claim rests on, unless what you saw of the \
+page shows it is wrong.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -2689,21 +2687,15 @@ mod tests {
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("such as a page's own count of its results, has no tally"));
         assert!(SYSTEM.contains("or data stating one with no claim, has no tally"));
-        // A maximum written as a book's name was never checked against the book code found, and the wrong name shipped
-        // beside the right book's citation (#1741): done is refused for it now, and the driver is told it can be.
-        assert!(SYSTEM.contains("or a minimum or maximum names a record other than the one code finds at that value"));
         // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
-        // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
+        // A code gate over these values had the driver copy code's count of 1 over its right count of 0, told only the
+        // number and nothing of where the note Jev counted sat on the page (#1764).
+        assert!(SYSTEM.contains("Code's own value only advises you."));
         assert!(SYSTEM.contains("each judged a record from its text alone, without the page around it"));
-        assert!(SYSTEM.contains("for a total or an extreme, set tally.scope to the records the task names"));
-        // Jev took the header's thumbnail for a gallery image however asked, and the driver, told nothing of where it
-        // sat, copied code's 1 over its right count of 0 (#1764).
         assert!(SYSTEM.contains("names where on its page a record read apart from the page's text sits"));
-        assert!(SYSTEM.contains("from where each sits, whether each is a record the claim counts"));
-        assert!(SYSTEM.contains("for a count, keep the count you read, with the quotes it rests on"));
-        assert!(SYSTEM.contains("your count stands as your reading of its quotes"));
+        assert!(SYSTEM.contains("Your answer stands: send done again as it is"));
         assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));

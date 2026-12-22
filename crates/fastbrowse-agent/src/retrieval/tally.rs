@@ -97,13 +97,6 @@ impl Tally {
         }
     }
 
-    /// A count with no place, by what it counts; None for a total, an extreme or a place. Which notes such a count
-    /// covers is only which are records, Jev's leaning from each note's text, so its driver may stand by its own reading
-    /// once told which notes code counted. A total, an extreme or a place is arithmetic over records, which code checks.
-    pub fn counted(&self) -> Option<String> {
-        (self.op == Op::Count && self.rank.is_none()).then(|| dumps(&json!([self.records(), self.by, self.group])))
-    }
-
     /// The group a count per group counts, with the field that groups the records.
     pub fn grouped(&self) -> Option<(&str, &str)> {
         self.by.as_deref().zip(self.group.as_deref())

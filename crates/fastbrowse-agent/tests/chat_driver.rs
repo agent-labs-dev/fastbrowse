@@ -1886,83 +1886,67 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
-/// A done counting the quotes over `pages`, written as `written`: this capture reads each page as one note, which
-/// `Counting` judges one whole quote, and a done whose count disagrees with code's is refused.
-fn count_as(pages: &[&str], written: &str) -> Value {
+/// A done counting the quotes over `pages`, written as `written` and quoting `quotes`: this capture reads each page as
+/// one note, which `Counting` judges one whole quote.
+fn count_as(pages: &[&str], written: &str, quotes: &[&str]) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
         "by": null, "group": null, "written": written});
-    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages, "tally": tally, "within": null});
+    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": quotes, "pages": pages, "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
 }
 
+/// Which notes are records is Jev's leaning from each note's text, so code's count only advises: the driver is told it
+/// once, and the count it sends again stands as written (#1764).
 #[tokio::test]
-async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value() {
+async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
     let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
-    let page = QuotesPage::new(0);
+    let six = || count_as(&pages, "6", &["Quote 1b by Bob"]);
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
         json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
-        count_as(&pages, "6"),
-        count_as(&pages, "3"),
+        six(),
+        six(),
         give_up(),
     ]);
-    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
+    let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes are there on the whole site?").await;
     let told = driver.told(3);
     assert!(
         told.contains(
-            "done was refused: A claim's count is not the one code works out from every note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3' from these \
-             3 records read: 'Quote 1a by Ann"
+            "done is not refused, and its answer stands. Code checked it and found: Code works out another value than \
+             a claim writes, from every note read: the claim 'There are 6 quotes on the site.' writes '6' where code \
+             worked out '3' from these 3 records read: 'Quote 1a by Ann"
         ),
         "{told}"
     );
-    // The driver is told which notes code counted, and what to write when one is not a record the claim counts (#1764).
-    assert!(told.contains("If each is, write the count code found."), "{told}");
-    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
+    assert!(!told.contains("done was refused"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
-    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+    let answer = result.answer.unwrap_or_default();
+    assert!(answer.contains("There are 6 quotes on the site. [1]"), "{answer}");
+    assert!(!answer.contains("'3'"), "{answer}");
+    assert_eq!(result.citations.len(), 1, "{:?}", result.citations);
+    assert_eq!(result.citations[0].quote, "Quote 1b by Bob");
 }
 
-/// Jev's leaning that a note is a record is not proof of it: on an addon page with an empty gallery it took the header's
-/// thumbnail for a gallery image however the question was put, and the driver's right answer of 0 could not end the run
-/// (#1764). Told once which notes code counted, the driver's count written again stands as its reading of the passages
-/// it quotes, and the answer says it is no count code checked. A count of 0 has no record to cite, so it quotes what
-/// shows there are none.
+/// A count of 0 has no record to cite, so it quotes what shows there are none. Quoting nothing it rests on nothing,
+/// which is refused: the advice on its value is not.
 #[tokio::test]
-async fn test_a_count_the_driver_writes_again_stands_as_its_reading() {
+async fn test_a_count_of_none_quoting_nothing_goes_back_for_its_quote() {
     let page = "https://quotes.test/page/1/";
-    let none = |quotes: &[&str]| {
-        let mut done = count_as(&[page], "0");
-        done["actions"][0]["answer"][0]["quotes"] = json!(quotes);
-        done
-    };
-    let driver = Driver::new([count_as(&[page], "0"), none(&[]), none(&["Quote 1b by Bob"]), give_up()]);
+    let driver = Driver::new([count_as(&[page], "0", &[]), count_as(&[page], "0", &["Quote 1b by Bob"]), give_up()]);
     let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes by Zed are there?").await;
-    let first = driver.told(1);
-    assert!(
-        first.contains("writes '0' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"),
-        "{first}"
-    );
-    assert!(first.contains("you are told this once"), "{first}");
-    // Written again with nothing quoted, the count rests on nothing.
-    let second = driver.told(2);
-    assert!(second.contains("A count has no quote to rest on"), "{second}");
-    assert!(second.contains("the passage that shows there are none"), "{second}");
+    let told = driver.told(1);
+    assert!(told.contains("done was refused: A count has no quote to rest on"), "{told}");
+    assert!(told.contains("the passage that shows there are none"), "{told}");
+    assert!(told.contains("writes '0' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("There are 0 quotes"), "{answer}");
-    assert!(
-        answer.contains(
-            "the agent's count of the passages quoted, not a checked count: counting every note read gave '1'"
-        ),
-        "{answer}"
-    );
-    assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);
 }
 
 /// Jev judged an addon header's thumbnail a gallery image from its metadata alone, and the driver, told nothing of
-/// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The refusal names where each
-/// record read apart from the page's text sits on its page, and says code's count is a check made without the page, so
-/// the driver's count written again stands as its reading.
+/// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The advice names where each record
+/// read apart from the page's text sits on its page, and says code's count is a check made without the page, so the
+/// driver's count sent again stands.
 #[tokio::test]
 async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stands() {
     let page = "https://quotes.test/page/1/";
@@ -1990,13 +1974,10 @@ async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stand
         )),
         "{told}"
     );
-    assert!(told.contains("its count is a check on yours, not a correction"), "{told}");
-    assert!(told.contains("from where each note sits, whether each note quoted is one the claim counts"), "{told}");
-    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
+    assert!(told.contains("this is a check on your value, not a correction"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("The gallery holds 0 images"), "{answer}");
-    assert!(answer.contains("counting every note read gave '1'"), "{answer}");
 }
 
 /// Told only how many of a page's frames went unread, a driver on an addon page with an empty gallery took its 16
@@ -2047,22 +2028,20 @@ impl DecisionClient for ImagesCounted {
     }
 }
 
-/// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
-/// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
+/// A refused done is one action that changed nothing: spent as a recovery instead, two refused drafts ended the run
+/// `unverified` under the default stall budget before the corrected third one ran.
 #[tokio::test]
-async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
-    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+async fn test_two_refused_dones_stay_under_the_stall_budget_and_the_third_completes() {
+    let page = "https://quotes.test/page/1/";
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
-        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
-        count_as(&pages, "6"),
-        count_as(&pages, "5"),
-        count_as(&pages, "3"),
+        count_as(&[page], "1", &[]),
+        count_as(&[page], "1", &["a quote no page shows"]),
+        count_as(&[page], "1", &["Quote 1b by Bob"]),
         give_up(),
     ]);
-    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
+    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on this page?").await;
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
-    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+    assert!(result.answer.unwrap_or_default().contains("There are 1 quotes"));
 }
 
 #[tokio::test]

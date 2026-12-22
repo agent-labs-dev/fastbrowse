@@ -97,7 +97,7 @@ against that passage. Quotes in a written answer are checked word for word.
 
 | Failure | What fastbrowse does |
 |:--|:--|
-| Made-up or misread data | Quotes must match a page the run read. Counts and totals are computed by code. A done with unsupported claims is refused. |
+| Made-up or misread data | Quotes must match a page the run read, and a done with a claim that quotes nothing is refused. Code also works out counts and totals and tells the run once where its own differ; the run's answer stands. |
 | Duplicate orders or submissions | A mutation is never retried automatically. Only an untouched opening page is reloaded. A run that already committed what the task asked for is refused a second commit. |
 | Prompt injection from the page | The questions that allow an action see only the task and the page's origin, never the page text. Checks that do read the page can only refuse. |
 | Runaway cost | `--max-dollars`, `--max-steps` and `--max-seconds` stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. On a cloud browser the run starts, the spend limit also holds the browser and proxy cost the service has metered so far. |

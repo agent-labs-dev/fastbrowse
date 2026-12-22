@@ -8,7 +8,7 @@ fastbrowse splits a browser agent into four owners:
 - **The driver acts.** One LLM conversation, with the LLM purpose `action`, drives every run. Each turn it is told what its last actions did, then shown the page as `[id] role "name" = value` lines with states, headings and visible text in page order, with the ids new since its last look marked `*`. It returns a chain of tool actions: click, type, edit (one passage of a field's text replaced, the rest kept by code), type_secret (a secret by name), select, key, scroll, drag, goto, back, wait, dialog, screenshot, done and give_up. A screenshot comes back as an image on the next turn, and the last two stay in the conversation; a control marked drawn is one element, so a click presses its centre, and a drag on it follows a path the screenshot model draws. They run in order while the page keeps the same controls; once one opens, closes or loads something, the rest are dropped and the model is told, except that a key planned right behind typing is pressed on the focused field that holds the text. Reads change nothing, so reads planned together all run; an action planned behind a read waits and the model is told. Each turn shows its own page, and earlier turns stay as they were sent, their pages included, so a walk over many pages keeps what it read and the provider's cached prefix holds. A request that would not fit the model's context loses its earlier screenshots first, then earlier pages, oldest first, each left as a line naming its title and address and saying `read_text` with that address reads it without navigating, then what earlier turns read, each named so it can be read again, then the text outside the viewport.
 - **Jev judges what code gates on.** It answers the closed questions the gates need: whether an action is irreversible and whether the task asked for it, and which notes are a tally's records and which number in each is its field. It never picks a step of the run;
 - **An LLM helps where nothing can be copied.** With no start page given, the driver is told no page is open and opens one with `goto`. It writes an answer that has to be composed from the notes.
-- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim whose tally code cannot work out refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
+- **Code owns the gates.** Freshness and hit-tests before every input, no automatic retry of a mutation, authorization for irreversible actions, secret resolution and redaction, and budgets. A `done` quotes page text word for word: a quote no page shown to the model holds is refused back to it. No model reviews the written answer. A requested record that cannot be filled, a claim that quotes nothing and has no tally refuses the `done` back to the driver with the reason, and the run goes on: a refused done never ends a run. A value code works out only advises: the driver is told once where it differs, and its answer then stands. Whether the task's steps are done is the driver's call: no Jev check refuses its `done`. A `done` whose answer fails its checks on a page the site failed (an HTTP 404, say) ends as that failure.
 
 That loop runs in Rust, in [crates/](../crates): `fastbrowse-agent` holds the run loop, `fastbrowse-browser`
 the page and its indexing, `fastbrowse-clients` the Jev and LLM clients, and `fastbrowse-py` builds them as
@@ -332,23 +332,23 @@ from a screenshot or an element's markup is in the reader's words, so Jev is als
 it repeats, if any, and a repeat is not counted again. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
 answers with its record's name instead keeps that name once Jev picks the record it names among the records code
-found at that value; a name that identifies none of them is refused, with the record code found quoted to the driver.
+found at that value; a name that identifies none of them is a disagreement, with the record code found quoted to the
+driver.
 Amounts retain their currency symbol or ISO 4217 code when extracted. Code adds or compares only matching units,
 including within each group's minimum or maximum, and refuses to relabel a calculated value with another currency.
 An amount without a currency cannot be mixed with one that states a currency. No conversion rate or equivalence
 between a symbol and an ISO code is assumed.
 Packing continues only when fewer requests are needed or the rewritten claim text shrinks. Removing source-state
 metadata alone does not count as progress.
-Jev's answer that a note is a record is a leaning from the note's text, not proof, so the arithmetic is all a refused
-count, total or extreme proves. The refusal quotes the records code used and says so. For a total or an extreme, the
-driver writes code's value or narrows the tally's scope to the records the task names, and code refuses any other
-number however often it is written. For a count, the driver is told once which notes code counted. A count it writes
-again stands as its reading of the passages it quotes, and the answer says so beside code's count over every note
-read, so it is never shown as a count code checked. A count of 0 has no record to cite, so it cites the passage the
-driver quotes to show there are none, and is refused without one.
-A claim whose tally code cannot work out, such as one whose value is not written once in its text, one that names
-its record twice, or one whose records Jev left unjudged, is left out of the answer, and the driver is told
-the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
+Jev's answer that a note is a record is a leaning from the note's text, not proof, so code's value for a claim the
+driver wrote is advice and never refuses or changes the answer. When code works out another count, total or extreme
+than the claim writes, cannot work its tally out, or finds a data value that no claim's tally worked out, the first
+such `done` waits while the driver is told, with the records code used quoted to it. The answer it sends next stands as
+written. A claim whose value code did not confirm cites only what the driver quoted, never code's records, so one that
+quotes nothing is still refused: a count of 0 cites the passage that shows there are none.
+A composed claim whose tally code cannot work out, such as one whose value is not written once in its text, one that
+names its record twice, or one whose records Jev left unjudged, has no value of its own, so it is left out of the answer
+and the driver is told the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
 writes them, and every draft receives the steps as the run's own record. A composer that returns no claims has the done
 refused. Code refuses a done over a whole list, or the pages a task names, while a page of it is unread, and names
 that page to the driver. A run with a caller-supplied output schema has

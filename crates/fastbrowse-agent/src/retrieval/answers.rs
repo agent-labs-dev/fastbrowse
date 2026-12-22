@@ -1,6 +1,6 @@
 //! Answers built from notes: Jev's facts, each with the quotes it rests on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use fastbrowse_core::citations::{page_text, text_fragment};
 use fastbrowse_core::decision::DecisionClient;
@@ -65,9 +65,10 @@ pub struct ComposedAnswer {
     /// A composed claim lacked support, or its support could not be judged.
     #[serde(skip)]
     pub problem: Option<String>,
-    /// The counts, by `Tally::counted`, whose records `problem` lists to the driver for the first time this run.
+    /// What code's tally checks found against the value the driver wrote. Told to the driver once, and never a
+    /// reason to refuse or change the answer (#1764).
     #[serde(skip)]
-    pub told: Vec<String>,
+    pub advice: Option<String>,
 }
 
 impl Schema for Claim {
@@ -157,7 +158,7 @@ pub fn assemble_answer(claims: &[Claim], notes: &Notes, steps: &[Value]) -> Comp
         claims: claims.to_vec(),
         problem: None,
         citations: known.into_values().collect(),
-        told: Vec::new(),
+        advice: None,
     }
 }
 
@@ -191,10 +192,6 @@ impl Schema for AnswerDraft {
 /// extent, never by the composer: asked for the most expensive product after sorting by price descending, it called
 /// page 1 of 3 partial in 1 of 3 runs that Jev's coverage passed at 0.96, and the run ended unverified (#1194).
 type Drafted = (Option<Vec<String>>, bool, Vec<BoundClaim>);
-
-/// What the driver wrote its claims with: the counts it was already told the records of, and the data fields it gave
-/// a tally's value in.
-type DriverWrote<'a> = (&'a HashSet<String>, &'a [(String, Value)]);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1391,7 +1388,6 @@ pub(crate) async fn written_answer(
     ledger: Option<&Ledger>,
     reports: bool,
     steps: &[Value],
-    told: &HashSet<String>,
 ) -> Result<ComposedAnswer> {
     let claims = written
         .claims
@@ -1400,7 +1396,7 @@ pub(crate) async fn written_answer(
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(LLMError::schema)?;
     let answer = Composed { columns: None, numbered: written.numbered, claims: distinct_claims(claims), reduced: true };
-    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, Some((told, &written.fields))).await
+    finished_answer(jev, llm, task, answer, notes, ledger, reports, steps, Some(&written.fields)).await
 }
 
 /// Claims ready to finish: the table's columns, whether the list is numbered, and whether one request saw every note.
@@ -1412,8 +1408,8 @@ struct Composed {
 }
 
 /// The answer from `answer`'s claims, each tally worked out by code. `driver` is given when the driver wrote them,
-/// writing each tally's value as it worked it out: the counts it was already told the records of, and the data fields
-/// it gave a tally's value in; None for a composer's claims.
+/// writing each tally's value as it worked it out: the data fields it gave a tally's value in; None for a composer's
+/// claims.
 #[allow(clippy::too_many_arguments)]
 async fn finished_answer(
     jev: &dyn DecisionClient,
@@ -1424,27 +1420,28 @@ async fn finished_answer(
     ledger: Option<&Ledger>,
     reports: bool,
     steps: &[Value],
-    driver: Option<DriverWrote<'_>>,
+    driver: Option<&[(String, Value)]>,
 ) -> Result<ComposedAnswer> {
     let Composed { columns, numbered: numbers, claims, reduced } = answer;
-    let (claims, problem, told, data_problem) =
+    let (claims, problem, findings, data_finding) =
         worked_claims(jev, llm, task, claims, notes, ledger, steps, driver).await?;
     let claims = if numbers { numbered(claims) } else { claims };
     // Nothing was asked to be told, so the write-up is shown only where it holds and is never a shortfall.
     let problem = if reports { problem.or_else(|| (!reduced).then(|| UNREDUCED.to_string())) } else { None };
     // Data is the result whatever the write-up shows: a task asking to be told nothing shipped a lowest price of $489
     // its claim's tally worked out as $476.
-    let problem = [problem, data_problem].into_iter().flatten().reduce(|problem, data| format!("{problem} {data}"));
-    Ok(tabled(columns, ComposedAnswer { problem, told, ..assemble_answer(&claims, notes, steps) }))
+    let advice = [findings.filter(|_| reports), data_finding]
+        .into_iter()
+        .flatten()
+        .reduce(|findings, data| format!("{findings} {data}"));
+    Ok(tabled(columns, ComposedAnswer { problem, advice, ..assemble_answer(&claims, notes, steps) }))
 }
 
-/// `claims` with each tally's value worked out by code from every note read. A claim whose tally cannot be worked out,
-/// or that cites nothing, is left out, and the problem says why. A tally the driver wrote as a value other than the one
-/// code works out is also left out, with the value code found: the text the driver wrote around its value describes
-/// that value, so writing code's value into it could pair it with the wrong record. A count the driver was already
-/// told the records of, in `driver`, stands as its reading instead, and the third value is the counts told now. Each of
-/// the driver's data fields that states a value only a tally works out must be one a claim's tally worked out; the
-/// fourth value says which are not.
+/// `claims` with each tally's value worked out by code from every note read. A claim that cites nothing is left out,
+/// and the problem (the second value) says why, as is a composed claim whose tally cannot be worked out: it has no value
+/// of its own. A claim the driver wrote stays as written whatever its tally finds, citing what the driver quoted, and
+/// the third value says where code's check differs from it or could not be made. The fourth says which of the driver's
+/// data fields state a value no claim's tally worked out.
 #[allow(clippy::too_many_arguments)]
 async fn worked_claims(
     jev: &dyn DecisionClient,
@@ -1454,11 +1451,11 @@ async fn worked_claims(
     notes: &Notes,
     ledger: Option<&Ledger>,
     steps: &[Value],
-    driver: Option<DriverWrote<'_>>,
-) -> Result<(Vec<Claim>, Option<String>, Vec<String>, Option<String>)> {
-    let (driver, fields) = (driver.map(|(told, _)| told), driver.map_or(&[][..], |(_, fields)| fields));
+    driver: Option<&[(String, Value)]>,
+) -> Result<(Vec<Claim>, Option<String>, Option<String>, Option<String>)> {
+    let (written_by_driver, fields) = (driver.is_some(), driver.unwrap_or_default());
     if claims.is_empty() {
-        return Ok((Vec::new(), Some("The composer returned no claims.".into()), Vec::new(), None));
+        return Ok((Vec::new(), Some("The composer returned no claims.".into()), None, None));
     }
     let tokens = jev.profile().fit(None).tokens;
     // A record's name as tally.written puts that name in the computed part, so a claim that also copies it as a
@@ -1576,8 +1573,6 @@ async fn worked_claims(
     // was left out read a gallery's 4 of 14 rows as all the page held (#929).
     let mut untallied = Vec::new();
     let mut disagreed = Vec::new();
-    let mut miscounted = Vec::new();
-    let mut told = Vec::new();
     let mut uncited = Vec::new();
     let mut unshown = Vec::new();
     let mut unranked = Vec::new();
@@ -1627,6 +1622,16 @@ async fn worked_claims(
     };
     let listed = |texts: Vec<String>| texts.join("; ");
     let cites = |id: &String| facts.contains_key(id) || step_cited(id, steps).is_some();
+    // The driver's claim as it wrote it, resting on what it quoted: code's records hold code's value, so cited
+    // beside another value they would seem to support it.
+    let as_written = |claim: &BoundClaim, unshown: &mut Vec<String>, uncited: &mut Vec<String>| {
+        if claim.evidence_ids.iter().any(cites) {
+            return Some(Claim { tally: None, cells: None, ..claim.claim.clone() });
+        }
+        let counts = claim.tally.as_ref().is_some_and(|tally| tally.op == Op::Count);
+        if counts { unshown } else { uncited }.push(text::repr(&claim.text));
+        None
+    };
     let claims: Vec<Claim> = claims
         .into_iter()
         .enumerate()
@@ -1643,24 +1648,7 @@ async fn worked_claims(
                 None
             }
             (Some(Ok(done)), Some(tally))
-                if done.draft.is_none()
-                    && driver.is_some_and(|told| tally.counted().is_some_and(|count| told.contains(&count)))
-                    && done.value != tally.written =>
-            {
-                // Which notes are records is Jev's leaning from each note's text, not a fact code can prove: on an
-                // addon page with an empty gallery it took the header's thumbnail for a gallery image at 0.58 to 0.79
-                // however the question was put, and the driver's right count of 0 was refused until it copied code's
-                // 1 (#1764). Told once which notes code counted, the driver's count stands as its reading of what it
-                // quotes, and the answer says it is no count code checked.
-                if !claim.evidence_ids.iter().any(cites) {
-                    unshown.push(text::repr(&claim.text));
-                    return None;
-                }
-                let text = format!("{} ({READING} {})", claim.text, text::repr(&done.value));
-                Some(Claim { evidence_ids: claim.evidence_ids.clone(), tally: None, cells: None, text })
-            }
-            (Some(Ok(done)), Some(tally))
-                if done.draft.is_none() && driver.is_some() && done.value != tally.written =>
+                if done.draft.is_none() && written_by_driver && done.value != tally.written =>
             {
                 // The records are quoted so the driver can see what code counted: told only "from the 2 records
                 // read", it copied 2, then 1, then 6 as notes were read, though each was an advert or a logo and its
@@ -1673,20 +1661,13 @@ async fn worked_claims(
                     },
                     |winners| listed(texts(winners)),
                 );
-                let disagreement = format!(
+                disagreed.push(format!(
                     "the claim {} writes {} where code worked out {} from {from}",
                     text::repr(&claim.text),
                     text::repr(&tally.written),
                     text::repr(&done.value)
-                );
-                match tally.counted() {
-                    Some(count) => {
-                        told.push(count);
-                        miscounted.push(disagreement);
-                    }
-                    None => disagreed.push(disagreement),
-                }
-                None
+                ));
+                as_written(&claim, &mut unshown, &mut uncited)
             }
             (Some(Ok(done)), _) if done.draft.is_none() => {
                 // No record shows there are none, so a count of 0 cites what its writer quoted for it.
@@ -1698,25 +1679,17 @@ async fn worked_claims(
                 }
                 Some(claim.worked_fields(&done.value, evidence_ids, projected.get(&index).unwrap_or(&empty)))
             }
-            (Some(Ok(done)), _) => {
-                untallied.extend(done.draft.clone());
-                None
-            }
-            (Some(Err(Unworked::Draft(reason))), _) => {
-                untallied.push(reason.clone());
-                None
-            }
-            (Some(Err(Unworked::Notes { reason, notes: ids })), _) => {
-                untallied.push(format!("{reason} The notes: {}.", quoted(ids)));
-                None
-            }
-            (Some(Err(Unworked::Unjudged)), _) => {
-                unjudged = true;
-                None
-            }
-            (Some(Err(Unworked::Oversized)), _) => {
-                oversized = true;
-                None
+            (Some(unworked), _) => {
+                match unworked {
+                    Ok(done) => untallied.extend(done.draft.clone()),
+                    Err(Unworked::Draft(reason)) => untallied.push(reason.clone()),
+                    Err(Unworked::Notes { reason, notes: ids }) => {
+                        untallied.push(format!("{reason} The notes: {}.", quoted(ids)));
+                    }
+                    Err(Unworked::Unjudged) => unjudged = true,
+                    Err(Unworked::Oversized) => oversized = true,
+                }
+                written_by_driver.then(|| as_written(&claim, &mut unshown, &mut uncited)).flatten()
             }
             (None, _) if cites_nothing(&claim) => {
                 uncited.push(text::repr(&claim.text));
@@ -1725,41 +1698,34 @@ async fn worked_claims(
             (None, _) => Some(claim.claim),
         })
         .collect();
-    let mut problems = Vec::new();
+    // What a tally code cannot work out, or works out as another value, says about the claim: advice on a claim the
+    // driver wrote, and the reason a composed claim is missing.
+    let mut findings = Vec::new();
     if oversized {
-        problems.push("A composed claim's count, total or extreme needs more of its page as context than the decision model accepts.".to_string());
+        findings.push(
+            "A claim's count, total or extreme needs more of its page as context than the decision model accepts."
+                .to_string(),
+        );
     }
     if unjudged {
-        problems
-            .push("Jev left unanswered which records a composed claim's count, total or extreme covers.".to_string());
+        findings.push("Jev left unanswered which records a claim's count, total or extreme covers.".to_string());
     }
     if !untallied.is_empty() {
-        problems.push(format!(
-            "A composed claim's count, total or extreme could not be worked out from the notes: {}",
+        findings.push(format!(
+            "A claim's count, total or extreme could not be worked out from the notes: {}",
             untallied.join(" ")
         ));
     }
-    if !miscounted.is_empty() {
-        problems.push(format!(
-            "A claim's count is not the one code works out from every note read: {}. Code counted each note that a \
-             decision model, judging that note's text alone without the page around it, took for one record the \
-             claim counts; it does not see where on the page a note sits, so its count is a check on yours, not a \
-             correction. Decide from what you saw of the page, and from where each note sits, whether each note \
-             quoted is one the claim counts. If each is, write the count code found. If one is not, keep the count \
-             you read, with the quotes it rests on: you are told this once, and the answer then gives your count as \
-             your reading of those quotes, not as a count code checked.",
-            miscounted.join("; ")
-        ));
-    }
     if !disagreed.is_empty() {
-        problems.push(format!(
-            "A claim's total or extreme is not the one code works out from every note read: {}. Each record quoted \
-             was judged one from its text, which does not prove it is. Write each claim with the value code found and \
-             the record it belongs to, or, when a record quoted is not one the claim covers, set its tally.scope to \
-             the records the task names, such as where they are, and write the value of the records left.",
+        findings.push(format!(
+            "Code works out another value than a claim writes, from every note read: {}. Code takes for a record each \
+             note that a decision model, judging that note's text alone without the page around it, took for one the \
+             claim covers; it does not see where on the page a note sits, so this is a check on your value, not a \
+             correction.",
             disagreed.join("; ")
         ));
     }
+    let (mut problems, findings) = if written_by_driver { (Vec::new(), findings) } else { (findings, Vec::new()) };
     if !unshown.is_empty() {
         problems.push(format!(
             "A count has no quote to rest on: for {}, quote the passages it counts, or, for none, the passage that \
@@ -1785,12 +1751,12 @@ async fn worked_claims(
             format!("{} holds {}", text::repr(path), value.as_str().map_or_else(|| dumps(value), text::repr))
         })
         .collect();
-    let data_problem = (!untallied_fields.is_empty()).then(|| {
+    let data_finding = (!untallied_fields.is_empty()).then(|| {
         let worked = if computed.is_empty() {
-            "no claim's tally works out such a value: write it as a claim with a tally too".to_string()
+            "no claim's tally works out such a value".to_string()
         } else {
             format!(
-                "code worked out {} from the claims' tallies: give data the value code worked out",
+                "code worked out {} from the claims' tallies",
                 computed.iter().map(|value| text::repr(value)).collect::<Vec<_>>().join(", ")
             )
         };
@@ -1800,12 +1766,9 @@ async fn worked_claims(
             untallied_fields.join("; ")
         )
     });
-    Ok((claims, (!problems.is_empty()).then(|| problems.join(" ")), told, data_problem))
+    let joined = |all: Vec<String>| (!all.is_empty()).then(|| all.join(" "));
+    Ok((claims, joined(problems), joined(findings), data_finding))
 }
-
-/// Said after a count the driver was told once which notes code counted, and wrote again as it read them: what it rests
-/// on, and the count over every note read, so the answer never presents it as a count code checked.
-const READING: &str = "the agent's count of the passages quoted, not a checked count: counting every note read gave";
 
 /// The step an id such as "s3" cites, counted from 1 as the composer is shown them; None for any other id.
 fn step_cited<'a>(id: &str, steps: &'a [Value]) -> Option<(usize, &'a Value)> {
@@ -2039,6 +2002,7 @@ fn fact_evidence<'a>(notes: &'a Notes, id: &String) -> Option<&'a Evidence> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::Mutex;
 
     use serde_json::Value;
@@ -2238,20 +2202,11 @@ mod tests {
             within: None,
         };
         let written = WrittenAnswer::new(vec![(claim, Vec::new())], false).unwrap();
-        let answer = written_answer(
-            &StatedLowest,
-            &READS,
-            "Find the cheapest flight",
-            &written,
-            &notes,
-            None,
-            true,
-            &[],
-            &HashSet::new(),
-        )
-        .await
-        .unwrap();
-        let problem = answer.problem.expect("a minimum above the stated lowest is sent back");
+        let answer =
+            written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
+                .await
+                .unwrap();
+        let problem = answer.advice.expect("the driver is told a minimum is above the stated lowest");
         assert!(problem.contains("'$864'"), "{problem}");
         assert!(problem.contains("leave out the one at that"), "{problem}");
     }
@@ -2484,7 +2439,7 @@ mod tests {
     /// A cheapest fare checked at $476 in a claim shipped as $489 in data (#1789): code compares the data field with
     /// what the tallies worked out.
     #[tokio::test]
-    async fn test_a_data_field_that_disagrees_with_its_tally_goes_back() {
+    async fn test_a_data_field_that_disagrees_with_its_tally_is_advised_on() {
         let record = "Flight A costs $476";
         let capture: fastbrowse_core::page::Capture = serde_json::from_value(json!({
             "url": "https://flights.test/", "title": "Flights", "captured_at": "2026-11-22T00:00:00Z",
@@ -2522,27 +2477,19 @@ mod tests {
         let mut named = claim.clone();
         named.text = "The cheapest flight is Flight A.".into();
         named.tally.as_mut().unwrap().written = "Flight A".into();
-        for (claim, held, problem) in [(&claim, "$489", true), (&claim, "$476", false), (&named, "$476", false)] {
+        for (claim, held, differs) in [(&claim, "$489", true), (&claim, "$476", false), (&named, "$476", false)] {
             let written = WrittenAnswer::new(vec![(claim.clone(), Vec::new())], false)
                 .unwrap()
                 .with_fields(vec![("price".into(), json!(held))]);
-            let answer = written_answer(
-                &StatedLowest,
-                &READS,
-                "Find the cheapest flight",
-                &written,
-                &notes,
-                None,
-                true,
-                &[],
-                &HashSet::new(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(answer.problem.is_some(), problem, "{held}: {:?}", answer.problem);
-            if let Some(problem) = answer.problem {
-                assert!(problem.contains("'price' holds '$489'"), "{problem}");
-                assert!(problem.contains("code worked out '$476'"), "{problem}");
+            let answer =
+                written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
+                    .await
+                    .unwrap();
+            assert_eq!(answer.problem, None, "{held}");
+            assert_eq!(answer.advice.is_some(), differs, "{held}: {:?}", answer.advice);
+            if let Some(advice) = answer.advice {
+                assert!(advice.contains("'price' holds '$489'"), "{advice}");
+                assert!(advice.contains("code worked out '$476'"), "{advice}");
             }
         }
     }
@@ -2561,7 +2508,7 @@ mod tests {
             claims,
             citations: Vec::new(),
             problem: None,
-            told: Vec::new(),
+            advice: None,
         }
     }
 
@@ -3945,12 +3892,11 @@ mod tests {
         );
     }
 
-    /// Which notes are records is Jev's leaning, so the driver is told once which ones code counted (#1764): its count
-    /// written again then stands as its reading of what it quotes, marked as no count code checked. A total or extreme
-    /// is arithmetic over records it lists, and stays refused however often it is written; a reading quoting nothing
-    /// rests on nothing.
+    /// Code's value rests on which notes Jev takes for records, so it only advises the driver: the claim stays as the
+    /// driver wrote it, citing what it quoted and none of code's records, and a claim quoting nothing is still left out
+    /// (#1764). A composed claim has no value of its own, so code's fills it.
     #[tokio::test]
-    async fn a_count_told_once_stands_as_the_drivers_reading_and_a_total_never_does() {
+    async fn a_drivers_value_that_differs_from_codes_stands_and_is_advised_on() {
         let facts = [
             page_fact(0, "https://quotes.test/", "“One” by Ada"),
             page_fact(1, "https://quotes.test/", "“Two” by Ada"),
@@ -3960,50 +3906,28 @@ mod tests {
         let ids: Vec<String> = facts.iter().map(fact_id).collect();
         let notes = Notes::new(facts);
         let task = "How many quotes by Ada are there, and what do the products cost in total?";
-        let count = || tallied("There is 1 quote by Ada.", "1", tally::Op::Count, "quote", None, vec![ids[0].clone()]);
-        let sum = || tallied("The products cost £5.", "£5", tally::Op::Sum, "product", Some("price"), vec![]);
-        let mut told = HashSet::new();
-        let notes = &notes;
-        let run = |claims: Vec<Claim>, told: HashSet<String>| {
-            let member = if claims[0].tally.as_ref().unwrap().op == tally::Op::Count { "by Ada" } else { "Product" };
+        let count = tallied("There is 1 quote by Ada.", "1", tally::Op::Count, "quote", None, vec![ids[0].clone()]);
+        let sum =
+            tallied("The products cost £5.", "£5", tally::Op::Sum, "product", Some("price"), vec![ids[2].clone()]);
+        for (claim, member, found) in [(count.clone(), "by Ada", "'2'"), (sum, "Product", "'£12'")] {
+            let (text, quoted) = (claim.text.clone(), claim.evidence_ids.clone());
             let jev = Tallying::new(member, "£");
-            async move {
-                let claims = claims.into_iter().map(BoundClaim::from).collect();
-                worked_claims(&jev, &READS, task, claims, notes, None, &[], Some((&told, &[]))).await.unwrap()
-            }
-        };
-        // Written first, the count is refused with the records code counted, and code says it told them.
-        let (claims, problem, counted, _) = run(vec![count()], told.clone()).await;
-        assert!(claims.is_empty());
-        let problem = problem.unwrap();
-        assert!(problem.contains("writes '1' where code worked out '2' from these 2 records read"), "{problem}");
-        assert_eq!(counted, [count().tally.unwrap().counted().unwrap()]);
-        told.extend(counted);
-        // Written again, it stands, marked as the driver's reading beside code's count.
-        let (claims, problem, counted, _) = run(vec![count()], told.clone()).await;
-        assert_eq!(problem, None);
-        assert!(counted.is_empty());
-        assert_eq!(
-            claims,
-            [Claim::new(
-                "There is 1 quote by Ada. (the agent's count of the passages quoted, not a checked count: counting \
-                 every note read gave '2')",
-                vec![ids[0].clone()]
-            )]
-        );
-        // Quoting nothing, it rests on nothing.
-        let mut bare = count();
+            let claims = vec![BoundClaim::from(claim)];
+            let (claims, problem, advice, _) =
+                worked_claims(&jev, &READS, task, claims, &notes, None, &[], Some(&[])).await.unwrap();
+            assert_eq!(problem, None);
+            assert_eq!(claims, [Claim::new(&text, quoted)]);
+            let advice = advice.unwrap();
+            assert!(advice.contains(&format!("where code worked out {found} from these 2 records read")), "{advice}");
+        }
+        let mut bare = count;
         bare.evidence_ids.clear();
-        let (claims, problem, _, _) = run(vec![bare], told.clone()).await;
+        let jev = Tallying::new("by Ada", "£");
+        let claims = vec![BoundClaim::from(bare)];
+        let (claims, problem, _, _) =
+            worked_claims(&jev, &READS, task, claims, &notes, None, &[], Some(&[])).await.unwrap();
         assert!(claims.is_empty());
         assert!(problem.unwrap().contains("A count has no quote to rest on"));
-        // A total is never told as a count, so it stays refused.
-        let (claims, problem, counted, _) = run(vec![sum()], told.clone()).await;
-        assert!(claims.is_empty() && counted.is_empty());
-        assert!(problem.unwrap().contains("A claim's total or extreme is not the one code works out"));
-        told.insert(sum().tally.unwrap().counted().unwrap_or_default());
-        let (claims, _, _, _) = run(vec![sum()], told).await;
-        assert!(claims.is_empty(), "a total written again is still refused");
     }
 
     /// An extreme is the record code finds at it, from the number Jev says is the field: every record tied there is
