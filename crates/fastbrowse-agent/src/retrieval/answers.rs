@@ -1312,7 +1312,7 @@ impl WrittenClaim {
                 // Any other value is replaced where it stands, so a second copy would keep the driver's number.
                 let at: Vec<usize> = self.text.match_indices(tally.written.as_str()).map(|(at, _)| at).collect();
                 let at = match at[..] {
-                    [at] => at,
+                    [at] if !tally.written.trim().is_empty() => at,
                     [at, ..] if tally.names_record() && !tally.written.trim().is_empty() => at,
                     _ => {
                         return Err(format!(
@@ -1629,13 +1629,13 @@ async fn worked_claims(
     let listed = |texts: Vec<String>| texts.join("; ");
     let cites = |id: &String| facts.contains_key(id) || step_cited(id, steps).is_some();
     // The driver's claim as it wrote it, resting on what it quoted: code's records hold code's value, so cited
-    // beside another value they would seem to support it.
-    let as_written = |claim: &BoundClaim, unshown: &mut Vec<String>, uncited: &mut Vec<String>| {
-        if claim.evidence_ids.iter().any(cites) {
+    // beside another value they would seem to support it. A tally claim is told to quote none of its records, so one
+    // code does not confirm stands even with nothing quoted: left out, the check would have refused it.
+    let as_written = |claim: &BoundClaim, uncited: &mut Vec<String>| {
+        if claim.tally.is_some() || claim.evidence_ids.iter().any(cites) {
             return Some(Claim { tally: None, cells: None, ..claim.claim.clone() });
         }
-        let counts = claim.tally.as_ref().is_some_and(|tally| tally.op == Op::Count);
-        if counts { unshown } else { uncited }.push(text::repr(&claim.text));
+        uncited.push(text::repr(&claim.text));
         None
     };
     let claims: Vec<Claim> = claims
@@ -1648,7 +1648,7 @@ async fn worked_claims(
                     _ => unasked.push(text::repr(&claim.text)),
                 }
                 if written_by_driver {
-                    return as_written(&claim, &mut unshown, &mut uncited);
+                    return as_written(&claim, &mut uncited);
                 }
                 // Each reason it is left out is named, so one rewrite can fix both.
                 if cites_nothing(&claim) {
@@ -1675,7 +1675,7 @@ async fn worked_claims(
                     text::repr(&claim.text),
                     text::repr(&tally.written),
                 ));
-                as_written(&claim, &mut unshown, &mut uncited)
+                as_written(&claim, &mut uncited)
             }
             (Some(Ok(done)), _) if done.draft.is_none() => {
                 // No record shows there are none, so a count of 0 cites what its writer quoted for it.
@@ -1697,7 +1697,7 @@ async fn worked_claims(
                     Err(Unworked::Unjudged) => unjudged = true,
                     Err(Unworked::Oversized) => oversized = true,
                 }
-                written_by_driver.then(|| as_written(&claim, &mut unshown, &mut uncited)).flatten()
+                written_by_driver.then(|| as_written(&claim, &mut uncited)).flatten()
             }
             (None, _) if cites_nothing(&claim) => {
                 uncited.push(text::repr(&claim.text));
@@ -2212,9 +2212,10 @@ mod tests {
             written_answer(&StatedLowest, &READS, "Find the cheapest flight", &written, &notes, None, true, &[])
                 .await
                 .unwrap();
-        let problem = answer.advice.expect("the driver is told a minimum is above the stated lowest");
-        assert!(problem.contains("'$864'"), "{problem}");
-        assert!(problem.contains("leave out the one at that"), "{problem}");
+        assert_eq!(answer.problem, None, "the check only advises, though the claim quotes nothing");
+        let advice = answer.advice.expect("the driver is told a minimum is above the stated lowest");
+        assert!(advice.contains("'$864'"), "{advice}");
+        assert!(advice.contains("leave out the one at that"), "{advice}");
     }
 
     #[tokio::test]
@@ -3898,8 +3899,8 @@ mod tests {
     }
 
     /// Code's value rests on which notes Jev takes for records, so it only advises the driver: the claim stays as the
-    /// driver wrote it, citing what it quoted and none of code's records, and a claim quoting nothing is still left out
-    /// (#1764). A composed claim has no value of its own, so code's fills it.
+    /// driver wrote it, citing what it quoted and none of code's records, even when that is nothing (#1764). A composed
+    /// claim has no value of its own, so code's fills it.
     #[tokio::test]
     async fn a_drivers_value_that_differs_from_codes_stands_and_is_advised_on() {
         let facts = [
@@ -3927,12 +3928,14 @@ mod tests {
         }
         let mut bare = count;
         bare.evidence_ids.clear();
+        let text = bare.text.clone();
         let jev = Tallying::new("by Ada", "£");
         let claims = vec![BoundClaim::from(bare)];
-        let (claims, problem, _, _) =
+        let (claims, problem, advice, _) =
             worked_claims(&jev, &READS, task, claims, &notes, None, &[], Some(&[])).await.unwrap();
-        assert!(claims.is_empty());
-        assert!(problem.unwrap().contains("A count has no quote to rest on"));
+        assert_eq!(problem, None);
+        assert_eq!(claims, [Claim::new(&text, Vec::new())]);
+        assert!(advice.is_some());
     }
 
     /// An extreme is the record code finds at it, from the number Jev says is the field: every record tied there is

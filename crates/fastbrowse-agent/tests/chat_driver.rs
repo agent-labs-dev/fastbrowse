@@ -1385,8 +1385,8 @@ impl DecisionClient for Counted {
 
 /// An addon's gallery held no images, and the driver answered "The Gallery holds 0 images" with no tally. Refused, it
 /// was told only that a count of several records has a tally and that an answer no page's records back can be given up
-/// as partial, so it gave the count up as unsupported (#1764). The refusal names a count of none as one a tally backs,
-/// quoting what shows there are none, and the count written with one completes.
+/// as partial, so it gave the count up as unsupported (#1764). It is now told once that code checks a count only through
+/// a tally, and the count written with one completes.
 #[tokio::test]
 async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_with_one() {
     let page = "https://quotes.test/page/1/";
@@ -1925,16 +1925,15 @@ async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
     assert_eq!(result.citations[0].quote, "Quote 1b by Bob");
 }
 
-/// A count of 0 has no record to cite, so it quotes what shows there are none. Quoting nothing it rests on nothing,
-/// which is refused: the advice on its value is not.
+/// A tally claim is told to quote none of its records, so when code takes another count than the driver's, the claim
+/// quoting nothing is advised on and not refused (#1764).
 #[tokio::test]
-async fn test_a_count_of_none_quoting_nothing_goes_back_for_its_quote() {
+async fn test_a_count_quoting_nothing_that_code_disputes_is_advised_not_refused() {
     let page = "https://quotes.test/page/1/";
     let driver = Driver::new([count_as(&[page], "0", &[]), count_as(&[page], "0", &["Quote 1b by Bob"]), give_up()]);
     let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes by Zed are there?").await;
     let told = driver.told(1);
-    assert!(told.contains("done was refused: A count has no quote to rest on"), "{told}");
-    assert!(told.contains("the passage that shows there are none"), "{told}");
+    assert!(!told.contains("done was refused"), "{told}");
     assert!(told.contains("writes '0', while code took this note for a record: 'Quote 1a by Ann"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();

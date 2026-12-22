@@ -164,7 +164,7 @@ async fn a_small_numeric_price_matches_the_same_tallied_price() {
 
 #[tokio::test]
 #[should_panic(expected = "the same value as the computed tally must complete")]
-async fn a_different_numeric_price_is_refused() {
+async fn a_different_numeric_price_is_held() {
     // The control: reading a number by its value must not let a value other than the tally's through.
     check(json!(0.00000002), json!({"type":"number"})).await;
 }

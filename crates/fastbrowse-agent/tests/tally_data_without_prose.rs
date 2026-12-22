@@ -157,7 +157,7 @@ async fn check(intent: &'static str, price: u64) -> fastbrowse_core::models::Run
     .unwrap()
 }
 
-async fn refuses_mismatch(intent: &'static str) {
+async fn holds_a_mismatch(intent: &'static str) {
     let valid = check(intent, 476).await;
     assert_eq!(valid.status, Status::Complete, "a valid record should complete: {valid:?}");
     let invalid = check(intent, 489).await;
@@ -170,10 +170,10 @@ async fn refuses_mismatch(intent: &'static str) {
 
 #[tokio::test]
 async fn an_action_only_task_checks_its_structured_tally_value() {
-    refuses_mismatch("carried_out").await;
+    holds_a_mismatch("carried_out").await;
 }
 
 #[tokio::test]
 async fn a_screenshot_only_task_checks_its_structured_tally_value() {
-    refuses_mismatch("image").await;
+    holds_a_mismatch("image").await;
 }

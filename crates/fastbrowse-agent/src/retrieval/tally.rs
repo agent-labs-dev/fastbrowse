@@ -401,7 +401,7 @@ fn joined(records: &[Vec<String>], found: &[Candidate]) -> Option<Vec<Candidate>
 /// their value; None when Jev left it unanswered. Code kept the driver's name as the claim's value and compared it
 /// with nothing: a run that kept its own running maximum over paged listings named "We Are Robin" at GBP 53.90 while
 /// code's winner, cited beside it, was another book at GBP 54.81, and the wrong name shipped (#1741). Whether a name
-/// identifies a record is a judgement, so Jev chooses among the winners, and code refuses the claim when it picks none.
+/// identifies a record is a judgement, so Jev chooses among the winners, and code does not confirm the claim when it picks none.
 #[allow(clippy::too_many_arguments)]
 async fn names_winner(
     jev: &dyn DecisionClient,
@@ -2224,9 +2224,8 @@ pub(super) async fn work_selected_with_slots(
             // "USD" would otherwise have written a total of GBP values as USD.
             let field = text::repr(tally.field.as_deref().unwrap_or("value"));
             let draft = format!(
-                "tally.written {} is not a {field} in the unit the notes give it, as {} is. Write tally.written as the notes write the {field}; code writes the computed part in that form, so the claim's prose never repeats a unit written there.",
-                text::repr(&tally.written),
-                text::repr(&result.value)
+                "tally.written {} is not a {field} in the unit the notes give it. Write tally.written as the notes write the {field}, with its sign or code; code writes the computed part in that form, so the claim's prose never repeats a unit written there.",
+                text::repr(&tally.written)
             );
             worked.insert(index, Ok(Worked { draft: Some(draft), ..result }));
             continue;

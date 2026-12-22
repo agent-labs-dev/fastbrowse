@@ -356,10 +356,9 @@ impl Agent {
             if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url) {
                 return Err(failure.stop().into());
             }
+            // Advice waits for an answer that passes: told beside a refusal that its answer stands, the driver is told
+            // both to rewrite it and to send it again.
             self.refuse(state, Notice::new().quoted(self, &problem).rule(" Rewrite the answer."));
-            if let Some(advice) = &advice {
-                self.advise(state, advice);
-            }
             return Ok(None);
         }
         if let Some(advice) = advice {

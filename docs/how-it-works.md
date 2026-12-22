@@ -7,8 +7,8 @@ the page text it came from, or a status saying exactly why it stopped.
   page text and controls stay out of your agent's context.
 - **An LLM drives, code holds the gates.** One LLM conversation picks each step. Code checks every action before it
   runs, stops irreversible ones you have not allowed, and types secrets the model never sees.
-- **Answers are checked against the page.** Every quote is found word for word in a page the run read. Counts,
-  totals and rankings are computed by code, not written by a model.
+- **Answers are checked against the page.** Every quote is found word for word in a page the run read. Code also
+  works out counts, totals and rankings, and tells the run where its own differ.
 - **A run that cannot finish says why.** Each status has its own exit code, so a caller can branch on it.
 
 ## One run, step by step
@@ -97,7 +97,7 @@ against that passage. Quotes in a written answer are checked word for word.
 
 | Failure | What fastbrowse does |
 |:--|:--|
-| Made-up or misread data | Quotes must match a page the run read, and a done with a claim that quotes nothing is refused. Code also works out counts and totals and tells the run once where its own differ; the run's answer stands. |
+| Made-up or misread data | Quotes must match a page the run read, and a done with a claim that quotes nothing and computes nothing is refused. Code also works out counts and totals and tells the run once where its own differ; the run's answer stands. |
 | Duplicate orders or submissions | A mutation is never retried automatically. Only an untouched opening page is reloaded. A run that already committed what the task asked for is refused a second commit. |
 | Prompt injection from the page | The questions that allow an action see only the task and the page's origin, never the page text. Checks that do read the page can only refuse. |
 | Runaway cost | `--max-dollars`, `--max-steps` and `--max-seconds` stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. On a cloud browser the run starts, the spend limit also holds the browser and proxy cost the service has metered so far. |
