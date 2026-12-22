@@ -46,7 +46,7 @@ run, plus allowed origins to restrict which sites a run may open.
 
 **Your process can take part in a run.** The SDKs call back into your code while it runs:
 
-- `on_event` (`onEvent` in JavaScript) receives the browser, including a cloud live-view URL, then each step.
+- `on_event` (`onEvent` in JavaScript) receives the browser, including a cloud live-view URL, then each step, with any browser warning and notice that images are held back.
 - `on_frame`, in Python, streams JPEG frames of the active tab.
 - A secret resolver supplies a value only at the moment it is typed, on its own origin.
 - `until` checks the final address in your code before the run counts as complete.

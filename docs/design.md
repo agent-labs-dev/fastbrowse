@@ -540,7 +540,7 @@ reports anything. Python and the Rust `Agent` learn the run's arguments, and the
 answers is learnt as it is handed over, like `cdp_url`. Every reply, log line and printed request is masked by what
 was learnt, so a refusal (an unknown method, a value serde could not read, an unsupported `MCP-Protocol-Version`, the
 run's preflight check) quotes no credential a message carried. Only the members of a reply that can quote the caller
-are masked (a result, an error's message and data, an event, a progress or log note); the envelope (`jsonrpc`, `id`,
+are masked (a result, an error's message and data, an event, a progress or log note; serve masks each by its schema); the envelope (`jsonrpc`, `id`,
 `method`, an error's `code`) is the protocol's and stays as written, or a password `0` turned `"2.0"` into `"2.•"`.
 Input that is not JSON has no strings to learn from, so it is refused with a fixed message that quotes none of it. A
 JSON-RPC id is echoed whole to be matched, so a request whose id is itself an address with a credential is refused

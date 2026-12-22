@@ -13,6 +13,11 @@ class ConstructorCompatibilityTest {
     }
 
     @Test
+    void publishedEventConstructorSetsNoWarning() {
+        assertNull(new Event(null, null).browserWarning());
+    }
+
+    @Test
     void publishedBrowserConstructorDoesNotRequestLaunch() {
         BrowserOptions browser = new BrowserOptions(false, null, null, null, null, false, null, false,
                 null, null, null, null, null, false, null);

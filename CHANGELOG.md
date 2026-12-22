@@ -11,6 +11,12 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- The Go, Java and .NET clients no longer fail a run on a `browser_warning` or `images_held` event, which they
+  reported as an event of an unknown type. Each now reaches `OnEvent` as its own field of `Event`
+  ([#1858](https://github.com/agent-labs-dev/fastbrowse/issues/1858)).
+- `fastbrowse serve` now masks its replies and events by their schema, so a short address password no longer rewrites
+  a closed value: a password `att` sent a warning's reason as `not_•••ached`, which a client cannot parse
+  ([#1859](https://github.com/agent-labs-dev/fastbrowse/issues/1859)). Free text is masked as before.
 - A task that asks to read something, such as "Read the page title", is no longer judged as work with nothing to report,
   which could end a run `complete` with no answer after the run had spent steps looking for something to carry out
   ([#1847](https://github.com/agent-labs-dev/fastbrowse/issues/1847)).
