@@ -340,7 +340,11 @@ impl Agent {
         }
         // Code's checks of the driver's values are advice, told once: a code gate that refused them had the driver copy
         // code's count over its own right one (#1764).
-        let advice = answered.as_ref().and_then(|answer| answer.advice.clone()).or(data_advice);
+        let checked = answered.as_ref().and_then(|answer| answer.advice.clone()).or(data_advice);
+        let advice = [checked, state.chat.unchecked.clone()]
+            .into_iter()
+            .flatten()
+            .reduce(|checked, unchecked| format!("{checked} {unchecked}"));
         let advice = advice.filter(|_| !state.chat.advised);
         let problem = answered.as_ref().and_then(|answer| answer.problem.clone());
         if problem.is_some() || advice.is_some() {

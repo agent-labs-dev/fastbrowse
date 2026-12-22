@@ -121,6 +121,8 @@ pub(super) struct Chat {
     /// Whether the model was told what code's checks found against a done's values. It is told once, and its next
     /// done stands (#1764).
     pub(super) advised: bool,
+    /// What the latest done's data states that no claim's check covers, told with that check's findings.
+    pub(super) unchecked: Option<String>,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
     pub(super) record: Option<OutputModel>,
     /// The latest accepted done's `data`, as the caller's schema validated it.
@@ -601,10 +603,10 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
 claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, or a count quotes \
-nothing. Code's own value only advises you. When code works out another value than a tally's or than data holds, or a \
-minimum or maximum at another record than the one a claim names, or cannot work a tally out, done waits once while you \
-are told what it found. It quotes the records code counted, each judged a record from its text alone, without the page \
+tally, or a count quotes nothing. Code's check of your values only advises you. When a claim naming such a place, count \
+or total, or data stating one with no claim, has no tally, or code works out another value than a tally's or than data \
+holds, or a minimum or maximum at another record than the one a claim names, or cannot work a tally out, done waits once \
+while you are told what it found. It quotes the records code counted, each judged a record from its text alone, without the page \
 around it, which does not prove it is one, and names where on its page a record read apart from the page's text sits. \
 Your answer stands: send done again as it is, quoting the passages each such claim rests on, unless what you saw of the \
 page shows it is wrong.
@@ -1665,6 +1667,7 @@ impl Agent {
                 // field holding a value is a claim about the page, so it cites the text it came from, read into the
                 // evidence as a claim's quotes are: unchecked, a run ended complete on values no page showed.
                 state.chat.data = None;
+                state.chat.unchecked = None;
                 let mut cited_quotes = Vec::new();
                 let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
@@ -1732,31 +1735,24 @@ impl Agent {
                             .collect()
                     };
                     let (unranked, unasked) = (named(TallyNeed::Needs), named(TallyNeed::Unjudged));
-                    let tallied = answer.iter().any(WrittenClaim::ranges);
-                    let refusal = if !unasked.is_empty() {
-                        Some(Notice::new().rule("done was refused: Jev left unanswered whether data's ").quoted(
-                            self,
-                            &unasked.join(", "),
-                        ).rule(
-                            " names a record's place among records by a value, or a count or total of several records, \
-                             so it is not given as checked.",
-                        ))
-                    } else if !unranked.is_empty() && !tallied {
-                        Some(
-                            Notice::new()
-                                .rule("done was refused: data's ")
-                                .quoted(self, &unranked.join(", "))
-                                .rule(" names a record's place among records by a value it compares, or a count or total of several records, which code works out only from a claim's tally: write it as a claim with a tally too."),
-                        )
-                    } else {
-                        None
-                    };
-                    if let Some(refusal) = refusal {
-                        state.chat.data = None;
-                        state.chat.queue.clear();
-                        state.chat.notices.push(refusal);
-                        return Ok(None);
+                    // With claims written, their check compares each such field with what the tallies work out; these
+                    // are the fields it never sees.
+                    let mut unchecked = Vec::new();
+                    if !unasked.is_empty() {
+                        unchecked.push(format!(
+                            "Jev left unanswered whether data's {} names a record's place among records by a value, or \
+                             a count or total of several records, so it is not given as checked.",
+                            unasked.join(", ")
+                        ));
                     }
+                    if !unranked.is_empty() && answer.is_empty() {
+                        unchecked.push(format!(
+                            "data's {} names a record's place among records by a value it compares, or a count or \
+                             total of several records, which code checks only through a claim's tally.",
+                            unranked.join(", ")
+                        ));
+                    }
+                    state.chat.unchecked = (!unchecked.is_empty()).then(|| unchecked.join(" "));
                     tallied_fields = asked
                         .into_iter()
                         .zip(needs)
@@ -2687,12 +2683,13 @@ mod tests {
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("such as a page's own count of its results, has no tally"));
         assert!(SYSTEM.contains("or data stating one with no claim, has no tally"));
+        // Refused for a missing tally, a comparison of two quoted dates took a tally over 532 records (#1885).
+        assert!(SYSTEM.contains("Code's check of your values only advises you."));
         // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
         // A code gate over these values had the driver copy code's count of 1 over its right count of 0, told only the
         // number and nothing of where the note Jev counted sat on the page (#1764).
-        assert!(SYSTEM.contains("Code's own value only advises you."));
         assert!(SYSTEM.contains("each judged a record from its text alone, without the page around it"));
         assert!(SYSTEM.contains("names where on its page a record read apart from the page's text sits"));
         assert!(SYSTEM.contains("Your answer stands: send done again as it is"));

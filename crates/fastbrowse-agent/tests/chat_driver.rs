@@ -1419,48 +1419,44 @@ async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_wi
 /// The driver answered "the cheapest nonstop is British Airways at $1,087" with no tally, quoting that one flight,
 /// while the page listed one at $872: with no tally, nothing compared it with the other records (#1584). Told to flag
 /// such a claim itself, it wrote "the cheapest nonstop flight shown" and flagged it as one record's own value (#1789),
-/// so Jev judges each claim, and the driver's wording or word does not decide it.
+/// so Jev judges each claim, and the driver's wording or word does not decide it. The finding only advises: refused for
+/// it, a comparison of two quoted dates took a tally over 532 records (#1885).
 #[tokio::test]
-async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is_refused_and_told_back() {
+async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is_told_once_and_then_stands() {
     let claim =
         json!({"text": "The earliest date shown is a date.", "quotes": ["a date"], "tally": null, "within": null});
-    for (jev, refused) in [
+    for (jev, advised) in [
         (Arc::new(Placing(ScriptedJev::new(Vec::new()))) as Arc<dyn DecisionClient>, true),
         (Arc::new(ScriptedJev::new(Vec::new())), false),
     ] {
-        let driver = Driver::new([
-            json!({"next": "", "actions": [{"tool": "done", "answer": [claim.clone()], "numbered": false}]}),
-            give_up(),
-        ]);
+        let done = json!({"next": "", "actions": [{"tool": "done", "answer": [claim.clone()], "numbered": false}]});
+        let driver = Driver::new([done.clone(), done]);
         let result = run_with(Arc::new(DatePage::default()), driver.clone(), jev).await;
-        if refused {
+        if advised {
             let told = driver.told(1);
-            assert!(told.contains("done was refused"), "{told}");
-            assert!(told.contains("stands when code finds no record on those pages; these have none"), "{told}");
+            assert!(told.contains("done is not refused"), "{told}");
+            assert!(told.contains("these have none"), "{told}");
             assert!(told.contains("'The earliest date shown is a date.'"), "{told}");
-            // The refusal leaves giving up, which the system prompt states, to the driver: told it beside a refused count
-            // of none, the driver gave the count up as unsupported instead of writing 0 with a tally (#1764).
+            // Told it could give up beside a count of none, the driver gave the count up as unsupported (#1764).
             assert!(!told.contains("partial answer"), "{told}");
-        } else {
-            assert_eq!(result.status, Status::Complete, "{:?}", result.error);
         }
+        assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+        assert!(result.answer.unwrap_or_default().contains("The earliest date shown is a date."));
         assert!(driver.composed.lock().unwrap().is_empty(), "a composer was asked to write the answer instead");
     }
 }
 
-/// Data cited with no claim has no tally for code to work a place or count out by, so a field Jev judges to name one
-/// is refused, and the driver is told to write it as a claim with a tally (#1789).
+/// Data cited with no claim has no tally for code to work a place or count out by, so the driver is told of a field Jev
+/// judges to name one (#1789), and its data then stands.
 #[tokio::test]
-async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refused() {
+async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_told_once_and_then_stands() {
     let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
     let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{
-            "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
-            "cites": [{"field": "label", "quotes": ["a date"]}],
-        }]}),
-        give_up(),
-    ]);
+    let done = json!({"next": "", "actions": [{
+        "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
+        "cites": [{"field": "label", "quotes": ["a date"]}],
+    }]});
+    let driver = Driver::new([done.clone(), done]);
     let agent =
         Agent::new(Arc::new(DatePage::default()), Arc::new(Placing(ScriptedJev::new(Vec::new()))), driver.clone());
     let options = RunOptions {
@@ -1469,11 +1465,13 @@ async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refu
         output_schema: Some(Arc::new(model)),
         ..Default::default()
     };
-    agent.run("Open the date field and go to the next month.", options).await.expect("a result");
+    let result = agent.run("Open the date field and go to the next month.", options).await.expect("a result");
     let told = driver.told(1);
-    assert!(told.contains("done was refused: data's \"label\" names a record's place among records"), "{told}");
-    assert!(told.contains("write it as a claim with a tally too"), "{told}");
+    assert!(told.contains("done is not refused"), "{told}");
+    assert!(told.contains("data's \"label\" names a record's place among records"), "{told}");
     assert!(!told.contains("partial answer"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({"label": "Date"}));
 }
 
 #[tokio::test]
