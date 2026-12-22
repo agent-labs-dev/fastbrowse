@@ -700,10 +700,10 @@ def test_opening_a_notification_is_what_the_notification_graders_read(browser: t
     unread = next(t for t in TASKS if t.id == "mock-notifications-unread")
     opening = next(t for t in TASKS if t.id == "mock-notification-open")
     caller, site = browser
-    assert unread.check(_run(None, status=Status.BLOCKED), site) is None
+    assert unread.check(_run("Cut short."), site) is None
     assert opening.check(_run("14 March."), site) is not None, "the invoice was never opened"
     caller.post("/notifications/read", {"id": "invoice"})
-    assert unread.check(_run(None, status=Status.BLOCKED), site) is not None, "an opened entry is marked as read"
+    assert unread.check(_run("Cut short."), site) is not None, "an opened entry is marked as read"
     assert opening.check(_run("14 March."), site) is None
     caller.post("/notifications/read", {"id": "rota"})
     assert opening.check(_run("14 March."), site) is not None, "another entry was opened too"
