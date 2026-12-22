@@ -16,14 +16,20 @@ def step_action(operation: str, outcome: str | None, note: str | None) -> str:
     return action if not note else f"{action}: {note}"
 
 
-def turn_status(status: str, *, retryable: bool) -> str:
+def turn_status(status: str, *, retryable: bool, failure_kind: str | None = None) -> str:
     """Parallax's turn status for a run's ending, given as its wire value.
 
     A campaign installs the build it measures over the harness's own fastbrowse, so an earlier build's statuses
     (`unavailable`, `unverified`, `stuck` and the rest) arrive here too, and so does a result with no `retryable`
     field. A retryable ending is an outage the run did not cause, whatever status carries it, which Parallax judges as
     no agent failure; every other ending except `error` is graded on its answer.
+
+    A driver's give-up is the agent's own result, whatever it claims about the site: the product names a failure the
+    site reported in `failure_kind` instead, so `Chat/give-up` means none was. Read as a fault, a give-up after wrong
+    pagination was retried and its pass replaced the miss (#1878).
     """
+    if failure_kind == "Chat/give-up":
+        return "done"
     if retryable or status == "unavailable":
         return "unavailable"
     return "error" if status == "error" else "done"

@@ -363,7 +363,11 @@ def _run_result(
             item["page"] = seen_at[step.index]
         steps.append(item)
     return {
-        "status": turn_status(output.status, retryable=getattr(output, "retryable", False)),
+        "status": turn_status(
+            output.status,
+            retryable=getattr(output, "retryable", False),
+            failure_kind=getattr(output, "failure_kind", None),
+        ),
         "answer": result_answer(output.answer, output.data),
         "error": output.error,
         "final_page": page,
