@@ -871,14 +871,14 @@ impl OpenAICompatibleLLM {
         };
         // The gateway passes `cache_control` to Anthropic and Google, but an OpenAI model ignores it and writes its
         // cache at the end of each request instead, page and all. It takes OpenAI's own fields.
-        let explicit = self.provider == LLMProvider::Gateway
+        let explicit = self.cache_breakpoints
+            && self.provider == LLMProvider::Gateway
             && responses::takes_breakpoints(model)
             && messages.iter().any(|message| message.cache_through);
-        let mark = match (self.cache_breakpoints, explicit) {
-            (false, _) => None,
-            (true, false) => Some(("cache_control", json!({"type": "ephemeral"}))),
-            (true, true) => Some(("prompt_cache_breakpoint", json!({"mode": "explicit"}))),
-        };
+        let mark = self.cache_breakpoints.then(|| match explicit {
+            false => ("cache_control", json!({"type": "ephemeral"})),
+            true => ("prompt_cache_breakpoint", json!({"mode": "explicit"})),
+        });
         let mut wire_messages =
             messages.iter().map(|message| wire_message(message, mark.as_ref())).collect::<Result<Vec<_>, _>>()?;
         // Strict mode needs every property required and no defaults; a decoder without strict support (some local
