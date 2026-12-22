@@ -1930,7 +1930,7 @@ async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
 #[tokio::test]
 async fn test_a_count_quoting_nothing_that_code_disputes_is_advised_not_refused() {
     let page = "https://quotes.test/page/1/";
-    let driver = Driver::new([count_as(&[page], "0", &[]), count_as(&[page], "0", &["Quote 1b by Bob"]), give_up()]);
+    let driver = Driver::new([count_as(&[page], "0", &[]), count_as(&[page], "0", &[]), give_up()]);
     let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes by Zed are there?").await;
     let told = driver.told(1);
     assert!(!told.contains("done was refused"), "{told}");

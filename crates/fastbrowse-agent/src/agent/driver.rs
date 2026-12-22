@@ -599,8 +599,8 @@ the value it computes; for a minimum or maximum that names the record, the recor
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
 claim has tally and within null.
-  done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, or a count quotes nothing. Code's check of your values only advises you. When a claim naming such a place, count \
+  done is refused, and you are told why, when a quote is on no page shown to you, or a claim quotes nothing and has no \
+tally. Code's check of your values only advises you. When a claim naming such a place, count \
 or total, or data stating one with no claim, has no tally, or code works out another value than a tally's or than data \
 holds, or a minimum or maximum at another record than the one a claim names, or cannot work a tally out, done waits once \
 while you are told what it found. It quotes the records code counted, each judged a record from its text alone, without the page \

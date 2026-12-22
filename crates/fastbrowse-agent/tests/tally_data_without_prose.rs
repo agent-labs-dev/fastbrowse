@@ -164,7 +164,7 @@ async fn holds_a_mismatch(intent: &'static str) {
     assert_ne!(
         invalid.status,
         Status::Complete,
-        "data must not ship $489 when the claim's tally works out $476, even without prose: {invalid:?}"
+        "data holding $489 must wait when the claim's tally works out $476, even without prose: {invalid:?}"
     );
 }
 

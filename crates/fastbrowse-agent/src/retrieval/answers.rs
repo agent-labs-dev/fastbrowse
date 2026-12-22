@@ -149,7 +149,8 @@ pub fn assemble_answer(claims: &[Claim], notes: &Notes, steps: &[Value]) -> Comp
                     claim.evidence_ids.iter().filter_map(|id| step_cited(id, steps)).map(|(_, step)| step_link(step)),
                 )
                 .collect();
-            format!("{} {}", claim.text, links.join(" "))
+            // A claim the driver wrote can rest on no quote, so there is no link to write after it.
+            std::iter::once(claim.text.clone()).chain(links).collect::<Vec<_>>().join(" ")
         })
         .collect();
     ComposedAnswer {
@@ -1682,6 +1683,9 @@ async fn worked_claims(
                 let evidence_ids =
                     if done.evidence_ids.is_empty() { &claim.evidence_ids } else { &done.evidence_ids }.clone();
                 if !evidence_ids.iter().any(cites) {
+                    if written_by_driver {
+                        return as_written(&claim, &mut uncited);
+                    }
                     unshown.push(text::repr(&claim.text));
                     return None;
                 }
@@ -2166,6 +2170,43 @@ mod tests {
     }
 
     const NO_RECORD_CHOICE: &str = "no_record";
+
+    /// No record shows there are none, so a driver's count of 0 that code agrees with has no record to cite: quoting
+    /// nothing, it stands as a disputed one does, with no link written after it (#1764).
+    #[tokio::test]
+    async fn test_a_driver_written_count_of_zero_quoting_nothing_is_not_refused() {
+        let text = "No flights found.";
+        let capture: fastbrowse_core::page::Capture = serde_json::from_value(json!({
+            "url": "https://flights.test/", "title": "Flights", "captured_at": "2026-11-22T00:00:00Z",
+            "sha256": "capture", "text": text, "blocks": [],
+        }))
+        .unwrap();
+        let mut notes = Notes::default();
+        notes.remember_capture(&capture, 0);
+        let claim = WrittenClaim {
+            text: "There are 0 flights.".into(),
+            quotes: Vec::new(),
+            pages: vec!["https://flights.test/".into()],
+            tally: Some(Tally {
+                op: Op::Count,
+                of: "flight".into(),
+                scope: None,
+                field: None,
+                rank: None,
+                by: None,
+                group: None,
+                written: "0".into(),
+            }),
+            within: None,
+        };
+        let written = WrittenAnswer::new(vec![(claim, Vec::new())], false).unwrap();
+        let answer = written_answer(&StatedLowest, &READS, "Count the flights", &written, &notes, None, true, &[])
+            .await
+            .unwrap();
+        assert_eq!(answer.problem, None, "{answer:?}");
+        assert_eq!(answer.advice, None, "{answer:?}");
+        assert_eq!(answer.linked_answer, "There are 0 flights.");
+    }
 
     /// The claim the driver wrote in #1584 now carries a tally, so the stated-extreme check of #1575 runs on it: a
     /// minimum worked from the one record read is sent back while the page states a lower one across its records.

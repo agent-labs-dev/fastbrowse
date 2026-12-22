@@ -346,7 +346,8 @@ than the claim writes, cannot work its tally out, or finds a data value that no 
 such `done` waits while the driver is told, with the records code took quoted to it and code's own value left unsaid: told
 that value, the driver copied it over its own right one. The answer it sends next stands as written. A claim whose value
 code did not confirm cites only what the driver quoted, never code's records, and stands with no citation when the driver
-quoted nothing. A count of 0 that code agrees with still cites the passage that shows there are none.
+quoted nothing. That holds for a count of 0 too, which has no record to cite: it cites what the driver quoted to show
+there are none.
 A composed claim whose tally code cannot work out, such as one that
 names its record twice or one whose records Jev left unjudged, has no value of its own, so it is left out of the answer
 and the driver is told the reason. No model judges the written claims against their quotes, the task or the run's steps: the composer
