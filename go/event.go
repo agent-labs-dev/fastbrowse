@@ -21,6 +21,8 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &tagged); err != nil {
 		return err
 	}
+	// A caller may decode into an Event it has used, whose earlier field would stay set beside the new one.
+	*e = Event{}
 	switch tagged.Type {
 	case "browser":
 		e.Browser = new(BrowserEvent)

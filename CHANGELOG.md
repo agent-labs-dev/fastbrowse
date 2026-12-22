@@ -17,6 +17,10 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - `fastbrowse serve` now masks its replies and events by their schema, so a short address password no longer rewrites
   a closed value: a password `att` sent a warning's reason as `not_•••ached`, which a client cannot parse
   ([#1859](https://github.com/agent-labs-dev/fastbrowse/issues/1859)). Free text is masked as before.
+- The MCP server masks a `browse` result by its schema too: a password `plet` sent the status `complete` as `com••••e`,
+  and `ext` the content type `text` as `t•••`. It now also masks the keys of `data`, and a password holding a quote in
+  the text block, which both went out unmasked.
+- The Go client's `Event` clears its earlier field when a second event is decoded into it.
 - A task that asks to read something, such as "Read the page title", is no longer judged as work with nothing to report,
   which could end a run `complete` with no answer after the run had spent steps looking for something to carry out
   ([#1847](https://github.com/agent-labs-dev/fastbrowse/issues/1847)).
