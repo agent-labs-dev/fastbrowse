@@ -263,7 +263,11 @@ fn shown_blocks(capture: &Capture) -> Vec<(&Block, String)> {
         let text = page.slice(block.start, block.end);
         let text = match block.kind {
             BlockKind::Heading => format!("# {text}"),
-            _ if block.bold => format!("**{text}**"),
+            // Line by line, as a quote may hold any of the lines and is unmarked line by line.
+            _ if block.bold => {
+                let marked = |line: &str| if line.is_empty() { String::new() } else { format!("**{line}**") };
+                text.split('\n').map(marked).collect::<Vec<_>>().join("\n")
+            }
             _ => text.to_string(),
         };
         let text = match item_mark(items, &block.item_path) {
@@ -427,7 +431,10 @@ fn q(value: &str) -> String {
 mod tests {
     #[test]
     fn a_quote_copied_with_the_bold_mark_is_the_page_s_words() {
-        assert_eq!(super::unmarked("**Known limitations**", &Default::default()).as_deref(), Some("Known limitations"));
+        assert_eq!(
+            super::unmarked("**Known**\n**limitations**", &Default::default()).as_deref(),
+            Some("Known\nlimitations")
+        );
     }
 
     use super::*;
