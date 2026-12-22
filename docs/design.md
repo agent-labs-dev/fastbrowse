@@ -193,7 +193,7 @@ offered as what it has. A disabled control is kept offering nothing, as a browse
 that fieldset's first legend), or by `aria-disabled="true"` on it or around it, so a disabled next link is no next page
 and a click on one follows nothing. A step only a browser can
 take starts one on the same page, and the run carries on with
-what it knows. The read keeps the cookies each response sets, a redirect's included, as a browser keeps them. The
+what it knows. A `goto` to the address just read is such a step, since fetching it again would answer with the same markup. The read keeps the cookies each response sets, a redirect's included, as a browser keeps them. The
 browser starts with them at the last address the read asked for, past the redirects it followed, so a single-use sign-in
 link the read spent is not asked for again. Only a browser the run starts with no profile takes the cookies: a browser the caller handed over, the extension's
 and a profile keep their own sessions, which a cookie of the same name would overwrite. The driver is told the start it was given, and opens it again where a server
