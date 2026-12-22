@@ -109,7 +109,8 @@ against that passage. Quotes in a written answer are checked word for word.
 You do not have to choose up front.
 
 - **HTTP first.** Unless the run uses your own Chrome, it reads pages over plain HTTP and opens a browser only when
-  a step needs one. `--fetch` never opens a browser, and `--browser` starts one from the first step.
+  a step needs one, such as a click or asking again for the address it has just read. `--fetch` never opens a browser,
+  and `--browser` starts one from the first step.
 Reading the page and checking the answer always run live.
 
 **Bot checks and rate limits.** An AI model does not bypass website rate limits or CAPTCHAs on its own; access
