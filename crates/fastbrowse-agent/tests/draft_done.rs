@@ -362,7 +362,12 @@ async fn test_a_saved_edit_completes_on_the_published_text() {
 /// A task that leaves saving to the person is done with the draft in the field.
 #[tokio::test]
 async fn test_a_draft_completes_a_task_that_asks_only_for_it_to_be_filled_in() {
-    let (result, told) = run(EditPage::default(), false, vec![edit(), done()]).await;
+    let reads = Reads::default();
+    let asked = reads.asked.clone();
+    let (result, told) = run_reading(EditPage::default(), reads, vec![edit(), done()], None).await;
+    // The draft rests on more than one of the done's checks, and its field is put to Jev once.
+    let delivery = asked.lock().unwrap().iter().filter(|question| question.contains("\"delivered\"")).count();
+    assert_eq!(delivery, 1);
     assert_eq!(result.status, Status::Complete, "{told:?}");
 }
 

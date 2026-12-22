@@ -221,13 +221,16 @@ impl Agent {
         const TYPED: &str = "text this run typed, still in its field, which shows what was typed and not that the site \
             took it.";
         let mut quotes_page = false;
+        // A field can rest on each check below, and is put to Jev once.
+        let mut asked = HashSet::new();
         if let Some(cited) = state.chat.rests_on_typing.clone() {
             if cited.typed_by.is_empty() {
                 return Ok(None);
             }
             quotes_page = cited.quotes_page;
             let why = Notice::new().rule("it rests on ").rule(TYPED);
-            if let Some(refusal) = self.wanted_more(state, observation, typed_into(state, cited.typed_by), why).await? {
+            let fields = typed_into(state, cited.typed_by);
+            if let Some(refusal) = self.wanted_more(state, observation, &mut asked, fields, why).await? {
                 return Ok(Some(refusal));
             }
         }
@@ -235,7 +238,7 @@ impl Agent {
         let unsent = unsent_fields(&state.history, observation);
         if let Some(fact) = unsent_fact(&unsent) {
             let why = Notice::new().quoted(self, &fact);
-            if let Some(refusal) = self.wanted_more(state, observation, unsent, why).await? {
+            if let Some(refusal) = self.wanted_more(state, observation, &mut asked, unsent, why).await? {
                 return Ok(Some(refusal));
             }
         }
@@ -247,7 +250,8 @@ impl Agent {
         let controls = capture.blocks.iter().filter_map(|block| block.control_context.as_ref());
         let held: Vec<usize> = controls.flat_map(|control| state.notes.typing_held(control)).collect();
         let why = Notice::new().rule("a field still holds ").rule(TYPED);
-        self.wanted_more(state, observation, typed_into(state, held), why).await
+        let fields = typed_into(state, held);
+        self.wanted_more(state, observation, &mut asked, fields, why).await
     }
 
     /// `why` as a refusal naming the first of `fields` whose text the task wants the site to take; None when it wants
@@ -256,10 +260,14 @@ impl Agent {
         &self,
         state: &mut RunState,
         observation: &Observation,
+        asked: &mut HashSet<String>,
         fields: Vec<String>,
         why: Notice,
     ) -> Step<Option<Notice>> {
-        for field in crate::memory::unique(fields) {
+        for field in fields {
+            if !asked.insert(field.clone()) {
+                continue;
+            }
             if self.asks_to_deliver(state, observation, &field).await? {
                 return Ok(Some(
                     why.rule(" The task asks for more than typing it into ").quoted(self, &text::repr(&field)).rule(
