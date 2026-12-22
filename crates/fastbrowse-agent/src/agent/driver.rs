@@ -568,7 +568,10 @@ text is one self-contained sentence, read alone with its own quotes, so it names
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
-a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. Give an empty answer \
+a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. A \
+control's label, such as a picture's or a link's, is often not page text: quote the page's own writing of those words, \
+finding it with read_text before done when it is not in front of you. A quote is never a page's address, which every \
+quote is already cited with. Give an empty answer \
 only when the task asks to be told nothing; a task that asks to have a page read for it is answered with what the page \
 says, quoted. When done has a data field, data is the record the caller's schema describes, written from the pages \
 shown to you, and done is refused with the schema's error when data does not fit it. A field the schema allows to be \
@@ -1792,7 +1795,8 @@ impl Agent {
                                     Notice::new()
                                         .rule("no page shown to you in this run shows ")
                                         .quoted(self, &listed(&missing))
-                                        .rule(" word for word. Quote a page's text exactly, or carry out what is left"),
+                                        .rule(" word for word. Quote a page's text exactly (a control's label and a page's address are not its text, and \
+                                                every quote is cited with its page's address), or carry out what is left"),
                                 );
                             }
                             if !unshown.is_empty() {
@@ -2688,6 +2692,10 @@ mod tests {
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
         assert!(SYSTEM.contains("refused when such a field cites none"));
         assert!(SYSTEM.contains("A heading's `# ` is not page text"));
+        // Gallery titles quoted as their pictures' labels, and a page's address quoted as its text, were refused
+        // (#1880).
+        assert!(SYSTEM.contains("is often not page text: quote the page's own writing of those words"));
+        assert!(SYSTEM.contains("A quote is never a page's address"));
     }
 
     /// A flights search ended with an empty done, and the read that stood in for it picked the filter label "Nonstop"

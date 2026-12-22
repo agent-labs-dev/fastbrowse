@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- Fewer done calls are refused for quoting what is not page text ([#1880](https://github.com/agent-labs-dev/fastbrowse/issues/1880)). The driver is told that a control's label is often not the page's writing, to find the page's own words with `read_text`, and never to quote a page's address, which every quote is already cited with.
 - A list of names is no longer asked for a tally it cannot have ([#1882](https://github.com/agent-labs-dev/fastbrowse/issues/1882)). The question of whether a claim counts or totals records now asks first whether the claim writes such a number at all.
 - A written claim may name the record it is about twice, such as "of httpx and requests, the later release is httpx" ([#1883](https://github.com/agent-labs-dev/fastbrowse/issues/1883)). Code keeps a record's name as written, so it substitutes nothing and no longer refuses the claim.
 - A planned Enter now runs on the focused field that holds the typed text ([#1872](https://github.com/agent-labs-dev/fastbrowse/issues/1872)). Wikipedia swaps its search box for another as text goes in and opens suggestions over the page, so the Enter was dropped as a changed page and the search was never submitted.
