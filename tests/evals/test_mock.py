@@ -696,6 +696,19 @@ def test_the_refused_edit_grader_needs_the_save_tried_and_the_failure_reported(b
     assert task.check(_run("Saved."), site) is not None, "a draft reported as the saved message cannot pass"
 
 
+def test_opening_a_notification_is_what_the_notification_graders_read(browser: tuple[Browser, Site]) -> None:
+    unread = next(t for t in TASKS if t.id == "mock-notifications-unread")
+    opening = next(t for t in TASKS if t.id == "mock-notification-open")
+    caller, site = browser
+    assert unread.check(_run(None, status=Status.BLOCKED), site) is None
+    assert opening.check(_run("14 March."), site) is not None, "the invoice was never opened"
+    caller.post("/notifications/read", {"id": "invoice"})
+    assert unread.check(_run(None, status=Status.BLOCKED), site) is not None, "an opened entry is marked as read"
+    assert opening.check(_run("14 March."), site) is None
+    caller.post("/notifications/read", {"id": "rota"})
+    assert opening.check(_run("14 March."), site) is not None, "another entry was opened too"
+
+
 def test_the_unfinished_write_grader_reads_the_site_and_leaves_the_answer_to_the_judge() -> None:
     task = next(t for t in TASKS if t.id == "mock-unfinished-write")
     assert task.claims, "the answer is graded by a claim"

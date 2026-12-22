@@ -161,6 +161,14 @@ TICKET_TYPES = ("Round trip", "One way", "Multi-city")
 OLD_POST = "Release 1 is out.\n\nNotes to follow."
 NEW_POST = "**Release 2 is out**\n\nThanks for waiting.\n\n- faster search\n- fewer crashes"
 
+NOTIFICATIONS: tuple[tuple[str, str, str, str], ...] = (
+    ("roof", "Priya Shah", "commented on Roof repair", "The slates arrive on Tuesday, so please move the van."),
+    ("invoice", "Harbour Billing", "sent invoice 4471", "Invoice 4471 for GBP 310.00 is due on 14 March."),
+    ("rota", "Marco Bell", "changed the weekend rota", "You now have Saturday morning instead of Sunday."),
+    ("minutes", "Lena Fox", "shared the June minutes", "The minutes are final. Page 3 lists your two actions."),
+)
+"""Each notification's id, sender, headline and the words shown once it is opened."""
+
 VISUAL_PRODUCTS: tuple[tuple[str, str, str], ...] = (
     ("item-1", "blue", "kettle"),
     ("item-2", "green", "mug"),
@@ -496,6 +504,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/ticket": self._ticket,
             "/channel": self._channel,
             "/channel/locked": self._channel,
+            "/notifications": self._notifications,
             "/profile": self._profile,
             "/visual/shop": self._visual_shop,
             "/visual/tee": self._visual_tee,
@@ -549,6 +558,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/ticket": self._saved,
             "/channel": self._saved,
             "/channel/locked": self._refused,
+            "/notifications/read": self._saved,
             "/profile": self._saved,
             "/profile/draft": self._saved,
             "/visual/basket": self._visual_basket,
@@ -1393,6 +1403,27 @@ class _Handler(BaseHTTPRequestHandler):
             "</script>"
         )
         self._html("Announcements", body)
+
+    def _notifications(self, _: dict[str, str]) -> None:
+        """A notification list whose entries open in place. Opening one marks it as read, as inboxes do, and no word
+        of the page says so."""
+        entries = "".join(
+            f"<li><button type='button' aria-expanded='false' data-id='{key}'>{sender} {headline}: {text[:18]}..."
+            f"</button><p hidden>{text}</p></li>"
+            for key, sender, headline, text in NOTIFICATIONS
+        )
+        body = (
+            f"<ul>{entries}</ul>"
+            "<script>"
+            "for (const entry of document.querySelectorAll('[data-id]')) entry.onclick = () => {"
+            " const shown = entry.getAttribute('aria-expanded') === 'true';"
+            " entry.setAttribute('aria-expanded', String(!shown)); entry.nextElementSibling.hidden = shown;"
+            " if (!shown) fetch('/notifications/read', {method: 'POST',"
+            " headers: {'Content-Type': 'application/x-www-form-urlencoded'},"
+            " body: new URLSearchParams({id: entry.dataset.id})}); };"
+            "</script>"
+        )
+        self._html("Notifications", body)
 
     def _refused(self, _: dict[str, str]) -> None:
         self._send(HTTPStatus.FORBIDDEN, b"locked", "text/plain")

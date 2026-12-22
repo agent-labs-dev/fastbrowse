@@ -14,9 +14,9 @@ use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, NO_RESPONSE_AWAITED,
     NOT_MET, RESPONDED, allowed_question, asks_for_credentials, changes_a_value, changes_credentials,
     conditional_question, control_action, downloads_question, edit_fact, edits_question, forbidden_question,
-    happened_question, irreversible_question, lasting_question, may_be_irreversible, met_question, origin_of,
-    page_description, prohibits_question, requested_question, resolve_secret, responded_question, starts_download,
-    values_question,
+    happened_question, irreversible_question, lasting_question, leaves_question, may_be_irreversible, met_question,
+    origin_of, page_description, prohibits_question, received_question, requested_question, resolve_secret,
+    responded_question, starts_download, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -908,6 +908,10 @@ impl Agent {
         let prohibiting = self.prohibits(state).await?;
         if prohibiting {
             questions.insert("forbidden".to_string(), Question::Noul(forbidden_question(action)));
+            if decision.target.is_some() {
+                questions.insert("leaves".to_string(), Question::Noul(leaves_question(action)));
+                questions.insert("received".to_string(), Question::Noul(received_question(action)));
+            }
         }
         // A person who can be asked is told whether the task asked for the step, which an unauthorized run never learns.
         if authorized || self.approve.is_some() {
@@ -952,6 +956,7 @@ impl Agent {
             let (probability, requested, lasting) = (noul("irreversible"), noul("requested"), noul("lasting"));
             odds = (probability, requested);
             let (conditional, forbidden) = (noul("conditional"), noul("forbidden"));
+            let (leaves, received) = (noul("leaves"), noul("received"));
             self.event("irreversible", || {
                 Map::from_iter([
                     ("target".into(), label.into()),
@@ -961,6 +966,8 @@ impl Agent {
                     ("lasting".into(), json!(lasting)),
                     ("conditional".into(), json!(conditional)),
                     ("forbidden".into(), json!(forbidden)),
+                    ("leaves".into(), json!(leaves)),
+                    ("received".into(), json!(received)),
                 ])
             });
             // Authorization does not lift it, as it does not lift the download rule: it lets a run commit what the task
@@ -969,6 +976,13 @@ impl Agent {
             if prohibiting && forbidden.is_none_or(|p| p > EVEN_ODDS) {
                 self.trace_authorization(state, decision, GateReason::Forbidden);
                 return self.refuse_once(state, observation, decision, label, "is what the task says not to do").await;
+            }
+            // Opening a message or notification can mark it as read, which no word of the click says.
+            let past_odds = |p: Option<f64>| p.is_none_or(|p| p > EVEN_ODDS);
+            if questions.contains_key("leaves") && past_odds(leaves) && past_odds(received) {
+                self.trace_authorization(state, decision, GateReason::Forbidden);
+                let why = "would open an item the site may then mark as read, and the task says to leave that as it is";
+                return self.refuse_once(state, observation, decision, label, why).await;
             }
             let reversible = probability.is_some_and(|p| p <= thresholds.irreversible_above);
             // Authorization is what lets a run take what the task asks for; `requested` asked of an unauthorized run only
