@@ -1408,11 +1408,13 @@ impl Agent {
     /// What the task asks for, asked of the task alone: each question names the state's `task`, which the request sends
     /// once, as the sign-in questions do.
     pub(super) fn output_questions(&self) -> IndexMap<String, Question> {
+        // An imperative to read is not work with no report: "Read the page title" was judged carried out at 0.51, and
+        // the run ended complete with no answer (#1847).
         let criteria = IndexMap::from([
             (
                 "text".to_string(),
                 JsonValue::from(
-                    "The task asks to be told text, such as a value, a name or a list, or asks to find something out, and does not ask for an image.",
+                    "The task asks to be told text, such as a value, a name or a list, or asks to read or find something out, and does not ask for an image.",
                 ),
             ),
             ("image".to_string(), JsonValue::from("The task asks only for an image or screenshot as its report.")),
@@ -1422,7 +1424,9 @@ impl Agent {
             ),
             (
                 "carried_out".to_string(),
-                JsonValue::from("The task only asks for something to be carried out, with no report."),
+                JsonValue::from(
+                    "The task only asks for something to be carried out, such as opening, clicking, submitting or confirming, with no report. Reading is not carrying something out.",
+                ),
             ),
         ]);
         // Asked in the same request, since both are about the task alone: a theme check on a page styled by CSS shows

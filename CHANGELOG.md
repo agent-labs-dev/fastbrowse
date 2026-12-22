@@ -11,6 +11,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A task that asks to read something, such as "Read the page title", is no longer judged as work with nothing to report,
+  which could end a run `complete` with no answer after the run had spent steps looking for something to carry out
+  ([#1847](https://github.com/agent-labs-dev/fastbrowse/issues/1847)).
 - A browser warning event now carries `reason: "not_attached"` when the browser refused because the tab has no page
   behind it, so a host can tell that from any other `context_lost` refusal
   ([#1851](https://github.com/agent-labs-dev/fastbrowse/issues/1851)).

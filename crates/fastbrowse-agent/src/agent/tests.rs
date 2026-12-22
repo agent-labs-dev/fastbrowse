@@ -3297,6 +3297,9 @@ impl DecisionClient for IntentJev {
             question.criteria.keys().map(String::as_str).collect::<Vec<_>>(),
             ["text", "image", "text_image", "carried_out"]
         );
+        // "Read the page title" was judged carried out, and the run ended complete with no answer (#1847).
+        assert!(question.criteria["text"].to_string().contains("asks to read or find something out"));
+        assert!(question.criteria["carried_out"].to_string().contains("Reading is not carrying something out."));
         let mut answers: IndexMap<String, Answer> = questions
             .iter()
             .filter_map(|(key, question)| {
