@@ -366,6 +366,21 @@ pub async fn eval_value(session: &BrowserSession, session_id: &str, expression: 
     try_eval(session, session_id, expression).await.expect("Runtime.evaluate")
 }
 
+/// `Runtime.evaluate` by value in the active tab's read world, where snapshot.js and its registry live; null when the
+/// expression threw or returned nothing.
+pub async fn eval_read(session: &BrowserSession, expression: &str) -> Value {
+    eval_read_in(session, &session.active_session_id().expect("active session"), expression).await
+}
+
+/// [`eval_read`] in a given session, such as a cross-origin frame's.
+pub async fn eval_read_in(session: &BrowserSession, session_id: &str, expression: &str) -> Value {
+    let mut out = session
+        .evaluate_read(session_id, json!({"expression": expression, "returnByValue": true}))
+        .await
+        .expect("Runtime.evaluate");
+    out["result"]["value"].take()
+}
+
 /// `eval_value` in the active tab, the session nearly every test evaluates in.
 pub async fn eval_active(session: &BrowserSession, expression: &str) -> Value {
     eval_value(session, &session.active_session_id().expect("active session"), expression).await

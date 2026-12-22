@@ -5,7 +5,7 @@ mod dispatch_support;
 
 use std::time::Duration;
 
-use common::{Harness, find, harness, harness_on, observe_until, sites};
+use common::{Harness, eval_read, find, harness, harness_on, observe_until, sites};
 use dispatch_support::{action, eval_active, fill};
 use fastbrowse_browser::session::SessionOptions;
 use fastbrowse_core::config::Config;
@@ -591,8 +591,8 @@ async fn test_a_combobox_widget_is_not_named_by_its_chips_or_options() {
     assert_eq!(control.label, "combobox");
     assert_eq!(control.context.as_deref(), Some("Categories"));
     // The widget opening appends its options inside itself: neither the label nor the label the guard reads moves.
-    let unchanged = eval_active(
-        &h.page,
+    let unchanged = eval_read(
+        &h.session,
         "(() => { const r = window.__fastbrowse; const e = document.querySelector('[role=combobox]'); \
          const before = r.guard(e)[2]; \
          for (const text of ['Achievements', 'Bags']) { const o = document.createElement('div'); \

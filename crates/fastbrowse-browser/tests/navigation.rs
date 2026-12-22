@@ -762,10 +762,9 @@ async fn test_a_page_that_never_stops_replacing_itself_ends_with_what_happened()
     let status_reads = Arc::new(AtomicU32::new(0));
     let (rule_armed, rule_reads) = (armed.clone(), status_reads.clone());
     let Some(h) = relayed(move |command, _| {
-        // The status read, in its isolated world by context id: Python's `context_id is not None`.
+        // The status read, in the read world.
         if rule_armed.load(Ordering::SeqCst)
             && method(command) == "Runtime.evaluate"
-            && command["params"].get("contextId").is_some()
             && expression(command).contains("getEntriesByType('navigation')")
         {
             rule_reads.fetch_add(1, Ordering::SeqCst);

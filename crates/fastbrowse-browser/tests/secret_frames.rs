@@ -17,17 +17,19 @@ async fn a_secret_fill_withholds_every_later_frame_whatever_a_reading_says() {
     let page = CdpPage::new(session.clone(), Config::default());
     fake.queue(
         "Runtime.evaluate",
-        [
-            json!({"result": {"value": {
-                "url": "https://example.test/", "title": "Form", "viewport_text": "Code",
-                "document_key": "document", "page_key": "page",
-                "controls": [{"id": 1, "role": "textbox", "label": "Code", "operations": ["fill"]}],
-                "guards": {"1": "guard"}, "retarget_keys": {}
-            }}}),
-            json!({"result": {"value": {
-                "url": "https://example.test/", "entry": "https://example.test/", "status": 200, "document_key": "document"
-            }}}),
-        ],
+        [json!({"result": {"value": {
+            "url": "https://example.test/", "title": "Form", "viewport_text": "Code",
+            "document_key": "document", "page_key": "page",
+            "controls": [{"id": 1, "role": "textbox", "label": "Code", "operations": ["fill"]}],
+            "guards": {"1": "guard"}, "retarget_keys": {}
+        }}})],
+    );
+    // The status read goes out beside the snapshot, in no fixed order.
+    fake.queue_read(
+        "getEntriesByType('navigation')",
+        [json!({"result": {"value": {
+            "url": "https://example.test/", "entry": "https://example.test/", "status": 200, "document_key": "document"
+        }}})],
     );
     let observation = page.observe().await.unwrap();
     assert!(!session.frames_withheld());
@@ -70,17 +72,19 @@ async fn a_secret_fill_refused_before_typing_keeps_the_frames() {
     let page = CdpPage::new(session.clone(), Config::default());
     fake.queue(
         "Runtime.evaluate",
-        [
-            json!({"result": {"value": {
-                "url": "https://example.test/", "title": "Form", "viewport_text": "Code",
-                "document_key": "document", "page_key": "page",
-                "controls": [{"id": 1, "role": "textbox", "label": "Code", "operations": ["fill"]}],
-                "guards": {"1": "guard"}, "retarget_keys": {}
-            }}}),
-            json!({"result": {"value": {
-                "url": "https://example.test/", "entry": "https://example.test/", "status": 200, "document_key": "document"
-            }}}),
-        ],
+        [json!({"result": {"value": {
+            "url": "https://example.test/", "title": "Form", "viewport_text": "Code",
+            "document_key": "document", "page_key": "page",
+            "controls": [{"id": 1, "role": "textbox", "label": "Code", "operations": ["fill"]}],
+            "guards": {"1": "guard"}, "retarget_keys": {}
+        }}})],
+    );
+    // The status read goes out beside the snapshot, in no fixed order.
+    fake.queue_read(
+        "getEntriesByType('navigation')",
+        [json!({"result": {"value": {
+            "url": "https://example.test/", "entry": "https://example.test/", "status": 200, "document_key": "document"
+        }}})],
     );
     let observation = page.observe().await.unwrap();
     let measured = json!({"result": {"value": [
