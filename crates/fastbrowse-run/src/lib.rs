@@ -335,18 +335,28 @@ struct Checked {
 /// wording wherever the run was asked for. `secrets` says whether the run was given any, which an entry point knows
 /// before it resolves one: refusing them after resolving named a missing variable or vault item instead (#1337).
 pub fn check(task: &RunTask, secrets: bool) -> Result<(), RunError> {
-    check_named(task, secrets, &|field| field.sdk_name().to_string())
+    check_named(task, secrets, &|field| field.sdk_name().to_string()).map_err(|refusal| refusal.error)
+}
+
+/// Why `check_named` refused the arguments.
+#[derive(Debug)]
+pub struct Refusal {
+    pub error: RunError,
+    /// The options the message tells the caller to drop, so an entry point can add advice about one without reading the
+    /// message.
+    pub drop: Vec<Field>,
 }
 
 /// [`check`], with each option a refusal names written as `names` gives it: an entry point whose callers know the options
 /// by another name (the CLI's flags) renders them here, where each is a value, never by rewriting the finished message.
-pub fn check_named(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<(), RunError> {
+pub fn check_named(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<(), Box<Refusal>> {
     // Called before `run_task`, so outside the run's redactor, and a refusal quotes the value it refused (a proxy
     // country, a DevTools endpoint) to an embedder that may log it: masked by what the task holds, each string learnt
     // as one whole address, as every door learns a message before it says anything of it (#1381).
-    checked(task, secrets, names).map(drop).map_err(|error| {
+    let mut dropped = Vec::new();
+    checked(task, secrets, names, &mut dropped).map(drop).map_err(|error| {
         let learnt = serde_json::to_value(task).map(|given| fastbrowse_core::safety::learnt(&given));
-        redacted_error(error, &learnt.unwrap_or_default())
+        Box::new(Refusal { error: redacted_error(error, &learnt.unwrap_or_default()), drop: dropped })
     })
 }
 
@@ -368,14 +378,17 @@ fn cloud_fields(task: &RunTask) -> [(Field, bool); 11] {
     ]
 }
 
-fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, RunError> {
+/// `dropped` is left holding the options a refusal told the caller to drop.
+fn checked(task: &RunTask, secrets: bool, names: Names<'_>, dropped: &mut Vec<Field>) -> Result<Checked, RunError> {
     let refuse = |message: String| Err(RunError::Invalid(message));
     if task.task.trim().is_empty() {
         return refuse("task must not be empty".into());
     }
-    let given = |pairs: &[(Field, bool)]| -> Vec<String> {
-        pairs.iter().filter(|(_, on)| *on).map(|(field, _)| names(*field)).collect()
+    let set = |pairs: &[(Field, bool)]| -> Vec<Field> {
+        pairs.iter().filter(|(_, on)| *on).map(|(field, _)| *field).collect()
     };
+    let named = |fields: &[Field]| -> Vec<String> { fields.iter().map(|field| names(*field)).collect() };
+    let given = |pairs: &[(Field, bool)]| named(&set(pairs));
     let chrome = task.chrome.clone().unwrap_or_default();
     if task.viewport.is_some_and(|(width, height)| width == 0 || height == 0) {
         return refuse("viewport width and height must be greater than zero".into());
@@ -445,22 +458,24 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
     let cloud = given(&cloud_fields(task));
     // Only the options that were given are named: listing every one named options the caller never passed, and some
     // that an entry point (the CLI's `launch`) does not have.
-    let on_machine = given(&[
+    let on_machine = set(&[
         (Field::Local, task.local),
         (Field::Launch, task.launch),
         (Field::ChromeHeaded, chrome.headed),
         (Field::ChromeProfile, chrome.profile.is_some()),
     ]);
     if !handed && !cloud.is_empty() && !on_machine.is_empty() {
-        return refuse(format!(
+        let message = format!(
             "{} needs the cloud browser: drop it, or drop {} (and FASTBROWSE_HEADED / FASTBROWSE_PROFILE)",
             cloud.join(", "),
-            on_machine.join(", ")
-        ));
+            named(&on_machine).join(", ")
+        );
+        *dropped = on_machine;
+        return refuse(message);
     }
     if extension {
         // The user's own browser is already running, signed in as they are: nothing here can start or shape it.
-        let mut other = given(&[
+        let mut other = set(&[
             (Field::Launch, task.launch),
             (Field::ChromeHeaded, chrome.headed),
             (Field::ChromeProfile, chrome.profile.is_some()),
@@ -468,41 +483,45 @@ fn checked(task: &RunTask, secrets: bool, names: Names<'_>) -> Result<Checked, R
             (Field::CdpUrl, task.cdp_url.is_some()),
             (Field::CdpPort, task.cdp_port.is_some()),
         ]);
-        other.extend(given(&cloud_fields(task)));
-        other.extend(given(&[(Field::Viewport, task.viewport.is_some())]));
+        other.extend(set(&cloud_fields(task)));
+        other.extend(set(&[(Field::Viewport, task.viewport.is_some())]));
         if !other.is_empty() {
+            let listed = named(&other).join(", ");
+            *dropped = other;
             if task.local_means_extension() {
                 return refuse(format!(
                     "{} drives your own Chrome through the fastbrowse extension; pass {} to start a separate \
                      Chrome, or drop {}",
                     names(Field::Local),
                     names(Field::Launch),
-                    other.join(", ")
+                    listed
                 ));
             }
             return refuse(format!(
                 "{} drives the browser the fastbrowse extension is connected in; drop {}",
                 names(Field::Extension),
-                other.join(", ")
+                listed
             ));
         }
     } else if handed {
         // Attaching replaces every option that shapes a started browser.
-        let mut shaping = given(&[
+        let mut shaping = set(&[
             (Field::Local, task.local),
             (Field::Launch, task.launch),
             (Field::ChromeHeaded, chrome.headed),
             (Field::ChromeProfile, chrome.profile.is_some()),
         ]);
-        shaping.extend(given(&cloud_fields(task)));
-        shaping.extend(given(&[(Field::Viewport, task.viewport.is_some())]));
+        shaping.extend(set(&cloud_fields(task)));
+        shaping.extend(set(&[(Field::Viewport, task.viewport.is_some())]));
         if !shaping.is_empty() {
-            return refuse(format!(
+            let message = format!(
                 "{} and {} attach to a browser already running; drop {}",
                 names(Field::CdpUrl),
                 names(Field::CdpPort),
-                shaping.join(", ")
-            ));
+                named(&shaping).join(", ")
+            );
+            *dropped = shaping;
+            return refuse(message);
         }
         if let Some(url) = &task.cdp_url
             && !(url.starts_with("ws://") || url.starts_with("wss://"))
@@ -1381,7 +1400,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     // A resolver that declares no secret gives the run none to type, as an empty list to `serve` does; counting the
     // resolver itself refused a fetch run for an empty `ScopedSecrets` that serve and the CLI accept.
     let secrets = host.secrets.as_ref().is_some_and(|secrets| !secrets.available().is_empty());
-    let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string())?;
+    let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string(), &mut Vec::new())?;
     if host.open_browser.is_some() {
         let mut shaping: Vec<&str> =
             cloud_fields(&task).into_iter().filter_map(|(field, on)| on.then_some(field.sdk_name())).collect();
@@ -1990,7 +2009,7 @@ mod tests {
         let sdk = check(&task, false).unwrap_err().to_string();
         assert_eq!(sdk, "cdp_url expects a ws:// or wss:// URL, got a https:// URL");
         let flags = |field: Field| format!("--{}", field.sdk_name().replace(['_', '.'], "-"));
-        let named = check_named(&task, false, &flags).unwrap_err().to_string();
+        let named = check_named(&task, false, &flags).unwrap_err().error.to_string();
         assert_eq!(named, "--cdp-url expects a ws:// or wss:// URL, got a https:// URL");
     }
 
