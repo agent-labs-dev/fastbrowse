@@ -2472,17 +2472,20 @@ pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
             format!("count:{index}"),
             Question::Choice(ChoiceQuestion::written(
                 format!(
-                    "{UNTRUSTED}\nWhere does the number {claim} gives for how many records there are, or for a total of their values, come from? `claims.{index}.quotes` are the passages it quotes."
+                    "{UNTRUSTED}\nDoes {claim} say how many records there are, or give a total of their values, and if so, where does that number come from? `claims.{index}.quotes` are the passages it quotes."
                 ),
                 [
-                    ("counted", "Counting the records, or adding up a value of each, across what was read"),
+                    (
+                        "counted",
+                        "It does, and no quote writes that number: it was reached by counting the records, or adding up a value of each, across what was read",
+                    ),
                     (
                         "stated",
-                        "One of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
+                        "It does, and one of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
                     ),
                     (
                         "none",
-                        "The claim writes no number of records and no total of their values: it names items, lists them, or says where one stands, such as the third",
+                        "It does not: the claim writes no number for how many records there are and no total of their values. It only names them, lists them, however many it lists, or says where one stands, such as the third",
                     ),
                 ],
             )),
@@ -2499,8 +2502,14 @@ pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
 /// extreme dropped from the wording, counts and sums) as needing one, and 80 of 81 others, among them a page's own count,
 /// an award or version a page calls its latest, and a comment posted on the latest post, as not. Two questions per
 /// claim, since one with every kind as an option missed 3 of 36 and wrongly gated 9 of 36. Every claim of a done is
-/// asked in one evaluation, its questions keyed by its number: a request per claim resent the task for each. A claim Jev
-/// leaves unanswered is `Unjudged`, and its caller holds it back as a tally it cannot work out is held back: shipped
+/// asked in one evaluation, its questions keyed by its number: a request per claim resent the task for each.
+///
+/// The count question asks first whether there is a number at all: asking where "the number the claim gives" comes from,
+/// Jev answered `counted` for lists that give none, and done refused a list of image titles with nothing to count
+/// (#1882). Over 114 recorded claims the old wording flagged 5 such lists and this one none, with 14 of 15 counts
+/// and sums still flagged (the fifteenth wrote no number, "no images", and was not flagged before either).
+///
+/// A claim Jev leaves unanswered is `Unjudged`, and its caller holds it back as a tally it cannot work out is held back: shipped
 /// as checked, a Jev outage let every cheapest through unchecked.
 pub(crate) async fn needs_tally(
     jev: &dyn DecisionClient,

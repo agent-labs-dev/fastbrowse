@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A list of names is no longer asked for a tally it cannot have ([#1882](https://github.com/agent-labs-dev/fastbrowse/issues/1882)). The question of whether a claim counts or totals records now asks first whether the claim writes such a number at all.
 - A planned Enter now runs on the focused field that holds the typed text ([#1872](https://github.com/agent-labs-dev/fastbrowse/issues/1872)). Wikipedia swaps its search box for another as text goes in and opens suggestions over the page, so the Enter was dropped as a changed page and the search was never submitted.
 - A claim that says where an item stands in a list, such as the third image, is no longer refused for lacking a tally ([#1869](https://github.com/agent-labs-dev/fastbrowse/pull/1869)). Jev was asked where the claim's count came from, and took the ordinal for a count.
 - Over HTTP, a `goto` to the address just read now opens it in a browser ([#1873](https://github.com/agent-labs-dev/fastbrowse/issues/1873)). PyPI once answered with a challenge page that had a sentence of text, so it was read as content; asking to load it again fetched it again, and the run spent ten turns working around it.
