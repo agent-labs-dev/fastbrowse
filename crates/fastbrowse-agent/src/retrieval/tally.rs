@@ -2480,7 +2480,10 @@ pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
                         "stated",
                         "One of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
                     ),
-                    ("none", "The claim gives no number of records and no total of their values"),
+                    (
+                        "none",
+                        "The claim writes no number of records and no total of their values: it names items, lists them, or says where one stands, such as the third",
+                    ),
                 ],
             )),
         ),
