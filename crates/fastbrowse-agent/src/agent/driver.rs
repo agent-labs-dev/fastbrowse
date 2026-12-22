@@ -516,7 +516,8 @@ const NOT_FIT: &str =
 /// The fixed instructions every request starts with, kept unchanged across a run so its prefix is cached.
 pub(super) const SYSTEM: &str = "You operate a web browser to complete the user's task. Each turn you are told what \
 your previous actions did, then the current page: its title and address, one line per control as \
-`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# `. A line \
+`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# ` and a block the page sets in bold, which often titles a section, \
+written `**like this**`. A line \
 such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items it is nested in, and `(end of list)` \
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
@@ -566,7 +567,7 @@ carried out once every field it names holds what it gives, with that control lef
 text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
 to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
 or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
-bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
+bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` and a bold block's `**` are not page text, and nor is \
 a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. A \
 control's label, such as a picture's or a link's, is often not page text: quote the page's own writing of those words, \
 finding it with read_text before done when it is not in front of you. A quote is never a page's address, which every \
@@ -2721,7 +2722,7 @@ mod tests {
         assert!(SYSTEM.contains("a task that asks to have a page read for it is answered with what the page"));
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
         assert!(SYSTEM.contains("refused when such a field cites none"));
-        assert!(SYSTEM.contains("A heading's `# ` is not page text"));
+        assert!(SYSTEM.contains("A heading's `# ` and a bold block's `**` are not page text"));
         // Gallery titles quoted as their pictures' labels, and a page's address quoted as its text, were refused
         // (#1880).
         assert!(SYSTEM.contains("is often not page text: quote the page's own writing of those words"));

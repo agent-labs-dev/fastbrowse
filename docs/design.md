@@ -225,6 +225,12 @@ Browser and HTTP heading paths follow heading ranks. A heading inside a repeated
 of the same or deeper rank, without naming later records. Headings hidden by the capture do not change that
 context; HTTP sees hidden attributes and inline styles, but does not apply stylesheets.
 
+A browser capture marks a text block whose every word is set heavier than the text around the element that holds it,
+and the driver reads it as `**like this**`: many pages title a section with a bold paragraph rather than a heading
+element. The comparison is with the block's own surroundings, so it takes no chosen weight or size, and text in a
+region that is bold throughout is not marked. It does not change heading paths. A page read over HTTP has no computed
+type weight and marks nothing.
+
 Browser captures record an icon-only link's destination with nearby container text, passing through empty layout
 wrappers. The search stops at a paragraph even when it is empty, and never uses the page root as nearby text.
 

@@ -288,6 +288,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
         href,
         links,
         whole_record,
+        bold,
         item_place,
         item_path,
         in_viewport,
@@ -326,6 +327,7 @@ fn block(redactor: &Redactor, block: &Block) -> Block {
             })
             .collect(),
         whole_record: *whole_record,
+        bold: *bold,
         item_place: *item_place,
         item_path: item_path.clone(),
         in_viewport: *in_viewport,

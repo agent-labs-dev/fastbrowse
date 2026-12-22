@@ -127,6 +127,8 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
             href: block.href,
             links: Link::locate(&block.text, start as i64, &block.links),
             whole_record: block.whole_record,
+            // Type weight is the stylesheet's, which a fetched document is not rendered with.
+            bold: false,
             item_place: block.item_place,
             item_path: block.item_path,
             in_viewport: screen_of(start as i64) == 0,

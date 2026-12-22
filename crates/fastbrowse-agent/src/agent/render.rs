@@ -244,6 +244,8 @@ pub(super) fn render_view(
 ///
 /// A heading starts `# `: given the page's lines unmarked, a run asked for a new window's heading answered with its
 /// title, "Example of a new window", over the `h1` "Example of a new window page for Automation Testing Practice".
+/// A block in bold type is written `**so**`: asked for a page's sections, a run searched for `# ` and left out
+/// "Known limitations", a bold paragraph (#1884).
 ///
 /// Blocks are cut through one offset table: `Capture::block_text` walks the text from its start for each block, and a
 /// fetched page of 30000 rows spent four minutes in this function before the driver's first turn.
@@ -261,6 +263,7 @@ fn shown_blocks(capture: &Capture) -> Vec<(&Block, String)> {
         let text = page.slice(block.start, block.end);
         let text = match block.kind {
             BlockKind::Heading => format!("# {text}"),
+            _ if block.bold => format!("**{text}**"),
             _ => text.to_string(),
         };
         let text = match item_mark(items, &block.item_path) {
@@ -302,7 +305,7 @@ fn item_mark(before: &[PathItem], now: &[PathItem]) -> Option<String> {
 }
 
 /// `quote` without the marks `page_text` adds to the page's words, as the page itself has it, or None when it has none:
-/// the `# ` before a heading, and the lines `item_mark` writes, of which `marks` are those this page's text holds. The
+/// the `# ` before a heading, the `**` around a bold block, and the lines `item_mark` writes, of which `marks` are those this page's text holds. The
 /// marking is code's own, so a quote copied with it is the page's words all the same: a run read "# 15.5.20. 421
 /// Misdirected Request" off the page it was shown, quoted it so, and was refused four times with the section on screen.
 fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
@@ -310,6 +313,7 @@ fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
         .split('\n')
         .filter(|line| !marks.contains(*line))
         .map(|line| line.strip_prefix("# ").unwrap_or(line))
+        .map(|line| line.strip_prefix("**").and_then(|rest| rest.strip_suffix("**")).unwrap_or(line))
         .collect();
     let plain = plain.join("\n");
     (plain != quote).then_some(plain)
@@ -421,6 +425,11 @@ fn q(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quote_copied_with_the_bold_mark_is_the_page_s_words() {
+        assert_eq!(super::unmarked("**Known limitations**", &Default::default()).as_deref(), Some("Known limitations"));
+    }
+
     use super::*;
     use fastbrowse_core::models::Operation;
 

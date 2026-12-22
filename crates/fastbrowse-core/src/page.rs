@@ -534,6 +534,10 @@ pub struct Block {
     /// show. A record can be a `list_item` as well as a `record`, so its kind does not say this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_record: bool,
+    /// Every word of this block is set in heavier type than the text around it, as a line that titles a section
+    /// often is on a page that gives it no heading element.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
     /// The place of the list item this block is, or sits inside: a label does not say it is the third of the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_place: Option<ItemPlace>,
@@ -715,6 +719,7 @@ impl Capture {
             href: None,
             links: Vec::new(),
             whole_record: false,
+            bold: false,
             item_place: None,
             item_path: Vec::new(),
             in_viewport: false,

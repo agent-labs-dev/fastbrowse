@@ -382,6 +382,9 @@ struct SnapshotBlock {
     /// The block is a record's whole text, its textless parts named.
     #[serde(default)]
     whole_record: bool,
+    /// Every word of the block is set heavier than the text around it.
+    #[serde(default)]
+    bold: bool,
     /// The place of the list item the block is or sits inside.
     #[serde(default)]
     item_place: Option<ItemPlace>,
@@ -1412,6 +1415,7 @@ impl CdpPage {
                         href: None,
                         links: Vec::new(),
                         whole_record: block.whole_record,
+                        bold: false,
                         item_place: None,
                         item_path: Vec::new(),
                         in_viewport: false,
@@ -1481,6 +1485,7 @@ impl CdpPage {
                     href: block.href.clone(),
                     links,
                     whole_record: block.whole_record,
+                    bold: block.bold,
                     item_place: block.item_place,
                     // A frame's capture numbers its own items, so the frame names them within the page's.
                     item_path: block
@@ -1534,6 +1539,7 @@ impl CdpPage {
                     href: None,
                     links: Vec::new(),
                     whole_record: false,
+                    bold: false,
                     item_place: None,
                     item_path: Vec::new(),
                     in_viewport: false,

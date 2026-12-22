@@ -667,6 +667,27 @@
     return data.length ? data.map(row => of([row], true)) : [of([], true)];
   };
 
+  // Whether every word of `nodes` is set heavier than the text around the element that holds them: a line in bold of
+  // its own, which titles a section on pages that write no heading element. Compared with its surroundings, so no
+  // weight or size has to be picked, and text in a region that is bold throughout is not set apart.
+  function setApart(nodes, holder) {
+    const around = flatParent(holder);
+    if (around?.nodeType !== 1) return false;
+    const weight = e => Number(e.ownerDocument.defaultView.getComputedStyle(e).fontWeight);
+    const base = weight(around);
+    let words = false;
+    const heavy = node => {
+      if (node.nodeType === 3) {
+        if (!node.textContent.trim()) return true;
+        words = true;
+        return weight(flatParent(node)) > base;
+      }
+      if (node.nodeType !== 1 || SKIP.has(node.tagName) || hidden(node)) return true;
+      return [...(node.shadowRoot ?? node).childNodes].every(heavy);
+    };
+    return nodes.every(heavy) && words;
+  }
+
   function flush(run, before, after, container) {
     if (!run.length) {
       const text = clean(before + after);
@@ -699,7 +720,7 @@
       seen ||= !!clean(pieces[i]);
     });
     if (onlyLink) push('link', text, { href: hrefOf(elements[0]), links }, run);
-    else push('paragraph', text, { links }, run);
+    else push('paragraph', text, { links, ...(setApart(run, owner) ? { bold: true } : {}) }, run);
     for (const e of elements) pushFields(e);
     run.length = 0;
   }
