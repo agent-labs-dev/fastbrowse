@@ -93,9 +93,9 @@ async fn test_failover_requires_both_keys_and_default_routing() {
                 env.push(("FASTBROWSE_DECISION_BASE_URL", "https://proxy.test"));
             }
             let default_pin = match source {
-                DecisionSource::OpenRouter => "jev-1.16",
-                DecisionSource::TypeSafe => "jev-1.16.0",
-                DecisionSource::Gateway => "typesafe-ai/jev-1.16.0",
+                DecisionSource::OpenRouter => "jev-1.14",
+                DecisionSource::TypeSafe => "jev-1.14.0",
+                DecisionSource::Gateway => "typesafe-ai/jev-1.14.0",
                 _ => unreachable!(),
             };
             match restriction {
@@ -325,8 +325,8 @@ fn test_the_decision_key_is_not_printed_with_the_settings() {
 #[tokio::test(start_paused = true)]
 async fn test_source_model_defaults_and_explicit_pins() {
     for (source, pin, expected) in [
-        ("openrouter", None, "jev-1.16"),
-        ("typesafe", None, "jev-1.16.0"),
+        ("openrouter", None, "jev-1.14"),
+        ("typesafe", None, "jev-1.14.0"),
         ("openrouter", Some("jev-1.13.0"), "jev-1.13.0"),
         ("typesafe", Some("jev-latest"), "jev-latest"),
     ] {

@@ -360,7 +360,7 @@ with no cloud API keys.
    `FASTBROWSE_LLM_BASE_URL` also overrides the default localhost address for `ollama`, `lmstudio` and `vllm`.
 2. **Point the decision model at a local System One host (`POST /v1/systemone`):**
    - **Self-hosted Jev or another custom System One server:** Set `FASTBROWSE_DECISION_SOURCE=custom`,
-     `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.16`).
+     `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.14`).
    - **Ollama decision model:** Set `FASTBROWSE_DECISION_SOURCE=ollama` (defaults to `http://localhost:11434`;
      override with `FASTBROWSE_DECISION_BASE_URL`) and `FASTBROWSE_DECISION_MODEL`.
    - **The driver LLM:** Set `FASTBROWSE_DECISION_SOURCE=llm`, and the local LLM answers the gates' questions too.
@@ -373,7 +373,7 @@ export FASTBROWSE_LLM_MODEL=Qwen/Qwen3-32B
 
 export FASTBROWSE_DECISION_SOURCE=custom
 export FASTBROWSE_DECISION_BASE_URL=http://127.0.0.1:8080
-export FASTBROWSE_DECISION_MODEL=jev-1.16
+export FASTBROWSE_DECISION_MODEL=jev-1.14
 ```
 
 Key details for local and private-network runs:
