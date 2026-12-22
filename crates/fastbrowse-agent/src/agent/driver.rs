@@ -117,6 +117,9 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
+    /// Whether the done being judged, or one of its claims or cited fields, quotes nothing but what the run typed and its field still
+    /// holds. None when it quotes nothing.
+    pub(super) rests_on_typing: Option<bool>,
     /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
     /// again stands as its reading.
     pub(super) counts_told: HashSet<String>,
@@ -531,7 +534,9 @@ Act only on ids listed in the current page. Check what the actions did in the ne
 
 Tools:
 - click(id) presses the control; a control marked drawn, such as a map or canvas, is one element, so a click presses \
-its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
+its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text with exactly those \
+characters: text the task gives to be entered keeps every mark in it, such as ** or a leading -, which is part of that \
+text and not formatting for you to apply; select(id, option) picks one of the listed options exactly.
 - edit(id, old, new) changes part of the text a field holds: old is a passage of its value, copied exactly, that \
 occurs once in it, and it is replaced with new, an empty new removing it; the rest of the text is kept as it is. To \
 change part of a text a field already holds, use edit, not type, which writes the whole text again.
@@ -597,8 +602,10 @@ minimum or maximum compares are each group's own lowest or highest, such as each
 claim has tally and within null.
   done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
 tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
-a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
-refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
+a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. It is \
+refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or one of its \
+claims or cited fields, quotes only text you typed, still in its field, or quotes nothing while a field still holds it: quote where the \
+site shows it took it. A refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
 which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
 from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
 write code's value. When one is not, do not copy code's value: for a total or an extreme, set tally.scope to the \
@@ -1406,6 +1413,7 @@ impl Agent {
         if let Some(png) = state.chat.image.take() {
             attach(&mut state.chat.messages, png);
         }
+        state.notes.remember_shown(&capture, state.steps_changing_site());
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
@@ -1613,6 +1621,7 @@ impl Agent {
                 // evidence as a claim's quotes are: unchecked, a run ended complete on values no page showed.
                 state.chat.data = None;
                 let mut cited_quotes = Vec::new();
+                let mut cited_fields = Vec::new();
                 let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
@@ -1642,6 +1651,7 @@ impl Agent {
                         }
                     });
                     cited_quotes = cites.iter().flat_map(|cite| cite.quotes.iter().cloned()).collect();
+                    cited_fields = cites.iter().map(|cite| cite.quotes.as_slice()).collect();
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
@@ -1712,6 +1722,7 @@ impl Agent {
                         .collect();
                 }
                 state.chat.answer = None;
+                state.chat.rests_on_typing = None;
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
@@ -1738,8 +1749,8 @@ impl Agent {
                         },
                     );
                     state.chat.shown = earlier;
-                    let ids = match read {
-                        Ok(ids) => ids,
+                    let read = match read {
+                        Ok(read) => read,
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
@@ -1784,9 +1795,16 @@ impl Agent {
                             return Ok(None);
                         }
                     };
-                    let note = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| ids[at].clone());
+                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
+                    let note = |quote: &String| read_as(quote).map(|(id, _)| id.clone());
+                    let draft = |quote: &String| read_as(quote).is_some_and(|(_, draft)| *draft);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
+                    let only_draft = |quoted: &[String]| !quoted.is_empty() && quoted.iter().all(draft);
+                    state.chat.rests_on_typing = (!quotes.is_empty()).then(|| {
+                        only_draft(&quotes)
+                            || answer.iter().map(WrittenClaim::quotes).chain(cited_fields).any(only_draft)
+                    });
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)
@@ -2574,6 +2592,17 @@ mod tests {
         ));
     }
 
+    /// A run ended complete quoting its own draft beside a save the site had refused (#1840): done is refused for it
+    /// now, and the driver is told it can be.
+    #[test]
+    fn the_system_prompt_says_a_draft_is_no_evidence_the_site_took_it() {
+        assert!(SYSTEM.contains(
+            "refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or \
+             one of its claims or cited fields, quotes only text you typed, still in its field, or quotes nothing while a field still \
+             holds it: quote where the site shows it took it."
+        ));
+    }
+
     /// The driver ended a flights search complete on Google's "Oops, something went wrong. Reload" panel, which it
     /// named as an error: told nothing about site failures, it took the error for the search's outcome.
     /// A datepicker run set Date Picker 2 to 31/01/2027 and ended stuck: each done quoted the field's control line
@@ -2724,6 +2753,13 @@ mod tests {
                 .text()
                 .contains(inexact)
         );
+    }
+
+    /// Told only that type replaces the text, the driver left the `**` out of a message it was given to post (#1850).
+    #[test]
+    fn the_driver_is_told_that_typed_text_keeps_its_marks() {
+        assert!(SYSTEM.contains("type(id, text) replaces the field's text with exactly those characters"));
+        assert!(SYSTEM.contains("text the task gives to be entered keeps every mark in it"));
     }
 
     #[test]

@@ -628,6 +628,10 @@ fn test_an_action_after_the_typing_may_have_sent_it() {
     assert_eq!(unsent_fact(&[typed_into("Reference"), pressed.clone()], &page), None);
     let failed = HistoryEntry { outcome: StepOutcome::Failed, ..pressed };
     assert!(unsent_fact(&[typed_into("Reference"), failed], &page).is_some());
+    let unfilled = HistoryEntry { outcome: StepOutcome::Failed, ..typed_into("Reference") };
+    assert_eq!(unsent_fact(std::slice::from_ref(&unfilled), &page), None);
+    let left = HistoryEntry { left_text: true, ..unfilled };
+    assert!(unsent_fact(&[left], &page).is_some(), "a failed fill that left its text");
 }
 
 /// Two threads to reply in: the first reply's "Your reply was posted." still showed beside the second thread's open
@@ -6229,8 +6233,11 @@ async fn a_done_on_a_text_task_with_no_answer_is_refused() {
 /// the typing ended, or None when it reported none.
 async fn typed_run(landed: Option<&str>) -> RunState {
     let page = LeavingPage {
-        landed: landed
-            .map(|element| fastbrowse_core::page::FillReceiver { element: element.into(), document: "doc-1".into() }),
+        landed: landed.map(|element| fastbrowse_core::page::FillReceiver {
+            element: element.into(),
+            document: "doc-1".into(),
+            value: None,
+        }),
         expected: Operation::Fill,
         now: std::sync::Mutex::new(Observation { document_key: "parent-doc".into(), ..observation(&[field("Date")]) }),
         left: observation(&[Control { value: Some("2026-11-04".into()), ..field("Date") }]),
@@ -6279,6 +6286,35 @@ async fn test_a_value_the_site_restored_after_a_later_typing_is_not_the_runs() {
     state.notes.remember_typing(1, "doc-1", "field", "2026-12-01");
     assert_eq!(typed_by(&state, "https://example.test/", "doc-1", "field", "2026-11-04"), None);
     assert_eq!(typed_by(&state, "https://example.test/", "doc-1", "field", "2026-12-01"), Some(1));
+}
+
+/// A page is judged against the typing of the time it was shown, not of the time it is quoted, and only the words the
+/// run typed are its own: a table row holds the site's words beside an edited cell's.
+#[tokio::test]
+async fn test_a_quote_is_the_runs_draft_by_what_its_field_held_when_shown_and_by_its_words() {
+    let mut state = typed_run(Some("field")).await;
+    let mut page = results_page_720("https://example.test/", "Date: 2026-11-04");
+    let control = fastbrowse_core::models::SourceControl {
+        role: "textarea".into(),
+        label: "Date".into(),
+        context: None,
+        document: Some("doc-1".into()),
+        held: vec![fastbrowse_core::models::Held { element: "field".into(), value: "2026-11-04".into() }],
+    };
+    page.blocks[1].control_context = Some(control.clone());
+    let mut quote = block_evidence(&page, "s1");
+    quote.control_context = Some(control);
+    state.notes.remember_shown(&page, 1);
+    state.notes.remember_typing(2, "doc-1", "field", "2026-12-01");
+    assert!(state.notes.is_draft(&quote, "2026-11-04"));
+    assert!(state.notes.is_draft(&quote, "Date: 2026-11-04"));
+    assert!(!state.notes.is_draft(&quote, "Changes saved"));
+    // A held value keeps the U+FEFF an editor draws an empty line with, which a capture's blocks lose.
+    let held = vec![fastbrowse_core::models::Held { element: "field".into(), value: "Ship\n\u{feff}\nFriday".into() }];
+    quote.control_context =
+        quote.control_context.map(|control| fastbrowse_core::models::SourceControl { held, ..control });
+    state.notes.remember_typing(1, "doc-1", "field", "Ship\n\u{feff}\nFriday");
+    assert!(state.notes.is_draft(&quote, "Ship\n\nFriday"));
 }
 
 /// A step that typed into a control records the page, the document and the control the browser reported the text in,

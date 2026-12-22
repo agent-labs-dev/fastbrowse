@@ -65,7 +65,7 @@ pub(crate) fn dialog_question(task: &str, dialog: Option<&Dialog>) -> Option<Nou
 /// a filled form quoted the value beside the form's unpressed button, and Jev took that for the task done.
 pub(crate) fn unsent_fact(history: &[HistoryEntry], observation: &Observation) -> Option<String> {
     let mut fields = Vec::new();
-    for entry in history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed) {
+    for entry in history.iter().rev().filter(|entry| entry.outcome == StepOutcome::Executed || entry.left_text) {
         match entry.operation {
             Some(Operation::Fill) => fields.extend(entry.target.iter().cloned()),
             Some(Operation::Read | Operation::Select | Operation::Scroll | Operation::ScrollUp | Operation::Wait) => {}

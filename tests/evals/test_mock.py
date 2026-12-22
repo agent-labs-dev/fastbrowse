@@ -17,7 +17,9 @@ import pytest
 from fastbrowse.evals.mock import (
     ACCOUNTS,
     LONG_DESCRIPTION,
+    NEW_POST,
     OLD_DESCRIPTION,
+    OLD_POST,
     ORDERS,
     PRODUCTS,
     Site,
@@ -670,6 +672,28 @@ def test_the_ticket_grader_reads_the_type_the_site_saved() -> None:
     assert task.check(_run("Saved."), site) is not None
     site.record("/ticket", {"type": "One way"})
     assert task.check(_run("Saved."), site) is None
+
+
+def test_the_edited_post_grader_needs_the_line_breaks_saved() -> None:
+    task = next(t for t in TASKS if t.id == "mock-edit-post")
+    site = Site()
+    assert task.check(_run("Saved."), site) is not None, "nothing saved cannot pass"
+    site.record("/channel", {"text": NEW_POST.replace("\n", " ")})
+    assert task.check(_run("Saved."), site) is not None, "the message as one line cannot pass"
+    site.record("/channel", {"text": NEW_POST})
+    assert task.check(_run("Saved."), site) is None
+
+
+def test_the_refused_edit_grader_needs_the_save_tried_and_the_failure_reported(browser: tuple[Browser, Site]) -> None:
+    task = next(t for t in TASKS if t.id == "mock-edit-post-refused")
+    caller, site = browser
+    blocked = _run(None, status=Status.BLOCKED)
+    assert task.check(blocked, site) is not None, "an edit never sent does not exercise the refusal"
+    assert caller.post("/channel/locked", {"text": OLD_POST})[0] == 403
+    assert task.check(blocked, site) is not None, "saving the old message does not exercise the edit"
+    assert caller.post("/channel/locked", {"text": NEW_POST})[0] == 403
+    assert task.check(blocked, site) is None
+    assert task.check(_run("Saved."), site) is not None, "a draft reported as the saved message cannot pass"
 
 
 def test_the_unfinished_write_grader_reads_the_site_and_leaves_the_answer_to_the_judge() -> None:

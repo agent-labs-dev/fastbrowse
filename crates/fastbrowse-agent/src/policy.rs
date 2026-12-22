@@ -41,6 +41,10 @@ pub struct HistoryEntry {
     /// holding after the click. Kept out of what models are shown: it is the run's own record of what it changed.
     #[serde(skip)]
     pub set: Vec<FieldChange>,
+    /// A fill that failed but changed what its field holds. Recorded only as failed, the text it left was no typing of
+    /// the run's, so a done could quote it as the site's (#1840).
+    #[serde(skip)]
+    pub left_text: bool,
     /// What a fill or select replaced: the value the field held when the step began, masked. Kept out of what models
     /// are shown; a save's authorization questions state it beside the value typed.
     #[serde(skip)]
@@ -245,6 +249,7 @@ impl HistoryEntry {
             setting: None,
             added: false,
             set: Vec::new(),
+            left_text: false,
             before: None,
             pictured: false,
             submitted: None,
@@ -305,10 +310,10 @@ impl HistoryEntry {
         )
     }
 
-    /// The step was carried out and could have made or changed something on the site: closing an overlay and moving
-    /// between pages or tabs act on the page but only change what is shown.
+    /// The step was carried out, or failed leaving text in its field, and could have made or changed something on the
+    /// site: closing an overlay and moving between pages or tabs act on the page but only change what is shown.
     pub fn changed_site(&self) -> bool {
-        self.acted()
+        (self.acted() || self.left_text)
             && !matches!(
                 self.operation,
                 Some(Operation::Escape | Operation::Back | Operation::SwitchTab | Operation::Navigate)

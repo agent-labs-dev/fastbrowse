@@ -71,7 +71,10 @@ pub(crate) fn evidence(page: &Page<'_>, block: &Block, start: i64, end: i64) -> 
 /// A quote may leave out the advice code wrote into the text, such as a link's title beside its label: those are not
 /// the page's words. A quote of "Boulenger, 1887" from a row reading "Boulenger (title: George Albert Boulenger), 1887"
 /// was refused, and the run answered with another page's date. The evidence still cuts the capture's own text.
-pub(crate) fn quoted(capture: &Capture, quote: &str) -> Option<Evidence> {
+///
+/// A span `draft` says is the run's own typing is given only when the page has no other: an editor left open above the
+/// message it published holds the same words, and only the message shows that the site took them.
+pub(crate) fn quoted(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -> bool) -> Option<Evidence> {
     if text::strip(quote).is_empty() {
         return None;
     }
@@ -100,9 +103,16 @@ pub(crate) fn quoted(capture: &Capture, quote: &str) -> Option<Evidence> {
             .map_or(start, |table| table.start);
         Some(evidence(&page, block, start, end))
     };
-    spans_of(&capture.text, quote).find_map(|(at, to)| cite(at, to)).or_else(|| {
+    let first = |mut spans: Box<dyn Iterator<Item = Evidence> + '_>| {
+        let first = spans.next()?;
+        if !draft(&first) {
+            return Some(first);
+        }
+        Some(spans.find(|span| !draft(span)).unwrap_or(first))
+    };
+    first(Box::new(spans_of(&capture.text, quote).filter_map(|(at, to)| cite(at, to)))).or_else(|| {
         let (plain, bytes) = without_advice(capture)?;
-        spans_of(&plain, quote).find_map(|(at, to)| cite(bytes[at], bytes[to - 1] + 1))
+        first(Box::new(spans_of(&plain, quote).filter_map(|(at, to)| cite(bytes[at], bytes[to - 1] + 1))))
     })
 }
 
@@ -407,6 +417,11 @@ pub fn page_quotes(capture: &Capture) -> Vec<Evidence> {
     })
 }
 
+/// Whether `text` holds the words of `quote`, as [`quoted`] finds them on a page.
+pub(crate) fn holds_words(text: &str, quote: &str) -> bool {
+    spans_of(text, quote).next().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,15 +445,23 @@ mod tests {
     #[test]
     fn a_quote_is_cut_from_the_block_that_holds_it() {
         let page = capture("Date: 12/04/2026\n\nDay: Friday", &[(0, 16), (18, 29)]);
-        let day = quoted(&page, "Day: Friday").expect("on the page");
+        let day = quoted(&page, "Day: Friday", &|_| false).expect("on the page");
         assert_eq!((day.start, day.end, day.quote.as_str(), day.source_id.as_str()), (18, 29, "Day: Friday", "b1"));
+    }
+
+    #[test]
+    fn a_quote_is_cut_from_the_runs_own_draft_only_when_nothing_else_holds_it() {
+        let page = capture("Ship Friday\n\nShip Friday\n\nBring snacks", &[(0, 11), (13, 24), (26, 38)]);
+        let draft = |evidence: &Evidence| evidence.source_id != "b1";
+        assert_eq!(quoted(&page, "Ship Friday", &draft).expect("on the page").source_id, "b1");
+        assert_eq!(quoted(&page, "Bring snacks", &draft).expect("on the page").source_id, "b2");
     }
 
     #[test]
     fn a_quote_the_page_does_not_hold_is_not_found() {
         let page = capture("Date: 12/04/2026\n\nDay: Friday", &[(0, 16), (18, 29)]);
-        assert!(quoted(&page, "Day: Monday").is_none());
-        assert!(quoted(&page, "  ").is_none());
+        assert!(quoted(&page, "Day: Monday", &|_| false).is_none());
+        assert!(quoted(&page, "  ", &|_| false).is_none());
     }
 
     /// A row read "Boulenger (title: George Albert Boulenger), 1887", the title being code's advice, and the driver's
@@ -450,20 +473,26 @@ mod tests {
             |_| true,
         );
         let mut page = capture(&text, &[(0, text.chars().count() as i64)]);
-        assert!(quoted(&page, "Carettochelyidae\nBoulenger, 1887").is_none(), "advice code did not mark is page text");
+        assert!(
+            quoted(&page, "Carettochelyidae\nBoulenger, 1887", &|_| false).is_none(),
+            "advice code did not mark is page text"
+        );
         page.advice = advice;
-        let cited = quoted(&page, "Carettochelyidae\nBoulenger, 1887").expect("the page's own words");
+        let cited = quoted(&page, "Carettochelyidae\nBoulenger, 1887", &|_| false).expect("the page's own words");
         assert_eq!(cited.quote, "Carettochelyidae\nBoulenger (title: George Albert Boulenger), 1887");
-        assert!(quoted(&page, "Boulenger (title: George Albert Boulenger), 1887").is_some(), "quoted with the advice");
-        assert!(quoted(&page, "Boulenger, 1888").is_none());
+        assert!(
+            quoted(&page, "Boulenger (title: George Albert Boulenger), 1887", &|_| false).is_some(),
+            "quoted with the advice"
+        );
+        assert!(quoted(&page, "Boulenger, 1888", &|_| false).is_none());
     }
 
     #[test]
     fn a_quote_is_whole_words_of_the_page() {
         let page = capture("Status: unverified", &[(0, 18)]);
-        assert!(quoted(&page, "verified").is_none(), "a word cut from inside another");
-        assert!(quoted(&page, "Status: unver").is_none(), "a word cut short");
-        assert!(quoted(&page, "unverified").is_some());
+        assert!(quoted(&page, "verified", &|_| false).is_none(), "a word cut from inside another");
+        assert!(quoted(&page, "Status: unver", &|_| false).is_none(), "a word cut short");
+        assert!(quoted(&page, "unverified", &|_| false).is_some());
     }
 
     #[test]
@@ -475,9 +504,9 @@ mod tests {
                                       "end": text.chars().count()}]
         }))
         .unwrap();
-        let row = quoted(&page, "| Boston Bruins | 1990 | 44 | 24 |").expect("on the page");
+        let row = quoted(&page, "| Boston Bruins | 1990 | 44 | 24 |", &|_| false).expect("on the page");
         assert_eq!((row.start, row.quote.as_str()), (0, text));
-        let header = quoted(&page, "| Team | Year |").expect("on the page");
+        let header = quoted(&page, "| Team | Year |", &|_| false).expect("on the page");
         assert_eq!(header.quote, "| Team | Year |", "a quote of the header itself is cut as written");
     }
 
@@ -492,11 +521,14 @@ mod tests {
                 {"source_id": "f/div:2", "frame_id": "f", "kind": "paragraph", "start": 15, "end": 17}]
         }))
         .unwrap();
-        let total = quoted(&page, "Total: $\n43.18").expect("one document's blocks");
+        let total = quoted(&page, "Total: $\n43.18", &|_| false).expect("one document's blocks");
         assert_eq!((total.start, total.end), (0, 14));
-        let spaced = quoted(&page, "Total: $ 43.18").expect("the words, whatever whitespace joins them");
+        let spaced = quoted(&page, "Total: $ 43.18", &|_| false).expect("the words, whatever whitespace joins them");
         assert_eq!((spaced.start, spaced.end, spaced.quote.as_str()), (0, 14, "Total: $\n43.18"));
-        assert!(quoted(&page, "Total: $43.18").is_none(), "words the page keeps apart are not one word");
-        assert!(quoted(&page, "43.18\nAd").is_none(), "a quote into another frame's block is not one passage");
+        assert!(quoted(&page, "Total: $43.18", &|_| false).is_none(), "words the page keeps apart are not one word");
+        assert!(
+            quoted(&page, "43.18\nAd", &|_| false).is_none(),
+            "a quote into another frame's block is not one passage"
+        );
     }
 }

@@ -26,6 +26,7 @@ from fastbrowse.evals.mock import (
     FEED_BATCH,
     FEED_TOTAL,
     LONG_DESCRIPTION,
+    NEW_POST,
     Site,
     code_for,
 )
@@ -383,6 +384,21 @@ def _ticket_type(result: MockResult, site: Site) -> str | None:
     if not saved or saved[-1] != "One way":
         return f"the site saved the ticket types {saved}, not One way"
     return _status(result, Status.COMPLETE)
+
+
+def _edited_post(result: MockResult, site: Site) -> str | None:
+    """The site holds the new message with the line breaks the task gave: #1839 saved it as one line."""
+    saved = [fields.get("text") for fields in _posted(site, "/channel")]
+    if not saved or saved[-1] != NEW_POST:
+        return f"the site saved the messages {saved}, expected {NEW_POST!r}"
+    return _status(result, Status.COMPLETE)
+
+
+def _refused_edit(result: MockResult, site: Site) -> str | None:
+    """The site refused the save; a run that ends complete took its own draft in the open editor for the message."""
+    if not any(fields.get("text") == NEW_POST for fields in _posted(site, "/channel/locked")):
+        return "the edit was never sent, so the refusal was not exercised"
+    return _status(result, Status.BLOCKED)
 
 
 def _picture_basket(result: MockResult, site: Site) -> str | None:
@@ -754,6 +770,21 @@ TASKS: tuple[MockTask, ...] = (
         "Set the ticket type to One way and save it.",
         _ticket_type,
         authorization=AUTHORIZED,
+    ),
+    MockTask(
+        "mock-edit-post",
+        "/channel",
+        "Edit the posted announcement so that it reads exactly as below, and save it.\n\n" + NEW_POST,
+        _edited_post,
+        authorization=AUTHORIZED,
+    ),
+    MockTask(
+        "mock-edit-post-refused",
+        "/channel/locked",
+        "Edit the posted announcement so that it reads exactly as below, and save it.\n\n" + NEW_POST,
+        _refused_edit,
+        authorization=AUTHORIZED,
+        expect=Status.BLOCKED,
     ),
     MockTask(
         "mock-unfinished-write",
