@@ -435,9 +435,17 @@ cleanup before the grace expires is abandoned without a receipt.
 Only visible effects or added evidence count as progress. Rewriting the value already in the observed
 field cannot count, even when it opens an autocomplete popup. Control changes are compared within one document;
 a new document reports its controls instead of treating reused IDs as edits to the page left behind.
-A navigation or a step settles once no frame of the tab, embedded frames included, is still loading its document
-up to DOMContentLoaded, within the same settle deadline. A frame that loads after its page is ready is part of what
-the navigation opened, so its controls are in the first observation and the next step's effect does not claim them.
+A navigation or a step settles once no frame a look reads is still loading its document up to DOMContentLoaded,
+within the same settle deadline. A frame that loads after its page is ready is part of what the navigation opened, so
+its controls are in the first observation and the next step's effect does not claim them.
+
+A look does not read a frame Chrome's ad tagging marks, nor one whose element has no area, nor any frame inside
+either. The area is asked of the frame's parent, never of the frame: a tracking frame of no size can share a busy
+renderer and answer nothing for seconds, though it has no text anyone can see. Such a frame's loading, requests and
+documents hold no settle, and nor does a request Chrome marks as an ad's. A navigation is not held for requests at
+all; a step is held for those it started in frames a look reads. A settle's trace event names what held it last in
+`held_by` (`requests`, `frames_loading`, `lifecycle`) and lists in `holders` each request by type, origin and whether it
+finished, each loading frame by origin, or each report of a changed document.
 The step also tracks function timers and animation frames scheduled during its input task, including their
 nested callbacks. Timers due before the settle deadline hold the wait; frame chains use the existing quiet
 window so an endless animation can settle. Cancelled callbacks, callbacks from earlier actions, timers due

@@ -744,7 +744,10 @@ impl CdpPage {
         {
             self.until_dialog(self.await_popup(&target.0, target.2)).await;
         }
-        let mut changed = self.changed_since(&before_fingerprint, Some(requests)).await?;
+        // A navigation's requests are its load, which holds nothing: an analytics request its new page left open
+        // held a settle to the deadline (#1881).
+        let requests = (action.operation != Operation::Navigate).then_some(requests);
+        let mut changed = self.changed_since(&before_fingerprint, requests).await?;
         // The settle reads only the tab's fingerprint, which holds neither a frame in a process of its own nor a
         // player's state, so a wait ended by either is progress that only the wait itself saw.
         changed |= waited.is_some_and(|seen| seen.semantic);

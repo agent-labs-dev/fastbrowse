@@ -1094,7 +1094,8 @@
       body = inner?.body;
     } catch {}
     if (!body || !granted(inner)) {
-      unread.push(frameOrigin(e));
+      // A frame of no size shows nothing, as snapshot.js tells it.
+      if (e.clientWidth && e.clientHeight) unread.push(frameOrigin(e));
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;

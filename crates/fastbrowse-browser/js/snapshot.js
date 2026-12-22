@@ -1549,7 +1549,8 @@
         const url = readableFrame(inner);
         walkedFrames.push([e, inner, url]);
         if (url !== null) yield* walk(inner);
-        else unread.push(frameOrigin(e));
+        // A frame of no size shows nothing, so there is nothing in it the walk missed.
+        else if (e.clientWidth && e.clientHeight) unread.push(frameOrigin(e));
       }
     }
   }

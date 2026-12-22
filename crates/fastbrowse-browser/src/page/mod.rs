@@ -83,6 +83,9 @@ struct SettleEnded {
     /// The last condition that kept the wait going: `navigating`, `requests`, `frames_loading`, `lifecycle`,
     /// `unsettled` or `context_lost`.
     held_by: Option<&'static str>,
+    /// What that was: each open request's type and origin, each loading frame's origin, or each change a frame
+    /// reported. Empty for the others.
+    holders: Vec<String>,
     reads: u32,
     /// Seconds spent waiting for a navigation's own events.
     navigating: f64,
@@ -90,7 +93,7 @@ struct SettleEnded {
 
 impl Default for SettleEnded {
     fn default() -> Self {
-        Self { by: "error", page: None, held_by: None, reads: 0, navigating: 0.0 }
+        Self { by: "error", page: None, held_by: None, holders: vec![], reads: 0, navigating: 0.0 }
     }
 }
 
@@ -101,6 +104,7 @@ impl SettleEnded {
         fields.insert("ended".into(), self.by.into());
         fields.insert("page_end".into(), self.page.clone().into());
         fields.insert("held_by".into(), self.held_by.into());
+        fields.insert("holders".into(), self.holders.clone().into());
         fields.insert("reads".into(), self.reads.into());
         fields.insert("navigating_seconds".into(), self.navigating.into());
         fields
@@ -1112,7 +1116,8 @@ impl CdpPage {
         let target_id = self.session.active_target_id();
         let mut sources: Vec<(String, String)> = vec![(MAIN.to_owned(), main_session)];
         // An ad is not the page's content: read as it, an ad's text was given as a page's answer.
-        sources.extend(self.session.frame_sessions().into_iter().filter(|(frame, _)| !self.session.ad_frame(frame)));
+        self.session.find_unshown_frames().await;
+        sources.extend(self.session.read_frame_sessions());
         let mut result: Vec<(String, FrameObservation<T>)> = vec![];
         // Preserve source order regardless of completion order so capture offsets and hashes stay stable.
         let reads = sources.iter().map(|(key, sid)| self.read_frame::<T>(key, sid, expression, retry));
@@ -1944,7 +1949,8 @@ impl CdpPage {
     ///
     /// Settled is what the browser says: no navigation of the page is on its way, no frame in it is still loading its
     /// document, no fetch, XHR or script request started after `requests` (a `requests_mark`) is open, and the tasks
-    /// the action queued have run. A click that navigates has requested it by the time the input is answered, and a
+    /// the action queued have run. A frame a look does not read, an ad or one that shows nothing, holds none of this,
+    /// and neither does an ad's request. A click that navigates has requested it by the time the input is answered, and a
     /// request a handler starts is reported before the reply to the read that follows. A quick-add cart redrew 0.5s
     /// after its DOM went quiet, and the run took the add for a click that did nothing and added the item again: its
     /// open request is what holds the settle now. A blocking JavaScript dialog freezes the renderer, and a read that fails
@@ -1990,6 +1996,7 @@ impl CdpPage {
             if self.session.navigating() {
                 unchanged = false;
                 ended.held_by = Some("navigating");
+                ended.holders = vec![];
                 let waiting = Instant::now();
                 tokio::select! {
                     () = &mut dialog => {
@@ -2020,34 +2027,35 @@ impl CdpPage {
                         let differs = current.as_deref() != Some(before);
                         // A load has its own end in `ready`; a request only holds an action. One that never
                         // answers, as on a page's first load, would otherwise hold every run to the deadline.
-                        let held = if requests.is_some_and(|mark| self.session.requests_open_since(mark)) {
-                            Some("requests")
-                        } else if self.session.navigating() {
-                            Some("navigating")
-                        } else if self.session.frames_loading() {
-                            Some("frames_loading")
-                        } else if self.lifecycle_mark() != mark {
-                            Some("lifecycle")
-                        } else {
-                            None
-                        };
-                        if held.is_none() {
+                        let mut held = self.session.settle_hold(requests, mark);
+                        // A frame attached since the last look may show nothing, and then holds nothing.
+                        if held.is_some() {
+                            self.session.find_unshown_frames().await;
+                            held = self.session.settle_hold(requests, mark);
+                        }
+                        if self.session.navigating() {
+                            held = Some(("navigating", vec![]));
+                        }
+                        let Some((held_by, holders)) = held else {
                             ended.by = "settled";
                             return Ok(differs);
-                        }
-                        ended.held_by = held;
+                        };
+                        ended.held_by = Some(held_by);
+                        ended.holders = holders;
                         unchanged = !differs;
                     }
                     Ok((false, _, end)) => {
                         ended.reads += 1;
                         ended.page = Some(end);
                         ended.held_by = Some("unsettled");
+                        ended.holders = vec![];
                         unchanged = false;
                     }
                     // Navigation destroys the promise with its execution context, which is itself a change, so a
                     // deadline reached here is not read as a page left as it was. Only this read is retried.
                     Err(_) => {
                         ended.held_by = Some("context_lost");
+                        ended.holders = vec![];
                         unchanged = false;
                     }
                 },
