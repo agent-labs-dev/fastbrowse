@@ -12,6 +12,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 ## [Unreleased]
 
 - Turn-by-turn browser sessions let an external caller drive each browser action directly while fastbrowse keeps its authorization, secret, citation, budget, and trace gates ([#1544](https://github.com/agent-labs-dev/fastbrowse/issues/1544)). `fastbrowse serve --stdio` bumps the wire protocol to version 11 and adds `session/open`, `session/act`, `session/done`, `session/give_up`, and `session/close` while reusing the `run/*` and `secrets/resolve` callbacks with `run_id` set to `session_id`. The TypeScript SDK exposes `Fastbrowse.openSession(task, options)` returning a `FastbrowseSession` with `act`, `done`, `giveUp`, and idempotent `close`. External sessions open a browser from the first step unless `fetch: true` is set, run without requiring an action LLM key when a decision model is configured, and explicitly reject `inProcess: true`.
+
 ## [0.14.0] - 2026-12-22
 
 - Jev 1.16 is the default on every route but AIMLAPI: OpenRouter asks `jev-1.16`, direct TypeSafe `jev-1.16.0` and the AI Gateway `typesafe-ai/jev-1.16.0`, while AIMLAPI keeps `typesafe/jev-1.14`, the newest it lists. It keeps the limits and standard price of 1.14. `FASTBROWSE_DECISION_MODEL` pins another release.
