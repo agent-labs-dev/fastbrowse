@@ -1,6 +1,6 @@
 [project]
 name = "fastbrowse"
-version = "0.13.1"
+version = "0.14.0"
 description = "Browser automation with cited answers, structured output and code-controlled credentials and authorization."
 readme = "README.md"
 license = "MIT"

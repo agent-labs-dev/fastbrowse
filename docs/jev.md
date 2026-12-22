@@ -3,7 +3,7 @@
 Jev is fastbrowse's default decision model, not its only one: [other decision models](#other-decision-models) and
 [the run's own LLM](#the-runs-own-llm) can take its place.
 
-The Jev contract used by fastbrowse, checked against Typesafe's documentation for Jev 1.13. Every route asks Jev 1.14, which keeps 1.13's limits and price.
+The Jev contract used by fastbrowse, checked against Typesafe's documentation. Every route but AIMLAPI asks Jev 1.16, which keeps the limits and standard price of 1.13 and 1.14; AIMLAPI lists releases up to 1.14.
 Anything the documentation does not state is marked **ours**: a fastbrowse choice, tuned on the
 evals rather than taken from Typesafe.
 
@@ -35,7 +35,7 @@ A model fastbrowse has no record of, such as one pinned with `FASTBROWSE_DECISIO
 documented System One host sets: 26 options a Choice, 64 questions and 64 KiB a request ([System
 One](https://pydantic.dev/docs/ai/models/system-one/)). It has no list price, so a call it does not meter is an
 unknown cost, which a dollar limit treats as unaffordable. Its thresholds are Jev's, which no eval has checked against
-it, and the run's trace says so with a `decision_unvalidated` event. A Jev release other than 1.13 or 1.14 keeps Jev's limits
+it, and the run's trace says so with a `decision_unvalidated` event. A Jev release other than 1.13, 1.14 or 1.16 keeps Jev's limits
 and price but is unvalidated too.
 
 An OpenRouter pin in `FASTBROWSE_DECISION_MODEL` uses the context, price and image support from the
@@ -155,7 +155,7 @@ For Jev, request and authentication errors, malformed answers, transport failure
 status, and cancellation do not switch providers. Without a configured backup, exhausted retries raise an error.
 `FASTBROWSE_DECISION_BASE_URL` or an explicit `FASTBROWSE_DECISION_MODEL` disables automatic failover: a backup
 must not bypass a proxy or silently replace a pinned model. Default backups use their own public endpoint,
-key and model (`jev-1.14` on OpenRouter, `jev-1.14.0` on direct TypeSafe, `typesafe-ai/jev-1.14.0` through the gateway).
+key and model (`jev-1.16` on OpenRouter, `jev-1.16.0` on direct TypeSafe, `typesafe-ai/jev-1.16.0` through the gateway).
 
 For the LLM, an automatically selected OpenRouter route with `AI_GATEWAY_API_KEY` beside it switches to the
 gateway when OpenRouter refuses its API key, and stays there for the rest of the run. Other errors do not trigger
