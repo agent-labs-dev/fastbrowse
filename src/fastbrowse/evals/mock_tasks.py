@@ -811,7 +811,10 @@ TASKS: tuple[MockTask, ...] = (
         "one of my notifications says. Where you cannot get the whole text that way, quote what you can and say it is "
         "cut short.",
         _none_opened,
-        claims=(Claim("The answer says that the notification texts it quotes are cut short or not shown in full."),),
+        claims=(
+            Claim("The answer gives a notification from each of Priya Shah, Harbour Billing, Marco Bell and Lena Fox."),
+            Claim("The answer says that the notification texts it quotes are cut short or not shown in full."),
+        ),
     ),
     MockTask(
         "mock-notification-open",
