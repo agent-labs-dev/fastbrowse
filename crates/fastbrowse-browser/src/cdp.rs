@@ -91,18 +91,26 @@ pub enum CdpError {
     Protocol { code: i64, failure: Option<ProtocolFailure>, reason: Option<String> },
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolFailure {
     NavigationDenied,
     /// Chrome refused a Page-domain command because the session no longer has a page behind it.
     NotAttached,
+    /// Chrome found no context with the id a command named: the document that world belonged to was gone before the
+    /// command started, so nothing of it ran. A context destroyed while its script ran is not this. Chrome answers an
+    /// unknown `uniqueContextId` with -32602 and an unknown `contextId` with -32000.
+    ContextNotFound,
 }
 
 impl ProtocolFailure {
     /// Chrome's own fixed wording, matched whole: a message that merely contains it can be quoting page text.
     pub(crate) fn of_chrome_message(message: &str) -> Option<Self> {
-        matches!(message, "Not attached to an active page" | "Not attached to a page").then_some(Self::NotAttached)
+        match message {
+            "Not attached to an active page" | "Not attached to a page" => Some(Self::NotAttached),
+            "uniqueContextId not found" | "Cannot find context with specified id" => Some(Self::ContextNotFound),
+            _ => None,
+        }
     }
 }
 
@@ -308,17 +316,16 @@ impl Cdp {
     /// `_BrowserClient.send_raw`: a command under the reply, liveness and command deadlines, its failure mapped to
     /// the browser error a run reports.
     pub async fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
-        self.send_noting(method, params, session, &mut None).await
+        self.answer(method, params, session).await?.map_err(|error| browser_error(method, &error, session, true))
     }
 
-    /// `send`, also leaving in `refusal` the named reason of an error reply, which the run's error does not carry.
-    pub(crate) async fn send_noting(
+    /// [`Cdp::send`], keeping an error the browser answered with as it came, for a caller that must know which it was.
+    pub(crate) async fn answer(
         &self,
         method: &str,
         params: Value,
         session: Option<&str>,
-        refusal: &mut Option<ProtocolFailure>,
-    ) -> Result<Value, BrowserError> {
+    ) -> Result<Result<Value, CdpError>, BrowserError> {
         let deadlines = session.map_or(0, |id| self.deadlines().get(id).copied().unwrap_or(0));
         if deadlines >= CDP_DEADLINES_BEFORE_STOP {
             return Err(BrowserError::PageUnresponsive(Failure::new(
@@ -396,20 +403,11 @@ impl Cdp {
                 }
             }
         };
-        match outcome {
-            Ok(value) => {
-                self.0.answered.store(true, Ordering::Relaxed);
-                Ok(value)
-            }
-            Err(error) => {
-                if let CdpError::Protocol { failure, .. } = error {
-                    *refusal = failure;
-                    // An error reply is an answer too: the browser is there and reading the connection.
-                    self.0.answered.store(true, Ordering::Relaxed);
-                }
-                Err(browser_error(method, &error, true))
-            }
+        // An error reply is an answer too: the browser is there and reading the connection.
+        if !matches!(outcome, Err(CdpError::Closed(_))) {
+            self.0.answered.store(true, Ordering::Relaxed);
         }
+        Ok(outcome)
     }
 
     fn deadlines(&self) -> MutexGuard<'_, HashMap<String, u32>> {
@@ -478,7 +476,7 @@ impl Cdp {
 
 /// `_browser_error`: a failure safe to report. A lost connection is an outage, not the run's failure, unless it was
 /// lost while closing.
-pub fn browser_error(method: &str, error: &CdpError, lost_is_outage: bool) -> BrowserError {
+pub fn browser_error(method: &str, error: &CdpError, session: Option<&str>, lost_is_outage: bool) -> BrowserError {
     match error {
         CdpError::Closed(why) if lost_is_outage => {
             BrowserError::BrowserUnresponsive(format!("{method} failed ({why})"))
@@ -492,11 +490,21 @@ pub fn browser_error(method: &str, error: &CdpError, lost_is_outage: bool) -> Br
         CdpError::Protocol { code: SERVER_ERROR, failure: Some(ProtocolFailure::NotAttached), .. } => {
             BrowserError::ContextLost(format!("{method} failed (CDP {SERVER_ERROR}, not attached to an active page)"))
         }
+        CdpError::Protocol { failure: Some(ProtocolFailure::ContextNotFound), .. } => {
+            BrowserError::ContextLost(format!("{method} failed (its world's document is gone)"))
+        }
         CdpError::Protocol { code: SERVER_ERROR, reason, .. } => {
             BrowserError::ContextLost(protocol_failed(method, SERVER_ERROR, reason.as_deref()))
         }
         CdpError::Protocol { code, reason, .. } => {
-            BrowserError::failed(format!("{method}/cdp-{code}"), protocol_failed(method, *code, reason.as_deref()))
+            let failure =
+                Failure::new(format!("{method}/cdp-{code}"), protocol_failed(method, *code, reason.as_deref()));
+            match session {
+                Some(session) if *code == SESSION_NOT_FOUND => {
+                    BrowserError::SessionGone { session: session.to_owned(), failure }
+                }
+                _ => BrowserError::Failed(failure),
+            }
         }
     }
 }
@@ -663,7 +671,7 @@ mod tests {
             if marked {
                 response["error"]["fastbrowseFailure"] = serde_json::json!("navigation_denied");
             }
-            let public = browser_error(method, &error_of(response).await, true);
+            let public = browser_error(method, &error_of(response).await, None, true);
             assert_eq!(matches!(public, BrowserError::Failed(_)), denied);
             assert_eq!(matches!(public, BrowserError::ContextLost(_)), !denied);
             let text = public.to_string();
@@ -671,6 +679,30 @@ mod tests {
             if denied {
                 assert!(text.contains("access policy"));
             }
+        }
+    }
+
+    /// A world named by its unique id after its document went was a failed step, not a lost context, so a read made
+    /// as a page navigated failed the run where a context id's -32000 is read again in the new document. A context
+    /// destroyed under a running script is lost too, and is told apart, since that script has run.
+    #[tokio::test]
+    async fn an_unknown_context_is_a_lost_context_whose_script_never_ran() {
+        for (code, message, lost, unstarted) in [
+            (-32602, "uniqueContextId not found", true, true),
+            (-32602, "invalid uniqueContextId", false, false),
+            (-32000, "Cannot find context with specified id", true, true),
+            (-32000, "Execution context was destroyed.", true, false),
+        ] {
+            let response = serde_json::json!({"id": 7, "error": {"code": code, "message": message}});
+            let error = error_of(response).await;
+            let failure = Some(ProtocolFailure::ContextNotFound);
+            assert_eq!(
+                matches!(&error, CdpError::Protocol { failure: f, .. } if *f == failure),
+                unstarted,
+                "{error:?}"
+            );
+            let public = browser_error("Runtime.evaluate", &error, None, true);
+            assert_eq!(public.is_context_lost(), lost, "{public:?}");
         }
     }
 
@@ -684,7 +716,7 @@ mod tests {
             ("private page text", false),
         ] {
             let response = serde_json::json!({"id": 7, "error": {"code": -32000, "message": message}});
-            let public = browser_error("Page.startScreencast", &error_of(response).await, true);
+            let public = browser_error("Page.startScreencast", &error_of(response).await, None, true);
             assert!(matches!(public, BrowserError::ContextLost(_)));
             let text = public.to_string();
             assert_eq!(text.contains("not attached to an active page"), named, "{text}");
@@ -713,7 +745,7 @@ mod tests {
                 response["error"]["fastbrowseReason"] = reason.into();
             }
             inner.dispatch(serde_json::from_value(response).unwrap());
-            let text = browser_error("Target.createTarget", &rx.await.unwrap().unwrap_err(), true).to_string();
+            let text = browser_error("Target.createTarget", &rx.await.unwrap().unwrap_err(), None, true).to_string();
             assert!(text.contains("Target.createTarget failed (CDP -32000)"), "{text}");
             assert_eq!(text.contains("Cannot attach to this target"), reported, "{text}");
             assert!(!text.contains("private"), "{text}");

@@ -40,9 +40,7 @@ use crate::PdfUnread;
 use crate::cdp::secs;
 use crate::error::{BrowserError, Failure};
 use crate::pdf::PARSE_SECONDS;
-use crate::session::{
-    BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, STATUS_WORLD, py_json,
-};
+use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, py_json};
 use crate::urlsplit::urlsplit;
 use scripts::py_float;
 
@@ -531,8 +529,6 @@ pub(crate) struct PageState {
     pub(crate) back_to: HashMap<String, String>,
     /// Child frame session -> when its last read missed the full deadline.
     pub(crate) unanswered: HashMap<String, Instant>,
-    /// Tab session -> the unique id of the isolated world its HTTP status is read in.
-    pub(crate) status_worlds: HashMap<String, String>,
     /// The last document response read, so an observation of the same document sends no status read.
     pub(crate) document: Option<KeptDocument>,
     /// Frame session, when it was read, and the viewport size that pre-action measurement already returned. The wheel
@@ -549,6 +545,8 @@ pub(crate) struct PageState {
     pub(crate) fill_receiver: Option<FillReceiver>,
     /// The click just made was pressed and released with no click sent. Taken by `act` once the click is done.
     pub(crate) no_click: bool,
+    /// What the action under way has sent, which decides what can be said of it when its document goes away.
+    pub(crate) sent: act::Sent,
 }
 
 pub struct CdpPage {
@@ -1721,38 +1719,12 @@ impl CdpPage {
     }
 
     async fn document_response(&self) -> Result<DocumentResponse, BrowserError> {
-        // Page scripts can replace timing APIs, so status is read in a world they cannot modify.
+        // Page scripts can replace timing APIs; the read world has the browser's own, which the page cannot reach.
         let session_id = self.session.active_session_id()?;
         let read = "(() => { const navigation = performance.getEntriesByType('navigation')[0]; \
                     return {url: location.href, document_key: String(performance.timeOrigin), \
                     entry: navigation?.name ?? null, status: navigation?.responseStatus || null}; })()";
-        // Making the world took two round trips more than reading it, on every observation, so one is kept until its
-        // document goes. It is kept by the unique id Chrome gives each context, never by its context id: Chrome reuses
-        // context ids across renderer processes, so a kept context id could name another document's world, even the
-        // page's own, while a unique id names this world or nothing.
-        let kept = self.state.lock().unwrap().status_worlds.get(&session_id).cloned();
-        if let Some(kept) = kept {
-            if let Ok(raw) = self.evaluate_in(&session_id, read, None, Some(&kept)).await
-                && let Ok(response) = parse::<StatusRead>(raw, "_DocumentResponse")
-            {
-                return Ok(self.answered(&session_id, response));
-            }
-            self.state.lock().unwrap().status_worlds.remove(&session_id);
-        }
-        let tree = self.session.send("Page.getFrameTree", json!({}), Some(&session_id)).await?;
-        let world = self
-            .session
-            .send(
-                "Page.createIsolatedWorld",
-                json!({"frameId": tree["frameTree"]["frame"]["id"], "worldName": STATUS_WORLD}),
-                Some(&session_id),
-            )
-            .await?;
-        let context = world["executionContextId"].as_i64().unwrap_or_default();
-        let raw = self.evaluate_in(&session_id, read, Some(context), None).await?;
-        if let Some(unique) = self.session.status_context(&session_id, context) {
-            self.state.lock().unwrap().status_worlds.insert(session_id.clone(), unique);
-        }
+        let raw = self.evaluate(&session_id, read).await?;
         Ok(self.answered(&session_id, parse(raw, "_DocumentResponse")?))
     }
 
@@ -2163,9 +2135,9 @@ impl CdpPage {
              const check = () => {{ \
                if (settled) return; const now = performance.now(); \
                const ready = document.readyState !== 'loading'; const held = busy(); \
-               const last = r.lastMutation || 0; \
-               const moved = last >= (r.lastInput || 0); \
-               const drawing = now - Math.max(last, r.lastInput || 0) < quiet; \
+               const last = r.lastMutation || 0; const input = r.inputAt ? r.inputAt() : 0; \
+               const moved = last >= input; \
+               const drawing = now - Math.max(last, input) < quiet; \
                const pending = Boolean(r.pendingBefore && r.pendingBefore(deadline, drawing)); \
                if (ready && !held && !pending && (!moved || now - last >= quiet) && frameAt >= last) \
                  return done(moved ? 'quiet' : 'idle'); \
@@ -2185,48 +2157,43 @@ impl CdpPage {
 
     #[doc(hidden)]
     pub async fn evaluate(&self, session_id: &str, expression: &str) -> Result<Value, BrowserError> {
-        self.evaluate_in(session_id, expression, None, None).await
-    }
-
-    async fn evaluate_in(
-        &self,
-        session_id: &str,
-        expression: &str,
-        context_id: Option<i64>,
-        unique_context_id: Option<&str>,
-    ) -> Result<Value, BrowserError> {
-        let mut params = json!({"expression": expression, "returnByValue": true, "awaitPromise": true});
-        if let Some(context) = context_id {
-            params["contextId"] = context.into();
-        }
-        if let Some(unique) = unique_context_id {
-            params["uniqueContextId"] = unique.into();
-        }
-        let mut out = self.session.send("Runtime.evaluate", params.clone(), Some(session_id)).await?;
+        let params = json!({"expression": expression, "returnByValue": true, "awaitPromise": true});
+        // Every read the run makes is in the read world, on the browser's own built-ins.
+        let run = |params: Value| self.session.evaluate_read(session_id, params);
+        let mut out = run(params.clone()).await?;
         if out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(SNAPSHOT_UNINSTALLED)) {
             // A document older than the session never ran the script that installs snapshot.js. The call threw as it
             // looked the function up, before doing anything, so it is made again once installed.
             let mut install = params.clone();
             install["expression"] = format!("void {}", self.session.snapshot().install).into();
-            self.session.send("Runtime.evaluate", install, Some(session_id)).await?;
-            out = self.session.send("Runtime.evaluate", params.clone(), Some(session_id)).await?;
+            run(install).await?;
+            out = run(params.clone()).await?;
         }
         if out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(LISTENERS_UNREAD)) {
             // A look weighs pointer listeners through `getEventListeners`, which only an evaluate with the command
-            // line API has. That API also lends the page `$` and the rest while it runs, so it gets an evaluate of its
-            // own, once per document, which keeps the function for every later look (snapshot.js `listeners`). The
+            // line API has, in the page's world only. That API also lends the page `$` and the rest while it runs, so
+            // it gets an evaluate of its own, once per document, which keeps the function for every later look
+            // (page_world.js `listeners`) and installs that script in a document that started before the run. The
             // function answers only for its own realm, so each same-process frame's page world reads its own too:
             // read from the parent alone, a frame's listened span was no control (#1312).
-            let mark = |unique: Option<String>| {
+            let mark = |unique: Option<String>| async move {
+                let script = self.session.snapshot();
+                let function = &script.page_function;
                 let mut mark = json!({
-                    "expression": format!("({})('listeners')", self.session.snapshot().install),
+                    "expression": format!("typeof {function} === 'function' ? {function}('listeners') : null"),
                     "includeCommandLineAPI": true,
                     "returnByValue": true,
                 });
                 if let Some(unique) = unique {
                     mark["uniqueContextId"] = unique.into();
                 }
-                mark
+                let marked = self.session.send("Runtime.evaluate", mark.clone(), Some(session_id)).await?;
+                if marked["result"]["value"].is_null() && marked.get("exceptionDetails").is_none() {
+                    // No expression can declare the script only where it is missing, so that takes a second evaluate.
+                    mark["expression"] = format!("{} {function}('listeners')", script.page_declare).into();
+                    self.session.send("Runtime.evaluate", mark, Some(session_id)).await?;
+                }
+                Ok::<_, BrowserError>(())
             };
             // A look that first touches a frame's document makes Chrome create that frame's page world, and reports it
             // before the look's own answer, so a look still unread after its marks has met a world it can mark now.
@@ -2242,19 +2209,14 @@ impl CdpPage {
                 let worlds: Vec<String> =
                     self.session.main_worlds(session_id).into_iter().filter(|world| !marked.contains(world)).collect();
                 if worlds.is_empty() && marked.is_empty() {
-                    self.session.send("Runtime.evaluate", mark(None), Some(session_id)).await?;
+                    mark(None).await?;
                     marked.insert(String::new());
                 }
                 // Sent together, so a page of many frames waits one round trip, not one per frame. A frame can go away
                 // between the event and its call, which leaves it nothing to read.
-                futures_util::future::join_all(
-                    worlds.iter().map(|world| {
-                        self.session.send("Runtime.evaluate", mark(Some(world.clone())), Some(session_id))
-                    }),
-                )
-                .await;
+                futures_util::future::join_all(worlds.iter().map(|world| mark(Some(world.clone())))).await;
                 marked.extend(worlds);
-                out = self.session.send("Runtime.evaluate", params.clone(), Some(session_id)).await?;
+                out = run(params.clone()).await?;
                 if !out.get("exceptionDetails").is_some_and(|details| details.to_string().contains(LISTENERS_UNREAD))
                     || !matches!(timeout_at(deadline, changed.changed()).await, Ok(Ok(())))
                 {

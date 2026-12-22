@@ -17,9 +17,14 @@ const DESCRIPTION: &str = "# Shortest Path Forever\n\nThe quickest walking route
 const REPLY: &str = "Thanks, the next version prefers the tunnel.";
 const REPLY_2: &str = "Thanks, the arrow now skips the harbor.";
 
-async fn eval(page: &CdpPage, session: &BrowserSession, expression: &str) -> Value {
+/// Reads the page's own state (`state`, `render()`), so it runs in the page's world: `CdpPage::evaluate` reads in the
+/// run's isolated read world, where the page's globals are not.
+async fn eval(_page: &CdpPage, session: &BrowserSession, expression: &str) -> Value {
     let session_id = session.active_session_id().expect("active session");
-    page.evaluate(&session_id, expression).await.expect("evaluate")
+    let params = json!({"expression": expression, "returnByValue": true, "awaitPromise": true});
+    let mut out = session.send("Runtime.evaluate", params, Some(&session_id)).await.expect("evaluate");
+    assert!(out.get("exceptionDetails").is_none(), "{expression} threw: {out}");
+    out["result"]["value"].take()
 }
 
 async fn eval_until(page: &CdpPage, session: &BrowserSession, expression: &str) {
