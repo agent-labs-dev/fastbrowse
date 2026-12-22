@@ -1427,8 +1427,10 @@ impl Agent {
         let criteria = IndexMap::from([
             (
                 "text".to_string(),
+                // Without "or read it", Jev took "Read the first comment" as something to carry out with no report, and
+                // each done was refused until a needless step was taken (#1857).
                 JsonValue::from(
-                    "The task asks to be told text, such as a value, a name or a list, or asks to find something out, and does not ask for an image.",
+                    "The task asks to be told text, such as a value, a name or a list, or asks to find something out or read it, and does not ask for an image.",
                 ),
             ),
             ("image".to_string(), JsonValue::from("The task asks only for an image or screenshot as its report.")),
