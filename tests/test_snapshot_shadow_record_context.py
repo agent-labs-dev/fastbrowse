@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 
 def observe_shadow(html: str) -> dict:
@@ -14,7 +13,6 @@ def observe_shadow(html: str) -> dict:
     chrome = os.environ.get("FASTBROWSE_CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
     if chrome is None:
         pytest.skip("Chrome is not installed")
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=chrome,
@@ -32,8 +30,7 @@ def observe_shadow(html: str) -> dict:
             page = browser.new_page()
             page.set_content("<div id=host></div>")
             page.eval_on_selector("#host", "(host, html) => host.attachShadow({mode: 'open'}).innerHTML = html", html)
-            # The fixture has native controls only, so it needs no script listener discovery.
-            return page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            return SnapshotReader(page).read()
         finally:
             browser.close()
 
