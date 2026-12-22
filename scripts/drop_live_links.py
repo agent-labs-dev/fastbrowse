@@ -7,6 +7,7 @@ repository's artifacts are public. The fastbrowse arm records only the browser's
 link beside it. The id stays: with the account's key it is enough to find the session.
 """
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -21,12 +22,12 @@ def without_links(value: object) -> object:
     return value
 
 
-def clean(path: Path) -> None:
-    """Rewrite `path` without its links. A record that does not parse, as a killed run leaves, is dropped: nothing
-    can say whether it holds a link."""
+def clean(path: Path) -> bool:
+    """Rewrite `path` without its links, and say whether it was rewritten. A record that does not parse, as a killed
+    run leaves, is dropped: nothing can say whether it holds a link."""
     text = path.read_text(encoding="utf-8", errors="replace")
     if "live_url" not in text:
-        return
+        return False
     lines = ".jsonl" in path.name
     kept = []
     # Not `splitlines`, which also splits at separators JSON allows inside a string.
@@ -47,13 +48,30 @@ def clean(path: Path) -> None:
     # A new file, not a write in place: a mirror's files are hard links to the run's own.
     path.unlink()
     path.write_text(cleaned, encoding="utf-8")
+    return True
+
+
+def reseal(path: Path, rewritten: set[Path]) -> None:
+    """Record in a Parallax run's seal the new hash of each file rewritten above. `parallax upload --resume` refuses a
+    run whose files differ from its seal; a file changed by anything else still does."""
+    sealed = json.loads(path.read_text(encoding="utf-8"))
+    changed = {name for name in sealed["files"] if path.parent / name in rewritten}
+    if not changed:
+        return
+    for name in changed:
+        sealed["files"][name] = hashlib.sha256((path.parent / name).read_bytes()).hexdigest()
+    path.unlink()
+    path.write_text(json.dumps(sealed, indent=2), encoding="utf-8")
 
 
 def main() -> None:
     for directory in sys.argv[1:]:
-        for path in sorted(Path(directory).rglob("*.json*")):
-            if path.is_file():
-                clean(path)
+        root = Path(directory)
+        rewritten = {path for path in sorted(root.rglob("*.json*")) if path.is_file() and clean(path)}
+        for seal in sorted(root.rglob("upload.json")):
+            # A trial's workspace may hold a file of the same name: only a run directory's own seal.
+            if (seal.parent / "manifest.json").is_file():
+                reseal(seal, rewritten)
 
 
 if __name__ == "__main__":
