@@ -6,7 +6,7 @@ mod common;
 // `send_raw`, `_before_action`), these put a websocket proxy between the session and Chrome that holds back,
 // rewrites, drops or records the CDP messages that code would have seen, so the library runs unchanged.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1051,14 +1051,15 @@ async fn test_an_observation_counts_the_page_text_outside_the_viewport() {
     h.close().await;
 }
 
+/// A getter the page replaces in its own world does not reach the read world: the page's title is read with the
+/// browser's getter, so a page that throws from it neither fails the observation nor gets its text into it.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_page_exception_is_typed_and_does_not_echo_page_text() {
+async fn test_a_getter_the_page_replaces_is_read_with_the_browsers_own() {
     let _turn = turn().await;
     let Some(h) = loaded().await else { return };
     eval_active(&h, "Object.defineProperty(document, 'title', {get() { throw new Error('echoed-secret'); }});").await;
-    let raised = h.page.observe().await.expect_err("the title getter throws");
-    assert!(raised.to_string().contains("Runtime.evaluate failed (JavaScriptError)"), "{raised:?}");
-    assert!(!raised.to_string().contains("echoed-secret"));
+    let observation = h.page.observe().await.expect("the read world reads the title with the browser's getter");
+    assert_eq!(observation.title, "Main site");
     h.close().await;
 }
 
@@ -2814,7 +2815,7 @@ async fn test_an_unchanged_document_is_not_read_for_its_status_again() {
         assert!(!calls.iter().any(|(m, _)| m == "Page.getFrameTree" || m == "Page.createIsolatedWorld"), "{calls:?}");
         assert!(
             !calls.iter().any(|(m, p)| m == "Runtime.evaluate"
-                && (p.get("contextId").is_some() || p.get("uniqueContextId").is_some())),
+                && p["expression"].as_str().is_some_and(|e| e.contains("getEntriesByType('navigation')"))),
             "{calls:?}"
         );
     }
@@ -2953,8 +2954,9 @@ async fn test_the_cursor_is_drawn_in_the_page_but_not_in_the_models_screenshot()
     h.close().await;
 }
 
+/// Making the read world took two round trips more than reading in it, so each document's is made once.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_http_status_world_is_made_once_per_document() {
+async fn test_the_read_world_is_made_once_per_document() {
     let _turn = turn().await;
     let Some(connection) = chrome().cloned() else { return };
     let sent = Arc::new(Mutex::new(vec![]));
@@ -2970,21 +2972,19 @@ async fn test_http_status_world_is_made_once_per_document() {
     h.close().await;
 }
 
+/// Chrome reuses context ids across renderer processes, so a read addressed by one could reach the page's own world,
+/// where the page's replacements answer; a unique id reaches the read world or nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_the_kept_status_world_is_addressed_only_by_its_unique_id() {
+async fn test_reads_address_the_read_world_only_by_its_unique_id() {
     let _turn = turn().await;
     let Some(connection) = chrome().cloned() else { return };
     let sent = Arc::new(Mutex::new(vec![]));
     let Some(h) = proxied(connection, recording(sent.clone())).await else { return };
-    let world = |h: &Harness, session_id: &str| {
-        testing::status_worlds(&h.page).into_iter().find(|(s, _)| s == session_id).map(|(_, w)| w)
-    };
     h.goto("").await;
     assert_eq!(h.observe().await.response_status, Some(200));
     let session_id = active(&h);
-    let kept = world(&h, &session_id).expect("a kept status world");
-    // Chrome reuses context ids across renderer processes, so a kept context id could reach the page's own world,
-    // where this forgery would be read; a unique id reaches the status world or nothing.
+    let kept = h.session.read_world(&session_id).await.expect("a read world").unique;
+    assert!(!kept.is_empty());
     eval_value(
         &h.session,
         &session_id,
@@ -2992,29 +2992,27 @@ async fn test_the_kept_status_world_is_addressed_only_by_its_unique_id() {
          responseStatus: 401}]; true",
     )
     .await;
-    // The document's status is kept once read; dropped, it is read again in the kept world.
+    // The document's status is kept once read; dropped, it is read again.
     testing::forget_document(&h.page);
     sent.lock().unwrap().clear();
     assert_eq!(h.observe().await.response_status, Some(200));
-    let addressed: Vec<Value> = sent
+    let reads: Vec<Value> = sent
         .lock()
         .unwrap()
         .iter()
-        .filter(|(m, p)| {
-            m == "Runtime.evaluate" && (p.get("contextId").is_some() || p.get("uniqueContextId").is_some())
-        })
+        .filter(|(m, p)| m == "Runtime.evaluate" && p.get("includeCommandLineAPI").is_none())
         .map(|(_, p)| p.clone())
         .collect();
-    assert_eq!(addressed.len(), 1, "{addressed:?}");
-    assert_eq!(
-        addressed,
-        vec![json!({"expression": addressed[0]["expression"], "returnByValue": true, "awaitPromise": true,
-            "uniqueContextId": kept})]
-    );
+    // The page's cross-origin frame is read in its own session's read world, so the tab's is one of the worlds named.
+    for read in &reads {
+        assert_eq!(read.get("contextId"), None, "{read:?}");
+        assert!(read["uniqueContextId"].is_string(), "{read:?}");
+    }
+    assert!(reads.iter().any(|read| read["uniqueContextId"] == json!(kept)), "{reads:?}");
     // A new document's world replaces the kept one, which then names nothing.
     h.goto("/http-error/404").await;
     assert_eq!(h.observe().await.response_status, Some(404));
-    assert_ne!(world(&h, &session_id), Some(kept));
+    assert_ne!(h.session.read_world(&session_id).await.expect("a read world").unique, kept);
     h.close().await;
 }
 
@@ -3583,5 +3581,377 @@ async fn test_a_click_whose_receipt_goes_unanswered_is_unconfirmed_not_failed() 
     silent.store(true, Ordering::SeqCst);
     let error = h.page.act(&click(find(&observation, "Reply")), &observation).await.expect_err("unconfirmed");
     assert!(matches!(&error, BrowserError::PageUnresponsive(_)), "{error:?}");
+    h.close().await;
+}
+
+/// Chrome's refusal of `value`, a command's message or its reply, in place of either.
+fn refused(value: &Value, code: i64, message: &str) -> Value {
+    let mut failed = json!({"id": value["id"], "error": {"code": code, "message": message}});
+    if let Some(session) = value.get("sessionId") {
+        failed["sessionId"] = session.clone();
+    }
+    failed
+}
+
+/// A script cut off by a navigation has run, so sending it again acts a second time, in a document the action never
+/// looked at. Only a script whose world was gone before it started is sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_script_is_sent_again_only_when_its_world_was_gone_before_it_started() {
+    const MARK: &str = "/* counted */ 7";
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let sends = Arc::new(AtomicUsize::new(0));
+    let refusal = Arc::new(Mutex::new((0, "")));
+    let (count, next) = (sends.clone(), refusal.clone());
+    let hook: Hook = Arc::new(move |toward, value| {
+        if toward == Toward::Browser && expression(&value) == MARK && count.fetch_add(1, Ordering::SeqCst) == 0 {
+            let (code, message) = *next.lock().unwrap();
+            return Some((refused(&value, code, message), Duration::ZERO));
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/").await;
+    for (code, message, again) in [
+        (-32602, "uniqueContextId not found", true),
+        (-32000, "Cannot find context with specified id", true),
+        (-32000, "Execution context was destroyed.", false),
+        (-32000, "Inspected target navigated or closed", false),
+    ] {
+        sends.store(0, Ordering::SeqCst);
+        *refusal.lock().unwrap() = (code, message);
+        let params = json!({"expression": MARK, "returnByValue": true});
+        let out = h.session.evaluate_read(&active(&h), params).await;
+        assert_eq!(sends.load(Ordering::SeqCst), if again { 2 } else { 1 }, "{message}");
+        match out {
+            Ok(value) => assert!(again && value["result"]["value"] == 7, "{message}: {value}"),
+            Err(error) => assert!(!again && error.is_context_lost(), "{message}: {error:?}"),
+        }
+    }
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_script_its_navigation_cuts_off_runs_once() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    let script = "(async () => { sessionStorage.runs = Number(sessionStorage.runs ?? 0) + 1; \
+                  if (!location.search) location.href = '/icons.html?next'; \
+                  await new Promise(resolve => setTimeout(resolve, 3000)); })()";
+    let params = json!({"expression": script, "returnByValue": true, "awaitPromise": true});
+    let out = h.session.evaluate_read(&active(&h), params).await;
+    wait_until(|| async { eval_active(&h, "location.search").await == "?next" }).await;
+    assert_eq!(eval_active(&h, "sessionStorage.runs").await, "1", "{out:?}");
+    assert!(out.is_err_and(|error| error.is_context_lost()));
+    h.close().await;
+}
+
+/// The same through an action: choosing in a list that allows several toggles the option, so a second run of the script
+/// undid the choice the first had made.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_select_whose_reply_is_lost_chooses_once() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let chosen = Arc::new(Mutex::new(Vec::<i64>::new()));
+    let ids = chosen.clone();
+    let hook: Hook = Arc::new(move |toward, value| {
+        let id = value["id"].as_i64();
+        if toward == Toward::Browser && expression(&value).contains("e.tagName !== 'SELECT'") {
+            ids.lock().unwrap().extend(id);
+        }
+        if toward == Toward::Client && id.is_some_and(|id| ids.lock().unwrap().first() == Some(&id)) {
+            return Some((refused(&value, -32000, "Execution context was destroyed."), Duration::ZERO));
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h,
+        "document.body.innerHTML = '<select multiple size=3 aria-label=Categories><option>Bags<option>Quests</select>'; \
+         window.changes = 0; document.querySelector('select').addEventListener('change', () => window.changes++); 0",
+    )
+    .await;
+    let observation = h.observe().await;
+    let target = find(&observation, "Categories");
+    let action =
+        Action { target_id: Some(target.id.clone()), text: Some("Quests".into()), ..Action::new(Operation::Select) };
+    let result = act(&h.page, action, &observation).await;
+    let state = eval_active(&h, "`${window.changes} ${document.querySelector('select').value}`").await;
+    assert_eq!(state, "1 Quests", "{result:?}");
+    assert_eq!(chosen.lock().unwrap().len(), 1);
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert!(result.detail.as_deref().is_some_and(|detail| detail.contains("not known")), "{result:?}");
+    h.close().await;
+}
+
+/// A navigation can take the document at any script an action runs, and as an error any of them ended the whole run.
+/// Each script of a click, a fill, a scroll and a key press is refused in turn here, and each time the step says what
+/// is known: nothing was sent, the field was pressed and nothing typed, or the action was sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_navigation_at_any_script_of_an_action_is_a_step_result() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    // Which script to refuse, counting down to 0, and the presses and the other inputs Chrome was sent meanwhile.
+    let refuse = Arc::new(AtomicUsize::new(0));
+    let (pressed, sent) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (countdown, presses, inputs) = (refuse.clone(), pressed.clone(), sent.clone());
+    let hook: Hook = Arc::new(move |toward, value| {
+        if toward == Toward::Browser {
+            match method(&value) {
+                // The read that asks whether a renderer is alive follows a press only when the page's report of it is
+                // late, so counted, a loaded machine shifted every later script by one and the sweep skipped the fill's
+                // check after its insert.
+                "Runtime.evaluate" if expression(&value) == "typeof window.__fastbrowse" => {}
+                "Runtime.evaluate" => {
+                    let left = countdown.load(Ordering::SeqCst);
+                    countdown.store(left.saturating_sub(1), Ordering::SeqCst);
+                    if left == 1 {
+                        return Some((refused(&value, -32000, "Inspected target navigated or closed"), Duration::ZERO));
+                    }
+                }
+                "Input.dispatchMouseEvent" if value["params"]["type"] == "mousePressed" => {
+                    presses.fetch_add(1, Ordering::SeqCst);
+                }
+                "Input.dispatchMouseEvent" if value["params"]["type"] != "mouseWheel" => {}
+                name if name.starts_with("Input.") => {
+                    inputs.fetch_add(1, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    let mut seen = BTreeSet::new();
+    for operation in [Operation::Click, Operation::Fill, Operation::Scroll, Operation::Press] {
+        for nth in 1.. {
+            assert!(nth < 60, "{operation:?} never ran out of scripts to refuse");
+            h.goto("/icons.html").await;
+            eval_active(
+                &h,
+                "document.body.innerHTML = '<button>Go</button><input aria-label=Name><div style=\"height:3000px\">'; 0",
+            )
+            .await;
+            let observation = h.observe().await;
+            let action = match operation {
+                Operation::Click => click(find(&observation, "Go")),
+                Operation::Fill => fill(find(&observation, "Name"), "Ada"),
+                Operation::Scroll => Action::new(operation),
+                _ => Action { text: Some("Tab".into()), ..Action::new(operation) },
+            };
+            pressed.store(0, Ordering::SeqCst);
+            sent.store(0, Ordering::SeqCst);
+            refuse.store(nth, Ordering::SeqCst);
+            let result = h.page.act(&action, &observation).await;
+            let unreached = refuse.swap(0, Ordering::SeqCst) > 0;
+            let result = result.unwrap_or_else(|error| panic!("{operation:?}, script {nth}: {error:?}"));
+            let told = format!("{operation:?}, script {nth}: {result:?}");
+            let (pressed, sent) = (pressed.load(Ordering::SeqCst), sent.load(Ordering::SeqCst));
+            let unknown = result.detail.as_deref().is_some_and(|detail| detail.contains("not known"));
+            match result.outcome {
+                StepOutcome::Stale => {
+                    assert_eq!((pressed, sent, result.page_changed), (0, 0, false), "{told}");
+                    seen.insert(format!("{operation:?} stale"));
+                }
+                StepOutcome::Failed => {
+                    assert_eq!((operation, pressed, sent), (Operation::Fill, 1, 0), "{told}");
+                    seen.insert("fill pressed".into());
+                }
+                StepOutcome::Executed => {
+                    if operation == Operation::Fill {
+                        assert_eq!(sent, 1, "{told}");
+                    }
+                    assert!(!unknown || result.landed.is_none(), "{told}");
+                    if unknown {
+                        seen.insert(format!("{operation:?} unknown"));
+                    }
+                }
+                _ => panic!("{told}"),
+            }
+            if unreached {
+                assert!(result.outcome == StepOutcome::Executed && !unknown, "{told}");
+                break;
+            }
+        }
+    }
+    for kind in ["Click stale", "Fill stale", "Scroll stale", "Press stale", "fill pressed", "Fill unknown"] {
+        assert!(seen.contains(kind), "{kind} was never reached: {seen:?}");
+    }
+    h.close().await;
+}
+
+fn enter(control: &Control) -> Action {
+    Action { target_id: Some(control.id.clone()), ..Action::new(Operation::Enter) }
+}
+
+/// A frame in a process of its own can be taken off the page while the driver chooses. Chrome then refuses the frame's
+/// session, not its document, and as an error that ended the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_removed_before_an_action_leaves_the_step_stale() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    for (operation, action) in [("click", click as fn(&Control) -> Action), ("enter", enter)] {
+        h.goto("/").await;
+        let observation = observe_until(&h.page, "Frame button").await;
+        eval_active(&h, "document.querySelector('iframe').remove(); 0").await;
+        wait_until(|| async { h.session.frame_sessions().is_empty() }).await;
+        let action = action(find(&observation, "Frame button"));
+        let result = h.page.act(&action, &observation).await.expect("a step result");
+        assert_eq!(result.outcome, StepOutcome::Stale, "{operation}: {result:?}");
+        assert_eq!(result.failure, Some(StepFailure::TargetGone), "{operation}: {result:?}");
+        assert!(!result.page_changed, "{operation}: {result:?}");
+    }
+    h.close().await;
+}
+
+/// A key press can close the frame it was made in, which takes the session its release is sent to. The press was sent,
+/// so the step says so. The tab's own session refused is the tab gone, which stays an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_that_an_enter_closes_is_an_action_sent() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    // The release reaches Chrome once the frame has gone, or is refused as a lost tab's is.
+    let refuse = Arc::new(AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let hook: Hook = Arc::new(move |toward, value| {
+        let release = method(&value) == "Input.dispatchKeyEvent" && value["params"]["type"] == "keyUp";
+        if toward != Toward::Browser || !release {
+            return Some((value, Duration::ZERO));
+        }
+        if refusing.load(Ordering::SeqCst) {
+            return Some((refused(&value, -32001, "Session with given id not found."), Duration::ZERO));
+        }
+        Some((value, Duration::from_secs(1)))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/").await;
+    let observation = observe_until(&h.page, "Frame field").await;
+    eval_active(&h, "addEventListener('message', () => document.querySelector('iframe').remove()); 0").await;
+    let (_, frame) = h.session.frame_sessions().into_iter().next().expect("frame session");
+    eval_value(&h.session, &frame, "addEventListener('keydown', () => parent.postMessage('close', '*')); 0").await;
+    let result = h.page.act(&enter(find(&observation, "Frame field")), &observation).await.expect("a step result");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    assert!(result.detail.as_deref().is_some_and(|detail| detail.contains("not known")), "{result:?}");
+    let after = h.observe().await;
+    assert!(after.controls.iter().all(|control| control.label != "Frame field"));
+
+    refuse.store(true, Ordering::SeqCst);
+    let error = h.page.act(&enter(find(&after, "Open popup")), &after).await.expect_err("the tab is gone");
+    assert_eq!(error.to_string(), "Input.dispatchKeyEvent failed (CDP -32001)");
+    h.close().await;
+}
+
+/// A navigation that commits just before or just after a fill's typing: the next script runs in the next document, which
+/// has its own field focused. Text meant for the first field was typed there, and the check after a fill took the next
+/// document's silence for a field that did not keep its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_whose_document_is_replaced_types_nowhere_else_and_claims_nothing() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    // The script that starts the watch for the typing, or the one that reads what it saw, reaches Chrome late, as on a
+    // slow connection, and the navigation is made meanwhile.
+    let hold = Arc::new(Mutex::new(""));
+    let (held, reached) = (hold.clone(), Arc::new(AtomicBool::new(false)));
+    let late = reached.clone();
+    let hook: Hook = Arc::new(move |toward, value| {
+        let script = *held.lock().unwrap();
+        if toward == Toward::Browser && !script.is_empty() && expression(&value).contains(script) {
+            late.store(true, Ordering::SeqCst);
+            return Some((value, Duration::from_secs(2)));
+        }
+        Some((value, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    for (script, outcome, detail) in [
+        ("reg.insertWatch = {seen", StepOutcome::Failed, "nothing was typed"),
+        ("'insertWatch' in", StepOutcome::Executed, "not known"),
+    ] {
+        *hold.lock().unwrap() = "";
+        h.goto("/icons.html").await;
+        eval_active(&h, "document.body.innerHTML = '<input aria-label=Name>'; 0").await;
+        let observation = h.observe().await;
+        let action = fill(find(&observation, "Name"), "Ada");
+        reached.store(false, Ordering::SeqCst);
+        *hold.lock().unwrap() = script;
+        let (result, ()) = tokio::join!(act(&h.page, action, &observation), async {
+            wait_until(|| async { reached.load(Ordering::SeqCst) }).await;
+            let next = "location.href = URL.createObjectURL(new Blob(['<input autofocus aria-label=Next>'], \
+                        {type: 'text/html'})); 0";
+            eval_active(&h, next).await;
+        });
+        assert_eq!(result.outcome, outcome, "{script}: {result:?}");
+        assert!(result.detail.as_deref().is_some_and(|told| told.contains(detail)), "{script}: {result:?}");
+        assert_eq!(result.landed, None, "{script}: {result:?}");
+        assert!(result.page_changed, "{script}: {result:?}");
+        let next = eval_active(&h, "document.querySelector('[aria-label=Next]')?.value").await;
+        assert_eq!(next, "", "{script}: the next document's field was typed in");
+    }
+    h.close().await;
+}
+
+/// A design system's submit button tells its type and its form only through its class, so a form it sends to a new tab
+/// was not known to open one, and the step ended before the tab was announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_custom_elements_submit_to_a_new_tab_is_followed() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let (late, quiet) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (announce, held) = (announce_late(late.clone(), quiet.clone(), 2.5), late.clone());
+    // Chrome attaches to a form's tab on its own, which tells of it as soon as the announcement would.
+    let hook: Hook = Arc::new(move |toward, value| {
+        if toward == Toward::Client && held.load(Ordering::SeqCst) && method(&value) == "Target.attachedToTarget" {
+            return Some((value, Duration::from_secs_f64(2.5)));
+        }
+        announce(toward, value)
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    h.goto("/").await;
+    eval_active(
+        &h,
+        "customElements.define('x-submit', class extends HTMLElement { \
+           static formAssociated = true; \
+           constructor() { super(); this.internals = this.attachInternals(); \
+             this.addEventListener('click', () => this.form.requestSubmit()); } \
+           get type() { return 'submit'; } \
+           get form() { return this.internals.form; } }); \
+         document.body.innerHTML = '<form action=\"/popup.html\" target=\"_blank\">\
+           <x-submit role=button tabindex=0>Print ticket</x-submit></form>'; 0",
+    )
+    .await;
+    let obs = h.observe().await;
+    late.store(true, Ordering::SeqCst);
+    quiet.store(true, Ordering::SeqCst);
+    let result = act(&h.page, click(find(&obs, "Print ticket")), &obs).await;
+    assert_eq!(result.detail.as_deref(), Some("opened a new tab, now active"), "{result:?}");
+    h.close().await;
+}
+
+/// A custom search field is one by its class's type, so the list it opened over the next control was not known for
+/// suggestions to leave behind, and the click on that control was refused as covered.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_custom_search_fields_suggestions_are_left_behind() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/").await;
+    eval_active(
+        &h,
+        "customElements.define('x-search', class extends HTMLElement { \
+           constructor() { super(); this.attachShadow({mode: 'closed', delegatesFocus: true}).innerHTML = '<input>'; } \
+           get type() { return 'search'; } }); \
+         document.body.innerHTML = '<x-search role=textbox aria-label=Find style=\"position:absolute;left:0;top:0\">\
+           </x-search><button style=\"position:absolute;left:0;top:80px\">Next</button>\
+           <div id=list style=\"display:none;position:absolute;left:0;top:40px;width:400px;height:200px;background:#eee\">\
+           Suggestions</div>'; \
+         const field = document.querySelector('x-search'), list = document.querySelector('#list'); \
+         field.addEventListener('blur', () => list.style.display = 'none'); \
+         field.focus(); 0",
+    )
+    .await;
+    let obs = h.observe().await;
+    eval_active(&h, "document.querySelector('#list').style.display = 'block'").await;
+    let result = act(&h.page, click(find(&obs, "Next")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
     h.close().await;
 }

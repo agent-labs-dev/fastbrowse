@@ -149,12 +149,7 @@ pub fn back_to(page: &CdpPage) -> Vec<(String, String)> {
     page.state.lock().unwrap().back_to.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
-/// The page's `status_worlds` entries.
-pub fn status_worlds(page: &CdpPage) -> Vec<(String, String)> {
-    page.state.lock().unwrap().status_worlds.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-}
-
-/// Drop the kept document read, so the next observation reads the status again through the kept world.
+/// Drop the kept document read, so the next observation reads the status again.
 pub fn forget_document(page: &CdpPage) {
     page.state.lock().unwrap().document = None;
 }

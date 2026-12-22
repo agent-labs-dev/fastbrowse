@@ -16,17 +16,19 @@ async fn a_fill_preserves_an_unresponsive_renderer_error() {
     let page = CdpPage::new(session.clone(), Config::default());
     fake.queue(
         "Runtime.evaluate",
-        [
-            json!({"result": {"value": {
-                "url": "https://example.test/", "title": "Form", "viewport_text": "Name",
-                "document_key": "document", "page_key": "page",
-                "controls": [{"id": 1, "role": "textbox", "label": "Name", "operations": ["fill"]}],
-                "guards": {"1": "guard"}, "retarget_keys": {}
-            }}}),
-            json!({"result": {"value": {
-                "url": "https://example.test/", "entry": "https://example.test/", "status": 200, "document_key": "document"
-            }}}),
-        ],
+        [json!({"result": {"value": {
+            "url": "https://example.test/", "title": "Form", "viewport_text": "Name",
+            "document_key": "document", "page_key": "page",
+            "controls": [{"id": 1, "role": "textbox", "label": "Name", "operations": ["fill"]}],
+            "guards": {"1": "guard"}, "retarget_keys": {}
+        }}})],
+    );
+    // The status read goes out beside the snapshot, in no fixed order.
+    fake.queue_read(
+        "getEntriesByType('navigation')",
+        [json!({"result": {"value": {
+            "url": "https://example.test/", "entry": "https://example.test/", "status": 200, "document_key": "document"
+        }}})],
     );
     let observation = page.observe().await.expect("initial observation");
     let action = Action {
