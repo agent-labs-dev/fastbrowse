@@ -28,6 +28,8 @@ pub enum Reply {
     Result(Value),
     /// A CDP error reply, its message "secret": a message must never reach what the session reports.
     Error(i64),
+    /// Chrome's fixed wording for a session with no page behind it.
+    NotAttached,
     /// The socket drops instead of answering, as Python's `ConnectionError` from the transport.
     Close,
 }
@@ -102,6 +104,9 @@ fn answer(out: &mpsc::UnboundedSender<Message>, id: &Value, reply: Reply, droppe
     let message = match reply {
         Reply::Result(result) => json!({"id": id, "result": result}),
         Reply::Error(code) => json!({"id": id, "error": {"code": code, "message": "secret"}}),
+        Reply::NotAttached => {
+            json!({"id": id, "error": {"code": -32000, "message": "Not attached to an active page"}})
+        }
         Reply::Close => {
             dropped.store(true, Ordering::SeqCst);
             let _ = out.send(Message::Close(None));

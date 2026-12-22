@@ -440,7 +440,7 @@ pages with screenshot storage, not HTTP-only or other pages whose artifact sink 
 ### Watching a run
 
 - `on_event=` gets a `BrowserEvent` with a cloud browser's live-view URL, then a `StepEvent` per step, carrying the
-  facts that step added. It also receives `BrowserWarningEvent` objects with closed `operation` and `failure` codes,
+  facts that step added. It also receives `BrowserWarningEvent` objects with closed `operation`, `failure` and `reason` codes,
   without page content or transport error text. An `ImagesHeldEvent` comes once, when the driver is first told no
   image of the page is shown, with the reason (`address_credential`, `secret_typed` or `start_secret`).
   `Config(step_frames=True)` adds a PNG of each step's page.

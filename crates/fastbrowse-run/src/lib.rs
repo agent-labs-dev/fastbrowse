@@ -2614,6 +2614,7 @@ mod tests {
             kind: Default::default(),
             operation: fastbrowse_core::models::BrowserWarningOperation::ScreencastStart,
             failure: fastbrowse_core::models::BrowserWarningFailure::ContextLost,
+            reason: None,
         };
         sender.send(warning.clone()).unwrap();
         sender.send(warning).unwrap();

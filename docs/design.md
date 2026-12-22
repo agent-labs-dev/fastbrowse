@@ -458,7 +458,8 @@ another link. Code does not wait out a status for it.
 ## Run events and images
 
 `on_event` receives a `BrowserEvent` followed by step and browser-warning events. `BrowserWarningEvent` carries
-closed `operation` and `failure` codes without page content, addresses or transport error text. Browser sessions
+closed `operation` and `failure` codes, and a `reason` of `not_attached` when the browser says the tab has no
+page behind it, without page content, addresses or transport error text. Browser sessions
 without a warning consumer keep the stderr fallback. The run drains remaining warning events after closing the browser and
 before returning. Each step includes added facts,
 their reader and source links in `StepResult.facts`, and any available explanation in `StepResult.note`.

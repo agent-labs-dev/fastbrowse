@@ -11,6 +11,9 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A browser warning event now carries `reason: "not_attached"` when the browser refused because the tab has no page
+  behind it, so a host can tell that from any other `context_lost` refusal
+  ([#1851](https://github.com/agent-labs-dev/fastbrowse/issues/1851)).
 - When the extension cannot attach to a selected tab, the error names the tab by ID, keeps the browser's
   reason and suggests how to retry ([#1836](https://github.com/agent-labs-dev/fastbrowse/issues/1836)).
 - The CLI's refusal of `--profile` or `--headed` without `--cloud` now links a complete Python example that runs headless local Chrome with its own profile ([#1842](https://github.com/agent-labs-dev/fastbrowse/issues/1842)), for a disposable browser on a `localhost` app.

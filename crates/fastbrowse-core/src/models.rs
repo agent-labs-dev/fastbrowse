@@ -1416,6 +1416,15 @@ str_enum! {
     }
 }
 
+str_enum! {
+    /// A refusal the browser words the same way every time, so it can be named without repeating its text.
+    doc: "A refusal the browser words the same way every time, so it can be named without repeating its text.";
+    pub enum BrowserWarningReason {
+        /// The tab's session no longer has a page behind it.
+        NotAttached = "not_attached",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepEvent {
@@ -1467,6 +1476,9 @@ pub struct BrowserWarningEvent {
     pub kind: BrowserWarningTag,
     pub operation: BrowserWarningOperation,
     pub failure: BrowserWarningFailure,
+    /// None when the browser gave no refusal fastbrowse can name.
+    #[serde(default)]
+    pub reason: Option<BrowserWarningReason>,
 }
 
 impl Schema for BrowserWarningEvent {
@@ -1477,9 +1489,11 @@ impl Schema for BrowserWarningEvent {
                 Field::default("type", BrowserWarningTag::ty(), "browser_warning"),
                 Field::required("operation", BrowserWarningOperation::ty()),
                 Field::required("failure", BrowserWarningFailure::ty()),
+                Field::default("reason", Ty::optional(BrowserWarningReason::ty()), Value::Null)
+                    .doc("None when the browser gave no refusal fastbrowse can name."),
             ],
         )
-        .doc("A browser warning with only a closed operation and failure kind; it contains no page or transport text.")
+        .doc("A browser warning with only a closed operation, failure and reason; it contains no page or transport text.")
         .ty()
     }
 }

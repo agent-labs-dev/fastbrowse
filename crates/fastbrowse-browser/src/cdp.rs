@@ -308,6 +308,17 @@ impl Cdp {
     /// `_BrowserClient.send_raw`: a command under the reply, liveness and command deadlines, its failure mapped to
     /// the browser error a run reports.
     pub async fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
+        self.send_noting(method, params, session, &mut None).await
+    }
+
+    /// `send`, also leaving in `refusal` the named reason of an error reply, which the run's error does not carry.
+    pub(crate) async fn send_noting(
+        &self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        refusal: &mut Option<ProtocolFailure>,
+    ) -> Result<Value, BrowserError> {
         let deadlines = session.map_or(0, |id| self.deadlines().get(id).copied().unwrap_or(0));
         if deadlines >= CDP_DEADLINES_BEFORE_STOP {
             return Err(BrowserError::PageUnresponsive(Failure::new(
@@ -391,7 +402,8 @@ impl Cdp {
                 Ok(value)
             }
             Err(error) => {
-                if matches!(error, CdpError::Protocol { .. }) {
+                if let CdpError::Protocol { failure, .. } = error {
+                    *refusal = failure;
                     // An error reply is an answer too: the browser is there and reading the connection.
                     self.0.answered.store(true, Ordering::Relaxed);
                 }

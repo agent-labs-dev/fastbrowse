@@ -14,7 +14,7 @@ use data_encoding::BASE64;
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{
     Artifact, ArtifactKind, ArtifactSink, BrowserConnection, BrowserWarningEvent, BrowserWarningFailure,
-    BrowserWarningOperation, BrowserWarningTag, FrameHandler,
+    BrowserWarningOperation, BrowserWarningReason, BrowserWarningTag, FrameHandler,
 };
 use fastbrowse_core::origins::OriginGrant;
 use fastbrowse_core::page::{CaptchaSolve, Dialog, Tab};
@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
-use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, Event, secs};
+use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, Event, ProtocolFailure, secs};
 use crate::error::BrowserError;
 use crate::page::LOAD_AWAITED_SECONDS;
 use crate::urlsplit::urlsplit;
@@ -650,6 +650,7 @@ impl BrowserSession {
                     &self.0,
                     BrowserWarningOperation::FrameCallbackShutdown,
                     BrowserWarningFailure::Cancelled,
+                    None,
                     || warn("The frame callback ignored cancellation; closing without it"),
                 );
             }
@@ -1248,6 +1249,7 @@ impl BrowserSession {
                     &self.0,
                     BrowserWarningOperation::PaintKeeperAttach,
                     browser_warning_failure(error.kind()),
+                    None,
                     || warn(&format!("Target.attachToTarget for the paint keeper failed ({})", error.kind())),
                 );
                 return Ok(());
@@ -1257,6 +1259,7 @@ impl BrowserSession {
                     &self.0,
                     BrowserWarningOperation::PaintKeeperAttach,
                     BrowserWarningFailure::Timeout,
+                    None,
                     || warn("Target.attachToTarget for the paint keeper failed (TimeoutError)"),
                 );
                 return Ok(());
@@ -2255,6 +2258,7 @@ impl Shared {
                     &shared,
                     BrowserWarningOperation::DownloadCapture,
                     BrowserWarningFailure::CaptureFailed,
+                    None,
                     || warn("Download capture failed"),
                 );
                 refuse_download(&shared, name, &url, Refusal::Failed);
@@ -2441,6 +2445,7 @@ async fn release_popup(
             shared,
             BrowserWarningOperation::PopupSetupClose,
             browser_warning_failure(error.kind()),
+            None,
             || warn(&format!("A new tab could not be set up and was closed ({})", error.kind())),
         );
         // A popup that shares its opener's renderer is paused on that renderer's thread, and closing the popup does
@@ -2477,6 +2482,7 @@ async fn release_popup(
             shared,
             BrowserWarningOperation::PopupSetupRelease,
             browser_warning_failure(error.kind()),
+            None,
             || warn(&format!("A new tab could not be set up and was let go ({})", error.kind())),
         );
         let _ = session.send("Runtime.runIfWaitingForDebugger", json!({}), Some(session_id)).await;
@@ -2513,12 +2519,18 @@ enum CastReply {
 
 async fn screencast_command(shared: &Arc<Shared>, method: &str, params: Value, session_id: Option<&str>) -> CastReply {
     let Some(client) = shared.client.lock().unwrap().clone() else { return CastReply::Refused };
-    match timeout(secs(SCREENCAST_COMMAND_SECONDS), client.send(method, params, session_id)).await {
+    let mut refusal = None;
+    let sent = client.send_noting(method, params, session_id, &mut refusal);
+    match timeout(secs(SCREENCAST_COMMAND_SECONDS), sent).await {
         Ok(Ok(_)) => CastReply::Accepted,
         Ok(Err(error)) => {
             if let Some(operation) = screencast_operation(method) {
                 // The error text is built from the method and a typed reason, never Chrome's own message.
-                browser_warning(shared, operation, browser_warning_failure(error.kind()), || {
+                let reason = match refusal {
+                    Some(ProtocolFailure::NotAttached) => Some(BrowserWarningReason::NotAttached),
+                    Some(ProtocolFailure::NavigationDenied) | None => None,
+                };
+                browser_warning(shared, operation, browser_warning_failure(error.kind()), reason, || {
                     warn(&format!("{method} failed ({error})"))
                 });
             }
@@ -2526,7 +2538,7 @@ async fn screencast_command(shared: &Arc<Shared>, method: &str, params: Value, s
         }
         Err(_) => {
             if let Some(operation) = screencast_operation(method) {
-                browser_warning(shared, operation, BrowserWarningFailure::Timeout, || {
+                browser_warning(shared, operation, BrowserWarningFailure::Timeout, None, || {
                     warn(&format!("{method} failed (TimeoutError)"))
                 });
             }
@@ -2563,10 +2575,11 @@ fn browser_warning(
     shared: &Arc<Shared>,
     operation: BrowserWarningOperation,
     failure: BrowserWarningFailure,
+    reason: Option<BrowserWarningReason>,
     fallback: impl FnOnce(),
 ) {
     if let Some(on_warning) = &shared.on_warning {
-        on_warning(BrowserWarningEvent { kind: BrowserWarningTag, operation, failure });
+        on_warning(BrowserWarningEvent { kind: BrowserWarningTag, operation, failure, reason });
     } else {
         fallback();
     }
@@ -2636,6 +2649,7 @@ pub(crate) async fn deliver_frames(shared: &Arc<Shared>) {
                 shared,
                 BrowserWarningOperation::LiveFrameDelivery,
                 BrowserWarningFailure::CallbackException,
+                None,
                 || warn("Live frame delivery failed (Exception)"),
             );
             break;
@@ -2675,6 +2689,7 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
                     shared,
                     BrowserWarningOperation::DownloadCapture,
                     BrowserWarningFailure::CaptureFailed,
+                    None,
                     || warn("Download capture failed"),
                 );
                 refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
