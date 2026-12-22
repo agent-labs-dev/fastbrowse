@@ -320,13 +320,6 @@ pub fn fact_id(fact: &Fact) -> String {
     format!("derived:{}", digest16(&dumps(&json!([fact.text, basis]))))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CapturedPage {
-    pub url: String,
-    pub title: String,
-}
-
 type CaptureIdentity = (String, String, DateTime);
 
 #[derive(Clone)]
@@ -372,7 +365,6 @@ pub struct Notes {
     /// The facts standing as the task's answer: a later read or a reopened count takes one out, and it stays as history.
     answering: IndexSet<String>,
     retired: HashSet<String>,
-    pages: IndexMap<CaptureIdentity, CapturedPage>,
     /// How many of the run's steps that could change the site had been taken when each capture was read.
     steps_taken: HashMap<CaptureIdentity, usize>,
     /// A table's structure belongs to its capture, even when another page renders identical text.
@@ -466,11 +458,7 @@ impl Notes {
     #[doc(hidden)]
     pub fn remember_capture(&mut self, capture: &Capture, steps_taken: usize) {
         let key = (capture.sha256.clone(), capture.url.clone(), capture.captured_at);
-        self.steps_taken.entry(key.clone()).or_insert(steps_taken);
-        // A title can change while the quoted body does not; recapturing must not rename older evidence.
-        self.pages
-            .entry(key.clone())
-            .or_insert_with(|| CapturedPage { url: capture.url.clone(), title: capture.title.clone() });
+        self.steps_taken.entry(key).or_insert(steps_taken);
         let mut sources: HashMap<CaptureIdentity, Vec<SourceBlock>> = HashMap::new();
         // Block spans count characters; map only the positions a block starts or ends at to bytes, in one pass, so a
         // large capture does not hold an offset for every character.
@@ -536,16 +524,6 @@ impl Notes {
         let block = self.source_block(evidence)?;
         let link = block.links.iter().any(|&(start, end)| start <= evidence.start && evidence.end <= end);
         Some(if link { BlockKind::Link } else { block.kind })
-    }
-
-    /// Whether `evidence` quotes the entire text of the element `source_kind` names: all of one link's text when it
-    /// lies within a link, otherwise all of its block's. A heading that ends in "..." is then the page's own heading,
-    /// not a cut from a longer one.
-    pub fn whole_element(&self, evidence: &Evidence) -> bool {
-        let Some(block) = self.source_block(evidence) else { return false };
-        let link = block.links.iter().find(|&&(start, end)| start <= evidence.start && evidence.end <= end);
-        let (start, end) = link.copied().unwrap_or((block.start, block.end));
-        (start, end) == (evidence.start, evidence.end)
     }
 
     /// Where a quote from a downloaded file sits in that file: its address, its block, and its offsets inside the block.
@@ -666,10 +644,6 @@ impl Notes {
         self.steps_taken.get(&(evidence.capture_sha256.clone(), evidence.url.clone(), evidence.captured_at)).copied()
     }
 
-    pub fn captured_page(&self, evidence: &Evidence) -> Option<&CapturedPage> {
-        self.pages.get(&(evidence.capture_sha256.clone(), evidence.url.clone(), evidence.captured_at))
-    }
-
     pub fn facts(&self) -> Vec<&Fact> {
         self.facts.values().collect()
     }
@@ -686,10 +660,6 @@ impl Notes {
             .collect()
     }
 
-    pub fn derived(&self, key: &str) -> bool {
-        self.facts.get(key).is_some_and(|fact| fact.evidence.is_none())
-    }
-
     /// Retired facts remain history, including derived facts whose original quotes remain in context.
     pub fn current(&self, key: &str) -> bool {
         self.facts
@@ -702,7 +672,7 @@ impl Notes {
         self.retired.contains(key)
     }
 
-    /// Keep only the facts `keep` accepts, by key and fact; the pages and tables read stay, since other facts may cite
+    /// Keep only the facts `keep` accepts, by key and fact; the tables read stay, since other facts may cite
     /// them.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str, &Fact) -> bool) {
         self.facts.retain(|key, fact| keep(key, fact));
@@ -865,12 +835,6 @@ impl Notes {
     /// The facts standing as the answer, in the order they were read.
     pub fn supporting(&self) -> Vec<(String, Fact)> {
         self.answering.iter().filter_map(|key| Some((key.clone(), self.facts.get(key)?.clone()))).collect()
-    }
-
-    pub fn supporting_evidence(&self) -> Vec<Evidence> {
-        let roots: Vec<String> = self.supporting().into_iter().map(|(key, _)| key).collect();
-        let keys = self.expand_evidence_ids(roots.iter().map(String::as_str));
-        keys.iter().filter_map(|key| self.facts.get(key)?.evidence.clone()).collect()
     }
 
     /// Cited facts and their transitive basis, once each in read order.
@@ -1354,8 +1318,13 @@ mod tests {
             Fact { answers: true, text: "two rows".into(), evidence: None, basis: rows.to_vec(), ..page(&again) };
         assert!(notes.add(grouped));
         let kept = [fact_id(&quote(&first, 0)), fact_id(&quote(&first, 1))];
-        assert_eq!(notes.supporting_evidence().len(), 2, "the answer cites both rows it was read from");
-        assert!(kept.iter().all(|key| notes.expand_evidence_ids(rows.iter().map(String::as_str)).contains(key)));
+        let supporting = notes.supporting();
+        let answer = supporting[0].0.clone();
+        assert_eq!(
+            notes.expand_evidence_ids(supporting.iter().map(|(key, _)| key.as_str())),
+            [kept[0].clone(), kept[1].clone(), answer],
+            "the answer cites both rows it was read from"
+        );
     }
 
     #[test]

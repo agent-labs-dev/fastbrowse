@@ -462,7 +462,7 @@ impl RunState {
     pub fn note_opened(&mut self, address: &str) {
         let address = Self::read_address(address);
         let written = std::iter::once(self.raw_task.as_str()).chain(self.raw_context.as_deref()).any(|text| {
-            fastbrowse_core::navigation::task_urls(text, self.caller_start.as_deref(), true)
+            fastbrowse_core::navigation::task_urls(text, self.caller_start.as_deref())
                 .iter()
                 .any(|given| Self::read_address(given) == address)
         });

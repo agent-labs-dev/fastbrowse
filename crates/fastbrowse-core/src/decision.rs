@@ -47,14 +47,6 @@ pub const JEV_IMAGE_SIDE: u32 = 1568;
 /// past it is refused with 413 and answers nothing, so a request is fitted to it before it is sent.
 pub const JEV_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
-/// The bytes an image adds to a request body sent as JSON: its reference, the asset object around it, and its PNG in
-/// base64, which is four characters for every three bytes.
-pub fn asset_bytes(reference: &str, png: &[u8]) -> usize {
-    let framing = serde_json::json!({reference: {"type": "image", "format": "png", "data_base64": ""}}).to_string();
-    // The braces of the map holding the assets are counted once per body, so each asset adds a comma in their place.
-    framing.len() - 1 + png.len().div_ceil(3) * 4
-}
-
 /// Whether TypeSafe takes `png` as a Jev image: a PNG 280 to 1568 pixels a side and 78,400 to 2,458,624 in all, of at
 /// most 16 MiB. An image outside these is refused with the whole request, never resized.
 pub fn jev_takes_png(png: &[u8]) -> bool {
@@ -73,26 +65,6 @@ pub fn png_size(png: &[u8]) -> Option<(u64, u64)> {
     }
     let side = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as u64;
     Some((side(16), side(20)))
-}
-
-/// The input tokens Jev counts for one PNG: two for each 28-pixel tile it covers, rounded up on each side, and 13 for
-/// the image itself. TypeSafe publishes no image rate and says each image counts toward the context, so this was
-/// measured against Jev 1.14 through OpenRouter on 2026-11-22, reading `usage.input_tokens` against the same request
-/// without the image: 280x280 added 213, 560x560 813, 1568x882 3,597 and four at 800x600 5,156, each exactly this rule.
-/// A step that pictured eight cards was refused with `max_tokens_exceeded` while its text fitted, because nothing
-/// counted the pictures ([#1303](https://github.com/agent-labs-dev/fastbrowse/issues/1303)).
-pub fn jev_image_tokens(png: &[u8]) -> i64 {
-    png_size(png).map_or(0, |(width, height)| (2 * width.div_ceil(28) * height.div_ceil(28) + 13) as i64)
-}
-
-/// The image tokens a request carries: each image Jev is sent, once for every place the state or a question refers to
-/// it, since Jev counts a picture again for each place it is used.
-pub fn image_tokens(images: &Images, state: &Value, questions: &IndexMap<String, Question>) -> i64 {
-    if images.is_empty() {
-        return 0;
-    }
-    let written = format!("{state}{}", serde_json::to_string(questions).unwrap_or_default());
-    images.iter().map(|(key, png)| written.matches(key.as_str()).count() as i64 * jev_image_tokens(png)).sum()
 }
 
 /// `state` with every value that is an image reference left out, for a route that takes no image.
@@ -362,13 +334,6 @@ pub struct Edges {
     pub bottom: f64,
     pub left: f64,
     pub right: f64,
-}
-
-impl Edges {
-    /// The centre, as fractions of the image's width and height.
-    pub fn centre(&self) -> (f64, f64) {
-        ((self.left + self.right) / 2.0, (self.top + self.bottom) / 2.0)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -982,12 +947,6 @@ pub trait DecisionClient: Send + Sync {
     /// The model this client asks, whose limits fit every request sent to it.
     fn profile(&self) -> DecisionProfile;
 
-    /// The local image token estimate for what this client sends with the request. The default client omits images.
-    /// A client that sends images supplies its model's estimate when the tokenization rule is known.
-    fn image_tokens(&self, _state: &Value, _questions: &IndexMap<String, Question>, _images: &Images) -> i64 {
-        0
-    }
-
     /// The ledger counter a caller reserves before a call for `purpose`, or `None` when the client that answers it
     /// reserves each of its own requests (an LLM, whose repairs and re-asks only it can count).
     fn reserves(&self, _purpose: JevPurpose) -> Option<CostComponent> {
@@ -1062,26 +1021,6 @@ mod tests {
         assert!(!jev_takes_png(&png(2560, 1800)), "a HiDPI viewport");
         assert!(!jev_takes_png(&png(1280, 279)));
         assert!(!jev_takes_png(b"\xff\xd8\xff\xe0 a JPEG is not asked about here"));
-    }
-
-    #[test]
-    fn jev_counts_an_image_at_two_tokens_a_tile_as_measured() {
-        // Measured against Jev 1.14 through OpenRouter on 2026-11-22: the input tokens each image added.
-        for ((width, height), tokens) in [((280, 280), 213), ((560, 560), 813), ((1568, 882), 3597), ((800, 600), 1289)]
-        {
-            assert_eq!(jev_image_tokens(&png(width, height)), tokens, "{width}x{height}");
-        }
-        assert_eq!(jev_image_tokens(b"not a png"), 0);
-        let images = Images::from([("ref-1".to_string(), png(280, 280))]);
-        let state = json!({"screenshot": "ref-1", "cards": ["ref-1"]});
-        assert_eq!(image_tokens(&images, &state, &IndexMap::new()), 2 * 213, "counted for each place it is used");
-    }
-
-    #[test]
-    fn pictures_take_their_tokens_from_the_room_left_for_text() {
-        let fitted = DecisionProfile::jev().long_context().fit(None).tokens;
-        let room = fitted.input_chars(&[""]);
-        assert!((room - fitted.beside_images(3597).input_chars(&[""]) - 3957).abs() <= 1);
     }
 
     #[test]

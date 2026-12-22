@@ -1276,13 +1276,13 @@ fn admit(redactor: &Mutex<Redactor>, task: &RunTask, secrets: &[SecretRef]) -> R
     redactor.register_tree(&given);
     secrets.iter().for_each(|secret| redactor.register_tree(secret));
     let held = run_task_fields().into_iter().find(|field| {
-        !CREDENTIAL_FIELDS.contains(&field.key())
-            && given.get(field.key()).is_some_and(|value| redactor.holds_typed(&field.ty, value))
+        !CREDENTIAL_FIELDS.contains(&field.name.as_str())
+            && given.get(field.name.as_str()).is_some_and(|value| redactor.holds_typed(&field.ty, value))
     });
     if let Some(field) = held {
         return Err(RunError::Invalid(format!(
             "{} holds a credential; only task, start, context, inputs and cdp_url may carry an address's credentials",
-            field.key()
+            field.name.as_str()
         )));
     }
     // A secret's name and origins are sent back to the caller to resolve it, so neither can be masked on the way.
@@ -2220,7 +2220,7 @@ mod tests {
                     .fields
                     .iter()
                     .filter(|field| !field.exclude)
-                    .map(|field| (field.key().to_string(), populated(&field.ty, next)))
+                    .map(|field| (field.name.clone(), populated(&field.ty, next)))
                     .collect(),
             ),
         }
@@ -2234,16 +2234,15 @@ mod tests {
     fn test_every_string_a_caller_writes_is_learnt_or_refused() {
         let mut next = 0;
         let fields = run_task_fields();
-        let sample = Value::Object(
-            fields.iter().map(|field| (field.key().to_string(), populated(&field.ty, &mut next))).collect(),
-        );
+        let sample =
+            Value::Object(fields.iter().map(|field| (field.name.clone(), populated(&field.ty, &mut next))).collect());
         let written = sample.to_string();
         let mut refused = std::collections::BTreeSet::new();
         for leaf in 1..=next {
             let marker = format!("\"leaf-{leaf}\"");
             let field = fields
                 .iter()
-                .map(|field| field.key())
+                .map(|field| field.name.as_str())
                 .find(|key| sample[*key].to_string().contains(&marker))
                 .expect("every marker is under a field");
             let password = format!("pw-{leaf}x");

@@ -1621,7 +1621,7 @@ impl Redactor {
             }
             (Ty::Model(model), Value::Object(fields)) => {
                 for (key, value) in fields.iter_mut() {
-                    match model.fields.iter().find(|field| field.key() == key) {
+                    match model.fields.iter().find(|field| field.name == *key) {
                         Some(field) => self.rewrite_typed(&field.ty, value, rewrite),
                         None => self.rewrite_tree(value, rewrite),
                     }
@@ -1697,7 +1697,7 @@ fn fits(ty: &crate::schema::Ty, value: &Value) -> bool {
         (Ty::Float, Value::Number(_)) | (Ty::Bool, Value::Bool(_)) => true,
         (Ty::List(_) | Ty::Set(_) | Ty::Tuple(_), Value::Array(_)) | (Ty::Map(_), Value::Object(_)) => true,
         (Ty::Model(model), Value::Object(fields)) => fields.iter().all(|(key, value)| {
-            model.fields.iter().find(|field| field.key() == key).is_some_and(|field| match &field.ty {
+            model.fields.iter().find(|field| field.name == *key).is_some_and(|field| match &field.ty {
                 Ty::Literal(_) => fits(&field.ty, value),
                 _ => true,
             })
