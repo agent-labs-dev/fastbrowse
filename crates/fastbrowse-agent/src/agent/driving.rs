@@ -270,6 +270,16 @@ impl Agent {
             let named = text::repr(&describe(require(decision.target.as_ref())?));
             return Err(Unsure::new(format!("the task gives no text for {named}: leave it empty")).into());
         }
+        // Fetching the address just read answers with the same markup, so asking for it again is asking for a
+        // browser: a challenge page served as content was fetched twice and then worked around (#1873). The action
+        // was built, so the address has passed the navigation gates.
+        if action.operation == Operation::Navigate
+            && self.page.over_http()
+            && self.page.can_browse()
+            && action.url.as_ref() == Some(&observation.url)
+        {
+            return Err(self.page.needs_browser("the model asked to load the page again".into()).into());
+        }
         // A click or Enter can replace this page before the step is recorded.
         let frame = if frames { self.frame().await? } else { None };
         if action.secret {
