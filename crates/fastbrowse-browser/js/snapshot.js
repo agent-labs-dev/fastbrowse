@@ -1525,6 +1525,12 @@
   // own: told only how many there were, a driver on an addon page with an empty gallery took its 16 advert frames for
   // what the gallery might hold and answered that its image count could not be determined (#1764).
   const unread = [];
+  // Whether a frame's element covers anything, as the session asks Chrome of it: a box of no size, or one scaled to
+  // none, shows nothing.
+  const showsSomething = e => {
+    const box = e.getBoundingClientRect();
+    return e.clientWidth > 0 && e.clientHeight > 0 && box.width > 0 && box.height > 0;
+  };
   const frameOrigin = e => {
     try {
       const origin = new URL(e.src).origin;
@@ -1550,7 +1556,7 @@
         walkedFrames.push([e, inner, url]);
         if (url !== null) yield* walk(inner);
         // A frame of no size shows nothing, so there is nothing in it the walk missed.
-        else if (e.clientWidth && e.clientHeight) unread.push(frameOrigin(e));
+        else if (showsSomething(e)) unread.push(frameOrigin(e));
       }
     }
   }

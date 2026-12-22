@@ -1015,11 +1015,14 @@ impl BrowserSession {
     async fn frame_has_area(&self, frame: &str, parent: &str) -> bool {
         let ask = |method, params| timeout(secs(FRAME_READ_SECONDS), self.send(method, params, Some(parent)));
         let Ok(Ok(owner)) = ask("DOM.getFrameOwner", json!({"frameId": frame})).await else { return true };
-        match ask("DOM.getBoxModel", json!({"backendNodeId": owner["backendNodeId"]})).await {
-            Ok(Ok(model)) => quad_has_area(&model["model"]["content"]),
-            // The element has no box to report: it is not drawn at all.
-            Ok(Err(_)) => false,
-            Err(_) => true,
+        let Ok(client) = self.client() else { return true };
+        let params = json!({"backendNodeId": owner["backendNodeId"]});
+        match timeout(secs(FRAME_READ_SECONDS), client.answer("DOM.getBoxModel", params, Some(parent))).await {
+            // The padding box is what the page's scripts measure as `clientWidth` by `clientHeight`.
+            Ok(Ok(Ok(model))) => quad_has_area(&model["model"]["padding"]),
+            // The element has no box to report: it is not drawn at all. Any other refusal says nothing of its size.
+            Ok(Ok(Err(CdpError::Protocol { failure: Some(ProtocolFailure::NoBoxModel), .. }))) => false,
+            _ => true,
         }
     }
 

@@ -101,6 +101,8 @@ pub enum ProtocolFailure {
     /// command started, so nothing of it ran. A context destroyed while its script ran is not this. Chrome answers an
     /// unknown `uniqueContextId` with -32602 and an unknown `contextId` with -32000.
     ContextNotFound,
+    /// Chrome has no box to measure for an element: it is not drawn.
+    NoBoxModel,
 }
 
 impl ProtocolFailure {
@@ -109,6 +111,7 @@ impl ProtocolFailure {
         match message {
             "Not attached to an active page" => Some(Self::NotAttached),
             "uniqueContextId not found" | "Cannot find context with specified id" => Some(Self::ContextNotFound),
+            "Could not compute box model." => Some(Self::NoBoxModel),
             _ => None,
         }
     }

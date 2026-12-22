@@ -2010,7 +2010,13 @@ impl CdpPage {
             }
             // Decorative mutations may never become quiet. Bound this wait like a progress indicator,
             // then compare the fingerprint while the outer deadline still bounds a stuck renderer.
-            let settled = self.settle_read(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS));
+            // The frames' areas are asked beside the read, under the same dialog and deadline, and after every read: a
+            // frame attached since the last look may show nothing, and one hidden then may be shown now.
+            let settled = async {
+                let read = self.settle_read(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS)).await;
+                self.session.find_unshown_frames().await;
+                read
+            };
             tokio::select! {
                 () = &mut dialog => {
                     ended.by = "dialog";
@@ -2028,11 +2034,6 @@ impl CdpPage {
                         // A load has its own end in `ready`; a request only holds an action. One that never
                         // answers, as on a page's first load, would otherwise hold every run to the deadline.
                         let mut held = self.session.settle_hold(requests, mark);
-                        // A frame attached since the last look may show nothing, and then holds nothing.
-                        if held.is_some() {
-                            self.session.find_unshown_frames().await;
-                            held = self.session.settle_hold(requests, mark);
-                        }
                         if self.session.navigating() {
                             held = Some(("navigating", vec![]));
                         }

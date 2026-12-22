@@ -402,8 +402,22 @@ fn hung_frame_site() -> &'static str {
                 "/unshown" => Reply::html(format!(
                     "<!doctype html><button>Sign in</button>\
                      <iframe width=0 height=0 src='http://localhost:{port}/frame'></iframe>\
-                     <iframe style='display:none' src='http://localhost:{port}/frame'></iframe>"
+                     <iframe style='display:none' src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='width:0;height:0;padding:4px;border:0;transform:scale(0)' \
+                     src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='transform:scale(0)' src='http://localhost:{port}/frame'></iframe>"
                 )),
+                // A payment form hidden until it is asked for, whose second document is slow to arrive.
+                "/reveal" => Reply::html(format!(
+                    "<!doctype html><iframe style='display:none' src='http://localhost:{port}/step'></iframe>\
+                     <button onclick=\"const f = document.querySelector('iframe'); f.style.display = 'block'; \
+                     f.src = 'http://localhost:{port}/card'\">Pay</button>"
+                )),
+                "/step" => Reply::html("<!doctype html><p>Basket</p>"),
+                "/card" => Reply {
+                    delay: Duration::from_secs(1),
+                    ..Reply::html("<!doctype html><label>Card number <input></label>")
+                },
                 _ => Reply::html(format!(
                     "<!doctype html><title>Sign in</title><label>Email <input id=email></label>\
                      <button>Sign in</button><iframe src='http://localhost:{port}/frame'></iframe>"
@@ -480,7 +494,7 @@ async fn test_a_frame_that_shows_nothing_is_never_waited_on() {
     let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
     let h = harness_on(connection, Config::default(), options).await.expect("harness");
     h.page.navigate(&format!("{}unshown", hung_frame_site()), None).await.expect("navigate");
-    wait_until(|| async { h.session.frame_sessions().len() == 2 }, 5.0).await;
+    wait_until(|| async { h.session.frame_sessions().len() == 4 }, 5.0).await;
     observe_until(&h.page, "Sign in").await;
     let (_, frame) = h.session.frame_sessions().into_iter().next().expect("the frame's session");
     eval_active(&h.session, "for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage(1, '*')")
@@ -497,6 +511,22 @@ async fn test_a_frame_that_shows_nothing_is_never_waited_on() {
     assert!(!trace.events().iter().any(|e| e["event"] == "frame_unread"), "{:?}", trace.events());
     h.close().await;
     process.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hidden_frame_that_is_shown_is_waited_on_again() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&format!("{}reveal", hung_frame_site()), None).await.expect("navigate");
+    wait_until(|| async { !h.session.frame_sessions().is_empty() }, 5.0).await;
+    let observation = h.observe().await;
+    let started = Instant::now();
+    h.page.act(&targeted(Operation::Click, &find(&observation, "Pay").id), &observation).await.expect("act");
+    // The step itself waits for the second document, which takes a second to arrive.
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+    let shown = h.observe().await;
+    assert!(has(&shown, "Card number"), "{shown:?}");
+    h.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

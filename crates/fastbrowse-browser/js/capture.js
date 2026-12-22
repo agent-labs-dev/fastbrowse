@@ -23,6 +23,12 @@
   // Each frame the read cannot see into, as the origin of the address the page gave it, or '' for one with none of
   // its own, as snapshot.js tells them.
   const unread = [];
+  // Whether a frame's element covers anything, as the session asks Chrome of it: a box of no size, or one scaled to
+  // none, shows nothing.
+  const showsSomething = e => {
+    const box = e.getBoundingClientRect();
+    return e.clientWidth > 0 && e.clientHeight > 0 && box.width > 0 && box.height > 0;
+  };
   const frameOrigin = e => {
     try {
       const origin = new URL(e.src).origin;
@@ -1095,7 +1101,7 @@
     } catch {}
     if (!body || !granted(inner)) {
       // A frame of no size shows nothing, as snapshot.js tells it.
-      if (e.clientWidth && e.clientHeight) unread.push(frameOrigin(e));
+      if (showsSomething(e)) unread.push(frameOrigin(e));
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;
