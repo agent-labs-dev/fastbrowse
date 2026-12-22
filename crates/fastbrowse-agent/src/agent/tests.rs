@@ -4159,8 +4159,14 @@ async fn test_a_give_up_asks_the_composer_for_every_part_of_a_value_and_keeps_ea
     for (at, text) in paragraphs.iter().enumerate() {
         assert!(user.content.contains(text), "e{at} is missing: {}", user.content);
     }
-    let cited: Vec<&str> = stopped.evidence.iter().map(|evidence| evidence.quote.as_str()).collect();
-    assert_eq!(cited, paragraphs, "{:?}", stopped.answer);
+    // The raw-notes fallback also returns all three as evidence, so the composed claims and their citations are what
+    // show the composer's answer was kept.
+    let answer = stopped.answer.unwrap_or_default();
+    for at in 0..paragraphs.len() {
+        assert!(answer.contains(&format!("Paragraph {at}.")), "{answer}");
+    }
+    let cited: Vec<&str> = stopped.citations.iter().map(|citation| citation.quote.as_str()).collect();
+    assert_eq!(cited, paragraphs, "{answer}");
 }
 
 /// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:
