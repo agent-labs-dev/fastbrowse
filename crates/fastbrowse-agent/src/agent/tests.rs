@@ -5572,6 +5572,21 @@ async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_che
     assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{ended:?}");
 }
 
+/// Fetching the address just read answers with the same markup, so a driver that asks to load it again is given a
+/// browser. A challenge page served over HTTP was fetched a second time and then worked around.
+#[tokio::test]
+async fn test_a_goto_to_the_fetched_pages_own_address_opens_it_in_a_browser() {
+    use super::driver::Act;
+    let page = at("https://shop.test/basket", &[]);
+    for address in ["https://shop.test/basket", "/basket"] {
+        let fetched = Arc::new(Unfetchable { opens: true, ..Default::default() });
+        let agent = Agent::new(fetched.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+        let ended = agent.dispatch(&mut run_state(), &page, Act::Goto { url: address.into() }, None, None).await;
+        assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{address}: {ended:?}");
+        assert_eq!(*fetched.opened.lock().unwrap(), Vec::<String>::new(), "{address}: not fetched again");
+    }
+}
+
 fn status_of(status: super::driver::GiveUp) -> Status {
     use super::driver::GiveUp;
     match status {

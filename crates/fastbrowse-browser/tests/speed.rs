@@ -364,7 +364,9 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
         return;
     }
     let (mut process, connection) = LocalChromeProcess::launch(&LocalChrome::default()).await.expect("Chrome launches");
-    let h = harness_on(connection, Config::default(), SessionOptions::default()).await.expect("harness");
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let h = harness_on(connection, Config::default(), options).await.expect("harness");
     h.page.navigate(hung_frame_site(), None).await.expect("navigate");
     wait_until(|| async { !h.session.frame_sessions().is_empty() }, 5.0).await;
     observe_until(&h.page, "Sign in").await;
@@ -384,6 +386,10 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
     assert!(has(&observation, "Sign in") && observation.inaccessible_frames == 1, "{observation:?}");
     assert!(observation.inaccessible_frame_origins.len() == 1, "{observation:?}");
     assert!(observation.inaccessible_frame_origins[0].starts_with("http://localhost:"), "{observation:?}");
+    let missed: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "frame_unread").collect();
+    let first = missed.first().unwrap_or_else(|| panic!("no frame_unread event in {:?}", trace.events()));
+    assert_eq!(first["origin"], observation.inaccessible_frame_origins[0].as_str(), "{first}");
+    assert_eq!(first["seconds"], seams::frame_read_seconds(), "{first}");
     assert!(!observation.viewport_text.contains("could not be read"), "{:?}", observation.viewport_text);
     let capture = h.page.capture().await.expect("capture");
     assert!(capture.text.contains("Sign in") && capture.inaccessible_frames == 1);

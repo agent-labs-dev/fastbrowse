@@ -1845,6 +1845,13 @@ impl Agent {
                 }
                 return Err(stop.into());
             }
+            // Fetching the address just read answers with the same markup, so asking for it again is asking for a
+            // browser: a challenge page served as content was fetched twice and then worked around (#1873).
+            Act::Goto { url }
+                if self.page.over_http() && self.linked(state, &observation.url, url) == observation.url =>
+            {
+                return Err(self.page.needs_browser("the model asked to load the page again".into()).into());
+            }
             // A page fetched over HTTP was never drawn: a browser opens it to show it.
             Act::Screenshot if self.page.over_http() => {
                 return Err(self.page.needs_browser("the model asked to see the page as drawn".into()).into());
@@ -1922,13 +1929,8 @@ impl Agent {
             },
             Act::Wait { seconds } => Some(decision(Operation::Wait, None, None, Some(Given::Seconds(*seconds)))),
             Act::Dialog => Some(decision(Operation::Dialog, None, None, None)),
-            // An address is read as a link on the page in front of the model is: the model copied `/cart` off one.
             Act::Goto { url } => {
-                let url = &self.written_address(state, url).unwrap_or_else(|| url.clone());
-                let url = url::Url::parse(&observation.url)
-                    .and_then(|base| base.join(url))
-                    .map(String::from)
-                    .unwrap_or_else(|_| url.clone());
+                let url = self.linked(state, &observation.url, url);
                 Some(decision(Operation::Navigate, None, Some(url), None))
             }
             Act::Click { id } => control(id).map(|target| decision(Operation::Click, Some(target), None, None)),

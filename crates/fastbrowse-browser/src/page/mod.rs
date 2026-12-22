@@ -1266,6 +1266,7 @@ impl CdpPage {
         let budget = if short { FRAME_RETRY_SECONDS } else { FRAME_READ_SECONDS };
         match timeout(secs(budget), self.evaluate(session_id, script)).await {
             Err(_) => {
+                self.report_unread_frame(session_id, budget).await;
                 if !short {
                     self.state.lock().unwrap().unanswered.insert(session_id.to_owned(), Instant::now());
                 }
@@ -1277,6 +1278,24 @@ impl CdpPage {
                 Ok(raw)
             }
         }
+    }
+
+    /// Traced so a slow observe names the frame that used the time (#1870). The browser is asked for the frame's
+    /// address, as the frame's own renderer is what did not answer.
+    async fn report_unread_frame(&self, session_id: &str, seconds: f64) {
+        let frame = self.session.frame_sessions().into_iter().find(|(_, session)| session == session_id);
+        let origin = match &frame {
+            Some((frame, _)) => self
+                .session
+                .send("Target.getTargetInfo", json!({"targetId": frame}), None)
+                .await
+                .ok()
+                .and_then(|info| info["targetInfo"]["url"].as_str().and_then(origin_of)),
+            None => None,
+        };
+        self.session.0.trace.event("frame_unread", || {
+            serde_json::Map::from_iter([("origin".into(), origin.into()), ("seconds".into(), seconds.into())])
+        });
     }
 
     /// The origin of each frame of the active tab no document read, '' for one with no address of its own.
