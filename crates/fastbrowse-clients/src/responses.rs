@@ -3,7 +3,8 @@
 //! Newer OpenAI models write several assistant messages in one reply, each with a `phase` of `commentary` or
 //! `final_answer`, and decode only the final answer against the schema. Chat Completions cannot represent several
 //! output items, so a gateway joins their text: the commentary landed before the JSON, or the JSON twice, in 62 of 624
-//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final.
+//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final. A
+//! commentary message holding another answer is not acted on, and the model is told so and asked once more.
 //!
 //! The request and reply are translated at the edge, as [`crate::anthropic`] does for Messages, and the retries, the
 //! one schema repair and the ledger stay [`crate::openai_compatible::OpenAICompatibleLLM`]'s.
@@ -103,6 +104,18 @@ fn answer(payload: &Map<String, Value>) -> Option<String> {
         .and_then(message_text)
 }
 
+/// The commentary messages of a reply. The caller never acts on them, so it asks again when one holds another answer.
+fn commentary(payload: &Map<String, Value>) -> Vec<String> {
+    payload
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("phase").and_then(Value::as_str) == Some("commentary"))
+        .filter_map(message_text)
+        .collect()
+}
+
 /// Why the reply stopped, in Chat Completions' words.
 fn finish_reason(payload: &Map<String, Value>) -> &'static str {
     let reason = payload.get("incomplete_details").and_then(|details| details.get("reason")).and_then(Value::as_str);
@@ -119,6 +132,10 @@ pub(crate) fn as_chat_completion(payload: Map<String, Value>) -> Map<String, Val
     let mut message = json!({"role": "assistant"});
     if let Some(text) = answer(&payload) {
         message["content"] = text.into();
+    }
+    let commentary = commentary(&payload);
+    if !commentary.is_empty() {
+        message["commentary"] = commentary.into();
     }
     let mut completion = json!({"choices": [{"message": message, "finish_reason": finish_reason(&payload)}]});
     for key in ["id", "model", "error"] {

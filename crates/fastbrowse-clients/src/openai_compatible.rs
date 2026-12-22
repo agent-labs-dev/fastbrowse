@@ -1053,6 +1053,17 @@ impl OpenAICompatibleLLM {
                 } else {
                     content.clone()
                 }) {
+                    // The model wrote one answer as commentary and another as final, and may word the second as if the
+                    // first had been carried out: a run claimed a cart item it had only proposed to add.
+                    Ok(data) if attempt == 0 && superseded(&payload, schema, &data) => {
+                        ask_again(
+                            body,
+                            &content,
+                            "Only your final message is read: nothing you wrote before it was carried out. Reply with \
+                             one message, for what has actually happened.",
+                        );
+                        continue;
+                    }
                     Ok(data) => {
                         let cost = CostLine {
                             seconds: Some(started.elapsed().as_secs_f64()),
@@ -1079,14 +1090,7 @@ impl OpenAICompatibleLLM {
                     format!("LLM schema validation failed after one retry: {detail}"),
                 ));
             }
-            let correction = format!("Correct the JSON to match the schema. Validation errors:\n{detail}");
-            if let Some(Value::Array(input)) = body.get_mut("input") {
-                input.push(responses::assistant_item(&content));
-                input.push(responses::user_item(&correction));
-            } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
-                messages.push(json!({"role": "assistant", "content": content}));
-                messages.push(json!({"role": "user", "content": correction}));
-            }
+            ask_again(body, &content, &format!("Correct the JSON to match the schema. Validation errors:\n{detail}"));
         }
         Err(LLMError::failed(FaultClass::Schema, "unreachable"))
     }
@@ -1100,6 +1104,28 @@ impl OpenAICompatibleLLM {
                 billing.costs[index] = self.bounded(line, body).await;
             }
         }
+    }
+}
+
+/// Whether a commentary message of the reply holds an answer to the schema other than the final one.
+fn superseded(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer: &Value) -> bool {
+    payload
+        .get("choices")
+        .and_then(|choices| choices[0]["message"]["commentary"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|text| schema.validate_json(text.as_str()?).ok())
+        .any(|other| other != *answer)
+}
+
+/// Append the model's reply and what is wrong with it to the request, for its one other attempt.
+fn ask_again(body: &mut Map<String, Value>, reply: &str, correction: &str) {
+    if let Some(Value::Array(input)) = body.get_mut("input") {
+        input.push(responses::assistant_item(reply));
+        input.push(responses::user_item(correction));
+    } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
+        messages.push(json!({"role": "assistant", "content": reply}));
+        messages.push(json!({"role": "user", "content": correction}));
     }
 }
 

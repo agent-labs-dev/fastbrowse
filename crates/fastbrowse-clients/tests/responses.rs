@@ -127,6 +127,36 @@ async fn test_the_final_answer_is_read_and_the_commentary_before_it_is_not() {
 }
 
 #[tokio::test]
+async fn test_commentary_holding_another_answer_is_asked_again_and_the_next_reply_stands() {
+    let split = || {
+        response(vec![
+            message(Some("commentary"), r#"{"answer":"add it to the cart"}"#),
+            message(Some("final_answer"), r#"{"answer":"it is in the cart"}"#),
+        ])
+    };
+    let (seen, result) =
+        generate(&OPENROUTER, &[Message::user("?")], vec![split(), answer(r#"{"answer":"add it"}"#)]).await;
+    assert_eq!(result.unwrap().data["answer"], "add it");
+    let input = body(&seen[1])["input"].as_array().unwrap().clone();
+    assert_eq!(input[1]["content"][0]["text"], r#"{"answer":"it is in the cart"}"#);
+    assert!(input[2]["content"].as_str().unwrap().starts_with("Only your final message is read"));
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![split(), split()]).await;
+    assert_eq!(result.unwrap().data["answer"], "it is in the cart");
+    assert_eq!(seen.len(), 2);
+}
+
+#[tokio::test]
+async fn test_commentary_repeating_the_answer_is_not_asked_again() {
+    let reply = response(vec![
+        message(Some("commentary"), r#"{"answer":"travel"}"#),
+        message(Some("final_answer"), r#"{"answer":"travel"}"#),
+    ]);
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![reply]).await;
+    assert_eq!(result.unwrap().data["answer"], "travel");
+    assert_eq!(seen.len(), 1);
+}
+
+#[tokio::test]
 async fn test_chat_completions_joining_the_two_messages_is_not_json() {
     // What a gateway makes of the reply above: the commentary and the answer as one string.
     let joined = "The homepage lists Travel as a category. I'll open it.\n\n{\"answer\":\"travel\"}";
