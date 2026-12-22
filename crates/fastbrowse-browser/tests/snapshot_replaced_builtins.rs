@@ -267,6 +267,41 @@ async fn a_custom_elements_checked_state_is_part_of_the_fingerprint() {
     h.close().await;
 }
 
+/// A checked or selected state belongs to an element, not to its name: a page can give it to one element of a class and
+/// not another, or only once the element is used. One answer kept for every element of the name left the later change out
+/// of the fingerprint.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_state_one_custom_element_gains_later_is_part_of_the_fingerprint() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let mut missed = Vec::new();
+    for property in ["checked", "selected"] {
+        h.goto("/icons.html").await;
+        eval_active(
+            &h.session,
+            r##"(() => {
+              customElements.define('x-item', class extends HTMLElement {});
+              document.body.innerHTML = '<x-item>Group</x-item>'
+                + '<x-item id="pick" role="checkbox" tabindex="0" style="display:block;width:100px;height:30px">Pick</x-item>';
+            })()"##,
+        )
+        .await;
+        h.observe().await;
+        let mut before = h.page.fingerprint().await.expect("fingerprint");
+        for state in [true, false] {
+            eval_active(&h.session, &format!("document.querySelector('#pick').{property} = {state}; true")).await;
+            h.observe().await;
+            let after = h.page.fingerprint().await.expect("fingerprint");
+            if after == before {
+                missed.push(format!("{property} = {state}"));
+            }
+            before = after;
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    h.close().await;
+}
+
 /// The page's world answers in JSON, and `JSON.stringify` calls any `toJSON` the page defines. One on arrays turned the
 /// list of event types into a string, where a search for `click` finds `dblclick`, so text that listens only for a
 /// double click was offered as a button.

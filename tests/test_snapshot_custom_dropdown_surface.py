@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 # Discord's registration form: the focus target keeps the combobox role on a 0x0 box that ignores the pointer, and the
 # click surface is the pointer-styled box around it.
@@ -37,13 +36,12 @@ def test_zero_box_combobox_leaves_its_click_surface_offered() -> None:
     chrome = os.environ.get("FASTBROWSE_CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
     if chrome is None:
         pytest.skip("Chrome is not installed")
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
         try:
             page = browser.new_page(viewport={"width": 1000, "height": 700})
             page.set_content(HTML.replace("{surfaces}", "".join(ROW.format(name=name) for name in NAMES)))
-            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            observation = SnapshotReader(page).read()
         finally:
             browser.close()
     offered = [(control["role"], control["label"]) for control in observation["controls"]]
@@ -66,13 +64,12 @@ def test_pointer_styled_box_in_a_shadow_root_is_offered() -> None:
     chrome = os.environ.get("FASTBROWSE_CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
     if chrome is None:
         pytest.skip("Chrome is not installed")
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
         try:
             page = browser.new_page(viewport={"width": 1000, "height": 700})
             page.set_content(SHADOW)
-            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            observation = SnapshotReader(page).read()
         finally:
             browser.close()
     offered = [(c["role"], c["label"]) for c in observation["controls"]]

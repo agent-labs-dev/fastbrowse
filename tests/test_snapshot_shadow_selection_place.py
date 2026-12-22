@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 
 @pytest.mark.parametrize(
@@ -17,7 +16,6 @@ def test_selection_places_distinguish_identical_shadow_editors(markup: str) -> N
     chrome = os.environ.get("FASTBROWSE_CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
     if chrome is None:
         pytest.skip("Chrome is not installed")
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=chrome,
@@ -42,6 +40,7 @@ def test_selection_places_distinguish_identical_shadow_editors(markup: str) -> N
                 }""",
                 markup,
             )
+            reader = SnapshotReader(page)
             observations = []
             for host in ["first", "second"]:
                 page.evaluate(
@@ -53,7 +52,7 @@ def test_selection_places_distinguish_identical_shadow_editors(markup: str) -> N
                     }""",
                     host,
                 )
-                observations.append(page.evaluate(snapshot + "('snapshot', null, {listeners: null})"))
+                observations.append(reader.read())
         finally:
             browser.close()
     first, second = observations

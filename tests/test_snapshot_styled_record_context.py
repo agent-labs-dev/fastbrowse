@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 
 def test_class_styled_comment_counters_keep_their_owner_past_layout_rows() -> None:
@@ -24,7 +23,6 @@ def test_class_styled_comment_counters_keep_their_owner_past_layout_rows() -> No
         )
         + "</section>"
     )
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=chrome,
@@ -41,7 +39,7 @@ def test_class_styled_comment_counters_keep_their_owner_past_layout_rows() -> No
         try:
             page = browser.new_page()
             page.set_content(html)
-            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            observation = SnapshotReader(page).read()
         finally:
             browser.close()
     replies = [control.get("context") for control in observation["controls"] if control["label"] == "Reply"]

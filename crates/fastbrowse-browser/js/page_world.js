@@ -330,12 +330,14 @@
     };
     const facts = (e, names) => ({
       __proto__: null, listens: listens(e), react: reactProps(e, names), onclick: property(e, 'onclick'),
+      choice: 'checked' in e || 'selected' in e,
     });
-    // What the page's world knows of an element that has no listener, React hover handler or `onclick`, which is nearly
-    // every element a look weighs, is the number 0 in a batch, as the read world knows the facts that stand for.
+    // What the page's world knows of an element that has no listener, React hover handler, `onclick` or choice state,
+    // which is nearly every element a look weighs, is the number 0 in a batch, as the read world knows the facts that
+    // stand for.
     const noFacts = (e, names) => {
       const found = facts(e, names);
-      return found.listens.length === 0 && !found.react && found.onclick.value === null ? 0 : found;
+      return found.listens.length === 0 && !found.react && found.onclick.value === null && !found.choice ? 0 : found;
     };
     // The elements the read world has asked about, by the number each was answered with, so a later look asks about all
     // of them in one crossing: a crossing each was a third of an unchanged calendar's read. Held weakly, as an element
@@ -372,10 +374,6 @@
           let owner = target;
           for (let i = 1; i < question.length - 1; i++) owner = owner?.[question[i]];
           return property(owner, question[question.length - 1]);
-        }
-        case 'has': {
-          for (let i = 1; i < question.length; i++) if (question[i] in target) return true;
-          return false;
         }
         case 'read': {
           const quiet = registry.quiet;

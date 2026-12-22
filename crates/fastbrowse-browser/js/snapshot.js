@@ -132,6 +132,7 @@
       case 'selectionPlace': return selectionPlaceOf(target);
       case 'prop': return target?.[args];
       case 'pageProp': return pageProperty(target, args);
+      case 'choice': return factsOf(target).choice === true;
     }
   };
   // A rect's other four sides are sums of these.
@@ -187,19 +188,25 @@
     'onMouseEnterCapture', 'onMouseOverCapture', 'onPointerEnterCapture', 'onPointerOverCapture',
   ];
   // What the page's world knows of an element (the event types it listens for, whether its React props name a hover
-  // handler, its `onclick`), asked once a look. The first look to need an element asks about it alone; a later look
-  // asks about every element the last one needed together, one crossing a document, so an unchanged page is not charged
-  // a crossing for each of its controls. What the page's world cannot answer together is asked alone.
+  // handler, its `onclick`, whether it has a checked or selected state), asked once a look. The first look to need an
+  // element asks about it alone; a later look asks about every element the last one needed together, one crossing a
+  // document, so an unchanged page is not charged a crossing for each of its controls. What the page's world cannot
+  // answer together is asked alone.
   const elementNumbers = (own.elementNumbers ||= new WeakMap());
   let elementFacts = null;
   let neededFacts = new Set();
   // An answer is the page's data, so one that is not of the shape asked for counts as no answer.
-  const NO_FACTS = Object.freeze({ listens: Object.freeze([]), react: false, onclick: Object.freeze({ value: null }) });
+  const NO_FACTS = Object.freeze({
+    listens: Object.freeze([]), react: false, onclick: Object.freeze({ value: null }), choice: false,
+  });
   const isFacts = facts =>
-    Array.isArray(facts?.listens) && facts.listens.every(type => typeof type === 'string') && typeof facts.react === 'boolean';
+    Array.isArray(facts?.listens) && facts.listens.every(type => typeof type === 'string') &&
+    typeof facts.react === 'boolean' && typeof facts.choice === 'boolean';
   const askAgain = elements => {
+    elementFacts ??= new Map();
     const groups = new Map();
     for (const e of elements) {
+      if (elementFacts.has(e)) continue;
       const doc = e.ownerDocument;
       if (elementNumbers.get(e)?.doc !== doc) continue;
       if (!groups.has(doc)) groups.set(doc, []);
@@ -214,10 +221,7 @@
     }
   };
   const factsOf = e => {
-    if (reading && !elementFacts) {
-      elementFacts = new Map();
-      askAgain(registry.kept?.[mode]?.neededFacts ?? []);
-    }
+    if (reading && !elementFacts) askAgain(registry.kept?.[mode]?.neededFacts ?? []);
     neededFacts?.add(e);
     let facts = elementFacts?.get(e);
     if (!facts) {
@@ -239,23 +243,9 @@
   // names after the first are read off the object before them.
   registry.property = (target, ...path) =>
     pageOwns(target, path[0]) ? pageProperty(target, ...path) : path.reduce((value, name) => value?.[name], target);
-  // Whether a custom element's class keeps a checked or selected state. The class answers for every element of its
-  // name, so a page's world is asked once for each name rather than once for each of thousands of elements.
-  const choiceNames = (own.choiceNames ||= new WeakMap());
-  const pageChoice = e => {
-    const name = e.localName;
-    if (!name.includes('-')) return false;
-    const doc = e.ownerDocument;
-    if (!choiceNames.has(doc)) choiceNames.set(doc, new Map());
-    const known = choiceNames.get(doc);
-    if (!known.has(name)) {
-      // An element whose class the page has not defined yet says nothing about it.
-      const answer = e.matches(':defined') ? ask(e, ['has', 'checked', 'selected']) : null;
-      if (typeof answer !== 'boolean') return false;
-      known.set(name, answer);
-    }
-    return known.get(name);
-  };
+  // Whether a custom element keeps a checked or selected state. It is asked of each element at each look: one of a name
+  // can have the state without the others, and gain it only once it is used.
+  const pageChoice = e => e.localName.includes('-') && renderFact('choice', e);
   // Who owns a property is settled here, not at each replay: an element's name and its interface in this world are fixed.
   const nativeProperty = (target, property) =>
     renderFact(pageOwns(target, property) ? 'pageProp' : 'prop', target, property);
@@ -581,8 +571,11 @@
       hashText(root.body?.innerText ?? root.textContent ?? '');
       const selected = root.nodeType === Node.DOCUMENT_NODE ? selectedIn(root) : null;
       if (selected?.text) hashText(JSON.stringify(['selection', selected.text, selected.place]));
+      const elements = [...root.querySelectorAll('*')];
+      // A fingerprint keeps no read that says which elements it needed, and a Wait takes one after another.
+      askAgain(elements.filter(e => e.localName.includes('-')));
       // innerText omits shadow trees and child documents even when their content is visible.
-      for (const e of root.querySelectorAll('*')) {
+      for (const e of elements) {
         // A panel can move without changing any text or the document's own scroll position.
         if ((e.scrollLeft !== 0 || e.scrollTop !== 0) && e.checkVisibility({checkVisibilityCSS: true}))
           hashText(JSON.stringify([e.scrollLeft, e.scrollTop]));

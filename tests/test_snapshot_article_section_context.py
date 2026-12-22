@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 
 @pytest.mark.parametrize("record", ["article", "li", 'div role="listitem"'])
@@ -24,7 +23,6 @@ def test_record_section_does_not_own_its_page_level_comment_form(record: str) ->
         "<li><h3>Grace</h3><p>Grace's comment.</p><button>Reply</button></li>"
         f"</ul></{tag}>"
     )
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(
             executable_path=chrome,
@@ -41,7 +39,7 @@ def test_record_section_does_not_own_its_page_level_comment_form(record: str) ->
         try:
             page = browser.new_page()
             page.set_content(html)
-            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            observation = SnapshotReader(page).read()
         finally:
             browser.close()
     contexts = {
