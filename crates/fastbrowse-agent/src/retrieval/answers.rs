@@ -1304,15 +1304,22 @@ impl WrittenClaim {
         let text = match &self.tally {
             None => vec![prose(&self.text)],
             Some(tally) => {
+                // Code keeps a record's name as written, so writing it again changes nothing: refused for writing it
+                // twice, "the later release is httpx" after "of httpx and requests" sent the driver back (#1883).
+                // Any other value is replaced where it stands, so a second copy would keep the driver's number.
                 let at: Vec<usize> = self.text.match_indices(tally.written.as_str()).map(|(at, _)| at).collect();
-                let [at] = at[..] else {
-                    return Err(format!(
-                        "the claim {:?} has a tally whose written value {:?} must appear exactly once in its text, as \
-                         the part code works out; it appears {} times",
-                        self.text,
-                        tally.written,
-                        at.len()
-                    ));
+                let at = match at[..] {
+                    [at] => at,
+                    [at, ..] if tally.names_record() => at,
+                    _ => {
+                        return Err(format!(
+                            "the claim {:?} has a tally whose written value {:?} must appear exactly once in its \
+                             text, as the part code works out; it appears {} times",
+                            self.text,
+                            tally.written,
+                            at.len()
+                        ));
+                    }
                 };
                 let end = at + tally.written.len();
                 [
@@ -2100,6 +2107,23 @@ mod tests {
     fn test_a_written_claim_that_writes_its_tally_value_twice_is_refused() {
         let refused = written("3 of 3 quotes.", "3").draft(vec!["f1".into()]).unwrap_err();
         assert!(refused.contains("appears 2 times"), "{refused}");
+    }
+
+    /// A claim comparing two packages names both before it names the later one (#1883).
+    #[test]
+    fn test_a_written_claim_may_write_the_record_it_names_twice() {
+        let mut claim = written("Of httpx and requests, the later release is httpx.", "httpx");
+        claim.tally.as_mut().unwrap().op = Op::Max;
+        let draft = claim.draft(vec!["f1".into()]).unwrap();
+        let [DraftPart::Prose(before), DraftPart::Computed(_), DraftPart::Prose(after)] = &draft.text[..] else {
+            panic!("{:?}", draft.text)
+        };
+        assert_eq!(
+            (before.prose.as_str(), after.prose.as_str()),
+            ("Of ", " and requests, the later release is httpx.")
+        );
+        claim.text = "The later release is urllib3.".into();
+        assert!(claim.draft(vec!["f1".into()]).unwrap_err().contains("appears 0 times"));
     }
 
     #[test]

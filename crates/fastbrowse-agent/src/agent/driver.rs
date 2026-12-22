@@ -593,7 +593,7 @@ value added or compared, such as \"price\"; null for a count), rank (the place c
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
 that groups them and the group this claim counts; else null; a ranking of groups by their counts, such as the three \
 authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code replaces with \
-the value it computes; for a minimum or maximum that names the record, the record's name; do not repeat the written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
+the value it computes; for a minimum or maximum that names the record, the record's name, which code keeps as written, so it may appear again; do not repeat any other written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
 claim has tally and within null.
@@ -2672,7 +2672,8 @@ mod tests {
         assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
-        assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));
+        assert!(SYSTEM.contains("do not repeat any other written value anywhere else in the claim's text"));
+        assert!(SYSTEM.contains("the record's name, which code keeps as written, so it may appear again"));
         assert!(SYSTEM.contains("read the pages in order through the page's own next-page control"));
         assert!(SYSTEM.contains("do not give up while any page is unread"));
         assert!(SYSTEM.contains("give up only if a page cannot load or open"));
