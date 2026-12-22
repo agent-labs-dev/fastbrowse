@@ -780,6 +780,7 @@ impl CdpPage {
     {
         let mut rereads = 0;
         loop {
+            let began = Instant::now();
             match read().await {
                 Err(BrowserError::ContextLost(lost)) => {
                     if rereads == REREADS {
@@ -792,8 +793,22 @@ impl CdpPage {
                 other => return other,
             }
             rereads += 1;
-            self.await_document().await?;
+            let settled = self.await_document().await;
+            self.report_reread("context_lost", rereads, began);
+            settled?;
         }
+    }
+
+    /// Traced so a slow observe names what it waited on: a read thrown away for another, with the seconds it and the
+    /// wait before the next one took (#1889).
+    fn report_reread(&self, reason: &'static str, attempt: u32, began: Instant) {
+        self.session.0.trace.event("observe_reread", || {
+            serde_json::Map::from_iter([
+                ("reason".into(), reason.into()),
+                ("attempt".into(), attempt.into()),
+                ("seconds".into(), began.elapsed().as_secs_f64().into()),
+            ])
+        });
     }
 
     /// Wait for the document that replaced the one a read lost to be interactive and quiet, as `navigate` does.
@@ -819,6 +834,7 @@ impl CdpPage {
 
     fn observe_once(&self, attempt: u32, bind: bool) -> BoxFuture<'_, Result<Observation, BrowserError>> {
         Box::pin(async move {
+            let began = Instant::now();
             self.session.assert_clear().await?;
             if let Some(dialog) = self.session.pending_dialog() {
                 // A JavaScript dialog blocks the renderer, so any page evaluate would hang until it is handled.
@@ -865,6 +881,7 @@ impl CdpPage {
                 && search_address(entry_url) != search_address(&main.raw.url)
             {
                 if attempt < HISTORY_REREADS {
+                    self.report_reread("history", attempt + 1, began);
                     return self.observe_once(attempt + 1, bind).await;
                 }
                 history_entry = None;

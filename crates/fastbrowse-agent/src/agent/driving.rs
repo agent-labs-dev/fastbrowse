@@ -952,7 +952,8 @@ impl Agent {
         if self.images_withheld() || self.seen().secret_on_screen {
             return Ok(Err(SECRET.to_string()));
         }
-        let (now, image) = tokio::join!(self.trace.phase("drawing", self.page.glance()), self.page.drawing(id));
+        let taken = async { tokio::join!(self.page.glance(), self.page.drawing(id)) };
+        let (now, image) = self.trace.phase("drawing", taken).await;
         if self.reveals(&now?) || self.images_withheld() {
             return Ok(Err(SECRET.to_string()));
         }
@@ -1013,7 +1014,8 @@ impl Agent {
             Shot::Model => "screenshot",
             Shot::Frame => "frame",
         };
-        let (now, image) = tokio::join!(self.trace.phase(phase, self.page.glance()), self.page.screenshot());
+        let taken = async { tokio::join!(self.page.glance(), self.page.screenshot()) };
+        let (now, image) = self.trace.phase(phase, taken).await;
         if self.reveals(&now?) || self.images_withheld() {
             return Ok(None);
         }

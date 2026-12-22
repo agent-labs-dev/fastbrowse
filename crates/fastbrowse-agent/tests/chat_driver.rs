@@ -56,6 +56,8 @@ struct DatePage {
     /// The text the Date field holds, shown as its value as a browser reads it.
     dated: Mutex<Option<String>>,
     acted: Mutex<Vec<Action>>,
+    /// Marks in the trace when a screenshot has been taken, which lands after the reading taken beside it.
+    traced: Option<fastbrowse_core::telemetry::Trace>,
 }
 
 impl DatePage {
@@ -206,7 +208,16 @@ impl Page for DatePage {
         } else if self.png {
             image::DynamicImage::new_rgba8(200, 100).write_to(&mut png, image::ImageFormat::Png).unwrap();
         }
-        Box::pin(async move { Ok(png.into_inner()) })
+        Box::pin(async move {
+            if let Some(trace) = &self.traced {
+                // Yield so a reading taken at the same time finishes first.
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                trace.event("captured", serde_json::Map::new);
+            }
+            Ok(png.into_inner())
+        })
     }
 
     fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
@@ -1178,6 +1189,22 @@ async fn test_done_may_quote_a_page_the_driver_was_shown_before_an_action_replac
     let result = run(page, driver.clone()).await;
     assert_eq!(result.status, Status::Complete, "the earlier page's total was refused: {:?}", result.error);
     assert!(result.answer.unwrap_or_default().contains("$43.18"));
+}
+
+/// The image can take longer than the reading it is taken beside, and a span around the reading alone left that time
+/// in no phase (#1887).
+#[tokio::test]
+async fn test_the_screenshot_phase_covers_the_capture_of_the_image() {
+    let trace = fastbrowse_core::telemetry::Trace::collecting();
+    let page = Arc::new(DatePage { png: true, traced: Some(trace.clone()), ..DatePage::default() });
+    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "screenshot"}]}), give_up()]);
+    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver).with_trace(trace.clone());
+    let options = RunOptions { start: Some("https://example.test/".into()), ..Default::default() };
+    agent.run("Say what the page looks like.", options).await.expect("a result");
+    let events = trace.events();
+    let captured = events.iter().position(|event| event["event"] == "captured").expect("an image was taken");
+    let spanned = events.iter().position(|event| event["phase"] == "screenshot").expect("a screenshot phase");
+    assert!(captured < spanned, "the phase ended before the image was taken");
 }
 
 #[tokio::test]
