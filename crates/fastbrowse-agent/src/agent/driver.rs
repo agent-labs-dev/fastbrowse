@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use super::Agent;
 use super::notice::Notice;
 use super::render::{page_text, render};
-use super::state::{FailureCause, Flow, RunState, Step, Stop};
+use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop};
 use super::states_nothing;
 use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
@@ -1870,6 +1870,20 @@ impl Agent {
                 return Err(self.page.needs_browser("the page needs its scripts run to finish loading".into()).into());
             }
             Act::GiveUp { status, reason } => {
+                // A harness tells an outage from the driver's own give-up by the recorded cause, so a failure no done
+                // check has met, such as an error page answered 200, is put to Jev here (#1878). A check that cannot
+                // be asked leaves the driver's ending as it is.
+                if *status == GiveUp::SiteFailed
+                    && state.site_failure.as_ref().is_none_or(|failure| !failure.sent && failure.url != observation.url)
+                    && matches!(self.site_failed(state, observation).await, Ok(true))
+                {
+                    state.site_failure = Some(SiteFailure {
+                        url: observation.url.clone(),
+                        cause: FailureCause::Reported,
+                        since: state.steps.len(),
+                        sent: false,
+                    });
+                }
                 // A bot check is a wall the page alone cannot name: a caller routing on `wall.kind` got no wall at all.
                 let wall = (*status == GiveUp::BotCheck).then_some(fastbrowse_core::models::WallKind::BotCheck);
                 // A failure the driver saw and code did not, such as an error page answered 200, can clear as one
@@ -1883,8 +1897,12 @@ impl Agent {
                     state.site_failure.as_ref().filter(|failure| failure.sent || failure.url == observation.url)
                 {
                     let site = failure.stop();
-                    stop.rule = site.rule;
                     stop.retryable = site.retryable;
+                    // A site_failed give-up over a status that cannot clear, such as a 404, reports no outage: it
+                    // stays the driver's own ending.
+                    if site.retryable || *status != GiveUp::SiteFailed {
+                        stop.rule = site.rule;
+                    }
                 }
                 return Err(stop.into());
             }

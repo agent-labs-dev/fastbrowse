@@ -5548,6 +5548,30 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     );
 }
 
+/// A give-up as site_failed reports an outage only when code or Jev saw one: a harness grades a plain `Chat/give-up`
+/// as the agent's own result (#1878).
+#[tokio::test]
+async fn a_site_failed_give_up_names_an_outage_only_when_one_was_seen() {
+    use super::driver::{Act, GiveUp};
+    let give_up = || Act::GiveUp { status: GiveUp::SiteFailed, reason: "no results".into() };
+    for (response, pick, expected) in [
+        (200, "site_failed", (true, "SiteFailure/reported")),
+        (200, "", (true, "Chat/give-up")),
+        (404, "", (false, "Chat/give-up")),
+    ] {
+        let page = Observation { response_status: Some(response), ..at("https://shop.test/list", &[]) };
+        let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, pick));
+        let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        agent.note_effect(&mut state, &page);
+        let stop = match agent.dispatch(&mut state, &page, give_up(), None, None).await {
+            Err(Flow::Stop(stop)) => stop,
+            ended => panic!("{ended:?}"),
+        };
+        assert_eq!((stop.status, stop.retryable, stop.rule.as_str()), (Status::Error, expected.0, expected.1));
+    }
+}
+
 /// A driver that declined a task over HTTP did not find the page unreadable, so no browser run is opened to resume the
 /// same refusal, and it is not reported as a bot check (BU Bench bu2-008: a refusal over a site's scraping notice ended
 /// `blocked` with `wall_kind: bot_check` after a browser run repeated it). A give-up that names a bot check on a page

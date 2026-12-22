@@ -461,7 +461,9 @@ page changed. A send whose page did not change adds that it may already have gon
 site before sending it again. A refusal states its rule, so the driver plans another way. The run ends when the driver declares
 its own ending (`done`, or `give_up` as `needs_input`, `needs_login`, `blocked` or `site_failed`, which ends `error` with `retryable` true), or on a budget: the step limit
 (100 by default) counts every action, a read or a refused done included. A driver that gives up on a page the site
-failed ends with that failure's status. An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes
+failed ends with that failure's status. A `site_failed` give-up keeps `failure_kind` `Chat/give-up` unless a failure
+that can clear was seen, by its HTTP status or by Jev reading the page, so a caller can tell an outage from the
+driver's own ending. An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes
 another link. Code does not wait out a status for it.
 
 ## Run events and images
