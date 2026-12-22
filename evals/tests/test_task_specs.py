@@ -130,6 +130,12 @@ def test_the_gallery_count_task_tells_its_judge_the_header_thumbnail_is_no_galle
     assert "holds 0" in outcome
 
 
+def test_the_comments_task_tells_its_judge_a_shortened_comment_is_not_its_text() -> None:
+    outcome = str(record(spec_for("sweep-curseforge-comments")).data["intended_outcome"])
+    assert "in full" in outcome
+    assert "bracketed description" in outcome
+
+
 def test_the_heldout_suite_holds_tasks_no_other_suite_tunes_on() -> None:
     from fastbrowse_evals.catalog import SUITES
 
