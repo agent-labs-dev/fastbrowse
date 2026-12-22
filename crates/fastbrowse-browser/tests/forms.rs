@@ -772,6 +772,68 @@ async fn test_a_paste_is_judged_by_what_the_editor_holds_after_it() {
     h.close().await;
 }
 
+/// An editor that awaits something before it draws a paste had the text inserted while the paste was still to come, and
+/// ended with both.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_paste_drawn_late_is_not_typed_in_a_second_time() {
+    let Some(h) = harness().await else { return };
+    let text = "First paragraph.\n\n- one";
+    let late = "e.preventDefault(); const text = e.clipboardData.getData('text/plain'); \
+        setTimeout(() => { clear(); const [first, ...rest] = text.split('\\n'); \
+        lines[lines.length - 1] += first; lines.push(...rest); draw(); }, 400);";
+    model_editor(&h, late).await;
+    let observation = h.observe().await;
+    let result = h.page.act(&fill(find(&observation, "Message"), text), &observation).await.unwrap();
+    let saved = eval_active(&h.page, "saved()").await;
+    h.close().await;
+    assert_eq!(saved, json!(text), "{result:?}");
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+}
+
+/// An editor that refuses inserted text, ignores a paste and already holds the words on one line was emptied by the
+/// delete before the paste, and nothing could put them back.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_an_editor_refuses_does_not_empty_it() {
+    let Some(h) = harness().await else { return };
+    let html = "<div contenteditable=true tabindex=0 \
+                onbeforeinput=\"if (event.inputType.startsWith('insert')) event.preventDefault()\">\
+                First paragraph. - one</div>";
+    let (result, shown) = fill_editor(&h, html, "First paragraph.\n\n- one").await;
+    h.close().await;
+    assert_eq!(shown, json!("First paragraph. - one"), "{result:?}");
+    assert_eq!(result.outcome, StepOutcome::Failed, "{result:?}");
+}
+
+/// A field whose handler joins the lines of what was typed holds other text than was asked for, though the insert
+/// reached it: the fill counted as done (#1855).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_field_that_joins_the_lines_typed_into_it_did_not_take_them() {
+    let Some(h) = harness().await else { return };
+    for (html, handler) in [
+        ("<textarea aria-label=Message></textarea>", "e.value = e.value.replaceAll('\\n', ' ')"),
+        (
+            "<div contenteditable=true role=textbox aria-label=Message></div>",
+            "e.textContent = e.innerText.replace(/\\s+/g, ' ')",
+        ),
+    ] {
+        h.goto("/dispatch.html").await;
+        let script = format!(
+            "document.body.innerHTML = {}; const e = document.body.firstElementChild; \
+             e.addEventListener('input', () => {{ {handler}; }});",
+            serde_json::to_string(html).unwrap()
+        );
+        eval_active(&h.page, &script).await;
+        let observation = h.observe().await;
+        let message = find(&observation, "Message");
+        let joined = h.page.act(&fill(message, "First line\nSecond line"), &observation).await.unwrap();
+        assert_eq!(joined.outcome, StepOutcome::Failed, "{html}: {joined:?}");
+        let detail = Some("the field holds the supplied text without its line breaks");
+        assert_eq!(joined.detail.as_deref(), detail, "{html}");
+        assert!(joined.landed.is_some(), "{html}: {joined:?}");
+    }
+    h.close().await;
+}
+
 /// A field redrawn as it takes the text holds the draft under a new identity, which is the one to record.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_fill_reports_the_field_that_replaced_the_one_it_typed_into() {

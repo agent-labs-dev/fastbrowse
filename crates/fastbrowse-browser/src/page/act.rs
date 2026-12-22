@@ -46,6 +46,9 @@ const SUGGESTION_SECONDS: f64 = 1.2;
 /// A lazily built menu or dialog arrived 0.15-0.7s after the click on the pages this was measured on. Paid only by a
 /// control that advertised a popup and had not opened one yet.
 const POPUP_SECONDS: f64 = 1.2;
+/// The longest an editor that took a paste is given to draw it. A deadline, not a wait: the first change it draws ends
+/// it, and one that draws nothing is given the text again.
+const PASTE_SECONDS: f64 = 1.2;
 /// Hold back the new tab a click on `id`'s link would open, when it is a plain http(s) link to a new browsing context.
 /// The listener sits on the window, after the page's own handlers: a handler that cancels the click keeps it
 /// cancelled, one that stops it propagating leaves it to Chrome, and the link is checked again as the click left it.
@@ -1245,7 +1248,7 @@ impl CdpPage {
                 self.session.send("Input.insertText", json!({"text": text}), Some(session_id)).await?;
             }
             let mut left = self.fill_left(session_id, local_id, text, receiver.as_ref()).await?;
-            if left.unbroken && !secret {
+            if left.unbroken && left.editor && !secret {
                 self.paste_lines(target, keyboard, local_id, text).await?;
                 left = self.fill_left(session_id, local_id, text, receiver.as_ref()).await?;
             }
@@ -1330,16 +1333,13 @@ impl CdpPage {
         // Whether the field asks for suggestions comes back with the check, so an ordinary field's fill does not pay a
         // round trip to learn it has none to wait for.
         let check = format!(
-            "((ok, e, r, text) => {{ const run = t => t.replace(/\\s+/g, ''); \
-             let replaced = null; const reg = window.__fastbrowse, was = reg?.filled, now = was?.doc.activeElement; \
+            "((ok, e, r, text) => {{ let replaced = null; const reg = window.__fastbrowse, was = reg?.filled, now = was?.doc.activeElement; \
              if (r && !r.isConnected && now && (now.isContentEditable || ['INPUT', 'TEXTAREA'].includes(now.tagName))) {{ \
              const b = now.getBoundingClientRect(); \
              if (was.x >= b.left && was.x <= b.right && was.y >= b.top && was.y <= b.bottom) {{ \
              if (!reg.ids.has(now)) reg.ids.set(now, reg.next++); replaced = reg.ids.get(now); r = now; }} }} \
-             const lines = t => t.split('\\n').filter(l => l.trim()).length; \
              return [!!ok, !!ok && !!e && {}(e), \
-             !ok && !!e?.isConnected && e.isContentEditable && text.includes('\\n') && run(text) !== '' && \
-             run(e.innerText) === run(text) && lines(e.innerText) < lines(text), r?.isConnected ? r.value ?? r.innerText : null, replaced]; }})\
+             !ok && !!e?.isConnected && ({UNBROKEN_JS})(e.value ?? e.innerText, text), !!e?.isContentEditable, r?.isConnected ? r.value ?? r.innerText : null, replaced]; }})\
              ({}, window.__fastbrowse?.nodes.get({local_id}), window.__fastbrowse?.nodes.get({receiver}), {})",
             *SUGGESTS_JS,
             landed_js(local_id, text),
@@ -1347,16 +1347,24 @@ impl CdpPage {
         );
         let left = self.evaluate(session_id, &check).await?;
         match left.as_array().map(Vec::as_slice) {
-            Some([Value::Bool(landed), Value::Bool(suggests), Value::Bool(unbroken), value, replaced]) => {
-                Ok(FillLeft {
-                    replaced_by: replaced.as_i64(),
-                    landed: *landed,
-                    suggests: *suggests,
-                    unbroken: *unbroken,
-                    value: value.as_str().map(str::to_owned),
-                })
-            }
-            _ => Err(bad("tuple[bool, bool, bool, str | None, int | None]")),
+            Some(
+                [
+                    Value::Bool(landed),
+                    Value::Bool(suggests),
+                    Value::Bool(unbroken),
+                    Value::Bool(editor),
+                    value,
+                    replaced,
+                ],
+            ) => Ok(FillLeft {
+                replaced_by: replaced.as_i64(),
+                landed: *landed,
+                suggests: *suggests,
+                unbroken: *unbroken,
+                editor: *editor,
+                value: value.as_str().map(str::to_owned),
+            }),
+            _ => Err(bad("tuple[bool, bool, bool, bool, str | None, int | None]")),
         }
     }
 
@@ -1381,17 +1389,39 @@ impl CdpPage {
         {
             return Ok(());
         }
+        // An editor that refuses inserted text can hold these words from before, and one that also ignores a paste would
+        // be left empty by the delete below with nothing able to fill it again. A line of the text is inserted first, and
+        // only an editor that takes it is emptied.
+        let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+        self.session.send("Input.insertText", json!({"text": line}), Some(session_id)).await?;
+        let taken = format!(
+            "((e, text) => {{ const run = t => t.replace(/\\s+/g, ''); \
+             return !!e?.isConnected && ({REDRAWN_JS})(e, () => run(e.innerText) !== run(text), {}); }})\
+             (window.__fastbrowse?.nodes.get({local_id}), {})",
+            py_float(PASTE_SECONDS * 1000.0),
+            py_json(&json!(text))
+        );
+        if self.evaluate(session_id, &taken).await? != Value::Bool(true)
+            || !self.focus(session_id, local_id, true, false, false, true).await?
+            || self.keys_reach(target, keyboard, Some(local_id)).await?.is_some()
+        {
+            return self.restore_text(target, keyboard, local_id, text).await;
+        }
         // Such an editor follows the page's selection late, but catches up before it handles an input. Deleting the
         // selected text first makes it do so: pasted straight away, the text joined what the editor still held.
         self.press_key(session_id, Key::Chord { modifiers: 0, key: "Backspace".into() }).await?;
-        // An editor renders what it took by the next frame.
+        // An editor renders what it took by the next frame, or later when its handler first awaits something, such as
+        // turning the paste into blocks: judged before that, the text was inserted beside the paste still to come. Only
+        // an event its handler cancelled can be waited for, since nothing says an ignored one is coming.
         let script = format!(
             "(async (e, text) => {{ if (!e?.isConnected || e.getRootNode().activeElement !== e) return false; \
              const before = e.innerText; const clipboardData = new DataTransfer(); \
-             clipboardData.setData('text/plain', text); e.dispatchEvent(new ClipboardEvent('paste', \
-             {{clipboardData, bubbles: true, cancelable: true, composed: true}})); await {PRESENTED_JS}; \
+             clipboardData.setData('text/plain', text); const ignored = e.dispatchEvent(new ClipboardEvent('paste', \
+             {{clipboardData, bubbles: true, cancelable: true, composed: true}})); \
+             if (!ignored) await ({REDRAWN_JS})(e, () => e.innerText !== before, {}); await {PRESENTED_JS}; \
              return e.isConnected && e.innerText !== before; }})\
              (window.__fastbrowse?.nodes.get({local_id}), {})",
+            py_float(PASTE_SECONDS * 1000.0),
             py_json(&json!(text))
         );
         let pasted = self.evaluate(session_id, &script).await;
@@ -2765,13 +2795,28 @@ const WATCH_INSERT_JS: &str = "(e, text) => { const reg = window.__fastbrowse; i
 const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const watch = reg?.insertWatch; \
      if (reg) reg.insertWatch = null; watch?.off(); return watch?.seen; }";
 
+/// Whether a field's value `v` holds every character of `text` on fewer lines than it has. Blank lines are not counted,
+/// since an editor's margins read as them.
+const UNBROKEN_JS: &str = "(v, text) => { const run = t => t.replace(/\\s+/g, ''); \
+     const lines = t => t.split('\\n').filter(l => l.trim()).length; \
+     return run(text) !== '' && run(v) === run(text) && lines(v) < lines(text); }";
+
+/// Resolves once `changed` holds of the editor `e`, looked at as the page redraws, or after `ms`, with whether it does.
+const REDRAWN_JS: &str = "(e, changed, ms) => new Promise(done => { const r = window.__fastbrowse; \
+     const stop = () => { observer.disconnect(); r.nativeClearTimeout(timer); done(changed()); }; \
+     const observer = new MutationObserver(() => { if (!e.isConnected || changed()) stop(); }); \
+     observer.observe(e.getRootNode(), {childList: true, subtree: true, characterData: true}); \
+     const timer = r.nativeSetTimeout(stop, ms); if (changed()) stop(); })";
+
 /// What a fill left on the page.
 struct FillLeft {
     /// The field holds the text, by [`landed_js`].
     landed: bool,
     suggests: bool,
-    /// The field is an editor that took every character of the text but not its lines.
+    /// The field took every character of the text but not its lines, by [`UNBROKEN_JS`].
     unbroken: bool,
+    /// The field is an editing host, which can be given its lines by a paste.
+    editor: bool,
     /// The value of the editable that had focus as the text went in, or of its replacement.
     value: Option<String>,
     /// The number of the editable that took its place, when the page redrew it.
@@ -2797,7 +2842,8 @@ fn watch_insert_js(local_id: i64, text: &str) -> String {
 /// exact comparison alone, so a field that restores its old value after being emptied fails. A field that kept stale
 /// content, appended to it or ignored the insert saw no such event, and text that landed in another field than the one
 /// checked is no evidence for this one, so a value that happens to contain the typed characters is not taken for the
-/// fill. The receipt is read once.
+/// fill. A handler that joins the lines of what was typed kept the characters but not the text, so a value holding them
+/// all on fewer lines is not taken either (#1855). The receipt is read once.
 ///
 /// An editing host is compared line by line without its blank lines. `innerText` writes one line break between `<div>`
 /// lines and two between `<p>` lines, so it cannot tell a paragraph's margin from a blank line that was typed. Text of
@@ -2808,7 +2854,8 @@ fn landed_js(local_id: i64, text: &str) -> String {
          const holds = n => {{ if (!n) return false; const v = n.value ?? n.innerText; \
          const lines = t => t.split(/\\r?\\n/).filter(l => l.trim()).join('\\n'); \
          return v === text || (n.isContentEditable && lines(text) !== '' && lines(v) === lines(text)) || \
-         (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && v !== reached.before); }}; \
+         (text !== '' && reached?.target === n && typeof v === 'string' && v !== '' && v !== reached.before && \
+         !({UNBROKEN_JS})(v, text)); }}; \
          if (e?.isConnected && holds(e)) return true; \
          const was = window.__fastbrowse?.filled; if (!was) return false; \
          const now = was.doc.activeElement; if (!now || now === e) return false; \
