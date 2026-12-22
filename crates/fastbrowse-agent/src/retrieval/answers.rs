@@ -1313,7 +1313,7 @@ impl WrittenClaim {
                 let at: Vec<usize> = self.text.match_indices(tally.written.as_str()).map(|(at, _)| at).collect();
                 let at = match at[..] {
                     [at] => at,
-                    [at, ..] if tally.names_record() => at,
+                    [at, ..] if tally.names_record() && !tally.written.trim().is_empty() => at,
                     _ => {
                         return Err(format!(
                             "the claim {:?} has a tally whose written value {:?} must appear exactly once in its \
@@ -2089,6 +2089,9 @@ mod tests {
             (before.prose.as_str(), after.prose.as_str()),
             ("Of ", " and requests, the later release is httpx.")
         );
+        claim.tally.as_mut().unwrap().written = String::new();
+        assert!(claim.draft(vec!["f1".into()]).is_err());
+        claim.tally.as_mut().unwrap().written = "httpx".into();
         claim.text = "The later release is urllib3.".into();
         assert!(claim.draft(vec!["f1".into()]).unwrap_err().contains("appears 0 times"));
     }
