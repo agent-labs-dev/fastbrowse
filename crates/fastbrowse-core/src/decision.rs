@@ -15,7 +15,7 @@ use crate::py::lax;
 use crate::schema::{Field, ModelTy, Schema, Ty};
 use crate::telemetry::{BudgetExceeded, Ledger};
 
-pub const JEV_MODEL: &str = "jev-1.14.0";
+pub const JEV_MODEL: &str = "jev-1.16.0";
 pub const MAX_CHOICE_OPTIONS: usize = 255;
 /// Input price; output is free.
 pub const JEV_DOLLARS_PER_INPUT_TOKEN: f64 = 0.042 / 1_000_000.0;
@@ -654,7 +654,7 @@ pub struct DecisionProfile {
 }
 
 impl DecisionProfile {
-    /// Jev 1.13 and 1.14, at the limits and price TypeSafe documents for 1.13, which 1.14 keeps.
+    /// Jev 1.13, 1.14 and 1.16, at the limits and standard price TypeSafe documents for all three.
     pub fn jev() -> DecisionProfile {
         DecisionProfile {
             max_choice_options: MAX_CHOICE_OPTIONS,
@@ -702,7 +702,7 @@ impl DecisionProfile {
     /// The profile of a model id as a provider names it.
     pub fn for_model(model: &str) -> DecisionProfile {
         let bare = model.rsplit('/').next().unwrap_or(model);
-        if bare == "jev" || bare.starts_with("jev-1.13") || bare.starts_with("jev-1.14") {
+        if bare == "jev" || ["jev-1.13", "jev-1.14", "jev-1.16"].iter().any(|release| bare.starts_with(release)) {
             return DecisionProfile::jev();
         }
         // Another Jev release keeps the family's limits and price, but nothing was tuned on it.
@@ -1069,7 +1069,7 @@ mod tests {
     #[test]
     fn a_pinned_or_routed_jev_is_jev() {
         for model in
-            ["jev-1.13", "jev-1.14", "jev-1.14.0", "typesafe/jev-1.14", "typesafe-ai/jev", "typesafe-ai/jev-1.14.0"]
+            ["jev-1.13", "jev-1.14", "jev-1.16.0", "typesafe/jev-1.16", "typesafe-ai/jev", "typesafe-ai/jev-1.16.0"]
         {
             assert!(DecisionProfile::for_model(model).validated(), "{model}");
         }

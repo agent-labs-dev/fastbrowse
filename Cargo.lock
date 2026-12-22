@@ -397,7 +397,7 @@ checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
 name = "fastbrowse"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "fastbrowse-core",
  "fastbrowse-run",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-agent"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "fastbrowse-clients",
  "fastbrowse-core",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-browser"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "calamine",
  "data-encoding",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-cli"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "fastbrowse-agent",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-clients"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "fastbrowse-core",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-core"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "indexmap",
  "percent-encoding",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-node"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "fastbrowse-cli",
  "fastbrowse-core",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-py"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "fastbrowse-browser",
  "fastbrowse-cli",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "fastbrowse-run"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "encoding_rs",
  "fastbrowse-agent",
