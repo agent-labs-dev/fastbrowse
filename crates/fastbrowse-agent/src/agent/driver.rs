@@ -582,12 +582,9 @@ invent one, read on, and when no page shows it because what the task names does 
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
-  A claim that names a record's place among records by a value it compares, such as the cheapest, the latest or \
-the second highest, or which of two records is cheaper, or that states a count or total of several records, always \
-has a tally, even when it quotes only that one record, and even when a page's order by that value or its own summary \
+  A claim that names a record's place among records by a value it compares, such as the cheapest, the latest or the second highest, or that states a count or total of several records, always has a tally, even when it quotes only that one record, and even when a page's order by that value or its own summary \
 of the list, such as a starting price, shows it: code checks its value against every record read and against an \
-extreme a page states across them. A claim that states a record's values and no place among records by a value, an \
-item's place in the order the page lists it, such as the first result, or a count or total one page states as its \
+extreme a page states across them. A claim that states a record's values and no place among records by a value, that compares items the task itself names by the one value each gives as its own, such as which of two named products is cheaper (quote each one's value; the cheapest or latest of the many records one item has, such as a project's releases, is still a place among records), an item's place in the order the page lists it, such as the first result, or a count or total one page states as its \
 own, such as a page's own count of its results, has no tally.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
@@ -597,7 +594,7 @@ of them the task lets count, such as \"by Albert Einstein\", or null for all; ne
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
 that groups them and the group this claim counts; else null; a ranking of groups by their counts, such as the three \
-authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code checks against \
+authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, with the currency sign or code the page writes beside it, such as \"$14.99\", written exactly once in text, which code checks against \
 the value it computes; for a minimum or maximum that names the record, the record's name, which code keeps as written, so it may appear again; do not repeat any other written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
@@ -2679,11 +2676,15 @@ mod tests {
         assert!(SYSTEM.contains("always has a tally, even when it quotes only that one record"));
         // A run that gave up on a site error after reading its fare returned only the fields it changed (#1800).
         assert!(SYSTEM.contains("What the run read comes back with every give_up, cited and marked partial"));
-        assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("such as a page's own count of its results, has no tally"));
         assert!(SYSTEM.contains("or data stating one with no claim, has no tally"));
-        // Refused for a missing tally, a comparison of two quoted dates took a tally over 532 records (#1885).
+        // Told a comparison of two records always has a tally, the driver wrote one for two release dates it had
+        // quoted and 532 records were judged for it; an extreme over one named thing's many records still has one (#1885).
+        assert!(SYSTEM.contains("compares items the task itself names by the one value each gives as its own"));
+        assert!(SYSTEM.contains("the many records one item has, such as a project's releases, is still a place"));
+        // A total written as "251.00" beside notes saying "$51.00" was sent back once in every run.
+        assert!(SYSTEM.contains("with the currency sign or code the page writes beside it"));
         assert!(SYSTEM.contains("Code's check of your values only advises you."));
         // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
