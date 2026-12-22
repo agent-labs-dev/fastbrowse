@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::protocol::{EXTENSION_IDS, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
-use crate::cdp::{Capabilities, Endpoint, Frame};
+use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure};
 use crate::error::BrowserError;
 
 /// Domains the session enables with `<Domain>.enable`, which the extension must relay.
@@ -177,17 +177,20 @@ fn trace_message(trace: &Trace, direction: &str, message: &Value) {
     });
 }
 
-// Chrome's PageHandler emits this exact protocol error when MayAttachToURL denies navigation. Only a
-// native tab command can identify it: shim failures share -32000 but carry no native error object.
-fn native_navigation_denial(method: &str, message: &str) -> bool {
+// `chrome.debugger` hands a refusal over as the JSON of Chrome's error. Only a native tab command can name one:
+// shim failures share -32000 but carry no native error object. Chrome's PageHandler says "Not allowed" when
+// MayAttachToURL denies navigation.
+fn native_failure(method: &str, message: &str) -> Option<ProtocolFailure> {
     #[derive(serde::Deserialize)]
     struct NativeError {
         code: i64,
         message: String,
     }
-    method == "Page.navigate"
-        && serde_json::from_str::<NativeError>(message)
-            .is_ok_and(|error| error.code == SERVER_ERROR && error.message == "Not allowed")
+    let error = serde_json::from_str::<NativeError>(message).ok().filter(|error| error.code == SERVER_ERROR)?;
+    if method == "Page.navigate" && error.message == "Not allowed" {
+        return Some(ProtocolFailure::NavigationDenied);
+    }
+    ProtocolFailure::of_chrome_message(&error.message)
 }
 
 impl Relay {
@@ -247,8 +250,8 @@ impl Relay {
             Ok(result) => json!({"id": id, "result": result}),
             Err(message) => {
                 let mut error = json!({"code": SERVER_ERROR, "message": message});
-                if native && native_navigation_denial(&method, &message) {
-                    error["fastbrowseFailure"] = json!(crate::cdp::ProtocolFailure::NavigationDenied);
+                if native && let Some(failure) = native_failure(&method, &message) {
+                    error["fastbrowseFailure"] = json!(failure);
                 }
                 // The shim or the extension wrote this text, such as Chrome refusing chrome.tabs.create or the
                 // debugger attach, and it quotes no page, so the run can say why the call failed (#1314). A tab's
@@ -847,14 +850,16 @@ mod tests {
     #[test]
     fn only_the_native_navigation_error_identifies_access_denial() {
         let native = r#"{"code":-32000,"message":"Not allowed"}"#;
-        assert!(native_navigation_denial("Page.navigate", native));
-        assert!(!native_navigation_denial("Runtime.evaluate", native));
+        assert!(matches!(native_failure("Page.navigate", native), Some(ProtocolFailure::NavigationDenied)));
+        assert!(native_failure("Runtime.evaluate", native).is_none());
+        let detached = r#"{"code":-32000,"message":"Not attached to an active page"}"#;
+        assert!(matches!(native_failure("Page.startScreencast", detached), Some(ProtocolFailure::NotAttached)));
         for message in [
             "Not allowed",
             r#"{"code":-32000,"message":"private page text"}"#,
             r#"{"code":-32601,"message":"Not allowed"}"#,
         ] {
-            assert!(!native_navigation_denial("Page.navigate", message));
+            assert!(native_failure("Page.navigate", message).is_none());
         }
     }
 
