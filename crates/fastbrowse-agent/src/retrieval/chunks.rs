@@ -74,6 +74,9 @@ pub(crate) fn evidence(page: &Page<'_>, block: &Block, start: i64, end: i64) -> 
 ///
 /// A span `draft` says is the run's own typing is given only when the page has no other: an editor left open above the
 /// message it published holds the same words, and only the message shows that the site took them.
+///
+/// A quote of the document's title is given when the page's text has no such words: the driver is shown the title in
+/// the page's line, and refused a quote of it, a run asked for the title answered with the heading (#1857).
 pub(crate) fn quoted(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -> bool) -> Option<Evidence> {
     if text::strip(quote).is_empty() {
         return None;
@@ -133,10 +136,20 @@ pub(crate) fn quoted(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -
         }
         Some(spans.find(|span| !draft(span)).unwrap_or(first))
     };
-    first(Box::new(spans_of(&capture.text, quote).filter_map(|(at, to)| cite(at, to)))).or_else(|| {
-        let (plain, bytes) = without_advice(capture)?;
-        first(Box::new(spans_of(&plain, quote).filter_map(|(at, to)| cite(bytes[at], bytes[to - 1] + 1))))
-    })
+    let title = || {
+        let title = capture.blocks.iter().find(|block| block.kind == BlockKind::DocumentTitle)?;
+        spans_of(&capture.text, quote).find_map(|(at, to)| {
+            let start = capture.text[..at].chars().count() as i64;
+            let end = start + capture.text[at..to].chars().count() as i64;
+            (title.start <= start && end <= title.end).then(|| evidence(&page, title, start, end))
+        })
+    };
+    first(Box::new(spans_of(&capture.text, quote).filter_map(|(at, to)| cite(at, to))))
+        .or_else(|| {
+            let (plain, bytes) = without_advice(capture)?;
+            first(Box::new(spans_of(&plain, quote).filter_map(|(at, to)| cite(bytes[at], bytes[to - 1] + 1))))
+        })
+        .or_else(title)
 }
 
 /// The capture's text without the advice code wrote into it, with each of its bytes' place in the text; None when
@@ -504,6 +517,20 @@ mod tests {
         assert_eq!(notes.typed_by_step(&quote("Amount: 17 Tip: 2")), Some(1));
         assert_eq!(notes.typed_by_step(&quote("Thank you Amount: 17")), None, "the site filled this field");
         assert_eq!(quote("Thank you").control_context, None);
+    }
+
+    /// The driver quoted the title it was shown in the page's line and was refused, so a run asked for the title
+    /// answered with the heading (#1857). The page's own text still comes first, even where only the run typed it.
+    #[test]
+    fn a_quote_of_the_title_is_cut_from_it_only_when_the_text_has_no_such_words() {
+        let mut page = capture("Welcome aboard\n\nOnboarding check", &[(0, 14), (16, 32)]);
+        page.blocks[1].kind = BlockKind::DocumentTitle;
+        let title = quoted(&page, "Onboarding check", &|_| false).expect("the title");
+        assert_eq!((title.source_id.as_str(), title.quote.as_str()), ("b1", "Onboarding check"));
+        assert!(quoted(&page, "Welcome aboard Onboarding check", &|_| false).is_none(), "text and title are not one");
+        let mut page = capture("Onboarding check\n\nOnboarding check", &[(0, 16), (18, 34)]);
+        page.blocks[1].kind = BlockKind::DocumentTitle;
+        assert_eq!(quoted(&page, "Onboarding check", &|_| true).expect("on the page").source_id, "b0");
     }
 
     #[test]
