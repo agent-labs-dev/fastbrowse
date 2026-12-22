@@ -93,7 +93,9 @@ async fn test_an_openai_model_through_openrouter_is_a_responses_request() {
         sent["input"],
         json!([
             {"role": "system", "content": "Plan."},
-            {"role": "user", "content": "What is shown?"},
+            {"role": "user", "content": [
+                {"type": "input_text", "text": "What is shown?", "prompt_cache_breakpoint": {"mode": "explicit"}},
+            ]},
             {"role": "user", "content": [
                 {"type": "input_text", "text": "And this?"},
                 {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgpyZXN0"},
@@ -106,12 +108,30 @@ async fn test_an_openai_model_through_openrouter_is_a_responses_request() {
         (&json!("json_schema"), &json!("Answer"), &json!(true))
     );
     assert_eq!(format["schema"]["additionalProperties"], false);
+    assert_eq!(sent["prompt_cache_options"], json!({"mode": "explicit"}));
     assert_eq!(sent["reasoning"], json!({"effort": "low"}));
     assert_eq!(sent["max_output_tokens"], 32_768);
     assert_eq!(sent["provider"]["order"], json!(["openai"]));
     assert_eq!(sent["provider"]["require_parameters"], true);
     for absent in ["messages", "response_format", "max_tokens", "max_completion_tokens"] {
         assert!(sent.get(absent).is_none(), "sent {absent}");
+    }
+}
+
+/// An OpenAI model before GPT-5.6 refuses a request that names a breakpoint, and an unmarked request keeps the cache
+/// OpenAI writes on its own.
+#[tokio::test]
+async fn test_cache_breakpoints_go_only_to_a_model_that_takes_them_on_a_marked_request() {
+    for (model, message) in [
+        ("openai/gpt-5.4-nano", Message::user("What is shown?").cached()),
+        ("openai/gpt-6-luna", Message::user("What is shown?")),
+    ] {
+        let env = [OPENROUTER.as_slice(), &[("FASTBROWSE_LLM_MODEL", model)]].concat();
+        let (seen, result) = generate(&env, &[message], vec![answer(r#"{"answer":"ok"}"#)]).await;
+        result.unwrap();
+        let sent = body(&seen[0]);
+        assert_eq!(sent["input"], json!([{"role": "user", "content": "What is shown?"}]), "{model}");
+        assert!(sent.get("prompt_cache_options").is_none(), "{model}");
     }
 }
 

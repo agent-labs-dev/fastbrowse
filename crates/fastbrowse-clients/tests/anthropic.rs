@@ -47,7 +47,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
 #[tokio::test]
 async fn test_a_generation_is_a_messages_request_with_structured_output() {
     let messages = [
-        Message::system("Plan."),
+        Message::system("Plan.").cached(),
         Message { images: vec![Bytes(PNG.to_vec())], ..Message::user("What is shown?") }.cached(),
     ];
     let (seen, result) = generate(&ENV, &messages, vec![answer(r#"{"answer":"ok"}"#)]).await;
@@ -63,7 +63,7 @@ async fn test_a_generation_is_a_messages_request_with_structured_output() {
     let sent = body(request);
     assert_eq!(sent["model"], "claude-haiku-5-5");
     assert_eq!(sent["max_tokens"], 128_000, "the documented output maximum the API requires");
-    assert_eq!(sent["system"], "Plan.");
+    assert_eq!(sent["system"], json!([{"type": "text", "text": "Plan.", "cache_control": {"type": "ephemeral"}}]));
     assert_eq!(
         sent["messages"],
         json!([{"role": "user", "content": [

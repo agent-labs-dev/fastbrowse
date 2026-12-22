@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use common::{Model, Script, Step, answering, reply, result_model, text};
 use fastbrowse_clients::http::{Http, Response, TransportError};
 use fastbrowse_clients::openai_compatible::{LLMOptions, OpenAICompatibleLLM, ROUTED_OUTPUT_TOKENS};
+use fastbrowse_clients::providers::LLMProvider;
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, Role};
 use fastbrowse_core::models::{Bytes, CostBasis, LLMPurpose, Limits};
@@ -106,6 +107,21 @@ async fn test_a_cached_prefix_is_marked_and_its_cache_tokens_are_counted() {
         json!({"role": "user", "content": [{"type": "text", "text": "State", "cache_control": {"type": "ephemeral"}}]})
     );
     assert_eq!(body["messages"][1], json!({"role": "user", "content": "Count"}));
+}
+
+/// The gateway ignores `cache_control` for an OpenAI model, which then writes its cache at the end of every request.
+#[tokio::test]
+async fn test_the_gateway_marks_an_openai_model_with_its_own_breakpoint() {
+    for (model, field) in [("openai/gpt-6-luna", "prompt_cache_breakpoint"), ("anthropic/claude", "cache_control")] {
+        let script = Script::new([completion(json!(r#"{"count":3}"#), json!({"cost": 0.0}))]);
+        let models = HashMap::from([(LLMPurpose::Compose, model.to_string())]);
+        let options = LLMOptions { provider: LLMProvider::Gateway, ..LLMOptions::default() };
+        let llm = OpenAICompatibleLLM::new("key", script.http(), "https://llm.test/v1/", models, options).unwrap();
+        generate(&llm, LLMPurpose::Compose, &[Message::user("State").cached()], None).await.unwrap();
+        let body = &script.bodies()[0];
+        assert!(body["messages"][0]["content"][0].get(field).is_some(), "{model}: {body}");
+        assert_eq!(body.get("prompt_cache_options").is_some(), field == "prompt_cache_breakpoint", "{model}");
+    }
 }
 
 #[tokio::test]

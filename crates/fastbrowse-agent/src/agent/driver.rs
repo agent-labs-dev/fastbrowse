@@ -928,6 +928,17 @@ struct KeptReads {
     named: Text,
 }
 
+/// Marks the cache breakpoints after the system prompt's: the two turns before the newest one. The newest turn's page is
+/// cut on the next turn, so nothing from it on is sent again as it is. The turn before it has been cut and stays so,
+/// which this request writes, and the one before that is what the last request wrote, which this one reads. Two marks
+/// keep within the four a provider takes.
+fn mark_cache(messages: &mut [Message]) {
+    let turns = messages.iter_mut().rev().filter(|message| message.role == Role::User);
+    for (back, message) in turns.enumerate() {
+        message.cache_through = back == 1 || back == 2;
+    }
+}
+
 /// The message `shown` names with its page cut to its title and address line, so what was said before it, a notice
 /// among it, keeps its words, and what the model read after it stays as it was shown; with where those reads now are.
 fn without_page(message: &Text, shown: &Shown) -> (Text, Option<KeptReads>) {
@@ -1446,6 +1457,7 @@ impl Agent {
         if let Some(png) = state.chat.image.take() {
             attach(&mut state.chat.messages, png);
         }
+        mark_cache(&mut state.chat.messages);
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
