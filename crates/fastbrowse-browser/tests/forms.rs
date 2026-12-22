@@ -834,6 +834,44 @@ async fn test_a_field_that_joins_the_lines_typed_into_it_did_not_take_them() {
     h.close().await;
 }
 
+/// A password field that keeps its old value beside the text typed reported both, and the old one is registered nowhere
+/// that would mask it on its way to Jev.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_does_not_report_what_a_password_field_holds() {
+    let Some(h) = harness().await else { return };
+    h.goto("/dispatch.html").await;
+    eval_active(
+        &h.page,
+        "document.body.innerHTML = '<input type=password aria-label=Password value=old-one>'; \
+         const e = document.querySelector('input'); e.addEventListener('beforeinput', event => { \
+         event.preventDefault(); e.value = 'old-one' + event.data; })",
+    )
+    .await;
+    let observation = h.observe().await;
+    let result = h.page.act(&fill(find(&observation, "Password"), "typed-words"), &observation).await.unwrap();
+    h.close().await;
+    let landed = result.landed.as_ref().expect("the field the text was left in");
+    assert_eq!(landed.value, None, "{result:?}");
+}
+
+/// A scripted control can hold a number as its value, which the line check could not read, so a fill it did not take
+/// ended in a script error.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fill_of_a_control_holding_a_number_fails_without_a_script_error() {
+    let Some(h) = harness().await else { return };
+    let html = "<div role=spinbutton tabindex=0 aria-label=Count>5</div>";
+    let script = format!(
+        "document.body.innerHTML = {}; document.body.firstElementChild.value = 5",
+        serde_json::to_string(html).unwrap()
+    );
+    h.goto("/dispatch.html").await;
+    eval_active(&h.page, &script).await;
+    let observation = h.observe().await;
+    let result = h.page.act(&fill(find(&observation, "Count"), "7"), &observation).await;
+    h.close().await;
+    assert_eq!(result.expect("act").outcome, StepOutcome::Failed);
+}
+
 /// A field redrawn as it takes the text holds the draft under a new identity, which is the one to record.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_fill_reports_the_field_that_replaced_the_one_it_typed_into() {

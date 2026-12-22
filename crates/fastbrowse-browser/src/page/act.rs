@@ -1257,7 +1257,8 @@ impl CdpPage {
             let left_text =
                 receiver.as_ref().is_some_and(|receiver| left.value.is_some() && left.value != receiver.value);
             if left.landed || left_text {
-                let value = left.value.filter(|_| !secret);
+                // A password field can hold more than was typed, its old value beside it, which nothing registered masks.
+                let value = left.value.filter(|_| !secret && !left.hidden);
                 let element = left.replaced_by.map(|id| format!("{}:{id}", target.1));
                 self.state.lock().unwrap().fill_receiver = receiver.map(|receiver| FillReceiver {
                     element: element.unwrap_or(receiver.element),
@@ -1339,7 +1340,8 @@ impl CdpPage {
              if (was.x >= b.left && was.x <= b.right && was.y >= b.top && was.y <= b.bottom) {{ \
              if (!reg.ids.has(now)) reg.ids.set(now, reg.next++); replaced = reg.ids.get(now); r = now; }} }} \
              return [!!ok, !!ok && !!e && {}(e), \
-             !ok && !!e?.isConnected && ({UNBROKEN_JS})(e.value ?? e.innerText, text), !!e?.isContentEditable, r?.isConnected ? r.value ?? r.innerText : null, replaced]; }})\
+             !ok && !!e?.isConnected && ({UNBROKEN_JS})(e.value ?? e.innerText, text), !!e?.isContentEditable, \
+             r?.isConnected ? r.value ?? r.innerText : null, r?.type === 'password' || r?.dataset?.fastbrowseSecret === '1', replaced]; }})\
              ({}, window.__fastbrowse?.nodes.get({local_id}), window.__fastbrowse?.nodes.get({receiver}), {})",
             *SUGGESTS_JS,
             landed_js(local_id, text),
@@ -1354,6 +1356,7 @@ impl CdpPage {
                     Value::Bool(unbroken),
                     Value::Bool(editor),
                     value,
+                    Value::Bool(hidden),
                     replaced,
                 ],
             ) => Ok(FillLeft {
@@ -1362,9 +1365,10 @@ impl CdpPage {
                 suggests: *suggests,
                 unbroken: *unbroken,
                 editor: *editor,
+                hidden: *hidden,
                 value: value.as_str().map(str::to_owned),
             }),
-            _ => Err(bad("tuple[bool, bool, bool, bool, str | None, int | None]")),
+            _ => Err(bad("tuple[bool, bool, bool, bool, str | None, bool, int | None]")),
         }
     }
 
@@ -2797,7 +2801,7 @@ const UNWATCH_INSERT_JS: &str = "() => { const reg = window.__fastbrowse; const 
 
 /// Whether a field's value `v` holds every character of `text` on fewer lines than it has. Blank lines are not counted,
 /// since an editor's margins read as them.
-const UNBROKEN_JS: &str = "(v, text) => { const run = t => t.replace(/\\s+/g, ''); \
+const UNBROKEN_JS: &str = "(v, text) => { v = String(v); const run = t => t.replace(/\\s+/g, ''); \
      const lines = t => t.split('\\n').filter(l => l.trim()).length; \
      return run(text) !== '' && run(v) === run(text) && lines(v) < lines(text); }";
 
@@ -2817,6 +2821,8 @@ struct FillLeft {
     unbroken: bool,
     /// The field is an editing host, which can be given its lines by a paste.
     editor: bool,
+    /// The receiver masks what it holds, as a password field does, so its value is not reported.
+    hidden: bool,
     /// The value of the editable that had focus as the text went in, or of its replacement.
     value: Option<String>,
     /// The number of the editable that took its place, when the page redrew it.
