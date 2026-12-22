@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from parallax.track.upload import _inventory, seal
 
 REPO = Path(__file__).resolve().parent.parent
 LINK = "https://live.example/#wss=browser-1"
@@ -34,6 +35,23 @@ def test_every_row_and_trial_result_keeps_the_browser_id_and_loses_the_link(tmp_
     cleaned = {"task": "t", "details": {"browsers": [{"browser_id": "browser-1"}]}}
     assert [json.loads(line) for line in results.read_text().split("\n") if line] == [cleaned, plain]
     assert json.loads(trial.read_text()) == cleaned
+
+
+def test_a_sealed_run_still_matches_its_seal(tmp_path: Path) -> None:
+    """`parallax upload --resume` refuses a run whose files differ from the hashes its seal recorded."""
+    run = tmp_path / "mirror-run"
+    run.mkdir()
+    (run / "manifest.json").write_text(json.dumps({"run_id": "r"}))
+    (run / "results.jsonl").write_text(json.dumps({"live_url": LINK}) + "\n")
+    (run / "untouched.json").write_text("{}")
+    sealed = seal(run, dataset="d", note="n", meta={})
+    (run / "untouched.json").write_text('{"edited": true}')
+    clean(tmp_path)
+    now = _inventory(run)
+    held = json.loads((run / "upload.json").read_text())["files"]
+    assert held["results.jsonl"] == now["results.jsonl"] != sealed.files["results.jsonl"]
+    # A file the sweep did not write keeps its sealed hash, so a change to it is still refused.
+    assert held["untouched.json"] == sealed.files["untouched.json"] != now["untouched.json"]
 
 
 def test_a_record_cut_short_is_dropped_without_printing_it(tmp_path: Path) -> None:
