@@ -11,7 +11,6 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-fastbrowse-agent = { workspace = true }
 fastbrowse-browser = { workspace = true }
 # The CLI the `fastbrowse` command runs, with the hidden `--run-task` stand-ins, so the smoke test drives the wheel as
 # it drives the binary.

@@ -156,7 +156,7 @@ hover, scroll and guard passes read the same facts again when the walk no longer
 snapshots, without allocating new comparison arrays. Repeated heading and scope text reuses its normalized
 lines only when a fresh native read returns the exact same text.
 
-A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. It also carries `item_path`, every list item it sits inside, outermost first, lists of one included, each naming which item it is (a count of 0 is a size the page says it does not know); the driver's page text writes a line such as `(item 1 of 1, in item 3 of 20)` where an item starts and `(end of list)` where the items end, so a reply reads as part of the comment it answers. A block read apart from the page text, such as an image's metadata, a textless link or a control's state, is written after the text with no heading, so it carries `between`, the `source_id`s of the blocks read just before and after its element; a refused count names where each such record sits, because an image's metadata does not say whether it is in the gallery the claim counts or beside the sign-up link. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
+A control also carries `role_description` (`aria-roledescription`) and `description` (the text its `aria-describedby` points at), each as the page states it and only when present. The driver reads `description` beside the control (`described "..."`); `role_description` stays on the control and is not shown to the driver. A control in a list also carries `item_position` and `item_count` (`aria-posinset` and `aria-setsize`, or its place among the items of its nearest list), which the driver reads as `item 2 of 5`, because "first" is a place the labels do not give. A captured block of a list item (and each block inside it) carries `item_place` the same way, which the composer's note shows as `list_position` and `list_size`, because "the third link" is a place a link's text does not give. It also carries `item_path`, every list item it sits inside, outermost first, lists of one included, each naming which item it is (a count of 0 is a size the page says it does not know); the driver's page text writes a line such as `(item 1 of 1, in item 3 of 20)` where an item starts and `(end of list)` where the items end, so a reply reads as part of the comment it answers. A block read apart from the page text, such as an image's metadata, a textless link or an empty or disabled control, is written after the text with no heading, so it carries `between`, the `source_id`s of the blocks read just before and after its element; a refused count names where each such record sits, because an image's metadata does not say whether it is in the gallery the claim counts or beside the sign-up link. A browser observation reports each control's `focused` state. A custom page may leave it unknown.
 The optional `invalid` flag reports `aria-invalid` or a failed native constraint on a field that participates
 in form validation. It describes the current field, without claiming that a submission occurred. A field
 that fails a native constraint also carries `validation_message`, the browser's own words for why, which
@@ -232,9 +232,11 @@ context; HTTP sees hidden attributes and inline styles, but does not apply style
 Browser captures record an icon-only link's destination with nearby container text, passing through empty layout
 wrappers. The search stops at a paragraph even when it is empty, and never uses the page root as nearby text.
 
-Browser captures write each checked checkbox, radio or switch as `Label: checked`, a native one hidden behind a
-visible label included, so text a page re-renders for the option chosen, such as an order total per shipping method,
-is read with the option it belongs to.
+Browser captures write each checked checkbox, radio or switch where it stands as `Label: checked`, with its group's
+name before it when it has one and after its row in a table, a native one hidden behind a visible label included, so
+text a page re-renders for the option chosen, such as an order total per shipping method, is read with the option it
+belongs to. These lines and field values are marked `from_control`: they can be quoted, and their link carries no
+text fragment.
 
 Browser and fetch captures write a `time` or custom element's `datetime` in brackets after the text it shows, so a
 relative date such as "3 weeks ago" keeps the exact date the page holds. `ins` and `del` are excluded, and nothing is
@@ -473,7 +475,8 @@ another link. Code does not wait out a status for it.
 ## Run events and images
 
 `on_event` receives a `BrowserEvent` followed by step and browser-warning events. `BrowserWarningEvent` carries
-closed `operation` and `failure` codes without page content, addresses or transport error text. Browser sessions
+closed `operation` and `failure` codes, and a `reason` of `not_attached` when the browser says the tab has no
+page behind it, without page content, addresses or transport error text. Browser sessions
 without a warning consumer keep the stderr fallback. The run drains remaining warning events after closing the browser and
 before returning. Each step includes added facts,
 their reader and source links in `StepResult.facts`, and any available explanation in `StepResult.note`.
@@ -554,8 +557,9 @@ reports anything. Python and the Rust `Agent` learn the run's arguments, and the
 answers is learnt as it is handed over, like `cdp_url`. Every reply, log line and printed request is masked by what
 was learnt, so a refusal (an unknown method, a value serde could not read, an unsupported `MCP-Protocol-Version`, the
 run's preflight check) quotes no credential a message carried. Only the members of a reply that can quote the caller
-are masked (a result, an error's message and data, an event, a progress or log note); the envelope (`jsonrpc`, `id`,
-`method`, an error's `code`) is the protocol's and stays as written, or a password `0` turned `"2.0"` into `"2.•"`.
+are masked (a result, an error's message and data, an event, a progress or log note). A result and an event are masked
+by their schema, so a closed value and a field name stay as written, and the text block of an MCP result is written
+from the masked result. The envelope (`jsonrpc`, `id`, `method`, an error's `code`) is the protocol's and stays as written, or a password `0` turned `"2.0"` into `"2.•"`.
 Input that is not JSON has no strings to learn from, so it is refused with a fixed message that quotes none of it. A
 JSON-RPC id is echoed whole to be matched, so a request whose id is itself an address with a credential is refused
 with a fixed message and a null id; a short password learnt elsewhere does not refuse an ordinary id that holds its

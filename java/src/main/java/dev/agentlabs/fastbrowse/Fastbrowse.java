@@ -7,6 +7,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.agentlabs.fastbrowse.protocol.BrowserEvent;
+import dev.agentlabs.fastbrowse.protocol.BrowserWarningEvent;
+import dev.agentlabs.fastbrowse.protocol.ImagesHeldEvent;
 import dev.agentlabs.fastbrowse.protocol.CancellationReceipt;
 import dev.agentlabs.fastbrowse.protocol.CostBreakdown;
 import dev.agentlabs.fastbrowse.protocol.InitializeParams;
@@ -348,6 +350,9 @@ public final class Fastbrowse implements AutoCloseable {
         return switch (event.path("type").asString()) {
             case "browser" -> new Event(JSON.treeToValue(event, BrowserEvent.class), null);
             case "step" -> new Event(null, JSON.treeToValue(event, StepEvent.class));
+            case "browser_warning" ->
+                    new Event(null, null, JSON.treeToValue(event, BrowserWarningEvent.class), null);
+            case "images_held" -> new Event(null, null, null, JSON.treeToValue(event, ImagesHeldEvent.class));
             default -> throw new FastbrowseException("an event of unknown type " + event.path("type"));
         };
     }

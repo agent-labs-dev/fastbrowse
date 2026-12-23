@@ -37,7 +37,8 @@ credentials, irreversible actions and spending under the control of code.
 - **Your own Chrome.** The CLI runs in the Chrome you are signed in to, through the
   [fastbrowse extension](https://chromewebstore.google.com/detail/fastbrowse/ghodfgfhbfaghhfdabopagbfopdjgpop),
   or in a Browser Use Cloud browser with `--cloud`. The SDKs also drive local Chrome and any Chromium browser or
-  Electron app that is already running.
+  Electron app that is already running. If the extension cannot attach to a selected tab, the error
+  includes its [tab ID](docs/cli.md#your-own-chrome).
 - **One agent, every interface.** A CLI, a Python library, Node and Go SDKs that need no Python, an MCP
   server, and a skill for coding agents.
 
@@ -421,7 +422,9 @@ async def main() -> None:
   about it cites it.
 - A `quote` is the page's text, a table row as its cells separated by spaces.
 - A `deep_link` is a [text fragment](https://wicg.github.io/scroll-to-text-fragment/#syntax) URL that scrolls to the
-  quote; it may not resolve on a page that changes or needs a session.
+  quote; it may not resolve on a page that changes or needs a session. A quote of a field's value or of a checkbox or
+  radio button's state, such as `Pizza Size: Medium: checked`, is a line written from the control, so its `deep_link`
+  is the page's address with no text fragment added.
 
 Each page a quote was read from is kept as a `capture` artifact in `result.artifacts`, holding the masked page text.
 The quote's `Evidence` names it in `capture_artifact`, and `start` and `end` index into that text. Its `links` lists
@@ -438,7 +441,7 @@ pages with screenshot storage, not HTTP-only or other pages whose artifact sink 
 ### Watching a run
 
 - `on_event=` gets a `BrowserEvent` with a cloud browser's live-view URL, then a `StepEvent` per step, carrying the
-  facts that step added. It also receives `BrowserWarningEvent` objects with closed `operation` and `failure` codes,
+  facts that step added. It also receives `BrowserWarningEvent` objects with closed `operation`, `failure` and `reason` codes,
   without page content or transport error text. An `ImagesHeldEvent` comes once, when the driver is first told no
   image of the page is shown, with the reason (`address_credential`, `secret_typed` or `start_secret`).
   `Config(step_frames=True)` adds a PNG of each step's page.

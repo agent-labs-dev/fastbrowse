@@ -340,7 +340,7 @@ impl Agent {
                 // made-up address safe is checked below for every address: no secret in it, and the navigation gate.
                 let Some(url) = decision.url.clone().filter(|url| {
                     crate::start::accept_start(url).is_some()
-                        || task_urls(&state.raw_task, state.caller_start.as_deref(), true).contains(url)
+                        || task_urls(&state.raw_task, state.caller_start.as_deref()).contains(url)
                         // An address the caller wrote with credentials is theirs to open as written (#1381); the
                         // driver saw it masked and `written_address` put it back.
                         || std::iter::once(state.raw_task.as_str())
@@ -1424,13 +1424,15 @@ impl Agent {
     /// What the task asks for, asked of the task alone: each question names the state's `task`, which the request sends
     /// once, as the sign-in questions do.
     pub(super) fn output_questions(&self) -> IndexMap<String, Question> {
+        // An imperative to read is not work with no report: "Read the page title" was judged carried out at 0.51, and
+        // the run ended complete with no answer (#1847), or had each done refused until it took a needless step
+        // (#1857). Reading that leads to a step is part of the step: told only that reading is not carrying out, Jev
+        // judged "Read the verification code and enter it" to ask for text.
         let criteria = IndexMap::from([
             (
                 "text".to_string(),
-                // Without "or read it", Jev took "Read the first comment" as something to carry out with no report, and
-                // each done was refused until a needless step was taken (#1857).
                 JsonValue::from(
-                    "The task asks to be told text, such as a value, a name or a list, or asks to find something out or read it, and does not ask for an image.",
+                    "The task asks to be told text, such as a value, a name or a list, or asks to find something out, or to read something with no further step, and does not ask for an image.",
                 ),
             ),
             ("image".to_string(), JsonValue::from("The task asks only for an image or screenshot as its report.")),
@@ -1440,7 +1442,9 @@ impl Agent {
             ),
             (
                 "carried_out".to_string(),
-                JsonValue::from("The task only asks for something to be carried out, with no report."),
+                JsonValue::from(
+                    "The task only asks for something to be carried out, such as opening, clicking, submitting or confirming, with no report. Reading is carrying something out only when it leads to such a step.",
+                ),
             ),
         ]);
         // Asked in the same request, since both are about the task alone: a theme check on a page styled by CSS shows

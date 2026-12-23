@@ -630,13 +630,19 @@ jobs:
           read -r -a extra <<< "$ARGS"
           start=()
           if [ -n "$START" ]; then start=(--start "$START"); fi
-          uv run --no-sync fastbrowse "$TASK" "${start[@]}" --cloud --json --trace realsite.trace.jsonl \
-            --record realsite.mp4 --max-dollars "$MAX_DOLLARS" --max-steps "$MAX_STEPS" "${extra[@]}" \
-            > realsite.json 2> >(tee realsite.stderr.txt >&2)
-      - if: always()
+          mkdir realsite
+          # The CLI prints the live view link, which controls the browser, and this log and artifact are public.
+          uv run --no-sync fastbrowse "$TASK" "${start[@]}" --cloud --json --trace realsite/trace.jsonl \
+            --record realsite/run.mp4 --max-dollars "$MAX_DOLLARS" --max-steps "$MAX_STEPS" "${extra[@]}" \
+            > realsite/result.json 2> >(sed -u '/watch live:/d' | tee realsite/stderr.txt >&2)
+      - name: Drop live view links
+        id: links
+        if: always()
+        run: python3 scripts/drop_live_links.py realsite
+      - if: always() && steps.links.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: realsite-${{ github.run_id }}
-          path: realsite.*
+          path: realsite/
           if-no-files-found: warn
 

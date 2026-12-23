@@ -450,6 +450,7 @@ jobs:
           path: ci
           sparse-checkout: |
             scripts/eval_progress.py
+            scripts/drop_live_links.py
             evals/demo-logins.env
           persist-credentials: false
       # The token stays out of the suite's step: a job's logs are unreadable until it ends, so this is the live view.
@@ -616,8 +617,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CAMPAIGN_ID: ${{ inputs.campaign_id || github.event.client_payload.campaign_id }}
         run: python3 ci/scripts/eval_progress.py "$OUT" "$CAMPAIGN_ID / ${{ matrix.label }}" --final
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Drop live view links
+        id: links
         if: always()
+        run: python3 ci/scripts/drop_live_links.py "$OUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.links.outcome == 'success'
         with:
           name: run-${{ matrix.key }}
           path: ${{ github.workspace }}/runs/${{ matrix.out }}/mirror-*

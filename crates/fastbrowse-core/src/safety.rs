@@ -1625,6 +1625,12 @@ impl Redactor {
         self.rewrite_typed(ty, value, &|text| self.redact(text));
     }
 
+    /// `redact_typed`, blanking by `mask` as `mask_value` does: for a door's reply, whose closed values a client
+    /// parses, so a password `att` must not turn `not_attached` into a value no schema lists (#1859).
+    pub fn mask_typed(&self, ty: &crate::schema::Ty, value: &mut Value) {
+        self.rewrite_typed(ty, value, &|text| self.mask(text));
+    }
+
     /// Whether a string `redact_typed` would rewrite holds a credential this redactor knows or an address's userinfo.
     pub fn holds_typed(&self, ty: &crate::schema::Ty, value: &Value) -> bool {
         let mut written = value.clone();
@@ -1657,7 +1663,7 @@ impl Redactor {
             }
             (Ty::Model(model), Value::Object(fields)) => {
                 for (key, value) in fields.iter_mut() {
-                    match model.fields.iter().find(|field| field.key() == key) {
+                    match model.fields.iter().find(|field| field.name == *key) {
                         Some(field) => self.rewrite_typed(&field.ty, value, rewrite),
                         None => self.rewrite_tree(value, rewrite),
                     }
@@ -1733,7 +1739,7 @@ fn fits(ty: &crate::schema::Ty, value: &Value) -> bool {
         (Ty::Float, Value::Number(_)) | (Ty::Bool, Value::Bool(_)) => true,
         (Ty::List(_) | Ty::Set(_) | Ty::Tuple(_), Value::Array(_)) | (Ty::Map(_), Value::Object(_)) => true,
         (Ty::Model(model), Value::Object(fields)) => fields.iter().all(|(key, value)| {
-            model.fields.iter().find(|field| field.key() == key).is_some_and(|field| match &field.ty {
+            model.fields.iter().find(|field| field.name == *key).is_some_and(|field| match &field.ty {
                 Ty::Literal(_) => fits(&field.ty, value),
                 _ => true,
             })

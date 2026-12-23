@@ -553,6 +553,10 @@ pub struct Block {
     /// and after its element.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub between: Option<Between>,
+    /// Code wrote this block from a control's state, such as a field's value or a checked choice: the page shows no
+    /// such text, so a link cannot highlight it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_control: bool,
 }
 
 /// Where an element read apart from the page text sits among the blocks read in order, by their `source_id`s. Such a
@@ -720,6 +724,7 @@ impl Capture {
             in_viewport: false,
             fields: Vec::new(),
             between: None,
+            from_control: false,
         });
         self.sha256 = crate::py::sha256_hex(self.text.as_bytes());
         self

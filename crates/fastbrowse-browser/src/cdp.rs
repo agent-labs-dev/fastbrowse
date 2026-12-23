@@ -107,7 +107,7 @@ impl ProtocolFailure {
     /// Chrome's own fixed wording, matched whole: a message that merely contains it can be quoting page text.
     pub(crate) fn of_chrome_message(message: &str) -> Option<Self> {
         match message {
-            "Not attached to an active page" => Some(Self::NotAttached),
+            "Not attached to an active page" | "Not attached to a page" => Some(Self::NotAttached),
             "uniqueContextId not found" | "Cannot find context with specified id" => Some(Self::ContextNotFound),
             _ => None,
         }
@@ -711,6 +711,7 @@ mod tests {
     async fn a_refusal_with_chromes_fixed_text_names_its_reason_and_nothing_else_of_the_message() {
         for (message, named) in [
             ("Not attached to an active page", true),
+            ("Not attached to a page", true),
             ("Not attached to an active page: private page text", false),
             ("private page text", false),
         ] {

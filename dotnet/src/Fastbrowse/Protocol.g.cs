@@ -113,7 +113,7 @@ public enum BrowserVia
 }
 
 /// <summary>
-/// A browser warning with only a closed operation and failure kind; it contains no page or transport text.
+/// A browser warning with only a closed operation, failure and reason; it contains no page or transport text.
 /// </summary>
 public sealed record BrowserWarningEvent
 {
@@ -125,6 +125,12 @@ public sealed record BrowserWarningEvent
 
     [JsonPropertyName("failure")]
     public required BrowserWarningFailure Failure { get; init; }
+
+    /// <summary>
+    /// None when the browser gave no refusal fastbrowse can name.
+    /// </summary>
+    [JsonPropertyName("reason")]
+    public BrowserWarningReason? Reason { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<BrowserWarningFailure>))]
@@ -183,6 +189,16 @@ public enum BrowserWarningOperation
     LiveFrameDelivery,
     [JsonStringEnumMemberName("download_capture")]
     DownloadCapture,
+}
+
+/// <summary>
+/// A refusal the browser words the same way every time, so it can be named without repeating its text.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<BrowserWarningReason>))]
+public enum BrowserWarningReason
+{
+    [JsonStringEnumMemberName("not_attached")]
+    NotAttached,
 }
 
 public sealed record BudgetStop

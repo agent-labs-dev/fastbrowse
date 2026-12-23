@@ -52,6 +52,7 @@ pub(crate) mod testing {
                 in_viewport: false,
                 fields: Vec::new(),
                 between: None,
+                from_control: false,
             });
             start += length + 2;
         }

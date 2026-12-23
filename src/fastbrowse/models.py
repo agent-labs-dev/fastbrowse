@@ -642,12 +642,20 @@ class BrowserWarningFailure(StrEnum):
     CANCELLED = "cancelled"
 
 
+class BrowserWarningReason(StrEnum):
+    """A refusal the browser words the same way every time, so it can be named without repeating its text."""
+
+    NOT_ATTACHED = "not_attached"
+
+
 class BrowserWarningEvent(Frozen):
-    """A browser warning with only a closed operation and failure kind; it contains no page or transport text."""
+    """A browser warning with only a closed operation, failure and reason; it contains no page or transport text."""
 
     type: Literal["browser_warning"] = "browser_warning"
     operation: BrowserWarningOperation
     failure: BrowserWarningFailure
+    reason: BrowserWarningReason | None = None
+    """None when the browser gave no refusal fastbrowse can name."""
 
 
 class ImagesHeldReason(StrEnum):

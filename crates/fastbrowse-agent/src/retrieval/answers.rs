@@ -86,16 +86,16 @@ impl Schema for Claim {
 }
 
 /// The quote and link a reader is shown for `evidence`, each passed through `redact`: the page's own text, a table's
-/// rows without the markdown the capture wrote them in, and a link that highlights it there. A typed observation is
-/// code's description rather than page text, so it links to the address alone. The link is built from the redacted
+/// rows without the markdown the capture wrote them in, and a link that highlights it there. A quote holding a line
+/// code wrote, such as a typed observation or a control's state, is not all page text, so it links to the address alone. The link is built from the redacted
 /// text, since percent-encoding hides a secret from redaction.
 pub(crate) fn cited_quote(evidence: &Evidence, notes: &Notes, redact: impl Fn(&str) -> String) -> (String, String) {
     let url = redact(&evidence.url);
-    if !evidence.rendered_text {
-        return (redact(&evidence.quote), url);
-    }
     let quote =
         redact(&page_text(&evidence.quote, evidence.start, notes.table_blocks(evidence), notes.advice(evidence)));
+    if !evidence.rendered_text {
+        return (quote, url);
+    }
     // `text_fragment` refuses a quote of only whitespace; a capture never cuts one, so the address stands in.
     let deep_link = text_fragment(&url, &quote).unwrap_or(url);
     (quote, deep_link)
@@ -4906,8 +4906,9 @@ mod tests {
             link,
             "https://example.test#:~:text=a%20%7C%20b%20%5C%7C%20c%20Story%20Site%20Hacker%20News%20%7C%20past%20ieee.org"
         );
-        let typed = Evidence { rendered_text: false, ..span };
-        assert_eq!(cited_quote(&typed, &notes, str::to_owned), (typed.quote.clone(), typed.url.clone()));
+        // A span that also holds a line code wrote links nothing, and its rows are still shown as the page shows them.
+        let mixed = Evidence { rendered_text: false, ..span };
+        assert_eq!(cited_quote(&mixed, &notes, str::to_owned), (quote, mixed.url.clone()));
 
         // A later row's header is above the first row on the page, so its quote starts at its own row.
         let scores = capture(&[

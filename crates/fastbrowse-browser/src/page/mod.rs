@@ -395,6 +395,8 @@ struct SnapshotBlock {
     /// the frame's blocks.
     #[serde(default)]
     between: Option<[Option<usize>; 2]>,
+    #[serde(default)]
+    from_control: bool,
     /// Where the capture script wrote its own advice into the block's text, such as a link's title, as code point
     /// ranges with the space before each.
     #[serde(default)]
@@ -1379,6 +1381,7 @@ impl CdpPage {
                         in_viewport: false,
                         fields: block.fields.into_iter().map(|field| field.shifted(int(start))).collect(),
                         between: None,
+                        from_control: false,
                     });
                 }
                 continue;
@@ -1456,6 +1459,7 @@ impl CdpPage {
                         before: before.and_then(source_of),
                         after: after.and_then(source_of),
                     }),
+                    from_control: block.from_control,
                 });
             }
         }
@@ -1501,6 +1505,7 @@ impl CdpPage {
                     in_viewport: false,
                     fields: Vec::new(),
                     between: None,
+                    from_control: false,
                 });
                 text.push_str("\n\n");
                 offset += 2;

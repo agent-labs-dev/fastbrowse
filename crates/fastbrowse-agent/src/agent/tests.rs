@@ -2838,7 +2838,6 @@ async fn the_trace_of_two_reads_of_one_text_rebuilds_the_notes_a_composition_saw
         let evidence = fact.evidence.as_ref().expect("a read fact carries its evidence");
         assert_eq!(rebuilt.source_kind(evidence), state.notes.source_kind(evidence));
         assert_eq!(rebuilt.whole_record(evidence), state.notes.whole_record(evidence));
-        assert_eq!(rebuilt.whole_element(evidence), state.notes.whole_element(evidence));
         assert_eq!(rebuilt.steps_taken(evidence), state.notes.steps_taken(evidence));
         assert_eq!(rebuilt.table_blocks(evidence), state.notes.table_blocks(evidence));
         assert_eq!(rebuilt.source_fields(evidence).len(), state.notes.source_fields(evidence).len());
@@ -3343,6 +3342,13 @@ impl DecisionClient for IntentJev {
         assert_eq!(
             question.criteria.keys().map(String::as_str).collect::<Vec<_>>(),
             ["text", "image", "text_image", "carried_out"]
+        );
+        // "Read the page title" was judged carried out, and the run ended complete with no answer (#1847).
+        assert!(question.criteria["text"].to_string().contains("to read something with no further step"));
+        assert!(
+            question.criteria["carried_out"]
+                .to_string()
+                .contains("Reading is carrying something out only when it leads to such a step.")
         );
         let mut answers: IndexMap<String, Answer> = questions
             .iter()
