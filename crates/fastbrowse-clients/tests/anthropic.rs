@@ -80,6 +80,21 @@ async fn test_a_generation_is_a_messages_request_with_structured_output() {
     assert!(sent["output_config"].get("effort").is_none(), "an unset effort leaves the model's own default");
 }
 
+/// A schema whose compiled grammar is too large is refused with a 400 (#1891), so it joins the system prompt.
+#[tokio::test]
+async fn test_a_schema_the_api_cannot_compile_is_stated_in_the_system_prompt() {
+    let refused = Step::Reply(Response::json(400, &json!({"error": {"message": "The compiled grammar is too large"}})));
+    let messages = [Message::system("Plan.").cached(), Message::user("?")];
+    let (seen, result) = generate(&ENV, &messages, vec![refused, answer(r#"{"answer":"ok"}"#)]).await;
+    assert_eq!(result.unwrap().data["answer"], "ok");
+    let (first, second) = (body(&seen[0]), body(&seen[1]));
+    assert!(second.get("output_config").is_none_or(|config| config.get("format").is_none()));
+    assert_eq!(second["messages"], first["messages"]);
+    assert_eq!(second["system"][0], first["system"][0], "the cached block is sent unchanged");
+    let stated = second["system"][1]["text"].as_str().unwrap();
+    assert!(stated.contains(&first["output_config"]["format"]["schema"].to_string()));
+}
+
 #[tokio::test]
 async fn test_the_key_goes_to_anthropic_alone() {
     let env = [

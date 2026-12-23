@@ -92,6 +92,10 @@ the same retries, schema repair, truncation retry and ledger as every other LLM 
   and the rest of [the list](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). They are
   left out of the schema sent, and the reply is still validated against the full schema, so a value outside a
   dropped bound is repaired as any other schema miss is.
+- Anthropic compiles the schema to a grammar and answers HTTP 400 when that grammar is too large. The driver's schema
+  is on Claude Haiku 5.5 and Sonnet 5.5, and fits on Sonnet 5.6. A Claude request refused with a 400 is sent once more
+  with the schema stated in the prompt, which later calls with that schema then do from the start. The reply is
+  validated and repaired as any other is. OpenRouter and the gateway pass on the same limit and get the same retry.
 - The Messages API requires `max_tokens`, so every request sends 128,000, the documented output maximum of the
   current Claude models.
 - Claude 5 models think by default, and thinking counts against that maximum, so the effort is always sent: `low`
