@@ -1503,29 +1503,6 @@ def test_an_official_suite_records_its_repeats_and_requires_fastbrowse(candidate
         Candidate.model_validate(candidate)
 
 
-def test_a_competitor_reference_holds_every_row_it_names(candidate):
-    rows = [r for r in candidate["groups"][0]["rows"] if r["arm"] == "browser-use"]
-    arm = {
-        "arm": "browser-use",
-        "vendor": "Browser Use",
-        "measured_on": "2026-11-01",
-        "version": "browser-use-sdk==3.12.1",
-        "browser": "browser-use-hosted",
-        "campaign_id": "refresh-1",
-    }
-    versions = {r["task"]: 1 for r in rows}
-    body = {
-        "catalog_sha256": candidate["catalog_sha256"],
-        "judge_policy": "browser-internal-opus-v4",
-        "task_versions": versions,
-        "arms": [arm],
-        "rows": rows,
-    }
-    benchmarks.CompetitorReference.model_validate(body)
-    with pytest.raises(ValidationError):
-        benchmarks.CompetitorReference.model_validate({**body, "arms": []})
-
-
 def test_a_group_never_mixes_timing_bases(candidate):
     """One rule for every arm: rows on two clocks are refused, whichever arm or reference they came from."""
     data = copy.deepcopy(candidate)

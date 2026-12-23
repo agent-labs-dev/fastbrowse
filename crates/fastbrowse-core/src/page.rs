@@ -952,8 +952,8 @@ pub struct ActResult {
     #[serde(default, deserialize_with = "lax::boolean")]
     pub moved: bool,
     /// For a fill: the control that holds the text it typed, as the observation names a control, as the browser
-    /// reports the editable focused when the typing ended. It is not always the one asked for: a page can hand focus
-    /// to another editor. None when the browser reported no such control, so nothing is claimed about where it went.
+    /// reports the editable focused when the typing ended. A fill that failed but changed the field reports it too. It
+    /// is not always the one asked for: a page can hand focus to another editor. None when the browser reported no such control, so nothing is claimed about where it went.
     /// The run's own bookkeeping, held in process: never part of the protocol, so never written or read.
     #[serde(skip)]
     pub landed: Option<FillReceiver>,
@@ -968,6 +968,10 @@ pub struct ActResult {
 pub struct FillReceiver {
     pub element: String,
     pub document: String,
+    /// What the control held once the typing ended, as a capture reports a held value. An editor that writes its lines
+    /// as paragraphs, or a mask that groups digits, holds other characters than were typed. None for a secret, and
+    /// when the control was gone.
+    pub value: Option<String>,
 }
 
 pub type PageResult<T> = Result<T, BrowserError>;

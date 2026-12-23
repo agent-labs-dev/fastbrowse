@@ -56,7 +56,11 @@ rules out changing anything, a fill, a select or a click on a setting control (a
 option, or any control that reports a checked state) is refused. Typing into a search box is exempt, since searching is how a read-only task finds things.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
-whatever the page shows, is refused once, and so is one the question goes unanswered for. When the task forbids it
+whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about
+a step on a control: whether the task says to leave as it is something the step would change, counting what a site
+changes by itself when an item is opened, and whether the control is a message, email or notification to the user that
+the step would open. Both together refuse it once, since a task to mark nothing as read never names the click that
+marks it; the first alone leans yes on ordinary navigation. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
 it does not. That request asks about the condition alone, since the question above already judges what the task
@@ -305,6 +309,8 @@ headings of an opener and the window it opened, is the one the task asks about.
 
 Answer claims use numbered Markdown links built from those notes. `RunResult.citations` exposes the cited facts and
 text-fragment deep links; unused facts have no citation. The LLM writes a composed answer from the notes, and code works out its tallies.
+The composer is told to give every part of a requested value that spans notes from its source, such as successive
+paragraphs of a description, and to cite the note behind each.
 The composer selects source wording by note id in private text parts, either the whole note or a part of it, such as
 one field of a record, that code finds in the note's text exactly as written. Code copies the selection and adds
 quotation delimiters when requested; prose parts, objects like the others so the composer does not write connecting

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use fastbrowse_core::citations::table_blocks;
 use fastbrowse_core::effects::ShownPiece;
-use fastbrowse_core::models::{Evidence, FactReader, Link};
+use fastbrowse_core::models::{Evidence, FactReader, Link, SourceControl};
 use fastbrowse_core::page::{Block, BlockKind, Capture};
 use fastbrowse_core::py::text;
 
@@ -71,7 +71,13 @@ pub(crate) fn evidence(page: &Page<'_>, block: &Block, start: i64, end: i64) -> 
 /// A quote may leave out the advice code wrote into the text, such as a link's title beside its label: those are not
 /// the page's words. A quote of "Boulenger, 1887" from a row reading "Boulenger (title: George Albert Boulenger), 1887"
 /// was refused, and the run answered with another page's date. The evidence still cuts the capture's own text.
-pub(crate) fn quoted(capture: &Capture, quote: &str) -> Option<Evidence> {
+///
+/// A span `draft` says is the run's own typing is given only when the page has no other: an editor left open above the
+/// message it published holds the same words, and only the message shows that the site took them.
+///
+/// A quote of the document's title is given when the page's text has no such words: the driver is shown the title in
+/// the page's line, and refused a quote of it, a run asked for the title answered with the heading (#1857).
+pub(crate) fn quoted(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -> bool) -> Option<Evidence> {
     if text::strip(quote).is_empty() {
         return None;
     }
@@ -98,12 +104,52 @@ pub(crate) fn quoted(capture: &Capture, quote: &str) -> Option<Evidence> {
             .iter()
             .find(|table| table.start == block.start && table.start < table.row && table.row <= start)
             .map_or(start, |table| table.start);
-        Some(evidence(&page, block, start, end))
+        let mut cited = evidence(&page, block, start, end);
+        // Told only of its first block's fields, a quote from the page's text into a field the run typed into read as
+        // the site's throughout (#1854).
+        for control in covered[1..].iter().filter_map(|other| other.control_context.as_ref()) {
+            if control.held.is_empty() {
+                continue;
+            }
+            let context = cited.control_context.get_or_insert_with(|| SourceControl {
+                role: "editable".into(),
+                label: String::new(),
+                context: None,
+                document: None,
+                held: Vec::new(),
+            });
+            if context.document.is_none() {
+                context.document.clone_from(&control.document);
+            }
+            for held in &control.held {
+                if !context.held.contains(held) {
+                    context.held.push(held.clone());
+                }
+            }
+        }
+        Some(cited)
     };
-    spans_of(&capture.text, quote).find_map(|(at, to)| cite(at, to)).or_else(|| {
-        let (plain, bytes) = without_advice(capture)?;
-        spans_of(&plain, quote).find_map(|(at, to)| cite(bytes[at], bytes[to - 1] + 1))
-    })
+    let first = |mut spans: Box<dyn Iterator<Item = Evidence> + '_>| {
+        let first = spans.next()?;
+        if !draft(&first) {
+            return Some(first);
+        }
+        Some(spans.find(|span| !draft(span)).unwrap_or(first))
+    };
+    let title = || {
+        let title = capture.blocks.iter().find(|block| block.kind == BlockKind::DocumentTitle)?;
+        spans_of(&capture.text, quote).find_map(|(at, to)| {
+            let start = capture.text[..at].chars().count() as i64;
+            let end = start + capture.text[at..to].chars().count() as i64;
+            (title.start <= start && end <= title.end).then(|| evidence(&page, title, start, end))
+        })
+    };
+    first(Box::new(spans_of(&capture.text, quote).filter_map(|(at, to)| cite(at, to))))
+        .or_else(|| {
+            let (plain, bytes) = without_advice(capture)?;
+            first(Box::new(spans_of(&plain, quote).filter_map(|(at, to)| cite(bytes[at], bytes[to - 1] + 1))))
+        })
+        .or_else(title)
 }
 
 /// The capture's text without the advice code wrote into it, with each of its bytes' place in the text; None when
@@ -409,6 +455,11 @@ pub fn page_quotes(capture: &Capture) -> Vec<Evidence> {
     })
 }
 
+/// Whether `text` holds the words of `quote`, as [`quoted`] finds them on a page.
+pub(crate) fn holds_words(text: &str, quote: &str) -> bool {
+    spans_of(text, quote).next().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,7 +483,7 @@ mod tests {
     #[test]
     fn a_quote_is_cut_from_the_block_that_holds_it() {
         let page = capture("Date: 12/04/2026\n\nDay: Friday", &[(0, 16), (18, 29)]);
-        let day = quoted(&page, "Day: Friday").expect("on the page");
+        let day = quoted(&page, "Day: Friday", &|_| false).expect("on the page");
         assert_eq!((day.start, day.end, day.quote.as_str(), day.source_id.as_str()), (18, 29, "Day: Friday", "b1"));
     }
 
@@ -441,18 +492,66 @@ mod tests {
         // #1845: a text fragment of "Customer name: Test Person" matched nothing, since a value is no page text.
         let mut page = capture("Customer name: Test Person\n\nThank you", &[(0, 26), (28, 37)]);
         page.blocks[0].from_control = true;
-        let cited = quoted(&page, "Customer name: Test Person").expect("the capture's own line");
+        let cited = quoted(&page, "Customer name: Test Person", &|_| false).expect("the capture's own line");
         assert!(!cited.rendered_text);
         let link = crate::retrieval::cited_quote(&cited, &Default::default(), str::to_owned).1;
         assert_eq!(link, "https://example.test/");
-        assert!(quoted(&page, "Thank you").expect("page text").rendered_text);
+        assert!(quoted(&page, "Thank you", &|_| false).expect("page text").rendered_text);
+    }
+
+    #[test]
+    fn a_quote_is_cut_from_the_runs_own_draft_only_when_nothing_else_holds_it() {
+        let page = capture("Ship Friday\n\nShip Friday\n\nBring snacks", &[(0, 11), (13, 24), (26, 38)]);
+        let draft = |evidence: &Evidence| evidence.source_id != "b1";
+        assert_eq!(quoted(&page, "Ship Friday", &draft).expect("on the page").source_id, "b1");
+        assert_eq!(quoted(&page, "Bring snacks", &draft).expect("on the page").source_id, "b2");
+    }
+
+    /// "Thank you" above a field the run typed 17 into was the whole of what "Thank you Amount: 17" was known to hold, so
+    /// the figure counted as one the site stated (#1854).
+    #[test]
+    fn a_quote_running_into_a_field_carries_what_the_field_holds() {
+        use fastbrowse_core::models::Held;
+
+        let mut page = capture("Thank you\n\nAmount: 17\n\nTip: 2", &[(0, 9), (11, 21), (23, 29)]);
+        for (block, label, element, value) in [(1, "Amount", "main:7", "17"), (2, "Tip", "main:8", "2")] {
+            page.blocks[block].control_context = Some(SourceControl {
+                role: "textbox".into(),
+                label: label.into(),
+                context: None,
+                document: Some("doc-1".into()),
+                held: vec![Held { element: element.into(), value: value.into() }],
+            });
+        }
+        let mut notes = crate::memory::Notes::default();
+        notes.remember_capture(&page, 1);
+        notes.remember_typing(1, "doc-1", "main:8", "2");
+        let quote = |words: &str| quoted(&page, words, &|_| false).expect("on the page");
+        assert_eq!(notes.typed_by_step(&quote("Thank you Amount: 17 Tip: 2")), Some(1));
+        assert_eq!(notes.typed_by_step(&quote("Amount: 17 Tip: 2")), Some(1));
+        assert_eq!(notes.typed_by_step(&quote("Thank you Amount: 17")), None, "the site filled this field");
+        assert_eq!(quote("Thank you").control_context, None);
+    }
+
+    /// The driver quoted the title it was shown in the page's line and was refused, so a run asked for the title
+    /// answered with the heading (#1857). The page's own text still comes first, even where only the run typed it.
+    #[test]
+    fn a_quote_of_the_title_is_cut_from_it_only_when_the_text_has_no_such_words() {
+        let mut page = capture("Welcome aboard\n\nOnboarding check", &[(0, 14), (16, 32)]);
+        page.blocks[1].kind = BlockKind::DocumentTitle;
+        let title = quoted(&page, "Onboarding check", &|_| false).expect("the title");
+        assert_eq!((title.source_id.as_str(), title.quote.as_str()), ("b1", "Onboarding check"));
+        assert!(quoted(&page, "Welcome aboard Onboarding check", &|_| false).is_none(), "text and title are not one");
+        let mut page = capture("Onboarding check\n\nOnboarding check", &[(0, 16), (18, 34)]);
+        page.blocks[1].kind = BlockKind::DocumentTitle;
+        assert_eq!(quoted(&page, "Onboarding check", &|_| true).expect("on the page").source_id, "b0");
     }
 
     #[test]
     fn a_quote_the_page_does_not_hold_is_not_found() {
         let page = capture("Date: 12/04/2026\n\nDay: Friday", &[(0, 16), (18, 29)]);
-        assert!(quoted(&page, "Day: Monday").is_none());
-        assert!(quoted(&page, "  ").is_none());
+        assert!(quoted(&page, "Day: Monday", &|_| false).is_none());
+        assert!(quoted(&page, "  ", &|_| false).is_none());
     }
 
     /// A row read "Boulenger (title: George Albert Boulenger), 1887", the title being code's advice, and the driver's
@@ -464,20 +563,26 @@ mod tests {
             |_| true,
         );
         let mut page = capture(&text, &[(0, text.chars().count() as i64)]);
-        assert!(quoted(&page, "Carettochelyidae\nBoulenger, 1887").is_none(), "advice code did not mark is page text");
+        assert!(
+            quoted(&page, "Carettochelyidae\nBoulenger, 1887", &|_| false).is_none(),
+            "advice code did not mark is page text"
+        );
         page.advice = advice;
-        let cited = quoted(&page, "Carettochelyidae\nBoulenger, 1887").expect("the page's own words");
+        let cited = quoted(&page, "Carettochelyidae\nBoulenger, 1887", &|_| false).expect("the page's own words");
         assert_eq!(cited.quote, "Carettochelyidae\nBoulenger (title: George Albert Boulenger), 1887");
-        assert!(quoted(&page, "Boulenger (title: George Albert Boulenger), 1887").is_some(), "quoted with the advice");
-        assert!(quoted(&page, "Boulenger, 1888").is_none());
+        assert!(
+            quoted(&page, "Boulenger (title: George Albert Boulenger), 1887", &|_| false).is_some(),
+            "quoted with the advice"
+        );
+        assert!(quoted(&page, "Boulenger, 1888", &|_| false).is_none());
     }
 
     #[test]
     fn a_quote_is_whole_words_of_the_page() {
         let page = capture("Status: unverified", &[(0, 18)]);
-        assert!(quoted(&page, "verified").is_none(), "a word cut from inside another");
-        assert!(quoted(&page, "Status: unver").is_none(), "a word cut short");
-        assert!(quoted(&page, "unverified").is_some());
+        assert!(quoted(&page, "verified", &|_| false).is_none(), "a word cut from inside another");
+        assert!(quoted(&page, "Status: unver", &|_| false).is_none(), "a word cut short");
+        assert!(quoted(&page, "unverified", &|_| false).is_some());
     }
 
     #[test]
@@ -489,9 +594,9 @@ mod tests {
                                       "end": text.chars().count()}]
         }))
         .unwrap();
-        let row = quoted(&page, "| Boston Bruins | 1990 | 44 | 24 |").expect("on the page");
+        let row = quoted(&page, "| Boston Bruins | 1990 | 44 | 24 |", &|_| false).expect("on the page");
         assert_eq!((row.start, row.quote.as_str()), (0, text));
-        let header = quoted(&page, "| Team | Year |").expect("on the page");
+        let header = quoted(&page, "| Team | Year |", &|_| false).expect("on the page");
         assert_eq!(header.quote, "| Team | Year |", "a quote of the header itself is cut as written");
     }
 
@@ -506,11 +611,14 @@ mod tests {
                 {"source_id": "f/div:2", "frame_id": "f", "kind": "paragraph", "start": 15, "end": 17}]
         }))
         .unwrap();
-        let total = quoted(&page, "Total: $\n43.18").expect("one document's blocks");
+        let total = quoted(&page, "Total: $\n43.18", &|_| false).expect("one document's blocks");
         assert_eq!((total.start, total.end), (0, 14));
-        let spaced = quoted(&page, "Total: $ 43.18").expect("the words, whatever whitespace joins them");
+        let spaced = quoted(&page, "Total: $ 43.18", &|_| false).expect("the words, whatever whitespace joins them");
         assert_eq!((spaced.start, spaced.end, spaced.quote.as_str()), (0, 14, "Total: $\n43.18"));
-        assert!(quoted(&page, "Total: $43.18").is_none(), "words the page keeps apart are not one word");
-        assert!(quoted(&page, "43.18\nAd").is_none(), "a quote into another frame's block is not one passage");
+        assert!(quoted(&page, "Total: $43.18", &|_| false).is_none(), "words the page keeps apart are not one word");
+        assert!(
+            quoted(&page, "43.18\nAd", &|_| false).is_none(),
+            "a quote into another frame's block is not one passage"
+        );
     }
 }
