@@ -955,7 +955,7 @@ export const Method = {
   SESSION_CLOSE: 'session/close',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 export const ServerMethod = {
   RUN_AUTHORIZE: 'run/authorize',
   RUN_EVENT: 'run/event',

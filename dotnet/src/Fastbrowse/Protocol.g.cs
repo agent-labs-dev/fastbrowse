@@ -1843,7 +1843,7 @@ public enum WallKind
 public static class ProtocolConstants
 {
     /// <summary>The version of the wire format this client speaks.</summary>
-    public const int Version = 11;
+    public const int Version = 12;
 
     public const string MethodInitialize = "initialize";
     public const string MethodRun = "run";
