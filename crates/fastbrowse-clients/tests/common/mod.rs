@@ -195,18 +195,18 @@ fn validate_model(model: &ModelTy, value: &Value, loc: &[Value], errors: &mut Ve
     };
     let mut dumped = Map::new();
     for field in &model.fields {
-        match (object.get(field.key()), &field.default) {
+        match (object.get(field.name.as_str()), &field.default) {
             (Some(item), _) => {
-                dumped.insert(field.name.clone(), validate(&field.ty, item, &at(loc, field.key()), errors));
+                dumped.insert(field.name.clone(), validate(&field.ty, item, &at(loc, field.name.as_str()), errors));
             }
             (None, Some(default)) => {
                 dumped.insert(field.name.clone(), default.clone());
             }
-            (None, None) => errors.push(line_error("missing", at(loc, field.key()), "Field required", None)),
+            (None, None) => errors.push(line_error("missing", at(loc, field.name.as_str()), "Field required", None)),
         }
     }
     if model.forbid_extra {
-        for key in object.keys().filter(|key| !model.fields.iter().any(|f| f.key() == key.as_str())) {
+        for key in object.keys().filter(|key| !model.fields.iter().any(|f| f.name == key.as_str())) {
             errors.push(line_error("extra_forbidden", at(loc, key.as_str()), "Extra inputs are not permitted", None));
         }
     }

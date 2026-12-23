@@ -45,38 +45,6 @@ const ANYWHERE: [&str; 16] = [
 const NOTES: [&str; 5] = ["description", "title", "default", "$schema", "$defs"];
 const OBJECT: [&str; 3] = ["properties", "required", "additionalProperties"];
 const KNOWN_TYPES: [&str; 7] = ["object", "array", "string", "number", "integer", "boolean", "null"];
-/// What a pydantic model already has, so a property of that name has to be given another field name.
-const MODEL_ATTRIBUTES: [&str; 28] = [
-    "construct",
-    "copy",
-    "dict",
-    "from_orm",
-    "json",
-    "model_computed_fields",
-    "model_config",
-    "model_construct",
-    "model_copy",
-    "model_dump",
-    "model_dump_json",
-    "model_extra",
-    "model_fields",
-    "model_fields_set",
-    "model_json_schema",
-    "model_parametrized_name",
-    "model_post_init",
-    "model_rebuild",
-    "model_validate",
-    "model_validate_json",
-    "model_validate_strings",
-    "parse_file",
-    "parse_obj",
-    "parse_raw",
-    "schema",
-    "schema_json",
-    "update_forward_refs",
-    "validate",
-];
-
 /// A schema that cannot become a model, with the keyword at fault and a JSON pointer to it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("\"{keyword}\" at {path}: {reason}")]
@@ -139,9 +107,6 @@ pub struct ObjectType {
 pub struct OutputField {
     /// The property name, which data is read by and written under.
     pub key: String,
-    /// The Python field name: the property name where Python allows it, and otherwise the nearest one it does, with the
-    /// property name as its alias.
-    pub name: String,
     pub required: bool,
     pub description: Option<String>,
     pub ty: OutputType,
@@ -246,33 +211,6 @@ fn same(left: &Value, right: &Value) -> bool {
         }
         _ => left == right,
     }
-}
-
-/// Whether a property name can be the field's own name.
-fn usable(name: &str) -> bool {
-    text::is_identifier(name) && !text::is_keyword(name) && !name.starts_with('_') && !MODEL_ATTRIBUTES.contains(&name)
-}
-
-/// A field name for each property: its own where that works, and otherwise the nearest name that does.
-fn field_names(properties: &Map<String, Value>) -> Vec<(String, String)> {
-    let mut taken: std::collections::HashSet<String> = properties.keys().cloned().collect();
-    properties
-        .keys()
-        .map(|name| {
-            if usable(name) {
-                return (name.clone(), name.clone());
-            }
-            let mut field: String = name.chars().map(|c| if text::is_word(c) { c } else { '_' }).collect();
-            if !field.chars().next().is_some_and(char::is_alphabetic) {
-                field = format!("field_{field}");
-            }
-            while taken.contains(&field) || !usable(&field) {
-                field.push('_');
-            }
-            taken.insert(field.clone());
-            (name.clone(), field)
-        })
-        .collect()
 }
 
 struct Conversion<'a> {
@@ -464,14 +402,13 @@ impl<'a> Conversion<'a> {
             }
         };
         let mut fields = Vec::new();
-        for ((key, field_name), property) in field_names(properties).into_iter().zip(properties.values()) {
-            let at = pointer(&pointer(path, "properties"), &key);
-            let ty = self.annotation(property, &at, &key)?;
+        for (key, property) in properties {
+            let at = pointer(&pointer(path, "properties"), key);
+            let ty = self.annotation(property, &at, key)?;
             fields.push(OutputField {
                 required: required.contains(&key.as_str()),
                 description: property.get("description").and_then(Value::as_str).map(str::to_string),
-                key,
-                name: field_name,
+                key: key.clone(),
                 ty,
             });
         }
@@ -702,12 +639,10 @@ impl ObjectType {
             .fields
             .iter()
             .map(|field| SchemaField {
-                name: field.name.clone(),
-                alias: (field.name != field.key).then(|| field.key.clone()),
+                name: field.key.clone(),
                 ty: field.ty.ty(),
                 default: (!field.required).then_some(Value::Null),
                 description: field.description.clone(),
-                factory: false,
                 exclude: false,
                 omitted_when_empty: false,
             })
@@ -1302,9 +1237,6 @@ mod tests {
             "required": ["order-id", "class", "total"],
         }))
         .unwrap();
-        let name = |key: &str| model.fields().iter().find(|f| f.key == key).unwrap().name.clone();
-        assert_eq!(name("order-id"), "order_id");
-        assert_eq!(name("class"), "class_");
         let filled = json!({"order-id": "A-17", "class": 2, "total": 9.5});
         assert_eq!(dumped(&model, filled), json!({"order-id": "A-17", "class": 2, "total": 9.5}));
     }

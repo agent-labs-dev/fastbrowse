@@ -26,6 +26,7 @@ use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text::repr;
 use fastbrowse_core::py::{base64, sha256_hex};
 use fastbrowse_core::safety::Redactor;
+use fastbrowse_core::schema::{Schema, Ty};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -35,6 +36,11 @@ use tokio::task::JoinHandle;
 use crate::log;
 use crate::options;
 use crate::runner::{Cancel, Host, RunError, RunTask, Runner};
+
+/// Where an error reply quotes the caller; its type keeps `code` as written.
+fn error_shape() -> Option<(&'static [&'static str], Ty)> {
+    Some((&["error"], Error::ty()))
+}
 
 /// Lines in and lines out. `receive` returns one line, or None once the input has ended. `send` writes one whole
 /// line before it returns, so lines go out in the order they were sent and never interleave.
@@ -245,7 +251,7 @@ impl Server {
         // A line that is not JSON has no strings to learn from, so its refusal quotes nothing of it.
         let Ok(payload) = serde_json::from_slice::<Value>(line) else {
             let error = Error { code: ErrorCode::ParseError, message: "the line is not JSON".into(), data: None };
-            return self.write(&ErrorResponse { jsonrpc: JsonRpc, id: None, error }).await;
+            return self.write(&ErrorResponse { jsonrpc: JsonRpc, id: None, error }, error_shape()).await;
         };
         // Learnt before anything is settled, said or logged, whatever the message is, and kept for the connection's
         // life: a reply to a callback carried text the server learnt nothing from, and an error reply's message
@@ -266,13 +272,13 @@ impl Server {
         {
             let message = "the request id is an address with a credential; choose an id that is not";
             let error = Error { code: ErrorCode::InvalidRequest, message: message.into(), data: None };
-            return self.write(&ErrorResponse { jsonrpc: JsonRpc, id: None, error }).await;
+            return self.write(&ErrorResponse { jsonrpc: JsonRpc, id: None, error }, error_shape()).await;
         }
         let request: Request = match serde_json::from_value(payload.clone()) {
             Ok(request) => request,
             Err(error) => {
                 let error = refused(ErrorCode::InvalidRequest, self.mask(&error.to_string())).error();
-                return self.write(&ErrorResponse { jsonrpc: JsonRpc, id, error }).await;
+                return self.write(&ErrorResponse { jsonrpc: JsonRpc, id, error }, error_shape()).await;
             }
         };
         let id = request.id;
@@ -302,18 +308,18 @@ impl Server {
                     protocol_version: self.0.protocol_version,
                     fastbrowse_version: env!("CARGO_PKG_VERSION").to_string(),
                 };
-                self.respond(id.as_ref(), result.dump()).await;
+                self.respond(id.as_ref(), result.dump(), InitializeResult::ty()).await;
             }
             Method::Shutdown => {
                 self.state().closing = true;
-                self.respond(id.as_ref(), Value::Null).await;
+                self.respond(id.as_ref(), Value::Null, Ty::Null).await;
             }
             Method::RunCancel => match read::<RunCancelParams>(known, params) {
                 Ok(cancel) => {
                     if self.state().active.as_deref() == Some(cancel.run_id.as_str()) {
                         self.cancel_run();
                     }
-                    self.respond(id.as_ref(), Value::Null).await;
+                    self.respond(id.as_ref(), Value::Null, Ty::Null).await;
                 }
                 Err(refusal) => self.refuse(id.as_ref(), refusal).await,
             },
@@ -328,9 +334,9 @@ impl Server {
         }
     }
 
-    async fn respond(&self, id: Option<&RequestId>, result: Value) {
+    async fn respond(&self, id: Option<&RequestId>, result: Value, ty: Ty) {
         if let Some(id) = id {
-            self.write(&Response { jsonrpc: JsonRpc, id: id.clone(), result }).await;
+            self.write(&Response { jsonrpc: JsonRpc, id: id.clone(), result }, Some((&["result"], ty))).await;
         }
     }
 
@@ -348,7 +354,8 @@ impl Server {
         // Named in the log as well as the reply, since a notification that was refused has no reply.
         log::warning(&format!("serve: {}", refusal.message));
         if let Some(id) = id {
-            self.write(&ErrorResponse { jsonrpc: JsonRpc, id: Some(id.clone()), error: refusal.error() }).await;
+            let error = refusal.error();
+            self.write(&ErrorResponse { jsonrpc: JsonRpc, id: Some(id.clone()), error }, error_shape()).await;
         }
     }
 
@@ -399,7 +406,7 @@ impl Server {
             server.finish_run();
             let failure = context.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             match reply(outcome, failure, &run_id) {
-                Ok(result) => server.respond(id.as_ref(), result.dump()).await,
+                Ok(result) => server.respond(id.as_ref(), result.dump(), RunResult::ty()).await,
                 Err(refusal) => server.refuse(id.as_ref(), refusal).await,
             }
         });
@@ -430,7 +437,7 @@ impl Server {
             }
         };
         if sent {
-            return self.respond(id.as_ref(), Value::Null).await;
+            return self.respond(id.as_ref(), Value::Null, Ty::Null).await;
         }
         let message = format!("run/steer: run {} is not active", repr(&steer.run_id));
         self.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
@@ -523,7 +530,10 @@ impl Server {
     }
 
     async fn notify(&self, method: ServerMethod, params: Value) {
-        self.write(&Notification { jsonrpc: JsonRpc, method, params }).await;
+        // A run's id is echoed to be matched, like a request's, so only an event's own fields are masked.
+        let quoting: Option<(&[&str], Ty)> =
+            (method == ServerMethod::RunEvent).then(|| (&["params", "event"][..], Event::ty()));
+        self.write(&Notification { jsonrpc: JsonRpc, method, params }, quoting).await;
     }
 
     /// Hand a reply from the client to the request that is waiting for it.
@@ -558,17 +568,18 @@ impl Server {
         let _ = question.answer.send(answer);
     }
 
-    /// Write `message`, the text in it that can quote the client masked by everything the client has sent: a result,
-    /// an error's message and data, and a run's events. The envelope is the protocol's (`mask_members`). A question
-    /// to the client is not
-    /// masked either: it names the secret, origin or address the client must answer about. A frame is an image,
-    /// whose bytes masking would corrupt; the run holds its frames while it knows a credential.
-    async fn write(&self, message: &impl Serialize) {
+    /// Write `message`, masked by everything the client has sent in the one member that can quote it, at the path
+    /// `quoting` names: a result, an error, a run's event. Its type says which strings are free text, so a closed
+    /// value stays the word the client parses. The envelope is the protocol's and stays as written. A question to the
+    /// client is not masked either: it names the secret, origin or address the client must answer about. A frame is
+    /// an image, whose bytes masking would corrupt; the run holds its frames while it knows a credential.
+    async fn write(&self, message: &impl Serialize, quoting: Option<(&[&str], Ty)>) {
         let mut message = message.dump();
-        let event = message.get("method").and_then(Value::as_str) == Some(ServerMethod::RunEvent.as_str());
-        let quoting: &[&[&str]] = &[&["result"], &["error", "message"], &["error", "data"], &["params", "event"]];
-        // A run's id is echoed to be matched, like a request's, so only an event's own fields are masked.
-        self.lock_learnt().mask_members(&mut message, if event { quoting } else { &quoting[..3] });
+        if let Some((path, ty)) = quoting
+            && let Some(member) = path.iter().try_fold(&mut message, |value, key| value.get_mut(*key))
+        {
+            self.lock_learnt().mask_typed(&ty, member);
+        }
         let mut line =
             fastbrowse_core::py::json::write(&message, fastbrowse_core::py::json::Style::PYDANTIC).into_bytes();
         line.push(b'\n');
@@ -744,7 +755,7 @@ impl RunContext {
             state.pending.insert(id, Question { method, answer: sender, failure });
             id
         };
-        self.server.write(&ServerRequest { jsonrpc: JsonRpc, id, method, params }).await;
+        self.server.write(&ServerRequest { jsonrpc: JsonRpc, id, method, params }, None).await;
         let outcome = self.cancel.guard(answer).await;
         self.server.state().pending.remove(&id);
         match outcome {

@@ -58,16 +58,6 @@ pub fn include(value: Value, names: &[&str]) -> Value {
     }
 }
 
-/// `exclude={...}` on a dumped model.
-pub fn exclude(value: Value, names: &[&str]) -> Value {
-    match value {
-        Value::Object(map) => {
-            Value::Object(map.into_iter().filter(|(key, _)| !names.contains(&key.as_str())).collect())
-        }
-        other => other,
-    }
-}
-
 pub fn to_value<T: Serialize + ?Sized>(value: &T, exclude_none: bool) -> Result<Value, DumpError> {
     value.serialize(Dumper { exclude_none })
 }

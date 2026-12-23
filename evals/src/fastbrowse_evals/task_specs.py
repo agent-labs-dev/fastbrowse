@@ -894,6 +894,12 @@ _INTENDED: dict[str, str] = {
     "heldout-turtles-discoverer": "Carettochelyidae, the Pig-nosed turtle, was first discovered in 1887 by Boulenger.",
     "heldout-rfc-421": "Section 15.5.20, titled 421 Misdirected Request.",
     "heldout-python-bit-count": "int.bit_count() was added in Python 3.10.",
+    # One judge passed an error log given as "[comment continues with error logs]" that another failed.
+    "sweep-curseforge-comments": (
+        "Each comment's text is what that commenter wrote, in full: an excerpt, a summary or a bracketed description"
+        " of any part of it does not give it. A passage quoted from an earlier comment is not the commenter's own words"
+        " and may be left out."
+    ),
     # The header's thumbnail shows on every tab of the listing, so a judge shown an empty Gallery tab took it for one
     # gallery image and passed a count of 1 (#1778).
     "sweep-wago-listing": (

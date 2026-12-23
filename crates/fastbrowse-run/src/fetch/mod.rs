@@ -127,11 +127,14 @@ fn capture(url: &str, title: String, found: Vec<Found>, unread_frames: usize) ->
             href: block.href,
             links: Link::locate(&block.text, start as i64, &block.links),
             whole_record: block.whole_record,
+            // Type weight is the stylesheet's, which a fetched document is not rendered with.
+            bold: false,
             item_place: block.item_place,
             item_path: block.item_path,
             in_viewport: screen_of(start as i64) == 0,
             fields: block.fields.into_iter().map(|field| field.shifted(start as i64)).collect(),
             between: None,
+            from_control: false,
         });
         offset += 2;
     }
@@ -596,6 +599,10 @@ impl Page for FetchedPage {
         let loaded = self.loaded.lock().unwrap();
         let frames = loaded.capture.inaccessible_frames;
         (loaded.scripts || frames > 0).then_some(Unread { scripts: loaded.scripts, frames, browser: self.browser })
+    }
+
+    fn can_browse(&self) -> bool {
+        self.browser
     }
 
     fn needs_browser(&self, message: String) -> BrowserError {

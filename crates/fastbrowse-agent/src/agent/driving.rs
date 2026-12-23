@@ -270,6 +270,16 @@ impl Agent {
             let named = text::repr(&describe(require(decision.target.as_ref())?));
             return Err(Unsure::new(format!("the task gives no text for {named}: leave it empty")).into());
         }
+        // Fetching the address just read answers with the same markup, so asking for it again is asking for a
+        // browser: a challenge page served as content was fetched twice and then worked around (#1873). The action
+        // was built, so the address has passed the navigation gates.
+        if action.operation == Operation::Navigate
+            && self.page.over_http()
+            && self.page.can_browse()
+            && action.url.as_ref() == Some(&observation.url)
+        {
+            return Err(self.page.needs_browser("the model asked to load the page again".into()).into());
+        }
         // A click or Enter can replace this page before the step is recorded.
         let frame = if frames { self.frame().await? } else { None };
         if action.secret {
@@ -455,8 +465,12 @@ impl Agent {
         if act.outcome == StepOutcome::Executed && observation.dialog.is_none() {
             state.dialog_form.clone_from(&form);
         }
+        let left_text = act.landed.as_ref().filter(|_| act.outcome != StepOutcome::Executed).map(|landed| {
+            let left = landed.value.as_deref().filter(|_| !action.secret);
+            left.map_or_else(|| "<secret>".to_string(), |value| self.mask(value))
+        });
         // The field's value when the step began, which a later save states beside what the run typed over it.
-        let before = typed.as_ref().and(decision.target.as_ref()).and_then(|target| {
+        let before = typed.as_ref().or(left_text.as_ref()).and(decision.target.as_ref()).and_then(|target| {
             let held = observation.controls.iter().find(|c| c.id == target.id).filter(|c| !c.sensitive)?;
             Some(self.mask(held.value.as_deref().unwrap_or_default()))
         });
@@ -469,6 +483,7 @@ impl Agent {
             pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
             set,
+            left_text,
             // A step that dispatched nothing submitted nothing.
             submitted: decision
                 .target
@@ -486,13 +501,20 @@ impl Agent {
             approved: sent && state.approved,
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
         });
+        let typed = state.history.last().and_then(|entry| entry.text.clone());
+        state.chat.ran(match (&decision.target, &act.landed) {
+            (Some(target), Some(_)) => typed.map(|text| (target.id.clone(), text)),
+            _ => None,
+        });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
-            && let Some(text) = &entry.text
+            && let Some(left) = landed.value.as_deref().map(|value| self.mask(value)).or_else(|| entry.text.clone())
             && entry.changed_site()
         {
-            // The control is the one the browser reported the text in, which a later read of that control reports.
-            let step = state.history.iter().filter(|entry| entry.changed_site()).count();
-            state.notes.remember_typing(step, &landed.document, &landed.element, text);
+            // The control is the one the browser reported the text in, which a later read of that control reports, as
+            // is what it was left holding: an editor draws its paragraphs in its own spacing, and compared with the
+            // characters typed, the run's draft read as the site's text (#1840).
+            let step = state.steps_changing_site();
+            state.notes.remember_typing(step, &landed.document, &landed.element, &left);
         }
         if let Some(value) = state.history.last().and_then(|entry| entry.text.clone()) {
             self.event("typed", || {
@@ -937,7 +959,8 @@ impl Agent {
         if self.images_withheld() || self.seen().secret_on_screen {
             return Ok(Err(SECRET.to_string()));
         }
-        let (now, image) = tokio::join!(self.trace.phase("drawing", self.page.glance()), self.page.drawing(id));
+        let taken = async { tokio::join!(self.page.glance(), self.page.drawing(id)) };
+        let (now, image) = self.trace.phase("drawing", taken).await;
         if self.reveals(&now?) || self.images_withheld() {
             return Ok(Err(SECRET.to_string()));
         }
@@ -998,7 +1021,8 @@ impl Agent {
             Shot::Model => "screenshot",
             Shot::Frame => "frame",
         };
-        let (now, image) = tokio::join!(self.trace.phase(phase, self.page.glance()), self.page.screenshot());
+        let taken = async { tokio::join!(self.page.glance(), self.page.screenshot()) };
+        let (now, image) = self.trace.phase(phase, taken).await;
         if self.reveals(&now?) || self.images_withheld() {
             return Ok(None);
         }

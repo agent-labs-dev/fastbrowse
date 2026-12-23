@@ -87,6 +87,8 @@ fn settling_site() -> &'static str {
                     delay: Duration::from_secs_f64(0.35),
                     ..Reply::of("application/javascript", "document.title = 'Parsed';")
                 },
+                "/never" => Reply { delay: Duration::from_secs(60), ..Reply::of("text/plain", "") },
+                "/beacon" => Reply::html(r#"<!doctype html><title>Beacon</title><script>fetch('/never')</script>"#),
                 "/parsing" => Reply::html(r#"<!doctype html><script src="/parser.js"></script><button>Ready</button>"#),
                 "/ready" => Reply::html(
                     r#"<!doctype html><title>Settling fixture</title>
@@ -104,6 +106,57 @@ fn settling_site() -> &'static str {
         );
         format!("http://127.0.0.1:{port}")
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_settle_waits_on_what_can_change_the_page_and_names_it() {
+    let _turn = turn().await;
+    let trace = Trace::collecting();
+    let Some(h) =
+        harness_with(Config::default(), SessionOptions { trace: trace.clone(), ..SessionOptions::default() }).await
+    else {
+        return;
+    };
+    let last = || {
+        let settles: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "settle").collect();
+        settles.into_iter().next_back().expect("a settle")
+    };
+    h.page.navigate(&format!("{}/ready", settling_site()), None).await.expect("navigate");
+    // A request the loaded page keeps open is its load's, so the navigation that brought it is not held by it.
+    let obs = h.observe().await;
+    let beacon = Action { url: Some(format!("{}/beacon", settling_site())), ..Action::new(Operation::Navigate) };
+    h.page.act(&beacon, &obs).await.expect("navigate");
+    assert_eq!(last()["ended"], "settled", "{}", last());
+    for (change, held_by) in [
+        // A frame of no size shows nothing, whether or not its document ever arrives.
+        (
+            "const f = document.createElement('iframe'); f.width = 0; f.height = 0; f.src = remote; document.body.append(f)",
+            None,
+        ),
+        ("fetch('/never')", Some("requests")),
+    ] {
+        eval_active(
+            &h.session,
+            &format!(
+                "{{ document.body.innerHTML = '<button>Go</button>'; \
+                 const remote = location.origin.replace('127.0.0.1', 'localhost') + '/never'; \
+                 document.querySelector('button').onclick = () => {{ {change} }}; }}"
+            ),
+        )
+        .await;
+        let obs = h.observe().await;
+        let result = h.page.act(&targeted(Operation::Click, &find(&obs, "Go").id), &obs).await.expect("act");
+        assert_eq!(result.outcome, StepOutcome::Executed, "{change}: {result:?} {:?}", trace.events());
+        let settle = last();
+        match held_by {
+            None => assert_eq!(settle["ended"], "settled", "{settle}"),
+            Some(held_by) => {
+                assert!(settle["ended"] == "deadline" && settle["held_by"] == held_by, "{settle}");
+                assert_eq!(settle["holders"], json!([format!("Fetch {}", settling_site())]), "{settle}");
+            }
+        }
+    }
+    h.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -345,6 +398,26 @@ fn hung_frame_site() -> &'static str {
                     "<!doctype html><p>Advertisement</p><script>\
                      window.addEventListener('message', () => { while (true) {} });</script>",
                 ),
+                // The same frame where no one can see it: of no size, and not drawn at all.
+                "/unshown" => Reply::html(format!(
+                    "<!doctype html><button>Sign in</button>\
+                     <iframe width=0 height=0 src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='display:none' src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='width:0;height:0;padding:4px;border:0;transform:scale(0)' \
+                     src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='transform:scale(0)' src='http://localhost:{port}/frame'></iframe>"
+                )),
+                // A payment form hidden until it is asked for, whose second document is slow to arrive.
+                "/reveal" => Reply::html(format!(
+                    "<!doctype html><iframe style='display:none' src='http://localhost:{port}/step'></iframe>\
+                     <button onclick=\"const f = document.querySelector('iframe'); f.style.display = 'block'; \
+                     f.src = 'http://localhost:{port}/card'\">Pay</button>"
+                )),
+                "/step" => Reply::html("<!doctype html><p>Basket</p>"),
+                "/card" => Reply {
+                    delay: Duration::from_secs(1),
+                    ..Reply::html("<!doctype html><label>Card number <input></label>")
+                },
                 _ => Reply::html(format!(
                     "<!doctype html><title>Sign in</title><label>Email <input id=email></label>\
                      <button>Sign in</button><iframe src='http://localhost:{port}/frame'></iframe>"
@@ -364,7 +437,9 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
         return;
     }
     let (mut process, connection) = LocalChromeProcess::launch(&LocalChrome::default()).await.expect("Chrome launches");
-    let h = harness_on(connection, Config::default(), SessionOptions::default()).await.expect("harness");
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let h = harness_on(connection, Config::default(), options).await.expect("harness");
     h.page.navigate(hung_frame_site(), None).await.expect("navigate");
     wait_until(|| async { !h.session.frame_sessions().is_empty() }, 5.0).await;
     observe_until(&h.page, "Sign in").await;
@@ -384,6 +459,10 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
     assert!(has(&observation, "Sign in") && observation.inaccessible_frames == 1, "{observation:?}");
     assert!(observation.inaccessible_frame_origins.len() == 1, "{observation:?}");
     assert!(observation.inaccessible_frame_origins[0].starts_with("http://localhost:"), "{observation:?}");
+    let missed: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "frame_unread").collect();
+    let first = missed.first().unwrap_or_else(|| panic!("no frame_unread event in {:?}", trace.events()));
+    assert_eq!(first["origin"], observation.inaccessible_frame_origins[0].as_str(), "{first}");
+    assert_eq!(first["seconds"], seams::frame_read_seconds(), "{first}");
     assert!(!observation.viewport_text.contains("could not be read"), "{:?}", observation.viewport_text);
     let capture = h.page.capture().await.expect("capture");
     assert!(capture.text.contains("Sign in") && capture.inaccessible_frames == 1);
@@ -402,6 +481,52 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
     assert!(elapsed >= seams::frame_read_seconds(), "{elapsed}");
     h.close().await;
     process.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_that_shows_nothing_is_never_waited_on() {
+    let _turn = turn().await;
+    if chrome().is_none() {
+        return;
+    }
+    let (mut process, connection) = LocalChromeProcess::launch(&LocalChrome::default()).await.expect("Chrome launches");
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let h = harness_on(connection, Config::default(), options).await.expect("harness");
+    h.page.navigate(&format!("{}unshown", hung_frame_site()), None).await.expect("navigate");
+    wait_until(|| async { h.session.frame_sessions().len() == 4 }, 5.0).await;
+    observe_until(&h.page, "Sign in").await;
+    let (_, frame) = h.session.frame_sessions().into_iter().next().expect("the frame's session");
+    eval_active(&h.session, "for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage(1, '*')")
+        .await;
+    let answers = || async { timeout(Duration::from_millis(250), eval_value(&h.session, &frame, "1")).await.is_ok() };
+    wait_until(|| async { !answers().await }, 5.0).await;
+    let started = Instant::now();
+    let observation = h.observe().await;
+    let elapsed = started.elapsed().as_secs_f64();
+    assert!(elapsed < seams::frame_read_seconds(), "{elapsed}");
+    assert_eq!(observation.inaccessible_frames, 0, "{observation:?}");
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Sign in") && capture.inaccessible_frames == 0, "{capture:?}");
+    assert!(!trace.events().iter().any(|e| e["event"] == "frame_unread"), "{:?}", trace.events());
+    h.close().await;
+    process.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hidden_frame_that_is_shown_is_waited_on_again() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&format!("{}reveal", hung_frame_site()), None).await.expect("navigate");
+    wait_until(|| async { !h.session.frame_sessions().is_empty() }, 5.0).await;
+    let observation = h.observe().await;
+    let started = Instant::now();
+    h.page.act(&targeted(Operation::Click, &find(&observation, "Pay").id), &observation).await.expect("act");
+    // The step itself waits for the second document, which takes a second to arrive.
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+    let shown = h.observe().await;
+    assert!(has(&shown, "Card number"), "{shown:?}");
+    h.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -544,7 +669,7 @@ async fn test_a_same_origin_iframe_stamps_the_document_clock_and_ignores_a_rewri
     eval_active(&h.session, NESTED_FRAMES).await;
     h.observe().await;
     let inner = "document.querySelector('iframe').contentDocument.querySelector('iframe').contentDocument";
-    let clock = || eval_active(&h.session, "[__fastbrowse.lastMutation, __fastbrowse.rev]");
+    let clock = || common::eval_read(&h.session, "[__fastbrowse.lastMutation, __fastbrowse.rev]");
     let settled = || async { sleep(Duration::from_millis(100)).await };
     eval_active(&h.session, &format!("{inner}.getElementById('day').setAttribute('data-same', 'a')")).await;
     settled().await;
@@ -943,22 +1068,21 @@ async fn test_a_settle_traces_how_it_ended() {
 /// answered from the read it kept. `CdpPage` looks the function up in that slot on every read, so the wrapper sees them
 /// all. Called after an observation, which is what installs the script in the document.
 async fn count_reads(h: &Harness) {
-    common::eval_active(
+    common::eval_read(
         &h.session,
         "(() => { const scripts = globalThis.__fastbrowseScripts; const key = Object.keys(scripts)[0]; \
          const installed = scripts[key]; globalThis.__fbReads = { total: 0, unchanged: 0, delta: 0 }; \
          scripts[key] = (mode, base) => { const read = installed(mode, base); \
-         if (mode === 'listeners') return read; globalThis.__fbReads.total++; \
+         globalThis.__fbReads.total++; \
          if (read && read.unchanged) globalThis.__fbReads.unchanged++; \
          if (read && read.control_delta) globalThis.__fbReads.delta++; return read; }; })()",
     )
     .await;
 }
 
-/// How many reads the main frame has made, and how many it answered from the read it kept. A document's listener
-/// reading (snapshot.js `listeners`) reads no page, and a new frame document asks for it in every page world.
+/// How many reads the main frame has made, and how many it answered from the read it kept.
 async fn reads(h: &Harness) -> (i64, i64) {
-    let value = common::eval_active(&h.session, "globalThis.__fbReads").await;
+    let value = common::eval_read(&h.session, "globalThis.__fbReads").await;
     (value["total"].as_i64().unwrap_or(-1), value["unchanged"].as_i64().unwrap_or(-1))
 }
 
@@ -987,10 +1111,10 @@ async fn test_an_unchanged_page_is_served_from_the_read_it_kept() {
 async fn test_a_changed_card_keeps_its_siblings_structural_queries() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
-    eval_active(&h.session, r#"document.body.innerHTML = '<article id=changed><h2>First</h2><button>Open</button></article><article id=stable><h2>Second</h2><button>Open</button></article>';globalThis.stableQueries = 0;const original = Element.prototype.querySelectorAll;Element.prototype.querySelectorAll = function(selector) {if(this.id === 'stable') globalThis.stableQueries++; return original.call(this, selector)}"#).await;
+    common::eval_read(&h.session, r#"document.body.innerHTML = '<article id=changed><h2>First</h2><button>Open</button></article><article id=stable><h2>Second</h2><button>Open</button></article>';globalThis.stableQueries = 0;const original = Element.prototype.querySelectorAll;Element.prototype.querySelectorAll = function(selector) {if(this.id === 'stable') globalThis.stableQueries++; return original.call(this, selector)}"#).await;
     let before = h.observe().await;
-    assert!(eval_active(&h.session, "globalThis.stableQueries").await.as_u64().unwrap() > 0);
-    eval_active(
+    assert!(common::eval_read(&h.session, "globalThis.stableQueries").await.as_u64().unwrap() > 0);
+    common::eval_read(
         &h.session,
         "globalThis.stableQueries = 0; document.querySelector('#changed h2').textContent = 'Updated'",
     )
@@ -999,11 +1123,15 @@ async fn test_a_changed_card_keeps_its_siblings_structural_queries() {
     assert!(before.controls.iter().any(|c| c.context.as_deref() == Some("First")));
     assert!(after.controls.iter().any(|c| c.context.as_deref() == Some("Updated")));
     assert!(after.controls.iter().any(|c| c.context.as_deref() == Some("Second")));
-    assert_eq!(eval_active(&h.session, "globalThis.stableQueries").await, json!(0));
-    eval_active(&h.session, "globalThis.savedCard = document.querySelector('#stable'); savedCard.remove(); true").await;
-    eval_active(&h.session, "savedCard.innerHTML = '<p>Wrong fallback</p><h2>Replacement</h2><button>Open</button>'")
+    assert_eq!(common::eval_read(&h.session, "globalThis.stableQueries").await, json!(0));
+    common::eval_read(&h.session, "globalThis.savedCard = document.querySelector('#stable'); savedCard.remove(); true")
         .await;
-    eval_active(&h.session, "document.body.appendChild(savedCard); true").await;
+    common::eval_read(
+        &h.session,
+        "savedCard.innerHTML = '<p>Wrong fallback</p><h2>Replacement</h2><button>Open</button>'",
+    )
+    .await;
+    common::eval_read(&h.session, "document.body.appendChild(savedCard); true").await;
     let reinserted = h.observe().await;
     assert!(reinserted.controls.iter().any(|c| c.context.as_deref() == Some("Replacement")));
     h.close().await;
@@ -1013,9 +1141,9 @@ async fn test_a_changed_card_keeps_its_siblings_structural_queries() {
 async fn test_a_changed_subtree_reuses_the_document_walk() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
-    eval_active(&h.session, r#"document.body.innerHTML = '<article id=changed><button>First</button></article><article id=stable><button>Second</button></article>';globalThis.documentWalks = 0;globalThis.stableChildReads = 0;const original = Document.prototype.querySelectorAll;Document.prototype.querySelectorAll = function(selector) {if(selector === '*') documentWalks++;return original.call(this,selector)};const children = Object.getOwnPropertyDescriptor(Element.prototype,'firstElementChild');Object.defineProperty(Element.prototype,'firstElementChild',{...children,get(){if(this.id === 'stable')stableChildReads++;return children.get.call(this)}});true"#).await;
+    common::eval_read(&h.session, r#"document.body.innerHTML = '<article id=changed><button>First</button></article><article id=stable><button>Second</button></article>';globalThis.documentWalks = 0;globalThis.stableChildReads = 0;const original = Document.prototype.querySelectorAll;Document.prototype.querySelectorAll = function(selector) {if(selector === '*') documentWalks++;return original.call(this,selector)};const children = Object.getOwnPropertyDescriptor(Element.prototype,'firstElementChild');Object.defineProperty(Element.prototype,'firstElementChild',{...children,get(){if(this.id === 'stable')stableChildReads++;return children.get.call(this)}});true"#).await;
     h.observe().await;
-    assert!(eval_active(&h.session, "stableChildReads").await.as_u64().unwrap() > 0);
+    assert!(common::eval_read(&h.session, "stableChildReads").await.as_u64().unwrap() > 0);
     for script in [
         "document.querySelector('#changed').insertAdjacentHTML('beforeend','<button>Added</button>')",
         "document.querySelector('#changed').prepend(document.querySelector('#changed').lastChild)",
@@ -1031,13 +1159,13 @@ async fn test_a_changed_subtree_reuses_the_document_walk() {
         "document.documentElement.append(Object.assign(document.createElement('button'),{textContent:'After body'}))",
         "document.body.replaceWith(Object.assign(document.createElement('body'),{innerHTML:'<button>New body</button>'}))",
     ] {
-        eval_active(&h.session, "documentWalks = 0;stableChildReads = 0").await;
-        eval_active(&h.session, script).await;
+        common::eval_read(&h.session, "documentWalks = 0;stableChildReads = 0").await;
+        common::eval_read(&h.session, script).await;
         let after = h.observe().await;
         // The read derives nothing from the unchanged subtree, so its own walk is none; the one walk is the
         // fingerprint the page keeps of what it described, which a Wait decided on this observation compares.
-        assert_eq!(eval_active(&h.session, "documentWalks").await, json!(1), "{script}");
-        assert_eq!(eval_active(&h.session, "stableChildReads").await, json!(0), "{script}");
+        assert_eq!(common::eval_read(&h.session, "documentWalks").await, json!(1), "{script}");
+        assert_eq!(common::eval_read(&h.session, "stableChildReads").await, json!(0), "{script}");
         let other = fastbrowse_browser::page::CdpPage::new(h.session.clone(), Config::default());
         let mut full = other.observe().await.expect("full read");
         full.captured_at = after.captured_at;
@@ -1051,10 +1179,10 @@ async fn test_a_changed_subtree_reuses_the_document_walk() {
 async fn test_a_changed_name_does_not_derive_an_unrelated_name_again() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
-    eval_active(&h.session, r#"document.body.innerHTML = '<button id=changed-name>First</button><button id=stable-name>Second</button>';globalThis.stableNameReads = 0;const original = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes');Object.defineProperty(Node.prototype, 'childNodes', {...original, get() {if(this.id === 'stable-name') globalThis.stableNameReads++;return original.get.call(this)}});true"#).await;
+    common::eval_read(&h.session, r#"document.body.innerHTML = '<button id=changed-name>First</button><button id=stable-name>Second</button>';globalThis.stableNameReads = 0;const original = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes');Object.defineProperty(Node.prototype, 'childNodes', {...original, get() {if(this.id === 'stable-name') globalThis.stableNameReads++;return original.get.call(this)}});true"#).await;
     h.observe().await;
-    assert!(eval_active(&h.session, "globalThis.stableNameReads").await.as_u64().unwrap() > 0);
-    eval_active(
+    assert!(common::eval_read(&h.session, "globalThis.stableNameReads").await.as_u64().unwrap() > 0);
+    common::eval_read(
         &h.session,
         "globalThis.stableNameReads = 0; document.querySelector('#changed-name').firstChild.data = 'Updated'",
     )
@@ -1062,7 +1190,7 @@ async fn test_a_changed_name_does_not_derive_an_unrelated_name_again() {
     let after = h.observe().await;
     assert!(after.controls.iter().any(|c| c.label == "Updated"));
     assert!(after.controls.iter().any(|c| c.label == "Second"));
-    assert_eq!(eval_active(&h.session, "globalThis.stableNameReads").await, json!(0));
+    assert_eq!(common::eval_read(&h.session, "globalThis.stableNameReads").await, json!(0));
     h.close().await;
 }
 
@@ -1124,17 +1252,17 @@ async fn test_cached_structure_matches_full_reads_when_external_dependencies_cha
 async fn test_context_lines_do_not_normalize_an_unchanged_heading_again() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
-    eval_active(&h.session, r#"document.body.innerHTML = '<article><h2 id=changed-heading>First heading</h2><button>Open</button></article><article><h2>Second heading</h2><button>Open</button></article>';globalThis.stableNormalizations = 0;const original = String.prototype.replace;String.prototype.replace = function(...args) {if(String(this) === 'Second heading')stableNormalizations++;return original.apply(this,args)};true"#).await;
+    common::eval_read(&h.session, r#"document.body.innerHTML = '<article><h2 id=changed-heading>First heading</h2><button>Open</button></article><article><h2>Second heading</h2><button>Open</button></article>';globalThis.stableNormalizations = 0;const original = String.prototype.replace;String.prototype.replace = function(...args) {if(String(this) === 'Second heading')stableNormalizations++;return original.apply(this,args)};true"#).await;
     h.observe().await;
-    assert!(eval_active(&h.session, "stableNormalizations").await.as_u64().unwrap() > 0);
+    assert!(common::eval_read(&h.session, "stableNormalizations").await.as_u64().unwrap() > 0);
     for script in [
         "document.querySelector('#changed-heading').firstChild.data = 'Current heading'",
         "document.querySelector('#changed-heading').style.display = 'none'",
     ] {
-        eval_active(&h.session, "stableNormalizations = 0").await;
-        eval_active(&h.session, script).await;
+        common::eval_read(&h.session, "stableNormalizations = 0").await;
+        common::eval_read(&h.session, script).await;
         let after = h.observe().await;
-        assert_eq!(eval_active(&h.session, "stableNormalizations").await, json!(0));
+        assert_eq!(common::eval_read(&h.session, "stableNormalizations").await, json!(0));
         let other = fastbrowse_browser::page::CdpPage::new(h.session.clone(), Config::default());
         let mut full = other.observe().await.expect("full read");
         full.captured_at = after.captured_at;
@@ -1162,10 +1290,10 @@ async fn test_cached_names_match_full_reads_when_dom_css_and_live_inputs_change(
         "document.querySelector('#wrapper').hidden = false;document.querySelector('#wrapper').insertAdjacentHTML('beforeend', '<input>')",
         "document.querySelector('#wrapper input:last-child').type = 'hidden'",
     ] {
-        eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
         eval_active(&h.session, script).await;
         let observed = h.observe().await;
-        let counts = eval_active(&h.session, "globalThis.__fbReads").await;
+        let counts = common::eval_read(&h.session, "globalThis.__fbReads").await;
         assert_eq!(counts["total"], json!(1), "{script}: {counts}");
         assert_eq!(counts["delta"], json!(1), "{script}: {counts}");
         let other = fastbrowse_browser::page::CdpPage::new(h.session.clone(), Config::default());
@@ -1192,7 +1320,7 @@ async fn test_a_custom_element_upgrade_renews_native_label_ownership() {
     .await;
     let after = h.observe().await;
     assert_eq!(eval_active(&h.session, "document.querySelector('label').control.localName").await, json!("x-name"));
-    let counts = eval_active(&h.session, "globalThis.__fbReads").await;
+    let counts = common::eval_read(&h.session, "globalThis.__fbReads").await;
     assert_eq!(counts["total"], json!(1), "{counts}");
     assert_eq!(counts["delta"], json!(1), "{counts}");
     let other = fastbrowse_browser::page::CdpPage::new(h.session.clone(), Config::default());
@@ -1282,7 +1410,7 @@ async fn full_read(h: &Harness, observed: &Observation) -> Observation {
 
 /// Make `script`'s change, then check the next read derives it in full and the one after is kept again.
 async fn assert_the_change_is_read(h: &Harness, script: &str) {
-    eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+    common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
     h.session
         .send(
             "Runtime.evaluate",
@@ -1294,7 +1422,7 @@ async fn assert_the_change_is_read(h: &Harness, script: &str) {
     settle_events(h).await;
     let observed = h.observe().await;
     assert_eq!(reads(h).await, (1, 0), "{script} was served from the kept read");
-    eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+    common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
     h.observe().await;
     assert_eq!(reads(h).await, (1, 1), "the read after {script} was not kept");
     assert_eq!(observed, full_read(h, &observed).await, "{script}");
@@ -1343,7 +1471,7 @@ async fn test_a_registry_an_earlier_version_set_up_is_set_up_again() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
     // What an earlier version left on a page it read: change tracking with no watch on other roots.
-    eval_active(
+    common::eval_read(
         &h.session,
         "document.body.innerHTML = '<div id=host></div>'; \
          document.querySelector('#host').attachShadow({mode:'open'}).innerHTML = '<button>Shadow</button>'; \
@@ -1403,7 +1531,7 @@ async fn test_a_read_inside_a_child_document_is_kept_and_never_serves_a_changed_
     // A change lets go of the kept read, so a removed child document is not held until the next look.
     eval_active(&h.session, "document.querySelector('#child').remove(); true").await;
     settle_events(&h).await;
-    assert_eq!(eval_active(&h.session, "globalThis.__fastbrowse.kept == null").await, json!(true));
+    assert_eq!(common::eval_read(&h.session, "globalThis.__fastbrowse.kept == null").await, json!(true));
     h.close().await;
 }
 
@@ -1423,7 +1551,7 @@ async fn test_pointer_listener_changes_renew_a_saved_observation() {
         ),
         ("controller.abort()", false),
     ] {
-        eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
         eval_active(&h.session, script).await;
         let after = h.observe().await;
         assert_eq!(after.controls.iter().any(|c| c.label == "New target"), present, "{script}");
@@ -1437,30 +1565,65 @@ async fn test_pointer_listener_changes_renew_a_saved_observation() {
     h.close().await;
 }
 
+/// What only the page's world knows of an element is asked across worlds. An event each made an unchanged calendar cost
+/// the renderer twice what it did before the read had a world of its own, so a look asks about every element the last
+/// one needed at once: the questions a kept page costs do not grow with its controls.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_unchanged_page_asks_its_own_world_once_for_all_its_controls() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let mut asked = vec![];
+    for count in [5, 60] {
+        h.goto("/icons.html").await;
+        eval_active(
+            &h.session,
+            &format!(
+                "document.body.innerHTML = Array.from({{length: {count}}}, (_, i) => \
+                 `<div class=card>Card ${{i}}</div>`).join(''); \
+                 for (const e of document.querySelectorAll('.card')) e.addEventListener('click', () => {{}}); true"
+            ),
+        )
+        .await;
+        let first = h.page.observe().await.unwrap();
+        let cards = first.controls.iter().filter(|c| c.label.starts_with("Card ")).count();
+        assert_eq!(cards, count, "each listening card is a control");
+        common::eval_read(
+            &h.session,
+            "(() => { const native = EventTarget.prototype.dispatchEvent; globalThis.asks = 0; \
+             EventTarget.prototype.dispatchEvent = function (event) { globalThis.asks++; return native.call(this, event); }; })()",
+        )
+        .await;
+        h.page.observe().await.unwrap();
+        asked.push(common::eval_read(&h.session, "globalThis.asks").await.as_i64().unwrap());
+    }
+    assert!(asked[0] > 0, "the look asks the page's world");
+    assert_eq!(asked[0], asked[1], "questions asked of 5 and of 60 controls");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_saved_read_checks_the_callers_native_listener_capability() {
     let _turn = turn().await;
     let Some(h) = harness().await else { return };
-    let source = serde_json::to_string(include_str!("../js/snapshot.js")).expect("script");
-    let setup = format!(
-        "document.body.innerHTML = '<div id=target>New target</div><button>Open</button>';globalThis.probeRead = (0,eval)({source});globalThis.noAPI = {{listeners:null}};globalThis.withAPI = {{listeners:getEventListeners}};probeRead('snapshot-reuse',null,noAPI);true"
-    );
-    let active = h.session.active_session_id().expect("active session");
-    let result = h
-        .session
-        .send(
-            "Runtime.evaluate",
-            json!({"expression":setup,"returnByValue":true,"includeCommandLineAPI":true}),
-            Some(&active),
-        )
-        .await
-        .expect("setup");
-    assert!(result.get("exceptionDetails").is_none(), "{result}");
+    let page_function = h.session.snapshot().page_function.clone();
+    // Marked without the command line API, the page world has no `getEventListeners` to read listeners with.
+    eval_active(
+        &h.session,
+        &format!(
+            "document.body.innerHTML = '<div id=target>New target</div><button>Open</button>'; {page_function}('listeners')"
+        ),
+    )
+    .await;
+    let before = h.observe().await;
+    assert!(!before.controls.iter().any(|c| c.label == "New target"), "{:?}", before.controls);
+    count_reads(&h).await;
     eval_active(&h.session, "document.querySelector('#target').addEventListener('click', () => {})").await;
-    let after = eval_active(&h.session, "probeRead('snapshot-reuse',null,withAPI)").await;
-    assert!(after.get("unchanged").is_none(), "{after}");
-    assert!(after["controls"].as_array().expect("controls").iter().any(|c| c["label"] == "New target"));
-    h.close().await;
+    let active = h.session.active_session_id().expect("active session");
+    let mark = json!({"expression": format!("{page_function}('listeners')"), "includeCommandLineAPI": true});
+    h.session.send("Runtime.evaluate", mark, Some(&active)).await.expect("mark");
+    let after = h.observe().await;
+    assert_eq!(reads(&h).await, (1, 0), "a read kept without the listener API served one with it");
+    assert!(after.controls.iter().any(|c| c.label == "New target"), "{:?}", after.controls);
+    h.close().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1491,7 +1654,7 @@ async fn test_render_changes_without_dom_mutations_match_full_observations() {
         "internals.get(document.querySelector('#target')).states.clear();internals.get(document.querySelector('#target')).states.add('short-name')",
         "internals.get(document.querySelector('#hover')).states.add('armed')",
     ] {
-        eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
         eval_active(&h.session, script).await;
         assert_eq!(eval_active(&h.session, "domChanges").await, json!(0), "{script}");
         let after = h.observe().await;
@@ -1518,7 +1681,7 @@ async fn test_scroll_render_changes_without_dom_mutations_match_full_observation
         let clean = h.observe().await;
         assert!(clean.controls.iter().any(|control| control.label == "Vertical scroll area: Reviews"));
         assert!(clean.controls.iter().any(|control| control.label == "Vertical scroll area: Page"));
-        eval_active(&h.session, "globalThis.__fbReads={total:0,unchanged:0,delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads={total:0,unchanged:0,delta:0}").await;
         let script = format!("scroller.internals.states.add('{state}')");
         eval_active(&h.session, &script).await;
         assert_eq!(eval_active(&h.session, "domChanges").await, json!(0), "{script}");
@@ -1532,7 +1695,7 @@ async fn test_scroll_render_changes_without_dom_mutations_match_full_observation
         full.captured_at = after.captured_at;
         assert_eq!(after, full, "{script}");
         h.observe().await;
-        eval_active(&h.session, "globalThis.__fbReads={total:0,unchanged:0,delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads={total:0,unchanged:0,delta:0}").await;
         let mut unchanged = h.observe().await;
         assert_eq!(reads(&h).await, (1, 1), "{script}");
         unchanged.captured_at = after.captured_at;
@@ -1571,7 +1734,7 @@ async fn test_custom_control_properties_without_events_match_full_observations()
     h.observe().await;
     count_reads(&h).await;
     for script in ["field.value = 'Second'", "field.required = true", "field.readOnly = true"] {
-        eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
         eval_active(&h.session, script).await;
         assert_eq!(eval_active(&h.session, "domChanges").await, json!(0), "{script}");
         let after = h.observe().await;
@@ -1593,9 +1756,9 @@ async fn test_a_changed_frame_sends_control_deltas() {
     h.observe().await;
     let function = h.session.snapshot().function.clone();
     // Taken before the change, which lets go of the kept read.
-    eval_active(&h.session, "const {document_key, read} = globalThis.__fastbrowse.kept.snapshot; globalThis.__fbBase = {document_key, read}; true").await;
+    common::eval_read(&h.session, "const {document_key, read} = globalThis.__fastbrowse.kept.snapshot; globalThis.__fbBase = {document_key, read}; true").await;
     eval_active(&h.session, "document.querySelector('button').textContent = 'After'").await;
-    let delta = eval_active(&h.session, &format!("{function}('snapshot-delta', globalThis.__fbBase)")).await;
+    let delta = common::eval_read(&h.session, &format!("{function}('snapshot-delta', globalThis.__fbBase)")).await;
     let rows = delta["control_delta"]["controls"].as_array().expect("a control delta");
     assert_eq!(rows.iter().filter(|row| row.is_object()).count(), 1, "{delta}");
     assert_eq!(rows.iter().filter(|row| row.is_i64()).count(), 1, "{delta}");
@@ -1605,7 +1768,7 @@ async fn test_a_changed_frame_sends_control_deltas() {
     let observed = h.observe().await;
     assert!(observed.controls.iter().any(|control| control.label == "Newest"));
     assert!(observed.controls.iter().any(|control| control.label == "Stable"));
-    let counts = eval_active(&h.session, "globalThis.__fbReads").await;
+    let counts = common::eval_read(&h.session, "globalThis.__fbReads").await;
     assert_eq!(counts["total"], json!(1), "{counts}");
     assert_eq!(counts["delta"], json!(0), "{counts}");
     h.close().await;
@@ -1628,10 +1791,10 @@ async fn test_delta_observations_match_full_reads_after_structural_and_live_chan
         "document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'}).innerHTML = '<button>Shadow</button>'",
         "document.querySelector('div').shadowRoot.querySelector('button').textContent = 'Shadow changed'",
     ] {
-        eval_active(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
+        common::eval_read(&h.session, "globalThis.__fbReads = {total:0, unchanged:0, delta:0}").await;
         eval_active(&h.session, script).await;
         let observed = h.observe().await;
-        let counts = eval_active(&h.session, "globalThis.__fbReads").await;
+        let counts = common::eval_read(&h.session, "globalThis.__fbReads").await;
         assert_eq!(counts["total"], json!(1), "{script}: {counts}");
         assert_eq!(counts["delta"], json!(1), "{script}: {counts}");
         let other = fastbrowse_browser::page::CdpPage::new(h.session.clone(), Config::default());
@@ -1820,11 +1983,11 @@ async fn test_form_state_a_script_sets_without_an_event_is_not_served_from_a_kep
         )
         .await;
         let before = h.observe().await;
-        let live_before = eval_active(&h.session, "globalThis.__fastbrowse.live()").await;
+        let live_before = common::eval_read(&h.session, "globalThis.__fastbrowse.live()").await;
         eval_active(&h.session, script).await;
         assert_ne!(
             live_before,
-            eval_active(&h.session, "globalThis.__fastbrowse.live()").await,
+            common::eval_read(&h.session, "globalThis.__fastbrowse.live()").await,
             "{kind}: the retained live check held stale property values"
         );
         let after = h.observe().await;

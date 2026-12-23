@@ -5,12 +5,15 @@ package dev.agentlabs.fastbrowse.protocol;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * A browser warning with only a closed operation and failure kind; it contains no page or transport text.
+ * A browser warning with only a closed operation, failure and reason; it contains no page or transport text.
+ *
+ * @param reason None when the browser gave no refusal fastbrowse can name.
  */
 public record BrowserWarningEvent(
     @JsonProperty("type") String type,
     @JsonProperty("operation") BrowserWarningOperation operation,
-    @JsonProperty("failure") BrowserWarningFailure failure) {
+    @JsonProperty("failure") BrowserWarningFailure failure,
+    @JsonProperty("reason") BrowserWarningReason reason) {
 
     /** A builder for a {@code BrowserWarningEvent}, every field unset. */
     public static Builder builder() {
@@ -22,6 +25,7 @@ public record BrowserWarningEvent(
         private String type;
         private BrowserWarningOperation operation;
         private BrowserWarningFailure failure;
+        private BrowserWarningReason reason;
 
         private Builder() {}
 
@@ -40,8 +44,13 @@ public record BrowserWarningEvent(
             return this;
         }
 
+        public Builder reason(BrowserWarningReason reason) {
+            this.reason = reason;
+            return this;
+        }
+
         public BrowserWarningEvent build() {
-            return new BrowserWarningEvent(type, operation, failure);
+            return new BrowserWarningEvent(type, operation, failure, reason);
         }
     }
 }

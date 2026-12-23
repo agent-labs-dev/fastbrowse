@@ -3,9 +3,9 @@ title: When a browser agent should stop, not act
 description: fastbrowse stops before actions classified as irreversible, ending needs_input with exit 5. What that default protects, and when to use --authorize.
 topic: How the agent acts
 published: 2026-11-14
-updated: 2026-12-21
+updated: 2026-12-22
 verifiedAgainst: v0.13.0
-verifiedOn: 2026-12-21
+verifiedOn: 2026-12-22
 ---
 
 A browser agent needs to distinguish a price lookup from a purchase. fastbrowse stops before actions classified as irreversible, such as submitting an order, paying, deleting data, sending a message or signing out, unless the run is authorized. It can still fill fields and make reversible changes. Classification can miss a change, so state read-only constraints in your task and check important actions yourself.
@@ -26,7 +26,7 @@ Only `complete` exits 0. The full table, including the statuses that stop before
 
 ## Opting in, one run at a time
 
-`--authorize` lets a run submit, pay, delete, send or sign out when Jev judges that the task asks for the action. It does not override a task that says to change nothing, not to download, or not to take an action, such as "do not click Upload", so a task carrying its own constraint is still refused. When a commit depends on an earlier step, Jev checks the page and action outcomes to see whether that step happened and, when the task waits on the site's answer to it, whether the page shows that answer; the commit goes ahead only once both hold. The `requested` question receives the executed steps in order, so the task's word for a step reaches the button it names, and it counts a step that what the task asks cannot take effect without, such as the save button of a crop dialog that a requested upload opened. After a run makes a requested commit, it refuses an extra unrequested commit and tells the driver, which can choose another step or finish. A press that Chrome sent no click for, because the page replaced the button while it was held down, is not counted as a commit made: the run may press that control again, and the page check refuses the retry once the page shows it done. When the first press went ahead because a person approved it, the retry goes back to that person instead.
+`--authorize` lets a run submit, pay, delete, send or sign out when Jev judges that the task asks for the action. It does not override a task that says to change nothing, not to download, or not to take an action, such as "do not click Upload", so a task carrying its own constraint is still refused. A task that says not to mark anything as read also refuses a click that would open a message or notification. When a commit depends on an earlier step, Jev checks the page and action outcomes to see whether that step happened and, when the task waits on the site's answer to it, whether the page shows that answer; the commit goes ahead only once both hold. The `requested` question receives the executed steps in order, so the task's word for a step reaches the button it names, and it counts a step that what the task asks cannot take effect without, such as the save button of a crop dialog that a requested upload opened. After a run makes a requested commit, it refuses an extra unrequested commit and tells the driver, which can choose another step or finish. A press that Chrome sent no click for, because the page replaced the button while it was held down, is not counted as a commit made: the run may press that control again, and the page check refuses the retry once the page shows it done. When the first press went ahead because a person approved it, the retry goes back to that person instead.
 
 ```sh
 export SAUCE_PASSWORD=secret_sauce

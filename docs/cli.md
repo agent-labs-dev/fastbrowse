@@ -190,7 +190,9 @@ fastbrowse "Find my last order's delivery date. Do not change anything." \
 ```
 
 `--attach` drives the window you have open instead of a tab of its own, and `--target-match TEXT` picks the window
-whose title or URL contains `TEXT`.
+whose title or URL contains `TEXT`. If the extension cannot attach, the error identifies the selected tab
+by ID (such as `fbx-tab-7`) and includes the browser's reason. Open the page in a fresh tab and narrow
+the match so only the new tab matches.
 
 #### Watching and stopping a run
 
@@ -274,9 +276,39 @@ reproduce, use a separate Chrome profile with only fastbrowse installed.
 
 ### A profile of its own
 
-The extension uses the profile of the Chrome it is installed in, so sign in there. For a kept profile apart from
-your everyday Chrome, use an SDK: `chrome=LocalChrome(profile=..., headed=True)` in Python (see
-[Embed it](../README.md#embed-it)) keeps the sign-in between runs; the CLI refuses `--profile` and `--headed`.
+The extension uses the profile of the Chrome it is installed in, so sign in there. The CLI refuses `--profile` and
+`--headed`. For a Chrome apart from your everyday one, such as a disposable browser for an app served on
+`localhost`, use the Python SDK. This script reads a page from `http://localhost:3000` in headless Chrome, which
+needs no display and no extension:
+
+```python
+import asyncio
+
+from fastbrowse import run_task
+from fastbrowse.models import Limits, LocalChrome
+
+
+async def main() -> None:
+    result = await run_task(
+        "Read the page title",
+        start="http://localhost:3000",
+        chrome=LocalChrome(),  # headless, with a fresh profile deleted after the run
+        browser=True,  # start Chrome at once rather than reading the page over HTTP first
+        limits=Limits(max_dollars=0.10),
+    )
+    print(result.status, result.answer)
+
+
+asyncio.run(main())
+```
+
+Save it as `read_title.py`, set the CLI's model keys in the environment or `.env`, and run it with Chrome installed:
+
+```sh
+uv run --no-project --python 3.13 --with fastbrowse python read_title.py
+```
+
+To keep a sign-in between runs, pass `LocalChrome(profile=Path("chrome-profile"))` (`from pathlib import Path`).
 
 On a cloud browser, `--cloud --cloud-profile prof_1234` runs as a [Browser Use Cloud](https://cloud.browser-use.com)
 profile someone signed in once. The run inherits its cookies and no model sees a credential.
@@ -360,7 +392,7 @@ with no cloud API keys.
    `FASTBROWSE_LLM_BASE_URL` also overrides the default localhost address for `ollama`, `lmstudio` and `vllm`.
 2. **Point the decision model at a local System One host (`POST /v1/systemone`):**
    - **Self-hosted Jev or another custom System One server:** Set `FASTBROWSE_DECISION_SOURCE=custom`,
-     `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.14`).
+     `FASTBROWSE_DECISION_BASE_URL` and `FASTBROWSE_DECISION_MODEL` (for example `jev-1.16`).
    - **Ollama decision model:** Set `FASTBROWSE_DECISION_SOURCE=ollama` (defaults to `http://localhost:11434`;
      override with `FASTBROWSE_DECISION_BASE_URL`) and `FASTBROWSE_DECISION_MODEL`.
    - **The driver LLM:** Set `FASTBROWSE_DECISION_SOURCE=llm`, and the local LLM answers the gates' questions too.
@@ -373,7 +405,7 @@ export FASTBROWSE_LLM_MODEL=Qwen/Qwen3-32B
 
 export FASTBROWSE_DECISION_SOURCE=custom
 export FASTBROWSE_DECISION_BASE_URL=http://127.0.0.1:8080
-export FASTBROWSE_DECISION_MODEL=jev-1.14
+export FASTBROWSE_DECISION_MODEL=jev-1.16
 ```
 
 Key details for local and private-network runs:

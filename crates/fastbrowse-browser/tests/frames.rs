@@ -11,7 +11,9 @@ use std::time::Duration;
 use fastbrowse_browser::error::BrowserError;
 use fastbrowse_browser::session::{BrowserSession, SessionOptions};
 use fastbrowse_browser::testing;
-use fastbrowse_core::models::{BrowserWarningEvent, BrowserWarningFailure, BrowserWarningOperation, FrameHandler};
+use fastbrowse_core::models::{
+    BrowserWarningEvent, BrowserWarningFailure, BrowserWarningOperation, BrowserWarningReason, FrameHandler,
+};
 use lifecycle_support::{FakeChrome, Reply};
 use serde_json::json;
 use tokio::sync::watch;
@@ -299,6 +301,29 @@ async fn test_live_view_failures_are_warnings_and_leave_the_session_usable() {
         let serialized = serde_json::to_string(&*warnings).unwrap();
         assert!(!serialized.contains("secret"), "typed warning leaked transport text: {serialized}");
     }
+}
+
+#[tokio::test]
+async fn test_a_not_attached_refusal_reaches_the_warning_handler_with_its_reason() {
+    let fake = FakeChrome::start().await;
+    fake.fail("Page.startScreencast", Reply::NotAttached);
+    let on_frame: FrameHandler = Arc::new(|_frame| Box::pin(async {}));
+    let warnings = Arc::new(Mutex::new(Vec::<BrowserWarningEvent>::new()));
+    let options = SessionOptions {
+        on_frame: Some(on_frame),
+        on_warning: Some({
+            let warnings = warnings.clone();
+            Arc::new(move |warning| warnings.lock().unwrap().push(warning))
+        }),
+        ..Default::default()
+    };
+    let session = fake.session_with(fake.connection(), options).await;
+    settle(&session).await;
+    session.close().await.unwrap();
+    let warnings = warnings.lock().unwrap();
+    let warning = warnings.iter().find(|w| w.operation == BrowserWarningOperation::ScreencastStart).unwrap();
+    assert_eq!(warning.failure, BrowserWarningFailure::ContextLost);
+    assert_eq!(warning.reason, Some(BrowserWarningReason::NotAttached));
 }
 
 #[tokio::test(flavor = "multi_thread")]

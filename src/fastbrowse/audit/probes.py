@@ -19,11 +19,9 @@ from pydantic import ValidationError
 from fastbrowse.audit.cases import CLI_FLAGS
 from fastbrowse.models import (
     CliResult,
-    CostBreakdown,
     Limits,
     LocalChrome,
     RunResult,
-    Status,
 )
 
 
@@ -37,18 +35,6 @@ def _mcp() -> str:
 
 def _run(argv: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
-
-
-def _result(status: Status = Status.COMPLETE) -> RunResult:
-    return RunResult(
-        status=status,
-        answer="done",
-        data=None,
-        evidence=(),
-        steps=(),
-        cost=CostBreakdown(lines=()),
-        artifacts=(),
-    )
 
 
 def cli_surface() -> dict[str, Any]:

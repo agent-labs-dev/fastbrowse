@@ -513,28 +513,6 @@ EXCLUSION_KIND_SCHEMA = 10
 words."""
 
 
-class CompetitorReference(PublicModel):
-    """Competitor rows measured once by a `refresh_competitors` campaign, checked in at `REFERENCE_PATH`. Later
-    campaigns read them only to publish them beside their own rows; no campaign runs these vendors otherwise. Public
-    fields only: the same rows a candidate carries, with task versions so a changed task is refused, not dropped."""
-
-    catalog_sha256: Digest
-    judge_policy: Identifier
-    task_versions: dict[Identifier, Annotated[int, Field(gt=0)]]
-    arms: Annotated[list[ReferenceArm], Field(min_length=1)]
-    rows: Annotated[list[Row], Field(min_length=1)]
-
-    @model_validator(mode="after")
-    def closed(self) -> Self:
-        named = {a.arm for a in self.arms}
-        if named & set(FASTBROWSE_ARMS) or {r.arm for r in self.rows} != named:
-            raise ValueError("a competitor reference holds exactly the rows of its named competitors")
-        return self
-
-
-REFERENCE_PATH = "docs/results/competitor-reference.json"
-
-
 class Candidate(PublicModel):
     schema_version: Literal[2, 3, 4, 5, 6, 7, 8, 9, 10]
     campaign_id: Identifier

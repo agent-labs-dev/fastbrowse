@@ -133,10 +133,12 @@ async fn an_owned_local_run_applies_viewport_before_its_first_decision() {
     let start = "data:text/html,<body><script>document.body.textContent=innerWidth+'x'+innerHeight</script>";
     for (width, height) in [(640, 480), (1024, 700)] {
         let (driver, seen) = Shown::new("", 0);
+        let trace = fastbrowse_core::telemetry::Trace::collecting();
         let host = Host {
             jev: Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new()))),
             llm: Some(driver),
             settings: Some(Settings::from_sources::<&str, &str>(&[], None).unwrap()),
+            http: Some(Http::hyper().with_trace(trace.clone())),
             ..Host::default()
         };
         let task = RunTask {
@@ -151,6 +153,15 @@ async fn an_owned_local_run_applies_viewport_before_its_first_decision() {
         assert_eq!(result.status, Status::Error);
         let prompts = seen.lock().unwrap();
         assert!(prompts.iter().any(|prompt| prompt.contains(&format!("{width}x{height}"))), "shown: {prompts:?}");
+        // A trace accounts for the wait before the first page: the browser's start and the attach to it.
+        let events = trace.events();
+        let phases: Vec<&str> = events.iter().filter_map(|event| event["phase"].as_str()).collect();
+        let waited: Vec<&str> = phases
+            .iter()
+            .copied()
+            .filter(|phase| ["browser_start", "browser_attach", "open"].contains(phase))
+            .collect();
+        assert_eq!(waited, ["browser_start", "browser_attach", "open"], "{phases:?}");
     }
 }
 
@@ -230,6 +241,58 @@ async fn an_initial_http_failure_keeps_task_judgments_when_the_browser_opens() {
     assert_eq!(startup.load(Ordering::SeqCst), 1, "task judgments must survive a failed first fetch");
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|prompt| prompt.contains("The rendered value is 34.")), "shown: {seen:?}");
+}
+
+/// The page leaves while the run measures the control between moving the pointer onto it and pressing: Chrome answered
+/// that script "Inspected target navigated or closed", which ended the run. The measurement reads the element's `form`,
+/// so its getter leaves then, for another site, whose process takes over while this one is still busy in the getter.
+#[tokio::test]
+async fn a_navigation_before_a_press_is_shown_to_the_driver_and_the_run_goes_on() {
+    if fastbrowse_browser::adapters::local_chrome::find_chrome(None).is_none() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).await.unwrap_or(0);
+            let page = if String::from_utf8_lossy(&buffer[..read]).starts_with("GET /next") {
+                "<body>The page that came next.</body>".to_owned()
+            } else {
+                r#"<body><x-open role="button" tabindex="0" onmousemove="window.near = true" style="display:block;width:90px;height:30px">Open</x-open><script>
+                    customElements.define('x-open', class extends HTMLElement {
+                      get form() {
+                        if (!window.near || window.left) return;
+                        window.left = true;
+                        location.href = 'http://localhost:PORT/next';
+                        for (const until = Date.now() + 5000; Date.now() < until;);
+                      }
+                    });</script></body>"#
+                    .replace("PORT", &port.to_string())
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, reply.as_bytes()).await;
+        }
+    });
+    let (driver, seen) = Shown::new("click Open", 1);
+    let options = task(|o, h| {
+        o.start = Some(format!("http://127.0.0.1:{port}/"));
+        o.local = true;
+        o.launch = true;
+        o.browser = true;
+        h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new())));
+        h.llm = Some(driver.clone());
+    });
+    let result = run(options).await;
+    server.abort();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{result:?}");
+    assert!(seen[1].contains("The page that came next."), "{}", seen[1]);
+    assert!(seen[1].contains("control changed since observation"), "{}", seen[1]);
 }
 
 /// Answers whether the task answers a consent banner itself with the given probability, and everything else as the

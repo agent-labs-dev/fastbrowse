@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::acting::gate_questions;
-use super::helpers::{describe, unsent_fact};
+use super::helpers::{describe, unsent_fields};
 use super::state::{Edits, FailureCause, Flow, RunState, SiteFailure};
 use super::{Agent, Outcome};
 use crate::memory::{Fact, Notes};
@@ -124,6 +124,12 @@ fn agent() -> Agent {
 #[test]
 fn the_driver_is_told_a_tallys_kind_of_record_is_singular() {
     assert!(super::driver::SYSTEM.contains("the kind of one record, in the singular"));
+}
+
+#[test]
+fn the_driver_is_told_a_requested_passage_is_written_whole() {
+    // Told a claim is one sentence, the driver answered a long comment with its opening or its subject (#1848).
+    assert!(super::driver::SYSTEM.contains("is written in text whole, from its first word to its last"));
 }
 
 #[test]
@@ -617,7 +623,7 @@ fn test_a_typed_value_stays_unsent_through_reads_and_settings() {
     };
     let refused = HistoryEntry::new(Some(Operation::Done), None, StepOutcome::Failed, false);
     let history = [typed_into("Reference"), typed_into("Note"), tick, read, refused];
-    let fact = unsent_fact(&history, &page).expect("a fact");
+    let fact = super::helpers::unsent_fact(&unsent_fields(&history, &page)).expect("a fact");
     assert!(fact.contains("into Reference:"), "{fact}");
 }
 
@@ -625,9 +631,13 @@ fn test_a_typed_value_stays_unsent_through_reads_and_settings() {
 fn test_an_action_after_the_typing_may_have_sent_it() {
     let page = observation(&[holding("Reference", "REF-1")]);
     let pressed = HistoryEntry::new(Some(Operation::Click), Some("Send"), StepOutcome::Executed, false);
-    assert_eq!(unsent_fact(&[typed_into("Reference"), pressed.clone()], &page), None);
+    assert!(unsent_fields(&[typed_into("Reference"), pressed.clone()], &page).is_empty());
     let failed = HistoryEntry { outcome: StepOutcome::Failed, ..pressed };
-    assert!(unsent_fact(&[typed_into("Reference"), failed], &page).is_some());
+    assert_eq!(unsent_fields(&[typed_into("Reference"), failed], &page), ["Reference"]);
+    let unfilled = HistoryEntry { outcome: StepOutcome::Failed, ..typed_into("Reference") };
+    assert!(unsent_fields(std::slice::from_ref(&unfilled), &page).is_empty());
+    let left = HistoryEntry { left_text: Some("REF-1".into()), ..unfilled };
+    assert_eq!(unsent_fields(&[left], &page), ["Reference"], "a failed fill that left its text");
 }
 
 /// Two threads to reply in: the first reply's "Your reply was posted." still showed beside the second thread's open
@@ -1297,8 +1307,8 @@ async fn test_an_authorized_run_does_not_keep_a_change_the_task_did_not_ask_for(
 #[tokio::test]
 async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversible() {
     use fastbrowse_core::safety::ALLOWED;
-    let gate = ["irreversible", "forbidden", "conditional"];
-    let authorized_gate = ["irreversible", "forbidden", "requested", "conditional", "lasting"];
+    let gate = ["irreversible", "forbidden", "leaves", "received", "conditional"];
+    let authorized_gate = ["irreversible", "forbidden", "leaves", "received", "requested", "conditional", "lasting"];
     // (authorized, prohibits, forbidden, conditional, allowed, acts, questions in the gate request)
     for (authorized, prohibits, forbidden, conditional, allowed, acts, asked) in [
         (false, 0.99, Some(0.98), 0.01, None, false, gate.to_vec()),
@@ -1318,6 +1328,8 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             ("requested", 0.99),
             ("conditional", conditional),
             ("lasting", 0.01),
+            ("leaves", 0.98),
+            ("received", 0.01),
         ]);
         if let Some(forbidden) = forbidden {
             given.insert("forbidden", forbidden);
@@ -1378,6 +1390,38 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
     }
 }
 
+/// A run told to change nothing and mark nothing as read opened each notification in turn (#1849): Jev put the click
+/// itself at 0.28 to 0.53 forbidden, since the task never named it. Opening an item sent to the user is refused when
+/// the task leaves as it is what that changes; neither answer alone refuses, and a missing one never permits.
+#[tokio::test]
+async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
+    for (leaves, received, acts) in [
+        (Some(0.81), Some(0.93), false),
+        (Some(0.81), Some(0.02), true),
+        (Some(0.12), Some(0.93), true),
+        (None, Some(0.93), false),
+        (Some(0.81), None, false),
+    ] {
+        let mut given =
+            IndexMap::from([("irreversible", 0.02), ("prohibits", 0.99), ("forbidden", 0.41), ("conditional", 0.01)]);
+        given.extend(leaves.map(|p| ("leaves", p)));
+        given.extend(received.map(|p| ("received", p)));
+        let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
+        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        state.raw_task = "Summarise my notifications. Do not mark anything as read.".into();
+        state.prohibits = None;
+        let entry = button("Priya Shah commented on Roof repair");
+        let page = observation(std::slice::from_ref(&entry));
+        let gated = agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(entry))).await;
+        let case = format!("leaves {leaves:?}, received {received:?}");
+        assert_eq!(gated.is_ok(), acts, "{case}");
+        if let Err(flow) = gated {
+            assert!(matches!(flow, Flow::Unsure(_)), "{case}: refused for another step, not stopped");
+        }
+    }
+}
+
 /// Assigning a file can send it before any click: an input whose change handler uploads at once commits on the
 /// assignment. A file the task says not to attach is refused at the upload itself, and the gate is told which file.
 #[tokio::test]
@@ -1387,6 +1431,8 @@ async fn test_an_upload_the_task_says_not_to_make_is_refused_before_the_file_is_
             ("irreversible", 0.2),
             ("prohibits", 0.99),
             ("forbidden", forbidden),
+            ("leaves", 0.02),
+            ("received", 0.01),
             ("conditional", 0.01),
         ]);
         let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
@@ -2792,7 +2838,6 @@ async fn the_trace_of_two_reads_of_one_text_rebuilds_the_notes_a_composition_saw
         let evidence = fact.evidence.as_ref().expect("a read fact carries its evidence");
         assert_eq!(rebuilt.source_kind(evidence), state.notes.source_kind(evidence));
         assert_eq!(rebuilt.whole_record(evidence), state.notes.whole_record(evidence));
-        assert_eq!(rebuilt.whole_element(evidence), state.notes.whole_element(evidence));
         assert_eq!(rebuilt.steps_taken(evidence), state.notes.steps_taken(evidence));
         assert_eq!(rebuilt.table_blocks(evidence), state.notes.table_blocks(evidence));
         assert_eq!(rebuilt.source_fields(evidence).len(), state.notes.source_fields(evidence).len());
@@ -3297,6 +3342,13 @@ impl DecisionClient for IntentJev {
         assert_eq!(
             question.criteria.keys().map(String::as_str).collect::<Vec<_>>(),
             ["text", "image", "text_image", "carried_out"]
+        );
+        // "Read the page title" was judged carried out, and the run ended complete with no answer (#1847).
+        assert!(question.criteria["text"].to_string().contains("to read something with no further step"));
+        assert!(
+            question.criteria["carried_out"]
+                .to_string()
+                .contains("Reading is carrying something out only when it leads to such a step.")
         );
         let mut answers: IndexMap<String, Answer> = questions
             .iter()
@@ -4110,6 +4162,63 @@ async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
         assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{status}: {answer}");
         assert!(!stopped.evidence.is_empty(), "{status}: the partial answer cites what it read");
     }
+}
+
+/// A composer that keeps each request and writes one claim for each of three notes.
+struct WritesEveryNote(Mutex<Vec<Vec<Message>>>);
+
+impl LLMClient for WritesEveryNote {
+    fn generate_value<'a>(
+        &'a self,
+        _: LLMPurpose,
+        messages: &'a [Message],
+        schema: &'a dyn ResponseSchema,
+        _: Option<&'a Ledger>,
+    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
+        self.0.lock().unwrap().push(messages.to_vec());
+        Box::pin(async move {
+            let claims: Vec<_> = (0..3)
+                .map(|at| json!({"text": [{"prose": format!("Paragraph {at}.")}], "evidence_ids": [format!("e{at}")]}))
+                .collect();
+            let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
+            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
+        })
+    }
+}
+
+/// A run the driver gave up held a note for each paragraph of a description, and the answer composed from them cited
+/// the first alone (#1823): the composer is sent every note and told to cite each part of a value.
+#[tokio::test]
+async fn test_a_give_up_asks_the_composer_for_every_part_of_a_value_and_keeps_each_citation() {
+    let llm = Arc::new(WritesEveryNote(Mutex::new(Vec::new())));
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), llm.clone());
+    let mut state = run_state();
+    state.output_intent = super::state::OutputIntent::Text;
+    state.compose = true;
+    state.raw_task = "Report this addon's full description text exactly.".into();
+    let paragraphs = ["Draws the route on the map.", "Ships with every quest giver.", "Needs no other addon."];
+    let page = capture(&paragraphs.map(|text| (BlockKind::Paragraph, text)));
+    for (at, text) in paragraphs.iter().enumerate() {
+        state.notes.add(Fact::read(text, block_evidence(&page, &format!("s{at}")), FactReader::Code).answering());
+    }
+    let ledger = state.ledger.clone();
+    let stop = Flow::Stop(super::state::Stop::new(Status::Error, "Chat/give-up", "the gallery did not load"));
+    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+
+    let requests = llm.0.lock().unwrap();
+    let [system, user] = requests[0].as_slice() else { panic!("{:?}", requests[0]) };
+    assert!(system.content.contains("include every distinct part and cite the note that supplies it"));
+    for (at, text) in paragraphs.iter().enumerate() {
+        assert!(user.content.contains(text), "e{at} is missing: {}", user.content);
+    }
+    // The raw-notes fallback also returns all three as evidence, so the composed claims and their citations are what
+    // show the composer's answer was kept.
+    let answer = stopped.answer.unwrap_or_default();
+    for at in 0..paragraphs.len() {
+        assert!(answer.contains(&format!("Paragraph {at}.")), "{answer}");
+    }
+    let cited: Vec<&str> = stopped.citations.iter().map(|citation| citation.quote.as_str()).collect();
+    assert_eq!(cited, paragraphs, "{answer}");
 }
 
 /// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:
@@ -5548,6 +5657,30 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     );
 }
 
+/// A give-up as site_failed reports an outage only when code or Jev saw one: a harness grades a plain `Chat/give-up`
+/// as the agent's own result (#1878).
+#[tokio::test]
+async fn a_site_failed_give_up_names_an_outage_only_when_one_was_seen() {
+    use super::driver::{Act, GiveUp};
+    let give_up = || Act::GiveUp { status: GiveUp::SiteFailed, reason: "no results".into() };
+    for (response, pick, expected) in [
+        (200, "site_failed", (true, "SiteFailure/reported")),
+        (200, "", (true, "Chat/give-up")),
+        (404, "", (false, "Chat/give-up")),
+    ] {
+        let page = Observation { response_status: Some(response), ..at("https://shop.test/list", &[]) };
+        let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, pick));
+        let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        agent.note_effect(&mut state, &page);
+        let stop = match agent.dispatch(&mut state, &page, give_up(), None, None).await {
+            Err(Flow::Stop(stop)) => stop,
+            ended => panic!("{ended:?}"),
+        };
+        assert_eq!((stop.status, stop.retryable, stop.rule.as_str()), (Status::Error, expected.0, expected.1));
+    }
+}
+
 /// A driver that declined a task over HTTP did not find the page unreadable, so no browser run is opened to resume the
 /// same refusal, and it is not reported as a bot check (BU Bench bu2-008: a refusal over a site's scraping notice ended
 /// `blocked` with `wall_kind: bot_check` after a browser run repeated it). A give-up that names a bot check on a page
@@ -5570,6 +5703,21 @@ async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_che
     let mut state = run_state();
     let ended = agent.dispatch(&mut state, &page, give_up(GiveUp::BotCheck), None, None).await;
     assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{ended:?}");
+}
+
+/// Fetching the address just read answers with the same markup, so a driver that asks to load it again is given a
+/// browser. A challenge page served over HTTP was fetched a second time and then worked around.
+#[tokio::test]
+async fn test_a_goto_to_the_fetched_pages_own_address_opens_it_in_a_browser() {
+    use super::driver::Act;
+    let page = at("https://shop.test/basket", &[]);
+    for address in ["https://shop.test/basket", "/basket"] {
+        let fetched = Arc::new(Unfetchable { opens: true, ..Default::default() });
+        let agent = Agent::new(fetched.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+        let ended = agent.dispatch(&mut run_state(), &page, Act::Goto { url: address.into() }, None, None).await;
+        assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{address}: {ended:?}");
+        assert_eq!(*fetched.opened.lock().unwrap(), Vec::<String>::new(), "{address}: not fetched again");
+    }
 }
 
 fn status_of(status: super::driver::GiveUp) -> Status {
@@ -6229,8 +6377,11 @@ async fn a_done_on_a_text_task_with_no_answer_is_refused() {
 /// the typing ended, or None when it reported none.
 async fn typed_run(landed: Option<&str>) -> RunState {
     let page = LeavingPage {
-        landed: landed
-            .map(|element| fastbrowse_core::page::FillReceiver { element: element.into(), document: "doc-1".into() }),
+        landed: landed.map(|element| fastbrowse_core::page::FillReceiver {
+            element: element.into(),
+            document: "doc-1".into(),
+            value: None,
+        }),
         expected: Operation::Fill,
         now: std::sync::Mutex::new(Observation { document_key: "parent-doc".into(), ..observation(&[field("Date")]) }),
         left: observation(&[Control { value: Some("2026-11-04".into()), ..field("Date") }]),
@@ -6279,6 +6430,35 @@ async fn test_a_value_the_site_restored_after_a_later_typing_is_not_the_runs() {
     state.notes.remember_typing(1, "doc-1", "field", "2026-12-01");
     assert_eq!(typed_by(&state, "https://example.test/", "doc-1", "field", "2026-11-04"), None);
     assert_eq!(typed_by(&state, "https://example.test/", "doc-1", "field", "2026-12-01"), Some(1));
+}
+
+/// A page is judged against the typing of the time it was shown, not of the time it is quoted, and only the words the
+/// run typed are its own: a table row holds the site's words beside an edited cell's.
+#[tokio::test]
+async fn test_a_quote_is_the_runs_draft_by_what_its_field_held_when_shown_and_by_its_words() {
+    let mut state = typed_run(Some("field")).await;
+    let mut page = results_page_720("https://example.test/", "Date: 2026-11-04");
+    let control = fastbrowse_core::models::SourceControl {
+        role: "textarea".into(),
+        label: "Date".into(),
+        context: None,
+        document: Some("doc-1".into()),
+        held: vec![fastbrowse_core::models::Held { element: "field".into(), value: "2026-11-04".into() }],
+    };
+    page.blocks[1].control_context = Some(control.clone());
+    let mut quote = block_evidence(&page, "s1");
+    quote.control_context = Some(control);
+    state.notes.remember_shown(&page, 1);
+    state.notes.remember_typing(2, "doc-1", "field", "2026-12-01");
+    assert_eq!(state.notes.drafted_by_step(&quote, "2026-11-04"), Some(1));
+    assert_eq!(state.notes.drafted_by_step(&quote, "Date: 2026-11-04"), Some(1));
+    assert_eq!(state.notes.drafted_by_step(&quote, "Changes saved"), None);
+    // A held value keeps the U+FEFF an editor draws an empty line with, which a capture's blocks lose.
+    let held = vec![fastbrowse_core::models::Held { element: "field".into(), value: "Ship\n\u{feff}\nFriday".into() }];
+    quote.control_context =
+        quote.control_context.map(|control| fastbrowse_core::models::SourceControl { held, ..control });
+    state.notes.remember_typing(1, "doc-1", "field", "Ship\n\u{feff}\nFriday");
+    assert_eq!(state.notes.drafted_by_step(&quote, "Ship\n\nFriday"), Some(1));
 }
 
 /// A step that typed into a control records the page, the document and the control the browser reported the text in,
@@ -6755,6 +6935,36 @@ fn a_save_ignores_fills_from_before_the_form_was_last_opened() {
     assert!(action.contains("which held 'Second old', with 'Second new'"), "{action}");
     assert!(action.contains("clicking 'Edit second'"), "{action}");
     assert!(!action.contains("First"), "{action}");
+}
+
+/// A fill that failed but left its text in the field is what the save sends: left out as a failed step, the save was
+/// authorized without the text it would publish (#1856).
+#[test]
+fn a_save_states_the_text_a_failed_fill_left() {
+    let field = Control { form_id: Some("form".into()), ..holding("Message", "Ship Friday Bring snacks") };
+    let save = Control { form_id: Some("form".into()), submit_semantics: Some("{}".into()), ..button("Save") };
+    let asked = |left: Option<&str>| {
+        let filled = HistoryEntry {
+            outcome: StepOutcome::Failed,
+            form_id: field.form_id.clone(),
+            left_text: left.map(str::to_string),
+            before: Some("Ship Monday".into()),
+            ..typed_into(&describe(&field))
+        };
+        let controls = [field.clone(), save.clone()];
+        let steps = super::acting::steps_taken(std::slice::from_ref(&filled), None).as_str().to_string();
+        let (_, action, _) =
+            gate_questions(&[filled], Operation::Click, &save, None, &controls, "document", None, &unmasked);
+        (steps, action)
+    };
+    let (steps, action) = asked(Some("Ship Friday Bring snacks"));
+    assert!(action.contains("which held 'Ship Monday', with 'Ship Friday Bring snacks'"), "{action}");
+    assert!(steps.contains("which failed but left the field holding 'Ship Friday Bring snacks'"), "{steps}");
+    let (steps, action) = asked(Some("<secret>"));
+    assert!(!action.contains("the run replaced"), "{action}");
+    assert!(steps.contains("left the field holding a secret value"), "{steps}");
+    let (steps, action) = asked(None);
+    assert!(steps.is_empty() && !action.contains("the run replaced"), "{steps}{action}");
 }
 
 #[test]
@@ -8162,23 +8372,13 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
     let turns = llm.1.lock().unwrap().clone();
     let fetched = &turns[0];
     let resumed = &turns[1];
-    // The fetch run's turn and the reply it got are the start of the browser's first conversation, so the provider's
-    // cached prefix holds up to the page it was shown, which is cut to its title and address once the run moves on.
+    // The fetch run's turn and the reply it got are the start of the browser's first conversation, sent as they were,
+    // so the provider's cached prefix holds all of it.
     let kept = fetched.len() + 1;
     assert!(resumed.len() > kept, "the browser turn adds the switch and its page");
-    let (page, before) = fetched.split_last().unwrap();
-    for (before, after) in before.iter().zip(resumed) {
+    for (before, after) in fetched.iter().zip(resumed) {
         assert_eq!((&before.role, &before.content), (&after.role, &after.content));
     }
-    let cut = resumed[fetched.len() - 1].content.to_string();
-    let title = page.content.to_string();
-    let title = &title[..title.find("\nControls:").unwrap()];
-    let (head, named) = title.split_once("Page: ").unwrap();
-    let (name, address) = named.rsplit_once(' ').unwrap();
-    let line = format!(
-        "{head}(earlier page {name} at {address}: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
-    );
-    assert!(cut.starts_with(&line), "{cut}");
     assert!(
         resumed[kept - 1].content.contains(r#""tool":"click""#),
         "the fetch run's own reply: {:?}",

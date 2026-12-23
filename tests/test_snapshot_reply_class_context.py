@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 
 @pytest.mark.parametrize("card", ["li", "article", 'div role="listitem"', "div"])
@@ -29,13 +28,12 @@ def test_reply_class_modifier_keeps_the_reply_owner(card: str, title: str, root:
         f'<{card} class="{root}"><h3>Ruth</h3><p>Another comment.</p><button>Reply</button>'
         f"<button>Hide 5 Replies</button></{tag}></ul></section>"
     )
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
         try:
             page = browser.new_page()
             page.set_content(html)
-            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            observation = SnapshotReader(page).read()
         finally:
             browser.close()
     replies = [control.get("context") for control in observation["controls"] if control["label"] == "Reply"]

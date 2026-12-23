@@ -14,20 +14,20 @@ use data_encoding::BASE64;
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{
     Artifact, ArtifactKind, ArtifactSink, BrowserConnection, BrowserWarningEvent, BrowserWarningFailure,
-    BrowserWarningOperation, BrowserWarningTag, FrameHandler,
+    BrowserWarningOperation, BrowserWarningReason, BrowserWarningTag, FrameHandler,
 };
-use fastbrowse_core::origins::OriginGrant;
+use fastbrowse_core::origins::{OriginGrant, origin_of};
 use fastbrowse_core::page::{CaptchaSolve, Dialog, Tab};
 use fastbrowse_core::telemetry::Trace;
-use futures_util::future::{BoxFuture as FBoxFuture, try_join_all};
+use futures_util::future::{BoxFuture as FBoxFuture, join_all, try_join_all};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
-use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, Event, secs};
+use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, CdpError, Event, ProtocolFailure, browser_error, secs};
 use crate::error::BrowserError;
-use crate::page::LOAD_AWAITED_SECONDS;
+use crate::page::{FRAME_READ_SECONDS, LOAD_AWAITED_SECONDS};
 use crate::urlsplit::urlsplit;
 use crate::warn;
 
@@ -41,43 +41,93 @@ const BROWSER_INTERNAL_SCHEMES: [&str; 5] = ["chrome-extension", "chrome", "chro
 
 pub const SNAPSHOT_JS: &str = include_str!("../js/snapshot.js");
 pub const CAPTURE_JS: &str = include_str!("../js/capture.js");
+pub const PAGE_WORLD_JS: &str = include_str!("../js/page_world.js");
 /// What a call to the installed snapshot function throws in a document that never installed it.
 pub const SNAPSHOT_UNINSTALLED: &str = "fastbrowse: snapshot.js is not installed in this document";
-/// Thrown by snapshot.js's `snapshot` and `glance` before its `listeners` mode has run in the document.
+/// Thrown by snapshot.js's `snapshot` and `glance` while a document's page world has not kept `getEventListeners`.
 pub const LISTENERS_UNREAD: &str = "fastbrowse: listeners are not read in this document";
+/// The isolated world every page read runs in. A page's scripts can replace any built-in in their own world, and
+/// Salesforce's LWC replaces `getRootNode`, `contains` and `frameElement`: read through them, every read of such a page
+/// ended (#1780). This world has the browser's own, and Chrome creates it in each frame's document as it starts.
+pub const READ_WORLD: &str = "fastbrowse-read";
 
-/// snapshot.js, compiled once in each document and called by name after that.
+/// snapshot.js, compiled once in each document's read world and called by name after that, and page_world.js, its
+/// counterpart in the page's own world.
 ///
 /// Sent whole with every evaluate, its source cost about 3ms of transfer and compiling per call, and each call started
-/// again from unoptimized code. A document installs it as it starts, from the tracking script every new document runs;
-/// a document older than the session installs it when a call first finds it missing. The key names the source and the
-/// grant, so another build or another grant never calls this one's function.
+/// again from unoptimized code. A document installs both as it starts, from the scripts every new document runs; a
+/// document older than the session installs them when a call first finds them missing. The key names the sources, the
+/// grant and the names the two worlds talk by, so another build, grant or run never calls this one's function.
 #[derive(Debug, Clone)]
 pub struct SnapshotScript {
-    /// An expression that installs the function, if this document has none, and evaluates to it.
+    /// An expression that installs snapshot.js in the read world, if this document has none, and evaluates to it.
     pub install: String,
     /// An expression for the installed function, which throws `SNAPSHOT_UNINSTALLED` where there is none.
     pub function: String,
+    /// A statement that declares page_world.js in the page's world as `page_function`, which a document declares once.
+    pub page_declare: String,
+    /// The name page_world.js is declared by.
+    pub page_function: String,
 }
 
 impl SnapshotScript {
     /// `origins` is the grant as the page script reads it: `null`, or the sorted origins as a JSON list.
     pub fn new(origins: &str) -> Self {
-        let digest = crate::page::sha256_hex(&format!("{origins}\n{SNAPSHOT_JS}"));
+        // The event names the read world asks the page's by. Drawn for each run, so a page cannot listen for a question
+        // or forge an answer by name; its answers are hints about page data either way, never a gate's input.
+        let [ask, reply, page_function] = [(); 3].map(|()| {
+            let mut bytes = [0u8; 16];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+                .expect("the system random source is available");
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        });
+        let digest = crate::page::sha256_hex(&format!("{origins}\n{ask}\n{reply}\n{SNAPSHOT_JS}\n{PAGE_WORLD_JS}"));
         let key = py_json(&json!(&digest[..16]));
         let unread = py_json(&json!(LISTENERS_UNREAD));
+        let (ask, reply) = (py_json(&json!(ask)), py_json(&json!(reply)));
+        let page_function = format!("fastbrowse_{page_function}");
         Self {
             install: format!(
                 "((globalThis.__fastbrowseScripts ||= {{}})[{key}] ||= \
-                 (snapshot => {{ const own = {{ unread: {unread}, key: {key} }}; return (mode, base) => snapshot(mode, {origins}, own, base); }})({SNAPSHOT_JS}))"
+                 (snapshot => {{ const own = {{ unread: {unread}, ask: {ask}, reply: {reply} }}; return (mode, base) => snapshot(mode, {origins}, own, base); }})({SNAPSHOT_JS}))"
             ),
             function: format!(
                 "(globalThis.__fastbrowseScripts?.[{key}] ?? (() => {{ throw new Error({}); }})())",
                 py_json(&json!(SNAPSHOT_UNINSTALLED))
             ),
+            // A `const` of the document's own scripts, by a name drawn for the run: no property of the window, so a page
+            // can neither list it nor replace it. Kept on the window, it was one of the globals Salesforce's sandbox
+            // points at the page's own in the frame it makes: marking that frame called the page's script, which left the
+            // frame unread and the page without its listener reader (#1780). The event names are held in a closure, as a
+            // page can read a function's source.
+            page_declare: format!(
+                "const {page_function} = ((page, ask, reply) => {{ 'use strict'; \
+                 const own = {{ __proto__: null }}; return mode => page(mode, ask, reply, own); }})({PAGE_WORLD_JS}, {ask}, {reply});"
+            ),
+            page_function,
         }
     }
 }
+/// A document's `READ_WORLD`, as Chrome reported it.
+#[derive(Debug, Clone)]
+pub struct ReadWorld {
+    pub id: i64,
+    /// Empty when Chrome made the world without reporting it first. Context ids are reused across a tab's renderer
+    /// processes, so the unique id is the one that cannot reach another document's world.
+    pub unique: String,
+}
+
+impl ReadWorld {
+    /// Address a `Runtime.evaluate` to this world.
+    pub fn address(&self, params: &mut Value) {
+        if self.unique.is_empty() {
+            params["contextId"] = self.id.into();
+        } else {
+            params["uniqueContextId"] = self.unique.clone().into();
+        }
+    }
+}
+
 /// DuckDuckGo's autoconsent (MPL-2.0, vendored unmodified): refuses consent banners on known platforms and hides
 /// them before they paint, so neither the agent's steps nor a recording are spent on one. Its bundle detects other
 /// banners at "tier2", which clicks a banner's only button when that button accepts; refusing never consents, so
@@ -170,8 +220,6 @@ pub const INPUT_WATCH_FROM_START_JS: &str = "if (!globalThis.__watching) globalT
 pub const POPUP_ANNOUNCE_SECONDS: f64 = 5.0;
 /// The isolated world a blob or data download is read back in, out of reach of the page's scripts.
 const DOWNLOAD_WORLD: &str = "fastbrowse-download";
-/// The isolated world a tab's HTTP status is read in, out of reach of the page's scripts.
-pub const STATUS_WORLD: &str = "fastbrowse-status";
 
 // `Network` reports the requests a page makes itself, which is how a settle tells a page still answering an action
 // from one the action left as it was.
@@ -323,6 +371,19 @@ pub(crate) struct Popup {
     pub(crate) adopted: watch::Sender<Option<bool>>,
 }
 
+/// A request under way: its place in `requests_started`, and its type and origin for the settle trace.
+pub(crate) struct OpenRequest {
+    started: u64,
+    frame: String,
+    what: String,
+}
+
+/// The lifecycle generation a page change was reported at, and what reported it.
+pub(crate) struct Change {
+    mark: u64,
+    what: String,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     /// Insertion ordered: `tabs()` lists them in this order, and a closed active tab with neither
@@ -345,15 +406,17 @@ pub(crate) struct State {
     pub(crate) window_opens: u32,
     /// Fetch and XHR requests the run's pages have started, counted, for `requests_mark`.
     pub(crate) requests_started: u64,
-    /// (session, request id) -> its place in that count, for each such request not yet finished or failed.
-    pub(crate) requests_open: HashMap<(String, String), u64>,
+    /// (session, request id) -> each such request not yet finished or failed, ad requests apart.
+    pub(crate) requests_open: HashMap<(String, String), OpenRequest>,
     /// (session, request id) -> bytes of a declared body still to arrive, for each open request whose response has come.
     pub(crate) request_bytes_due: HashMap<(String, String), i64>,
-    /// (session, context id) -> unique id, for each world named `STATUS_WORLD` Chrome reported creating.
-    pub(crate) status_contexts: HashMap<(String, i64), String>,
     /// Session -> context id -> unique id, for each page world of a document that session shows: its own and every
-    /// same-process frame's, each of which reads its own listeners (snapshot.js `reader`).
+    /// same-process frame's, each of which reads its own listeners (page_world.js `listens`).
     pub(crate) main_worlds: HashMap<String, HashMap<i64, String>>,
+    /// Session -> frame id -> the `READ_WORLD` Chrome last reported creating in that frame's document.
+    pub(crate) read_worlds: HashMap<String, HashMap<String, ReadWorld>>,
+    /// Session -> the id of the frame whose document it shows, its own top frame.
+    pub(crate) root_frames: HashMap<String, String>,
     pub(crate) active_target_id: String,
     /// Set while the page may show a secret: frames are still acked, so the cast keeps pace, but not delivered.
     pub(crate) frames_withheld: bool,
@@ -408,6 +471,13 @@ pub(crate) struct State {
     /// The same for frames with a parent. A frame in a process of its own counts from its attach, under its own
     /// session.
     pub(crate) frames_loading: HashMap<(String, String), Instant>,
+    /// Frame id -> the origin it last asked to load, to name a frame that holds a settle.
+    pub(crate) frame_origins: HashMap<String, String>,
+    /// (session, frame id) -> the latest thing that frame reported that can change what a read finds, for
+    /// `settle_hold`.
+    pub(crate) changes: HashMap<(String, String), Change>,
+    /// Frames whose element had no area when last looked at, which show nothing and a look does not read.
+    pub(crate) unshown_frames: HashSet<String>,
     /// Frames with a parent.
     pub(crate) subframes: HashSet<String>,
     /// The CAPTCHA each target's solver has taken on in its current document and not solved, by target id.
@@ -504,7 +574,7 @@ impl BrowserSession {
             None => "null".to_owned(),
             Some(_) => py_json(&json!(origins)),
         });
-        let mut new_document_scripts = vec![format!("{}('fingerprint')", snapshot.install)];
+        let mut new_document_scripts = vec![format!("{} {}('install')", snapshot.page_declare, snapshot.page_function)];
         if options.refuse_cookie_banners {
             new_document_scripts.push(REFUSE_COOKIES_JS.clone());
         }
@@ -650,6 +720,7 @@ impl BrowserSession {
                     &self.0,
                     BrowserWarningOperation::FrameCallbackShutdown,
                     BrowserWarningFailure::Cancelled,
+                    None,
                     || warn("The frame callback ignored cancellation; closing without it"),
                 );
             }
@@ -885,6 +956,114 @@ impl BrowserSession {
         self.0.state.lock().unwrap().frame_sessions_of_active()
     }
 
+    /// The child frames a look reads: `frame_sessions` without ads and frames that show nothing, as of the last
+    /// `find_unshown_frames`.
+    pub(crate) fn read_frame_sessions(&self) -> Vec<(String, String)> {
+        self.0.state.lock().unwrap().read_frame_sessions()
+    }
+
+    /// Record which child frames of the active tab show nothing: their element has no area.
+    ///
+    /// Asked of each frame's parent, never of the frame: a tracking frame of no size whose renderer was busy answered
+    /// nothing for seconds, and every observation waited on it for text no one could see (#1870). Level by level, so
+    /// a frame inside one that shows nothing is not asked about either.
+    pub(crate) async fn find_unshown_frames(&self) {
+        let (mut pending, mut shown) = {
+            let state = self.0.state.lock().unwrap();
+            let Ok(active) = state.active_session_id() else { return };
+            let mut pending: Vec<(String, String, Option<String>)> = state
+                .frame_sessions_of_active()
+                .into_iter()
+                .filter_map(|(frame, sid)| Some((frame, state.frame_parents.get(&sid)?.clone(), Some(sid))))
+                .collect();
+            // A frame in its parent's process has no session of its own, nor has one whose document has not arrived, and
+            // what either does can hold a settle.
+            let mut known: HashSet<String> = pending.iter().map(|(frame, _, _)| frame.clone()).collect();
+            for (session, frame) in state.frames_loading.keys().chain(state.changes.keys()) {
+                if known.insert(frame.clone()) {
+                    pending.push((frame.clone(), session.clone(), None));
+                }
+            }
+            for ((session, _), request) in &state.requests_open {
+                if known.insert(request.frame.clone()) {
+                    pending.push((request.frame.clone(), session.clone(), None));
+                }
+            }
+            pending.retain(|(frame, _, _)| !state.ad_frames.contains(frame));
+            (pending, HashSet::from([active]))
+        };
+        loop {
+            let (level, rest): (Vec<_>, Vec<_>) =
+                pending.into_iter().partition(|(_, parent, _)| shown.contains(parent));
+            if level.is_empty() {
+                return;
+            }
+            pending = rest;
+            let areas = join_all(level.iter().map(|(frame, parent, _)| self.frame_has_area(frame, parent))).await;
+            let mut state = self.0.state.lock().unwrap();
+            for ((frame, _, session), has_area) in level.into_iter().zip(areas) {
+                if has_area {
+                    state.unshown_frames.remove(&frame);
+                    shown.extend(session);
+                } else {
+                    state.unshown_frames.insert(frame);
+                }
+            }
+        }
+    }
+
+    /// Whether the element showing `frame` in `parent`'s page covers anything. Unknown counts as covering.
+    async fn frame_has_area(&self, frame: &str, parent: &str) -> bool {
+        let ask = |method, params| timeout(secs(FRAME_READ_SECONDS), self.send(method, params, Some(parent)));
+        let Ok(Ok(owner)) = ask("DOM.getFrameOwner", json!({"frameId": frame})).await else { return true };
+        let Ok(client) = self.client() else { return true };
+        let params = json!({"backendNodeId": owner["backendNodeId"]});
+        match timeout(secs(FRAME_READ_SECONDS), client.answer("DOM.getBoxModel", params, Some(parent))).await {
+            // The padding box is what the page's scripts measure as `clientWidth` by `clientHeight`.
+            Ok(Ok(Ok(model))) => quad_has_area(&model["model"]["padding"]),
+            // The element has no box to report: it is not drawn at all. Any other refusal says nothing of its size.
+            Ok(Ok(Err(CdpError::Protocol { failure: Some(ProtocolFailure::NoBoxModel), .. }))) => false,
+            _ => true,
+        }
+    }
+
+    /// What keeps a settle waiting on the active tab, by name, with what did it: a request started after
+    /// `requests` still open, a frame still loading, or a change reported after the lifecycle mark `read`, taken
+    /// before the page was read. Only frames a look reads count, as no other can change what it finds.
+    pub(crate) fn settle_hold(&self, requests: Option<u64>, read: u64) -> Option<(&'static str, Vec<String>)> {
+        let state = self.0.state.lock().unwrap();
+        let sessions = state.read_sessions();
+        let open: Vec<String> = state
+            .requests_open
+            .iter()
+            .filter(|((session, _), request)| {
+                sessions.contains(session)
+                    && !state.unread_frame(&request.frame)
+                    && requests.is_some_and(|mark| request.started > mark)
+            })
+            .map(|(_, request)| request.what.clone())
+            .collect();
+        if !open.is_empty() {
+            return Some(("requests", open));
+        }
+        let loading: Vec<String> = state
+            .loading_read_frames()
+            .map(|((_, frame), _)| state.frame_origins.get(frame).cloned().unwrap_or_default())
+            .collect();
+        if !loading.is_empty() {
+            return Some(("frames_loading", loading));
+        }
+        let changed: Vec<String> = state
+            .changes
+            .iter()
+            .filter(|((session, frame), change)| {
+                sessions.contains(session) && !state.unread_frame(frame) && change.mark > read
+            })
+            .map(|(_, change)| change.what.clone())
+            .collect();
+        (!changed.is_empty()).then_some(("lifecycle", changed))
+    }
+
     /// Retained reads belong to attached frames across tabs; missed-read deadlines belong to the active tab.
     pub(crate) fn frame_read_liveness(&self) -> (HashSet<String>, HashSet<String>) {
         let state = self.0.state.lock().unwrap();
@@ -958,34 +1137,16 @@ impl BrowserSession {
         self.0.state.lock().unwrap().navigating.keys().any(|(session, _)| *session == active)
     }
 
-    /// Whether a frame in the active tab's page is still loading its document.
-    ///
-    /// A frame's document is part of the page as much as the page's own is: one still loading when the page is ready
-    /// would show its controls during the next step, which would claim them as its effect. So a settle waits for it,
-    /// as Playwright's subtree lifecycle does, but its loading is not itself a change of the page.
-    pub fn frames_loading(&self) -> bool {
-        let Ok(active) = self.active_session_id() else { return false };
-        let state = self.0.state.lock().unwrap();
-        let frames = state.frame_sessions_of_active();
-        state
-            .frames_loading
-            .keys()
-            .any(|(session, _)| *session == active || frames.iter().any(|(_, frame_session)| frame_session == session))
-    }
-
     /// The seconds the active tab's page is still waited on to load: the most any of its navigations or frame loads
     /// has left of [`LOAD_AWAITED_SECONDS`] from its start. `None` when nothing is loading or every load has had it.
     pub fn loading_left(&self) -> Option<f64> {
         let Ok(active) = self.active_session_id() else { return None };
         let state = self.0.state.lock().unwrap();
-        let frames = state.frame_sessions_of_active();
-        let ours =
-            |session: &String| *session == active || frames.iter().any(|(_, frame_session)| frame_session == session);
         state
             .navigating
             .iter()
-            .chain(&state.frames_loading)
-            .filter(|((session, _), _)| ours(session))
+            .filter(|((session, _), _)| *session == active)
+            .chain(state.loading_read_frames())
             .map(|(_, started)| LOAD_AWAITED_SECONDS - started.elapsed().as_secs_f64())
             .reduce(f64::max)
             .filter(|left| *left > 0.0)
@@ -1002,7 +1163,7 @@ impl BrowserSession {
     /// A page that answers a click with a request (a cart that adds over fetch, then redraws) leaves its document as
     /// it was until the response arrives, so an unchanged page with one open is not yet an action that did nothing.
     pub fn requests_open_since(&self, mark: u64) -> bool {
-        self.0.state.lock().unwrap().requests_open.values().any(|started| *started > mark)
+        self.0.state.lock().unwrap().requests_open.values().any(|request| request.started > mark)
     }
 
     /// Whether a download landed since `since`, waiting briefly for the intercept's own task.
@@ -1161,11 +1322,6 @@ impl BrowserSession {
         }
     }
 
-    /// The unique id of the status world `context_id` names on `session_id`, once, if Chrome reported it.
-    pub fn status_context(&self, session_id: &str, context_id: i64) -> Option<String> {
-        self.0.state.lock().unwrap().status_contexts.remove(&(session_id.to_owned(), context_id))
-    }
-
     /// Wakes each time a page world is reported or goes away.
     pub fn worlds_changed(&self) -> watch::Receiver<u64> {
         self.0.worlds_changed.subscribe()
@@ -1248,6 +1404,7 @@ impl BrowserSession {
                     &self.0,
                     BrowserWarningOperation::PaintKeeperAttach,
                     browser_warning_failure(error.kind()),
+                    None,
                     || warn(&format!("Target.attachToTarget for the paint keeper failed ({})", error.kind())),
                 );
                 return Ok(());
@@ -1257,6 +1414,7 @@ impl BrowserSession {
                     &self.0,
                     BrowserWarningOperation::PaintKeeperAttach,
                     BrowserWarningFailure::Timeout,
+                    None,
                     || warn("Target.attachToTarget for the paint keeper failed (TimeoutError)"),
                 );
                 return Ok(());
@@ -1385,10 +1543,63 @@ impl BrowserSession {
         let scripts = self.0.new_document_scripts.iter().map(|source| async move {
             let _ = self.send("Runtime.evaluate", json!({"expression": source}), Some(session_id)).await;
         });
-        futures_util::future::join(futures_util::future::join_all(scripts), async {
+        let read = async {
+            let expression = format!("void {}('fingerprint')", self.0.snapshot.install);
+            let _ = self.evaluate_read(session_id, json!({"expression": expression})).await;
+        };
+        futures_util::future::join3(futures_util::future::join_all(scripts), read, async {
             let _ = self.watch_input_now(session_id).await;
         })
         .await;
+    }
+
+    /// The read world of the document `session_id` shows: the one Chrome last reported in its top frame, else one made
+    /// now, which Chrome makes in the frame's current document.
+    pub async fn read_world(&self, session_id: &str) -> Result<ReadWorld, BrowserError> {
+        let known = self.0.state.lock().unwrap().root_frames.get(session_id).cloned();
+        let frame = match known {
+            Some(frame) => frame,
+            None => {
+                let tree = self.send("Page.getFrameTree", json!({}), Some(session_id)).await?;
+                let frame = str_of(&tree["frameTree"]["frame"]["id"]);
+                self.0.state.lock().unwrap().root_frames.insert(session_id.to_owned(), frame.clone());
+                frame
+            }
+        };
+        let reported = |state: &State| state.read_worlds.get(session_id).and_then(|worlds| worlds.get(&frame)).cloned();
+        if let Some(world) = reported(&self.0.state.lock().unwrap()) {
+            return Ok(world);
+        }
+        let made = self
+            .send("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": READ_WORLD}), Some(session_id))
+            .await?;
+        let id = made["executionContextId"].as_i64().unwrap_or_default();
+        // Chrome reports the world it made before it answers, with the unique id a context id alone does not give.
+        Ok(reported(&self.0.state.lock().unwrap())
+            .filter(|world| world.id == id)
+            .unwrap_or(ReadWorld { id, unique: String::new() }))
+    }
+
+    /// `Runtime.evaluate` with `params` in the read world of the document `session_id` shows. A navigation can replace
+    /// the document between Chrome's report of its world and this call, which then finds no world: the call is made
+    /// once more in the world the new document has. Only then: a script cut off as it ran has acted, and sent again it
+    /// acted twice, so a choice in a list that allows several was undone.
+    pub async fn evaluate_read(&self, session_id: &str, params: Value) -> Result<Value, BrowserError> {
+        let mut retried = false;
+        loop {
+            let world = self.read_world(session_id).await?;
+            let mut call = params.clone();
+            world.address(&mut call);
+            match self.client()?.answer("Runtime.evaluate", call, Some(session_id)).await? {
+                Err(CdpError::Protocol { failure: Some(ProtocolFailure::ContextNotFound), .. }) if !retried => {
+                    retried = true;
+                    if let Some(worlds) = self.0.state.lock().unwrap().read_worlds.get_mut(session_id) {
+                        worlds.retain(|_, known| known.id != world.id);
+                    }
+                }
+                out => return out.map_err(|error| browser_error("Runtime.evaluate", &error, Some(session_id), true)),
+            }
+        }
     }
 
     /// Count a move the page makes while code dispatches its own input events as the run's: a select's or a date
@@ -1530,6 +1741,10 @@ impl BrowserSession {
                     "worldName": INPUT_WORLD,
                     "runImmediately": blank,
                 }),
+            ),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": format!("{}('fingerprint')", self.0.snapshot.install), "worldName": READ_WORLD}),
             ),
             ("Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": scoped, "flatten": true})),
         ];
@@ -1697,6 +1912,49 @@ impl State {
         self.frame_sessions.iter().filter(|(_, sid)| self.root_session(sid) == active).cloned().collect()
     }
 
+    /// Whether a look leaves `frame` unread: an ad, or one that shows nothing.
+    fn unread_frame(&self, frame: &str) -> bool {
+        self.ad_frames.contains(frame) || self.unshown_frames.contains(frame)
+    }
+
+    /// The active tab's child frames a look reads: none that is, or is inside, a frame it leaves unread.
+    fn read_frame_sessions(&self) -> Vec<(String, String)> {
+        let mut frames = self.frame_sessions_of_active();
+        let unread: HashSet<&String> = self
+            .frame_sessions
+            .iter()
+            .filter(|(frame, _)| self.unread_frame(frame))
+            .map(|(_, session)| session)
+            .collect();
+        frames.retain(|(_, session)| {
+            let mut session = Some(session);
+            let mut seen = HashSet::new();
+            while let Some(at) = session.filter(|at| seen.insert(*at)) {
+                if unread.contains(at) {
+                    return false;
+                }
+                session = self.frame_parents.get(at);
+            }
+            true
+        });
+        frames
+    }
+
+    /// The sessions of the active tab a look reads, its own included.
+    fn read_sessions(&self) -> HashSet<String> {
+        let mut sessions: HashSet<String> = self.read_frame_sessions().into_iter().map(|(_, sid)| sid).collect();
+        sessions.extend(self.active_session_id().ok());
+        sessions
+    }
+
+    /// The loads under way in frames a look reads, by (session, frame id).
+    fn loading_read_frames(&self) -> impl Iterator<Item = (&(String, String), &Instant)> {
+        let sessions = self.read_sessions();
+        self.frames_loading
+            .iter()
+            .filter(move |((session, frame), _)| sessions.contains(session) && !self.unread_frame(frame))
+    }
+
     fn pending_dialog(&self) -> Option<(String, Dialog)> {
         let active = self.active_session_id().ok()?;
         std::iter::once(active)
@@ -1765,9 +2023,18 @@ impl Shared {
         let mut state = self.state.lock().unwrap();
         let top = state.navigating.remove(&key).is_some();
         if state.frames_loading.remove(&key).is_some() || top {
-            drop(state);
-            self.lifecycle.send_modify(|generation| *generation += 1);
+            self.changed(&mut state, key, "a frame's document arrived");
         }
+    }
+
+    /// Wake lifecycle waits for something that can change what a read of the frame, (session, frame id), finds.
+    fn changed(&self, state: &mut State, frame: (String, String), what: &str) {
+        let mut mark = 0;
+        self.lifecycle.send_modify(|generation| {
+            *generation += 1;
+            mark = *generation;
+        });
+        state.changes.insert(frame, Change { mark, what: what.to_owned() });
     }
 
     pub(crate) fn on_event(self: &Arc<Self>, event: &Event) {
@@ -1777,11 +2044,14 @@ impl Shared {
             "Runtime.executionContextCreated" => {
                 let context = &params["context"];
                 if let Some(session) = session
-                    && context["name"] == STATUS_WORLD
+                    && context["name"] == READ_WORLD
                 {
-                    let id = context["id"].as_i64().unwrap_or_default();
-                    let unique = str_of(&context["uniqueId"]);
-                    self.state.lock().unwrap().status_contexts.insert((session.to_owned(), id), unique);
+                    let world = ReadWorld {
+                        id: context["id"].as_i64().unwrap_or_default(),
+                        unique: str_of(&context["uniqueId"]),
+                    };
+                    let frame = str_of(&context["auxData"]["frameId"]);
+                    self.state.lock().unwrap().read_worlds.entry(session.to_owned()).or_default().insert(frame, world);
                 }
                 if let Some(session) = session
                     && context["auxData"]["isDefault"] == true
@@ -1793,16 +2063,25 @@ impl Shared {
                 }
             }
             "Runtime.executionContextDestroyed" => {
+                let id = params["executionContextId"].as_i64().unwrap_or_default();
+                if let Some(session) = session
+                    && let Some(worlds) = self.state.lock().unwrap().read_worlds.get_mut(session)
+                {
+                    worlds.retain(|_, world| world.id != id);
+                }
                 if let Some(session) = session
                     && let Some(worlds) = self.state.lock().unwrap().main_worlds.get_mut(session)
                 {
-                    worlds.remove(&params["executionContextId"].as_i64().unwrap_or_default());
+                    worlds.remove(&id);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
             "Runtime.executionContextsCleared" => {
                 if let Some(session) = session {
-                    self.state.lock().unwrap().main_worlds.remove(session);
+                    let mut state = self.state.lock().unwrap();
+                    state.read_worlds.remove(session);
+                    state.main_worlds.remove(session);
+                    drop(state);
                     self.worlds_changed.send_modify(|n| *n += 1);
                 }
             }
@@ -1850,6 +2129,9 @@ impl Shared {
                 if let Some(session) = session {
                     let frame = str_of(&params["frameId"]);
                     let mut state = self.state.lock().unwrap();
+                    if let Some(origin) = params["url"].as_str().and_then(origin_of) {
+                        state.frame_origins.insert(frame.clone(), origin);
+                    }
                     let key = (session.to_owned(), frame);
                     // A load keeps the start it was first seen at until it lands: a navigation's request and its start,
                     // or a later navigation that replaces it unfinished, are not new time to wait.
@@ -1862,27 +2144,50 @@ impl Shared {
                 }
             }
             // A frame removed before it loaded, or handed to a process of its own, whose session then reports it.
-            "Page.frameStoppedLoading" | "Page.navigatedWithinDocument" | "Page.frameDetached" => {
+            "Page.frameStoppedLoading" | "Page.navigatedWithinDocument" => self.landed(params, session),
+            "Page.frameDetached" => {
                 self.landed(params, session);
+                // A frame that is gone has nothing left to read; what its removal did to its parent is the parent's.
+                if let Some(session) = session {
+                    let key = (session.to_owned(), str_of(&params["frameId"]));
+                    self.state.lock().unwrap().changes.remove(&key);
+                }
             }
             // A frame reported a lifecycle transition (init, DOMContentLoaded, load, networkIdle...).
             "Page.lifecycleEvent" => {
                 if params["name"] == "DOMContentLoaded" {
                     self.landed(params, session);
                 }
-                self.lifecycle.send_modify(|generation| *generation += 1);
+                // The rest report a document painted or gone quiet, which changes nothing on it.
+                let name = params["name"].as_str().unwrap_or_default();
+                match session {
+                    Some(session) if matches!(name, "init" | "commit" | "DOMContentLoaded" | "load") => {
+                        let frame = (session.to_owned(), str_of(&params["frameId"]));
+                        self.changed(&mut self.state.lock().unwrap(), frame, name);
+                    }
+                    _ => self.lifecycle.send_modify(|generation| *generation += 1),
+                }
             }
             // The scripts a page loads as it goes: a menu's bundle arrives after its click. Fetch and XHR are counted in
             // the page, which alone can tell the ones an input caused.
-            "Network.requestWillBeSent" if matches!(params["type"].as_str(), Some("Fetch" | "XHR" | "Script")) => {
+            // An ad's request, as Chrome's ad tagging reports it, brings only the ad, which is not the page's content.
+            "Network.requestWillBeSent"
+                if matches!(params["type"].as_str(), Some("Fetch" | "XHR" | "Script"))
+                    && params["request"]["isAdRelated"] != true =>
+            {
                 if let Some(session) = session {
                     let mut state = self.state.lock().unwrap();
                     let key = (session.to_owned(), str_of(&params["requestId"]));
                     // A redirect sends this again under the same id: the request keeps the age it started with.
                     if !state.requests_open.contains_key(&key) {
                         state.requests_started += 1;
-                        let started = state.requests_started;
-                        state.requests_open.insert(key, started);
+                        let origin = params["request"]["url"].as_str().and_then(origin_of).unwrap_or_default();
+                        let request = OpenRequest {
+                            started: state.requests_started,
+                            frame: str_of(&params["frameId"]),
+                            what: format!("{} {origin}", str_of(&params["type"])),
+                        };
+                        state.requests_open.insert(key, request);
                     }
                 }
             }
@@ -1911,10 +2216,10 @@ impl Shared {
                     };
                     if finished {
                         state.request_bytes_due.remove(&key);
-                        if state.requests_open.remove(&key).is_some() {
-                            drop(state);
+                        if let Some(request) = state.requests_open.remove(&key) {
                             // Wakes a settle waiting on lifecycle events to look at the page again.
-                            self.lifecycle.send_modify(|generation| *generation += 1);
+                            let what = format!("{} finished", request.what);
+                            self.changed(&mut state, (session.to_owned(), request.frame), &what);
                         }
                     }
                 }
@@ -1953,9 +2258,12 @@ impl Shared {
                 state.request_bytes_due.retain(|(sid, _), _| *sid != child);
                 state.documents.remove(&child);
                 state.main_worlds.remove(&child);
+                state.read_worlds.remove(&child);
+                state.root_frames.remove(&child);
                 state.error_pages.remove(&child);
                 state.navigating.retain(|(sid, _), _| *sid != child);
                 state.frames_loading.retain(|(sid, _), _| *sid != child);
+                state.changes.retain(|(sid, _), _| *sid != child);
                 state.clicked.remove(&child);
                 state.downloads_begun.retain(|(sid, _)| *sid != child);
             }
@@ -2076,6 +2384,9 @@ impl Shared {
                     None => state.frame_sessions.push((target.clone(), child.clone())),
                 }
                 state.frame_parents.insert(child.clone(), parent.to_owned());
+                if let Some(origin) = info["url"].as_str().and_then(origin_of) {
+                    state.frame_origins.insert(target.clone(), origin);
+                }
                 // The frame's document may load before its session reports lifecycle events, so once it does, the
                 // document's own state says whether one is still to come.
                 state.frames_loading.entry((child.clone(), target.clone())).or_insert_with(Instant::now);
@@ -2255,6 +2566,7 @@ impl Shared {
                     &shared,
                     BrowserWarningOperation::DownloadCapture,
                     BrowserWarningFailure::CaptureFailed,
+                    None,
                     || warn("Download capture failed"),
                 );
                 refuse_download(&shared, name, &url, Refusal::Failed);
@@ -2330,7 +2642,9 @@ impl Drop for ChooserPin {
 async fn pin_chooser(shared: &Arc<Shared>, session: &str, input: i64, opener: i64) {
     let session_id = Some(session);
     let browser = shared.session();
-    let Ok(resolved) = browser.send("DOM.resolveNode", json!({"backendNodeId": input}), session_id).await else {
+    let Ok(world) = browser.read_world(session).await else { return };
+    let resolve = json!({"backendNodeId": input, "executionContextId": world.id});
+    let Ok(resolved) = browser.send("DOM.resolveNode", resolve, session_id).await else {
         return;
     };
     let Some(object) = resolved["object"]["objectId"].as_str() else { return };
@@ -2441,6 +2755,7 @@ async fn release_popup(
             shared,
             BrowserWarningOperation::PopupSetupClose,
             browser_warning_failure(error.kind()),
+            None,
             || warn(&format!("A new tab could not be set up and was closed ({})", error.kind())),
         );
         // A popup that shares its opener's renderer is paused on that renderer's thread, and closing the popup does
@@ -2477,6 +2792,7 @@ async fn release_popup(
             shared,
             BrowserWarningOperation::PopupSetupRelease,
             browser_warning_failure(error.kind()),
+            None,
             || warn(&format!("A new tab could not be set up and was let go ({})", error.kind())),
         );
         let _ = session.send("Runtime.runIfWaitingForDebugger", json!({}), Some(session_id)).await;
@@ -2513,12 +2829,31 @@ enum CastReply {
 
 async fn screencast_command(shared: &Arc<Shared>, method: &str, params: Value, session_id: Option<&str>) -> CastReply {
     let Some(client) = shared.client.lock().unwrap().clone() else { return CastReply::Refused };
-    match timeout(secs(SCREENCAST_COMMAND_SECONDS), client.send(method, params, session_id)).await {
+    let mut refusal = None;
+    let sent = async {
+        client.answer(method, params, session_id).await?.map_err(|error| {
+            // The run's error does not carry the named reason, which the warning states.
+            if let CdpError::Protocol { failure, .. } = error {
+                refusal = failure;
+            }
+            browser_error(method, &error, session_id, true)
+        })
+    };
+    match timeout(secs(SCREENCAST_COMMAND_SECONDS), sent).await {
         Ok(Ok(_)) => CastReply::Accepted,
         Ok(Err(error)) => {
             if let Some(operation) = screencast_operation(method) {
                 // The error text is built from the method and a typed reason, never Chrome's own message.
-                browser_warning(shared, operation, browser_warning_failure(error.kind()), || {
+                let reason = match refusal {
+                    Some(ProtocolFailure::NotAttached) => Some(BrowserWarningReason::NotAttached),
+                    Some(
+                        ProtocolFailure::NavigationDenied
+                        | ProtocolFailure::ContextNotFound
+                        | ProtocolFailure::NoBoxModel,
+                    )
+                    | None => None,
+                };
+                browser_warning(shared, operation, browser_warning_failure(error.kind()), reason, || {
                     warn(&format!("{method} failed ({error})"))
                 });
             }
@@ -2526,7 +2861,7 @@ async fn screencast_command(shared: &Arc<Shared>, method: &str, params: Value, s
         }
         Err(_) => {
             if let Some(operation) = screencast_operation(method) {
-                browser_warning(shared, operation, BrowserWarningFailure::Timeout, || {
+                browser_warning(shared, operation, BrowserWarningFailure::Timeout, None, || {
                     warn(&format!("{method} failed (TimeoutError)"))
                 });
             }
@@ -2563,10 +2898,11 @@ fn browser_warning(
     shared: &Arc<Shared>,
     operation: BrowserWarningOperation,
     failure: BrowserWarningFailure,
+    reason: Option<BrowserWarningReason>,
     fallback: impl FnOnce(),
 ) {
     if let Some(on_warning) = &shared.on_warning {
-        on_warning(BrowserWarningEvent { kind: BrowserWarningTag, operation, failure });
+        on_warning(BrowserWarningEvent { kind: BrowserWarningTag, operation, failure, reason });
     } else {
         fallback();
     }
@@ -2636,6 +2972,7 @@ pub(crate) async fn deliver_frames(shared: &Arc<Shared>) {
                 shared,
                 BrowserWarningOperation::LiveFrameDelivery,
                 BrowserWarningFailure::CallbackException,
+                None,
                 || warn("Live frame delivery failed (Exception)"),
             );
             break;
@@ -2675,6 +3012,7 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
                     shared,
                     BrowserWarningOperation::DownloadCapture,
                     BrowserWarningFailure::CaptureFailed,
+                    None,
                     || warn("Download capture failed"),
                 );
                 refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
@@ -3186,6 +3524,16 @@ const BLANK_DOCUMENT_JS: &str = r#"document.documentElement.outerHTML === "<html
 /// sites, and a blank window a page opened may hold whatever that page wrote into it.
 fn empty_window(target: &Value) -> bool {
     target["type"] == "page" && target["url"] == "about:blank" && target["openerId"].as_str().is_none_or(str::is_empty)
+}
+
+/// Whether a CDP quad, four x and y pairs, encloses any area.
+fn quad_has_area(quad: &Value) -> bool {
+    let Some(at) = quad.as_array().map(|quad| quad.iter().filter_map(Value::as_f64).collect::<Vec<_>>()) else {
+        return true;
+    };
+    let points = at.as_chunks::<2>().0;
+    let next = points.iter().cycle().skip(1);
+    points.iter().zip(next).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>() != 0.0
 }
 
 /// The body length a response's headers declare, whatever case they arrive in.

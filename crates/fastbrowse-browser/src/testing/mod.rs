@@ -134,11 +134,6 @@ pub async fn settle_delivery(session: &BrowserSession) {
     }
 }
 
-/// The last observation's page key.
-pub fn last_page_key(page: &CdpPage) -> Option<String> {
-    page.state.lock().unwrap().last.as_ref().map(|l| l.page_key.clone())
-}
-
 /// The last observation's target for `control_id`: (session id, frame key, local node id, guard digest).
 pub fn last_target(page: &CdpPage, control_id: &str) -> Option<(String, String, i64, Option<String>)> {
     page.state.lock().unwrap().last.as_ref().and_then(|l| l.controls.get(control_id).cloned())
@@ -149,12 +144,7 @@ pub fn back_to(page: &CdpPage) -> Vec<(String, String)> {
     page.state.lock().unwrap().back_to.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
-/// The page's `status_worlds` entries.
-pub fn status_worlds(page: &CdpPage) -> Vec<(String, String)> {
-    page.state.lock().unwrap().status_worlds.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-}
-
-/// Drop the kept document read, so the next observation reads the status again through the kept world.
+/// Drop the kept document read, so the next observation reads the status again.
 pub fn forget_document(page: &CdpPage) {
     page.state.lock().unwrap().document = None;
 }

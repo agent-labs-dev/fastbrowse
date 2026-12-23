@@ -3,7 +3,7 @@
 Jev is fastbrowse's default decision model, not its only one: [other decision models](#other-decision-models) and
 [the run's own LLM](#the-runs-own-llm) can take its place.
 
-The Jev contract used by fastbrowse, checked against Typesafe's documentation for Jev 1.13. Every route asks Jev 1.14, which keeps 1.13's limits and price.
+The Jev contract used by fastbrowse, checked against Typesafe's documentation. Every route but AIMLAPI asks Jev 1.16, which keeps the limits and standard price of 1.13 and 1.14; AIMLAPI lists releases up to 1.14.
 Anything the documentation does not state is marked **ours**: a fastbrowse choice, tuned on the
 evals rather than taken from Typesafe.
 
@@ -35,7 +35,7 @@ A model fastbrowse has no record of, such as one pinned with `FASTBROWSE_DECISIO
 documented System One host sets: 26 options a Choice, 64 questions and 64 KiB a request ([System
 One](https://pydantic.dev/docs/ai/models/system-one/)). It has no list price, so a call it does not meter is an
 unknown cost, which a dollar limit treats as unaffordable. Its thresholds are Jev's, which no eval has checked against
-it, and the run's trace says so with a `decision_unvalidated` event. A Jev release other than 1.13 or 1.14 keeps Jev's limits
+it, and the run's trace says so with a `decision_unvalidated` event. A Jev release other than 1.13, 1.14 or 1.16 keeps Jev's limits
 and price but is unvalidated too.
 
 An OpenRouter pin in `FASTBROWSE_DECISION_MODEL` uses the context, price and image support from the
@@ -100,39 +100,18 @@ Direct TypeSafe remains available and adds no service between fastbrowse and the
 The Vercel AI Gateway is a last resort rather than a recommended Jev route. `AI_GATEWAY_API_KEY` alone
 serves the LLM and also serves Jev as the last resort; beside a direct or OpenRouter key it adds a Jev backup.
 
-Jev images go to OpenRouter and to TypeSafe's own API. On those routes the questions that find a drawn control on the page are sent the viewport
-screenshot: the state names it `viewport_screenshot`, and the request carries the PNG in TypeSafe's
-`assets` map with the `TypeSafe-Danger-Zone-Images` header. A screenshot outside TypeSafe's documented
-sizes, or one taken while a secret shows as page text, is not sent. A Jev request is fitted to TypeSafe's
-32 MiB body limit by its bytes as sent, base64 pictures included, before it goes: past it, recent actions'
-cards are left out from the oldest, then targets' cards, then the screenshot, before any text or control is cut. A
-request Jev still refuses as too large is asked again without a kind of picture, never with the same ones. The
-pictures also take room from the request's text before it is sent: Jev counts each image at two tokens for every
-28-pixel tile it covers, rounded up on each side, plus 13, and again for each place the request refers to it
-(**ours**, measured on 2026-11-22 against Jev 1.14 through OpenRouter, where TypeSafe publishes no rate: 280x280
-added 213 tokens, 560x560 813, 1568x882 3,597). A request with eight cards once fitted its text and was refused
-with `max_tokens_exceeded` because nothing counted them ([#1303](https://github.com/agent-labs-dev/fastbrowse/issues/1303)).
-When pictures overflow the token budget, fastbrowse drops the screenshot first, then cards, before reducing
-text or controls. For non-Jev System One routes, the client counts the image items it sends using the published
-rules for Gemini Decisions, Liquid D1 and D1.2, Perplexity Decider and Cloudflare Clef where available. A model
-without a published image token rule has no local image token estimate. Billing uses the provider's reported
-usage when available.
-
-A control that fills the viewport has no card beside the screenshot, which would show it again; a question sent no
-screenshot, as the irreversible-action check is, still gets that card. The gateway and every backup
-are asked the rest of the state, without the image or its reference. The LLM's own screenshot path is separate; it is governed by the LLM route, not by
-this policy.
-
-A click the hit test refuses, because another element is topmost at every point of the control it tried,
-is put to Jev's [Box](https://docs.typesafe.ai/primitives/box) on the same route. Jev is shown the viewport and
-the control, and asked whether the control is shown with nothing drawn over it, and where it is. Box always
-answers with a box, so the click lands at the box's centre only when both answers clear even odds; otherwise the
-click stays refused. The step's irreversible-action check
-runs on that click as on any other.
+One kind of picture goes to a decision model. When the control a click is judged on is drawn rather than labelled,
+the irreversible-action question is sent its card: the control cut from the viewport and outlined in magenta. The
+state names it `looks_like`, and a Jev request carries the PNG in TypeSafe's `assets` map with the
+`TypeSafe-Danger-Zone-Images` header. Another System One model that takes images is sent it as a separate item of
+the state. Only a route that takes images is sent one. A card outside TypeSafe's documented sizes, or one taken
+while a secret shows as page text, is not sent. The gateway and every backup are asked the rest of the state, without
+the image or its reference. A request body over TypeSafe's 32 MiB limit is refused before it is sent. The LLM's own
+screenshot path is separate; it is governed by the LLM route, not by this policy.
 
 ## What Jev is asked
 
-The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; which notes are records of a tally and which number in each is its field; and, at done, whether each claim written without a tally names a record's place among records by a compared value, or a count or total worked out across records, which code then refuses until it has a tally. Every address the driver or caller writes is.
+The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; which notes are records of a tally and which number in each is its field; and, at done, whether each claim written without a tally names a record's place among records by a compared value, or a count or total worked out across records, which code then asks a composer to give a tally and tells the driver about once. Every address the driver or caller writes is.
 
 A question that decides whether an action is harmless sees only the task and the page's origin: the page's own text is what would argue a harmful action is harmless. The questions for a control that saves a form also state what the run changed in that form, from its own steps: each field it filled, the value the field held before and the value typed, and the control the run clicked to open the form. Only the run's steps since it last opened that form count, so a form a page reuses for another record starts clean. Every question about an action is also told the steps the run has taken, in order, each as its operation and quoted target (a secret's value is never named): a task's word for a step ("confirm the dialog", "save") reaches a button labelled OK or Post only through them, and they are the run's records rather than page text.
 
@@ -155,7 +134,7 @@ For Jev, request and authentication errors, malformed answers, transport failure
 status, and cancellation do not switch providers. Without a configured backup, exhausted retries raise an error.
 `FASTBROWSE_DECISION_BASE_URL` or an explicit `FASTBROWSE_DECISION_MODEL` disables automatic failover: a backup
 must not bypass a proxy or silently replace a pinned model. Default backups use their own public endpoint,
-key and model (`jev-1.14` on OpenRouter, `jev-1.14.0` on direct TypeSafe, `typesafe-ai/jev-1.14.0` through the gateway).
+key and model (`jev-1.16` on OpenRouter, `jev-1.16.0` on direct TypeSafe, `typesafe-ai/jev-1.16.0` through the gateway).
 
 For the LLM, an automatically selected OpenRouter route with `AI_GATEWAY_API_KEY` beside it switches to the
 gateway when OpenRouter refuses its API key, and stays there for the rest of the run. Other errors do not trigger
@@ -237,7 +216,7 @@ row is a place fastbrowse keeps Jev out:
 
 | Jev's limit | What fastbrowse does instead |
 |:--|:--|
-| It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats. No question asks Jev whether a stated count holds; told once which notes were counted, the driver's own count stands as its reading of its quotes, marked as not checked |
+| It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats. No question asks Jev whether a stated count holds; code's count only advises the driver, which is told once which notes were counted and whose own count then stands |
 | It is not a calculator, and numeric representations underperform | A composed total or extreme takes the number Jev picks in each record, and code adds or compares them. No question asks Jev whether the claim around the value holds |
 | It does not generate | Prose, answers and table rows are the LLM's |
 

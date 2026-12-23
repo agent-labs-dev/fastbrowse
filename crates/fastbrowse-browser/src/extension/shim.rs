@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::protocol::{EXTENSION_IDS, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
-use crate::cdp::{Capabilities, Endpoint, Frame};
+use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure};
 use crate::error::BrowserError;
 
 /// Domains the session enables with `<Domain>.enable`, which the extension must relay.
@@ -177,17 +177,26 @@ fn trace_message(trace: &Trace, direction: &str, message: &Value) {
     });
 }
 
-// Chrome's PageHandler emits this exact protocol error when MayAttachToURL denies navigation. Only a
-// native tab command can identify it: shim failures share -32000 but carry no native error object.
-fn native_navigation_denial(method: &str, message: &str) -> bool {
+/// The code and the named kind of a tab's own refusal. `chrome.debugger` rejects with Chrome's whole error object as
+/// text, and Electron's debugger, which the desktop app relays, with that object's message alone.
+///
+/// Chrome's PageHandler answers exactly "Not allowed" when MayAttachToURL denies a navigation. Only the wrapped form
+/// can identify it: the relays' own failures are bare text, and those words are not Chrome's alone.
+fn native_refusal(method: &str, error: &str) -> (i64, Option<ProtocolFailure>) {
     #[derive(serde::Deserialize)]
     struct NativeError {
         code: i64,
         message: String,
     }
-    method == "Page.navigate"
-        && serde_json::from_str::<NativeError>(message)
-            .is_ok_and(|error| error.code == SERVER_ERROR && error.message == "Not allowed")
+    match serde_json::from_str::<NativeError>(error) {
+        Ok(NativeError { code, message })
+            if method == "Page.navigate" && code == SERVER_ERROR && message == "Not allowed" =>
+        {
+            (code, Some(ProtocolFailure::NavigationDenied))
+        }
+        Ok(NativeError { code, message }) => (code, ProtocolFailure::of_chrome_message(&message)),
+        Err(_) => (SERVER_ERROR, ProtocolFailure::of_chrome_message(error)),
+    }
 }
 
 impl Relay {
@@ -246,9 +255,10 @@ impl Relay {
         match outcome {
             Ok(result) => json!({"id": id, "result": result}),
             Err(message) => {
-                let mut error = json!({"code": SERVER_ERROR, "message": message});
-                if native && native_navigation_denial(&method, &message) {
-                    error["fastbrowseFailure"] = json!(crate::cdp::ProtocolFailure::NavigationDenied);
+                let (code, failure) = if native { native_refusal(&method, &message) } else { (SERVER_ERROR, None) };
+                let mut error = json!({"code": code, "message": message});
+                if let Some(failure) = failure {
+                    error["fastbrowseFailure"] = json!(failure);
                 }
                 // The shim or the extension wrote this text, such as Chrome refusing chrome.tabs.create or the
                 // debugger attach, and it quotes no page, so the run can say why the call failed (#1314). A tab's
@@ -313,7 +323,12 @@ impl Relay {
                     // A tab of the user's that `--attach --target-match` chose: the extension moves it into the
                     // run's group and attaches it.
                     None => {
-                        let got = self.op("adopt", json!({"tabId": tab})).await?;
+                        let got = self.op("adopt", json!({"tabId": tab})).await.map_err(|reason| {
+                            format!(
+                                "Could not attach to {}. Try opening the page in a new tab and selecting it again. {reason}",
+                                target_id(tab)
+                            )
+                        })?;
                         let info = tab_info(&got);
                         self.tabs.lock().unwrap().attached.insert(tab, info.clone());
                         info
@@ -842,14 +857,17 @@ mod tests {
     #[test]
     fn only_the_native_navigation_error_identifies_access_denial() {
         let native = r#"{"code":-32000,"message":"Not allowed"}"#;
-        assert!(native_navigation_denial("Page.navigate", native));
-        assert!(!native_navigation_denial("Runtime.evaluate", native));
+        let denied = Some(ProtocolFailure::NavigationDenied);
+        assert_eq!(native_refusal("Page.navigate", native).1, denied);
+        assert_eq!(native_refusal("Runtime.evaluate", native).1, None);
+        let detached = r#"{"code":-32000,"message":"Not attached to an active page"}"#;
+        assert_eq!(native_refusal("Page.startScreencast", detached).1, Some(ProtocolFailure::NotAttached));
         for message in [
             "Not allowed",
             r#"{"code":-32000,"message":"private page text"}"#,
             r#"{"code":-32601,"message":"Not allowed"}"#,
         ] {
-            assert!(!native_navigation_denial("Page.navigate", message));
+            assert_eq!(native_refusal("Page.navigate", message).1, None, "{message}");
         }
     }
 
@@ -885,6 +903,9 @@ mod tests {
         let (out, mut to_extension) = mpsc::unbounded_channel();
         let relay = Arc::new(relay_to(out));
         let mut message = json!({"id": 42, "method": method, "params": {"url": "https://example.test/"}});
+        if method == "Target.attachToTarget" {
+            message["params"] = json!({"targetId": target_id(7)});
+        }
         if let Some(session) = session {
             message["sessionId"] = session.into();
         }
@@ -900,8 +921,38 @@ mod tests {
         // #1314: Chrome's reason for refusing a new tab was dropped, so the run said only that createTarget failed.
         let refused = failed_reply(None, "Target.createTarget", "Cannot attach to this target").await;
         assert_eq!(refused["error"]["fastbrowseReason"], "Cannot attach to this target");
+        let denied = "Cannot access a chrome-extension:// URL of different extension";
+        let reply = failed_reply(None, "Target.attachToTarget", denied).await;
+        let reason = reply["error"]["fastbrowseReason"].as_str().unwrap();
+        assert!(reason.contains("fbx-tab-7") && reason.contains(denied), "{reason}");
         let native = failed_reply(Some(&top_session(7)), "Runtime.evaluate", "private page text").await;
         assert!(native["error"].get("fastbrowseReason").is_none(), "{native}");
+    }
+
+    #[tokio::test]
+    async fn a_native_refusal_keeps_its_code_and_its_kind_wrapped_or_bare() {
+        // `chrome.debugger` rejects with Chrome's whole error object as text, and Electron's debugger with its message
+        // alone. Compared whole against Chrome's wording, the wrapped one named nothing, so a script refused because
+        // its document had gone was never sent again and the run ended.
+        let wrapped = |code: i64, message: &str| json!({"code": code, "message": message}).to_string();
+        for (error, code, kind) in [
+            (wrapped(-32602, "uniqueContextId not found"), -32602, json!("context_not_found")),
+            (wrapped(-32000, "Cannot find context with specified id"), -32000, json!("context_not_found")),
+            (wrapped(-32000, "Not attached to an active page"), -32000, json!("not_attached")),
+            ("uniqueContextId not found".into(), -32000, json!("context_not_found")),
+            (wrapped(-32000, "Execution context was destroyed."), -32000, Value::Null),
+            (wrapped(-32000, "page says: uniqueContextId not found"), -32000, Value::Null),
+            (wrapped(-32602, "Invalid parameters"), -32602, Value::Null),
+            ("Debugger is not attached to the tab with id: 7.".into(), -32000, Value::Null),
+        ] {
+            let reply = failed_reply(Some(&top_session(7)), "Runtime.evaluate", &error).await;
+            assert_eq!(reply["error"]["code"], code, "{error}");
+            assert_eq!(reply["error"]["fastbrowseFailure"], kind, "{error}");
+            assert!(reply["error"].get("fastbrowseReason").is_none(), "{error}");
+        }
+        // The shim writes a browser route's errors itself, so the same words there are not Chrome's answer.
+        let own = failed_reply(None, "Target.createTarget", "uniqueContextId not found").await;
+        assert!(own["error"].get("fastbrowseFailure").is_none(), "{own}");
     }
 
     #[tokio::test]

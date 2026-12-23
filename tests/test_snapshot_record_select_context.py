@@ -2,11 +2,10 @@
 
 import os
 import shutil
-from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
+from tests.snapshot_reader import SnapshotReader
 
 
 @pytest.mark.parametrize("card", ["li", "div class=field-card"])
@@ -22,13 +21,12 @@ def test_select_options_do_not_name_the_surrounding_record(card: str) -> None:
         f'<{card}><select aria-label="Backup country"><option>Canada</option><option>Italy</option></select></{tag}>'
         "</ul></section>"
     )
-    snapshot = (ROOT / "crates/fastbrowse-browser/js/snapshot.js").read_text()
     with playwright.sync_playwright() as runtime:
         browser = runtime.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
         try:
             page = browser.new_page()
             page.set_content(html)
-            observation = page.evaluate(snapshot + "('snapshot', null, {listeners: null})")
+            observation = SnapshotReader(page).read()
         finally:
             browser.close()
     contexts = {control["label"]: control.get("context") for control in observation["controls"]}

@@ -311,21 +311,12 @@
    "urls": [
     "https://alpha.example.test/project",
     "https://beta.example.test/p?tab=1#top"
-   ],
-   "navigation": [
-    "https://alpha.example.test/project",
-    "https://beta.example.test/p?tab=1#top"
    ]
   },
   {
    "task": "Compare **https://a.example.test/x** and __https://b.example.test/y__;https://c.example.test/z",
    "start": null,
    "urls": [
-    "https://a.example.test/x",
-    "https://b.example.test/y",
-    "https://c.example.test/z"
-   ],
-   "navigation": [
     "https://a.example.test/x",
     "https://b.example.test/y",
     "https://c.example.test/z"
@@ -337,9 +328,6 @@
    "urls": [
     "https://docs.example.test/a_(b)",
     "HTTPS://EXAMPLE.TEST:443/"
-   ],
-   "navigation": [
-    "https://docs.example.test/a_(b)"
    ]
   },
   {
@@ -349,10 +337,6 @@
     "https://example.test/login",
     "https://example.test/account/orders?page=2",
     "https://example.test/entry"
-   ],
-   "navigation": [
-    "https://example.test/login",
-    "https://example.test/account/orders?page=2"
    ]
   },
   {
@@ -362,10 +346,6 @@
     "http://shop.example/help",
     "http://shop.example/faq",
     "http://shop.example/entry"
-   ],
-   "navigation": [
-    "http://shop.example/help",
-    "http://shop.example/faq"
    ]
   }
  ],

@@ -28,6 +28,8 @@ pub enum Reply {
     Result(Value),
     /// A CDP error reply, its message "secret": a message must never reach what the session reports.
     Error(i64),
+    /// Chrome's fixed wording for a session with no page behind it.
+    NotAttached,
     /// The socket drops instead of answering, as Python's `ConnectionError` from the transport.
     Close,
 }
@@ -54,6 +56,9 @@ pub struct Script {
     pub delays: HashMap<String, Duration>,
     /// Answers taken in order before the default, as `transport.results`.
     pub results: HashMap<String, VecDeque<Reply>>,
+    /// Answers for the `Runtime.evaluate` calls whose expression holds the key, taken before `results`: reads sent
+    /// together reach Chrome in no fixed order.
+    pub reads: Vec<(String, VecDeque<Reply>)>,
     hooks: Vec<(String, Hook)>,
     /// Events sent to the client as a command arrives, before it is answered.
     emits: Vec<(String, Value)>,
@@ -81,6 +86,11 @@ impl Script {
     pub fn queue(&mut self, method: &str, results: impl IntoIterator<Item = Value>) {
         self.results.entry(method.to_owned()).or_default().extend(results.into_iter().map(Reply::Result));
     }
+
+    fn read_reply(&mut self, params: &Value) -> Option<Reply> {
+        let expression = params["expression"].as_str()?;
+        self.reads.iter_mut().find(|(key, left)| expression.contains(key.as_str()) && !left.is_empty())?.1.pop_front()
+    }
 }
 
 pub struct FakeChrome {
@@ -102,6 +112,9 @@ fn answer(out: &mpsc::UnboundedSender<Message>, id: &Value, reply: Reply, droppe
     let message = match reply {
         Reply::Result(result) => json!({"id": id, "result": result}),
         Reply::Error(code) => json!({"id": id, "error": {"code": code, "message": "secret"}}),
+        Reply::NotAttached => {
+            json!({"id": id, "error": {"code": -32000, "message": "Not attached to an active page"}})
+        }
         Reply::Close => {
             dropped.store(true, Ordering::SeqCst);
             let _ = out.send(Message::Close(None));
@@ -148,6 +161,11 @@ impl FakeChrome {
 
     pub fn queue(&self, method: &str, results: impl IntoIterator<Item = Value>) {
         self.script().queue(method, results);
+    }
+
+    /// Answer the `Runtime.evaluate` calls whose expression holds `key` with `results`, in order.
+    pub fn queue_read(&self, key: &str, results: impl IntoIterator<Item = Value>) {
+        self.script().reads.push((key.to_owned(), results.into_iter().map(Reply::Result).collect()));
     }
 
     /// Run `hook` with each `method` command's params as it arrives, before it is answered.
@@ -281,6 +299,10 @@ fn handle(
         let hooks: Vec<Hook> = script.hooks.iter().filter(|(m, _)| *m == method).map(|(_, h)| h.clone()).collect();
         let reply = match script.failures.get(&method) {
             Some(failure) => Some(failure.clone()),
+            None if method == "Runtime.evaluate" => match script.read_reply(&params) {
+                Some(reply) => Some(reply),
+                None => script.results.get_mut(&method).and_then(VecDeque::pop_front),
+            },
             None => script.results.get_mut(&method).and_then(VecDeque::pop_front),
         };
         let emits: Vec<Value> = script.emits.iter().filter(|(m, _)| *m == method).map(|(_, e)| e.clone()).collect();

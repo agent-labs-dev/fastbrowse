@@ -7,7 +7,7 @@ mod dispatch_support;
 
 use std::time::Duration;
 
-use common::{eval_value, find, harness, harness_with, js, observe_until, sites, wait_until};
+use common::{eval_read, eval_read_in, eval_value, find, harness, harness_with, js, observe_until, sites, wait_until};
 use dispatch_support::{PROXY_ERROR, action, eval_active, failing_proxy, fill, unanswering_proxy};
 use fastbrowse_browser::error::BrowserError;
 use fastbrowse_browser::page::scripts::UNCOVER_JS;
@@ -499,6 +499,27 @@ async fn test_a_fill_into_a_field_that_formats_what_is_typed_landed() {
         ("", "e.value = '100'; e.addEventListener('input', () => { e.value = '100'; });", StepOutcome::Failed),
         // A controlled input that keeps a reformatted edit over a previous value lands.
         ("abc", "e.value = '100'; e.addEventListener('input', () => { e.value = 'ABC'; });", StepOutcome::Executed),
+        // A native field inside an editing host, or in a document in design mode, is editable as its host is, but what
+        // it shows is its value: its innerText is always empty.
+        (
+            "12345678",
+            "document.designMode = 'on'; e.addEventListener('input', () => { e.value = '1234 5678'; });",
+            StepOutcome::Executed,
+        ),
+        (
+            "12345678",
+            "const host = document.createElement('div'); host.contentEditable = 'true'; document.body.append(host); \
+             host.append(e); e.addEventListener('input', () => { e.value = '1234 5678'; });",
+            StepOutcome::Executed,
+        ),
+        // Such a field holds its blank lines as typed ones, where an editing host's text cannot tell them from a margin.
+        (
+            "one\ntwo",
+            "document.body.innerHTML = '<div contenteditable=true><textarea aria-label=Masked></textarea></div>'; \
+             const t = document.querySelector('textarea'); t.value = 'one\\n\\ntwo'; \
+             t.addEventListener('beforeinput', ev => ev.preventDefault());",
+            StepOutcome::Failed,
+        ),
     ] {
         let Some(h) = harness().await else { return };
         h.goto("/dispatch.html").await;
@@ -667,7 +688,7 @@ async fn test_a_secret_fill_into_a_masked_field_landed_and_leaves_no_receipt_in_
     };
     let result = h.page.act(&secret, &obs).await.expect("act");
     assert_eq!(result.outcome, StepOutcome::Executed, "{:?}", result.detail);
-    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    assert_eq!(eval_read(&h.session, "window.__fastbrowse.insertWatch").await, json!(null));
     h.close().await;
 }
 
@@ -687,10 +708,10 @@ async fn test_a_fills_receipt_does_not_count_for_the_next_fill() {
     let obs = observe_until(&h.page, "Second").await;
     let first = h.page.act(&fill(find(&obs, "First"), "US"), &obs).await.expect("act");
     assert_eq!(first.outcome, StepOutcome::Executed, "{:?}", first.detail);
-    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    assert_eq!(eval_read(&h.session, "window.__fastbrowse.insertWatch").await, json!(null));
     let second = h.page.act(&fill(find(&obs, "Second"), "US"), &obs).await.expect("act");
     assert_eq!(second.outcome, StepOutcome::Failed, "{:?}", second.detail);
-    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    assert_eq!(eval_read(&h.session, "window.__fastbrowse.insertWatch").await, json!(null));
     h.close().await;
 }
 
@@ -710,7 +731,7 @@ async fn test_text_that_landed_in_another_field_is_not_the_checked_fields_fill()
     let obs = observe_until(&h.page, "Country").await;
     let result = h.page.act(&fill(find(&obs, "Country"), "US"), &obs).await.expect("act");
     assert_eq!(result.outcome, StepOutcome::Failed, "{:?}", result.detail);
-    assert_eq!(eval_active(&h.page, "window.__fastbrowse.insertWatch").await, json!(null));
+    assert_eq!(eval_read(&h.session, "window.__fastbrowse.insertWatch").await, json!(null));
     h.close().await;
 }
 
@@ -1781,8 +1802,8 @@ async fn test_a_control_repurposed_when_its_container_scrolls_clear_of_a_band_is
                     testing::last_target(&h.page, &find(&obs, "Login").id).expect("page._last");
                 let out = h
                     .session
-                    .send(
-                        "Runtime.evaluate",
+                    .evaluate_read(
+                        &session_id,
                         json!({
                             "expression": format!(
                                 "(async () => {{ await ({})({local_id}, {}); \
@@ -1793,7 +1814,6 @@ async fn test_a_control_repurposed_when_its_container_scrolls_clear_of_a_band_is
                             "awaitPromise": true,
                             "returnByValue": true,
                         }),
-                        Some(&session_id),
                     )
                     .await
                     .expect("Runtime.evaluate");
@@ -1970,7 +1990,7 @@ async fn test_a_wait_while_a_player_plays_is_a_change() {
 
 /// How many WAIT watches the active page still holds.
 async fn wait_watches(h: &common::Harness) -> Value {
-    eval_active(&h.page, "(window.__fastbrowse ?? window).__fastbrowseWaits?.size ?? 0").await
+    eval_read(&h.session, "(window.__fastbrowse ?? window).__fastbrowseWaits?.size ?? 0").await
 }
 
 // The wait installs its watch after the fingerprint taken before the dispatch. A page that changes in between used to
@@ -1986,9 +2006,9 @@ async fn test_a_wait_ends_when_the_page_changes_between_the_pre_dispatch_read_an
                   'innerText').get; let fired = false; Object.defineProperty(document.body, 'innerText', { get() { \
                   const text = read.call(this); if (window.armed && !fired) { fired = true; \
                   queueMicrotask(() => { line.textContent = 'Status: done'; }); } return text; } }); } true";
-    assert_eq!(eval_active(&h.page, script).await, json!(true));
+    assert_eq!(eval_read(&h.session, script).await, json!(true));
     let before = h.observe().await;
-    assert_eq!(eval_active(&h.page, "window.armed = true").await, json!(true));
+    assert_eq!(eval_read(&h.session, "window.armed = true").await, json!(true));
     let action = Action::new(Operation::Wait);
     let wait = h.page.wait(&action, &before, f64::INFINITY);
     let result = tokio::time::timeout(std::time::Duration::from_secs(20), wait)
@@ -2108,7 +2128,7 @@ async fn watches_everywhere(h: &common::Harness) -> Vec<i64> {
     let frames = h.session.frame_sessions().into_iter().map(|(_, session)| session);
     let mut counts = Vec::new();
     for session in std::iter::once(h.session.active_session_id().unwrap()).chain(frames) {
-        let held = eval_value(&h.session, &session, "(window.__fastbrowse ?? window).__fastbrowseWaits?.size ?? 0");
+        let held = eval_read_in(&h.session, &session, "(window.__fastbrowse ?? window).__fastbrowseWaits?.size ?? 0");
         counts.push(held.await.as_i64().unwrap_or(-1));
     }
     counts
@@ -2283,7 +2303,7 @@ async fn test_a_long_wait_over_replaced_frames_keeps_only_the_documents_in_the_p
     let mut unbounded = Box::pin(h.page.wait(&wait, &before, f64::INFINITY));
     assert!(tokio::time::timeout(Duration::from_millis(4000), &mut unbounded).await.is_err(), "empty frames woke it");
     let held =
-        eval_active(&h.page, "[...(window.__fastbrowse ?? window).__fastbrowseWaits.values()].map(w => w.docs.size)")
+        eval_read(&h.session, "[...(window.__fastbrowse ?? window).__fastbrowseWaits.values()].map(w => w.docs.size)")
             .await;
     // The page and the one frame it has now, plus at most a frame that is between its first document and its second.
     assert!(held[0].as_i64().is_some_and(|n| (1..=3).contains(&n)), "{held}");
@@ -2633,7 +2653,9 @@ async fn a_page_read_while_its_window_has_no_height_keeps_its_controls() {
     // that height: NaN or Infinity, sent as null, failed the whole read with "invalid type: null, expected i32" (#1693).
     let Some(h) = harness().await else { return };
     h.goto("/dispatch.html").await;
-    eval_active(&h.page, r#"document.body.innerHTML = `<button>Comments</button><div style="height:100px;overflow:auto"><p style="height:900px">Feed</p></div><div style="height:2000px"></div><a href="/below">Below</a>`; window.innerHeight = 0; innerHeight"#).await;
+    eval_active(&h.page, r#"document.body.innerHTML = `<button>Comments</button><div style="height:100px;overflow:auto"><p style="height:900px">Feed</p></div><div style="height:2000px"></div><a href="/below">Below</a>`; true"#).await;
+    // The read is made in its own world, so the zero height is given there; the page's own `innerHeight` is not read.
+    eval_read(&h.session, "window.innerHeight = 0; innerHeight").await;
     let observed = h.observe().await;
     assert!(observed.controls.iter().all(|c| c.screen == 0), "{:?}", observed.controls);
     find(&observed, "Comments");

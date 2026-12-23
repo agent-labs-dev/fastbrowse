@@ -81,6 +81,7 @@ jobs:
   resolve:
     name: Resolve the pins and credentials
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {contents: read}
     outputs:
       fastbrowse_sha: ${{ steps.pins.outputs.fastbrowse_sha }}
@@ -222,6 +223,14 @@ jobs:
           ref: ${{ needs.resolve.outputs.harness_sha }}
           path: harness
           fetch-depth: 0
+          persist-credentials: false
+      # The harness checkout can be an older commit, so the link script comes from the workflow's own.
+      # Fetched before the suite is paid for: a run without it uploads nothing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          sparse-checkout: scripts/drop_live_links.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Install the harness and fastbrowse
         env:
@@ -372,6 +381,10 @@ jobs:
           fi
           set -e
           exit "$status"
+      - name: Drop live view links
+        id: links
+        if: always()
+        run: python3 ci/scripts/drop_live_links.py "$PRIVATE_RUN"
       - name: Write the public run projection
         if: ${{ env.SMOKE != 'true' && success() }}
         run: |
@@ -398,7 +411,7 @@ jobs:
           tar -C "$(dirname "$PRIVATE_RUN")" -czf - "$(basename "$PRIVATE_RUN")" \
             | age -r "$RECIPIENT" -o "$RUNNER_TEMP/$SUITE.tar.gz.age"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.links.outcome == 'success'
         with:
           name: official-${{ matrix.suite }}
           path: ${{ runner.temp }}/${{ matrix.suite }}.tar.gz.age
@@ -410,6 +423,7 @@ jobs:
     needs: [resolve, official]
     if: ${{ inputs.campaign_id != '' && !inputs.smoke && inputs.task_ids == '' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {actions: write}
     steps:
       - name: Dispatch the benchmark campaign

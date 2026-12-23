@@ -184,6 +184,17 @@ func TestEventsArriveInTheOrderTheRunProducedThem(t *testing.T) {
 	}
 }
 
+func TestWarningAndImagesHeldEventsReachTheCallback(t *testing.T) {
+	client := scripted(t, "warnings", Options{})
+	var events []Event
+	result := run(t, client, "t", RunOptions{OnEvent: func(event Event) error { events = append(events, event); return nil }})
+	if result.Status != StatusComplete || len(events) != 2 || events[0].BrowserWarning == nil ||
+		events[0].BrowserWarning.Operation != BrowserWarningOperationScreencastStart || events[1].ImagesHeld == nil ||
+		events[1].ImagesHeld.Reason != ImagesHeldReasonSecretTyped {
+		t.Fatalf("got %s %v: %+v", result.Status, result.Error, events)
+	}
+}
+
 func TestAnEventCallbackThatFailsEndsTheRunWithStatusError(t *testing.T) {
 	client := scripted(t, "three_events", Options{})
 	calls := 0

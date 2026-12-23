@@ -28,16 +28,22 @@ pub fn py_float(value: f64) -> String {
 pub const OWNED_JS: &str = "(e => { const id = e.getAttribute('aria-controls') || e.getAttribute('aria-owns'); \
      return id ? e.ownerDocument.getElementById(id) : null; })";
 
-/// Whether a field asks for suggestions.
+/// Whether a field asks for suggestions. The type is read as a control's is, since a custom element's is its class's.
 pub static SUGGESTS_JS: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "(e => e.getAttribute('role') === 'combobox' || e.type === 'search' || \
+        "(e => e.getAttribute('role') === 'combobox' || window.__fastbrowse.property(e, 'type') === 'search' || \
          !!e.getAttribute('aria-autocomplete') || !!{OWNED_JS}(e))"
     )
 });
 
+/// Selects all the text of the focused field `e`. A custom element's field sits in its shadow root, which can be closed
+/// and which a range over the element does not reach, so a refill added to the old text: where the focus takes text and
+/// `e` is not itself the editor, the browser's own select-all selects in the field that has the focus.
 pub const SELECT_TEXT_JS: &str = concat!(
-    "if (typeof e.select === 'function') e.select(); else { const range = e.ownerDocument.createRange(); ",
+    "if (typeof e.select === 'function') e.select(); ",
+    "else if (!e.isContentEditable && e.ownerDocument.queryCommandEnabled('insertText')) ",
+    "e.ownerDocument.execCommand('selectAll'); ",
+    "else { const range = e.ownerDocument.createRange(); ",
     "range.selectNodeContents(e); const selection = e.ownerDocument.getSelection(); ",
     "selection.removeAllRanges(); selection.addRange(range); } ",
 );

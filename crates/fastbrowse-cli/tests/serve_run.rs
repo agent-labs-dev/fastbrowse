@@ -12,7 +12,10 @@ use common::{
     settings_with, step_event,
 };
 use fastbrowse_cli::runner::RunError;
-use fastbrowse_core::models::{Authorization, Limits, LocalChrome, Status};
+use fastbrowse_core::models::{
+    Authorization, BrowserWarningEvent, BrowserWarningFailure, BrowserWarningOperation, BrowserWarningReason,
+    BrowserWarningTag, Event, Limits, LocalChrome, RunResult, Status,
+};
 use fastbrowse_core::protocol::PROTOCOL_VERSION;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -474,6 +477,35 @@ async fn test_a_short_password_neither_refuses_an_ordinary_id_nor_rewrites_the_e
     assert_eq!(response["id"], "req-1", "{response}");
     assert_eq!(response["error"]["code"], -32601, "{response}");
     assert_eq!(response["error"]["message"], "unknown method 'nothing/\u{2022}'", "{response}");
+}
+
+/// A closed value is code's word, not the caller's: a password whose letters it happens to hold (`att` in
+/// `not_attached`, `plet` in `complete`) masked it into one no client can read, while free text still is masked.
+#[tokio::test]
+async fn test_a_credential_masks_free_text_and_never_a_closed_value() {
+    let warning = Event::BrowserWarning(BrowserWarningEvent {
+        kind: BrowserWarningTag,
+        operation: BrowserWarningOperation::ScreencastStart,
+        failure: BrowserWarningFailure::BrowserError,
+        reason: Some(BrowserWarningReason::NotAttached),
+    });
+    let recorder = Recorder {
+        events: vec![warning, browser_event(Some("https://live.example/att"), None)],
+        result: Some(RunResult { answer: Some("plet att".into()), ..result(Status::Complete) }),
+        ..Recorder::default()
+    };
+    let mut client = serving(recorder.runner(), settings());
+    let task = "Compare https://ops:att@h.test/ with https://ops:plet@h.test/";
+    let run = client.call("run", Some(run_params("run-1", json!({"task": task}))));
+    let warned = client.receive().await;
+    assert_eq!(warned["params"]["event"]["type"], "browser_warning", "{warned}");
+    assert_eq!(warned["params"]["event"]["reason"], "not_attached", "{warned}");
+    let opened = client.receive().await;
+    assert_eq!(opened["params"]["event"]["live_url"], "https://live.example/\u{2022}\u{2022}\u{2022}", "{opened}");
+    let reply = client.receive().await;
+    assert_eq!(reply["id"], run, "{reply}");
+    assert_eq!(reply["result"]["status"], "complete", "{reply}");
+    assert!(!reply["result"]["answer"].as_str().unwrap().contains("att"), "{reply}");
 }
 
 #[tokio::test]

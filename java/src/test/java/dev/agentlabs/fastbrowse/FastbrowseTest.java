@@ -13,9 +13,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
+import dev.agentlabs.fastbrowse.protocol.BrowserWarningOperation;
 import dev.agentlabs.fastbrowse.protocol.CancellationReceipt;
 import dev.agentlabs.fastbrowse.protocol.CostBasis;
 import dev.agentlabs.fastbrowse.protocol.CostLine;
+import dev.agentlabs.fastbrowse.protocol.ImagesHeldReason;
 import dev.agentlabs.fastbrowse.protocol.Limits;
 import dev.agentlabs.fastbrowse.protocol.Protocol;
 import dev.agentlabs.fastbrowse.protocol.RunResult;
@@ -199,6 +201,16 @@ class FastbrowseTest {
         assertEquals("run/event: full disk", result.error());
         assertEquals("Callback/run/event/error/-32603", result.failureKind());
         assertEquals(1, calls.get());
+    }
+
+    @Test
+    void warningAndImagesHeldEventsReachTheCallback() {
+        List<Event> events = new CopyOnWriteArrayList<>();
+        RunResult result = scripted("warnings").run("t", RunOptions.builder().onEvent(events::add).build()).join();
+        assertEquals(Status.COMPLETE, result.status(), result.error());
+        assertEquals(2, events.size());
+        assertEquals(BrowserWarningOperation.SCREENCAST_START, events.get(0).browserWarning().operation());
+        assertEquals(ImagesHeldReason.SECRET_TYPED, events.get(1).imagesHeld().reason());
     }
 
     @Test

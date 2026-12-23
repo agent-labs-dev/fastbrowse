@@ -16,6 +16,7 @@ use fastbrowse_browser::testing::misc::rereads;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{BrowserConnection, Operation, StepOutcome};
 use fastbrowse_core::page::Action;
+use fastbrowse_core::telemetry::Trace;
 use relay::{Relay, Verdict};
 use safety_support::{Reply, serve_on};
 use serde_json::{Value, json};
@@ -165,9 +166,27 @@ mod relay {
 
 /// A session on the shared Chrome whose every command passes `rule` first; None without Chrome.
 async fn relayed(rule: impl Fn(&Value, &Relay) -> Verdict + Send + Sync + 'static) -> Option<Harness> {
+    relayed_with(SessionOptions::default(), rule).await
+}
+
+async fn relayed_with(
+    options: SessionOptions,
+    rule: impl Fn(&Value, &Relay) -> Verdict + Send + Sync + 'static,
+) -> Option<Harness> {
     let connection = chrome()?.clone();
     let cdp_url = relay::start(connection.cdp_url.clone(), Arc::new(rule)).await;
-    harness_on(BrowserConnection { cdp_url, ..connection }, Config::default(), SessionOptions::default()).await
+    harness_on(BrowserConnection { cdp_url, ..connection }, Config::default(), options).await
+}
+
+/// The reason of each read `trace` says was thrown away for another.
+fn reread_reasons(trace: &Trace) -> Vec<String> {
+    let rereads = trace.events().into_iter().filter(|event| event["event"] == "observe_reread");
+    rereads
+        .map(|event| {
+            assert!(event["seconds"].as_f64().is_some_and(|seconds| seconds >= 0.0), "{event}");
+            event["reason"].as_str().unwrap_or_default().to_owned()
+        })
+        .collect()
 }
 
 fn method(command: &Value) -> &str {
@@ -470,7 +489,9 @@ async fn push_state_between_history_and_snapshot(pushes: u32) {
     let snapped = Arc::new(tokio::sync::Notify::new());
     let pushed = Arc::new(AtomicU32::new(0));
     let (rule_armed, rule_tab) = (armed.clone(), tab.clone());
-    let Some(h) = relayed(move |command, relay| {
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let Some(h) = relayed_with(options, move |command, relay| {
         if !rule_armed.load(Ordering::SeqCst) || command["sessionId"].as_str() != Some(&*rule_tab.lock().unwrap()) {
             return Verdict::Forward;
         }
@@ -516,6 +537,8 @@ async fn push_state_between_history_and_snapshot(pushes: u32) {
     armed.store(true, Ordering::SeqCst);
     let observed = h.observe().await;
     armed.store(false, Ordering::SeqCst);
+    let reasons = reread_reasons(&trace);
+    assert!(!reasons.is_empty() && reasons.iter().all(|reason| reason == "history"), "{reasons:?}");
     if pushes == 1 {
         // Read again once the push had landed: the page and its entry agree.
         assert!(observed.url.ends_with("/dispatch.html?step=1"), "{}", observed.url);
@@ -761,11 +784,12 @@ async fn test_a_page_that_never_stops_replacing_itself_ends_with_what_happened()
     let armed = Arc::new(AtomicBool::new(false));
     let status_reads = Arc::new(AtomicU32::new(0));
     let (rule_armed, rule_reads) = (armed.clone(), status_reads.clone());
-    let Some(h) = relayed(move |command, _| {
-        // The status read, in its isolated world by context id: Python's `context_id is not None`.
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let Some(h) = relayed_with(options, move |command, _| {
+        // The status read, in the read world.
         if rule_armed.load(Ordering::SeqCst)
             && method(command) == "Runtime.evaluate"
-            && command["params"].get("contextId").is_some()
             && expression(command).contains("getEntriesByType('navigation')")
         {
             rule_reads.fetch_add(1, Ordering::SeqCst);
@@ -784,6 +808,7 @@ async fn test_a_page_that_never_stops_replacing_itself_ends_with_what_happened()
     assert_eq!(status_reads.load(Ordering::SeqCst), rereads() + 1);
     assert!(lost.to_string().starts_with("Runtime.evaluate failed (CDP -32000) on "), "{lost}");
     assert!(lost.to_string().contains("reads in a row"));
+    assert_eq!(reread_reasons(&trace), vec!["context_lost"; rereads() as usize]);
     armed.store(false, Ordering::SeqCst);
     h.close().await;
 }
