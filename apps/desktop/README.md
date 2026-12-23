@@ -31,7 +31,7 @@ npm --prefix apps/desktop ci
 npm --prefix apps/desktop start
 ```
 
-The app finds `fastbrowse` on `PATH`, or set `FASTBROWSE_BINARY`. It needs a build with serve protocol 11 and an LLM key
+The app finds `fastbrowse` on `PATH`, or set `FASTBROWSE_BINARY`. It needs a build with serve protocol 12 and an LLM key
 in the environment, as any run does. On Linux a headless session runs under `xvfb-run` with `--no-sandbox`; pass
 `--user-data-dir` for a profile of its own.
 
