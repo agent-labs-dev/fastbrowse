@@ -2846,7 +2846,12 @@ async fn screencast_command(shared: &Arc<Shared>, method: &str, params: Value, s
                 // The error text is built from the method and a typed reason, never Chrome's own message.
                 let reason = match refusal {
                     Some(ProtocolFailure::NotAttached) => Some(BrowserWarningReason::NotAttached),
-                    Some(ProtocolFailure::NavigationDenied | ProtocolFailure::ContextNotFound) | None => None,
+                    Some(
+                        ProtocolFailure::NavigationDenied
+                        | ProtocolFailure::ContextNotFound
+                        | ProtocolFailure::NoBoxModel,
+                    )
+                    | None => None,
                 };
                 browser_warning(shared, operation, browser_warning_failure(error.kind()), reason, || {
                     warn(&format!("{method} failed ({error})"))
