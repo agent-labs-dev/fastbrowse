@@ -1610,24 +1610,29 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
                     .await
                     .unwrap_or(false)
         };
-        let (connection, answers_consent) = if let Some(started) = ahead.settled().await {
-            // Started beside the fetched read, so only the consent check is left to wait for. Kept as the run's own
-            // before that wait, so a cancellation there still stops and meters it.
-            let (connection, started) = started?;
-            owned = Some(started);
-            (connection, consent.await)
-        } else if task.wants_extension() {
-            // The connected browser is found first, so with none the run ends before the consent check spends.
-            let (connection, started) = browser(&task, &host, &chrome, default_region, &http, &mut starting).await?;
-            owned = Some(started);
-            (connection, consent.await)
-        } else {
-            let (started, answers_consent) =
-                tokio::join!(browser(&task, &host, &chrome, default_region, &http, &mut starting), consent);
-            let (connection, started) = started?;
-            owned = Some(started);
-            (connection, answers_consent)
+        // Traced, as the attach below is: between them they are a run's wait before it can open a page (#1888).
+        let starting_browser = async {
+            Ok::<_, Refused>(if let Some(started) = ahead.settled().await {
+                // Started beside the fetched read, so only the consent check is left to wait for. Kept as the run's
+                // own before that wait, so a cancellation there still stops and meters it.
+                let (connection, started) = started?;
+                owned = Some(started);
+                (connection, consent.await)
+            } else if task.wants_extension() {
+                // The connected browser is found first, so with none the run ends before the consent check spends.
+                let (connection, started) =
+                    browser(&task, &host, &chrome, default_region, &http, &mut starting).await?;
+                owned = Some(started);
+                (connection, consent.await)
+            } else {
+                let (started, answers_consent) =
+                    tokio::join!(browser(&task, &host, &chrome, default_region, &http, &mut starting), consent);
+                let (connection, started) = started?;
+                owned = Some(started);
+                (connection, answers_consent)
+            })
         };
+        let (connection, answers_consent) = http.trace.phase("browser_start", starting_browser).await?;
         let connection = BrowserConnection { allowed_origins: origins.clone(), ..connection };
         let attach = connection.attach;
         // One predicate for every image of the start page: a frame, a recording and a live view all show its pixels,
@@ -1686,7 +1691,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
                 on_event(Event::ImagesHeld(held)).await;
             }
         }
-        opened.open().await?;
+        http.trace.phase("browser_attach", opened.open()).await?;
         // The browser carries on from the read with the session the read was given: opening the read's address again
         // without it repeats a request a site may answer only once, as a single-use sign-in link does (#1599). Only a
         // browser the run started takes them: one a caller handed over keeps its own sessions, which a cookie of the

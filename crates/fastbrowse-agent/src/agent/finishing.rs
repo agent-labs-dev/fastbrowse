@@ -42,6 +42,17 @@ impl Agent {
         state.chat.notices.push(Notice::new().rule("done was refused: ").then(reason));
     }
 
+    /// Tell the driver, once a run, what code's checks found against a done's values. The done is not refused: sent
+    /// again, its answer stands.
+    fn advise(&self, state: &mut RunState, findings: &str) {
+        state.chat.advised = true;
+        let notice = Notice::new().rule("done is not refused, and its answer stands. Code checked it and found: ");
+        state.chat.notices.push(notice.quoted(self, findings).rule(
+            " You are told this once: send done again as it is, quoting the passages each claim rests on, unless what \
+             you saw of the page shows it is wrong.",
+        ));
+    }
+
     /// Whether the answer goes out with a screenshot of the page the run ends on, which the checks that judge it are
     /// told: the task asks for one and there is a browser page to picture. A run over HTTP has no rendered page, and
     /// one stopped there on a screenshot task was told a screenshot came with its answer when none could. A run that
@@ -356,16 +367,13 @@ impl Agent {
         // Data is the result whatever the answer shows, so a field Jev judged to need a tally is checked against the
         // claims' tallies even where no written answer is worked out: a task asking for a screenshot or an action
         // shipped a lowest price of $489 its claim's tally worked out as $476.
-        let data_problem = match state.chat.answer.clone().filter(WrittenAnswer::checks_data) {
+        let data_advice = match state.chat.answer.clone().filter(WrittenAnswer::checks_data) {
             Some(written) if matches!(intent, OutputIntent::Image | OutputIntent::CarriedOut) => {
                 let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
                 let steps = state.executed_steps();
-                let told = &state.chat.counts_told;
                 let checked =
-                    written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps, told);
-                let checked = self.trace.phase("tally", checked).await?;
-                state.chat.counts_told.extend(checked.told.iter().cloned());
-                checked.problem
+                    written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps);
+                self.trace.phase("tally", checked).await?.advice
             }
             _ => None,
         };
@@ -381,12 +389,9 @@ impl Agent {
             // to 3 took in the records of page 1, read whole on the way.
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
             let steps = state.executed_steps();
-            let told = &state.chat.counts_told;
             let answer =
-                written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps, told);
-            let answer = self.trace.phase("tally", answer).await?;
-            state.chat.counts_told.extend(answer.told.iter().cloned());
-            Some(answer)
+                written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps);
+            Some(self.trace.phase("tally", answer).await?)
         } else if state.compose {
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
             let steps = state.executed_steps();
@@ -409,15 +414,32 @@ impl Agent {
             self.refuse(state, Notice::new().rule(UNANSWERED));
             return Ok(None);
         }
-        // A tally code cannot work out, or works out as another value, goes back with what code found.
-        if let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone()).or(data_problem) {
+        // Code's checks of the driver's values are advice, told once: a code gate that refused them had the driver copy
+        // code's count over its own right one (#1764).
+        let checked = answered.as_ref().and_then(|answer| answer.advice.clone()).or(data_advice);
+        let advice = [checked, state.chat.unchecked.clone()]
+            .into_iter()
+            .flatten()
+            .reduce(|checked, unchecked| format!("{checked} {unchecked}"));
+        let advice = advice.filter(|_| !state.chat.advised);
+        let problem = answered.as_ref().and_then(|answer| answer.problem.clone());
+        if problem.is_some() || advice.is_some() {
             self.stop_at_wall(state, observation).await?;
+        }
+        if let Some(problem) = problem {
             // An answer that fails its checks on the page the site failed is that failure: a DONE on a 404 that read
             // only "Not Found" is refused for "no supported claims", naming nothing of the 404.
             if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url) {
                 return Err(failure.stop().into());
             }
+            // Advice waits for an answer that passes: told beside a refusal that its answer stands, the driver is told
+            // both to rewrite it and to send it again.
             self.refuse(state, Notice::new().quoted(self, &problem).rule(" Rewrite the answer."));
+            return Ok(None);
+        }
+        if let Some(advice) = advice {
+            state.chat.queue.clear();
+            self.advise(state, &advice);
             return Ok(None);
         }
         let mut answer_text = None;

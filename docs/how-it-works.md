@@ -7,8 +7,8 @@ the page text it came from, or a status saying exactly why it stopped.
   page text and controls stay out of your agent's context.
 - **An LLM drives, code holds the gates.** One LLM conversation picks each step. Code checks every action before it
   runs, stops irreversible ones you have not allowed, and types secrets the model never sees.
-- **Answers are checked against the page.** Every quote is found word for word in a page the run read. Counts,
-  totals and rankings are computed by code, not written by a model.
+- **Answers are checked against the page.** Every quote is found word for word in a page the run read. Code also
+  works out counts, totals and rankings, and tells the run where its own differ.
 - **A run that cannot finish says why.** Each status has its own exit code, so a caller can branch on it.
 
 ## One run, step by step
@@ -83,7 +83,8 @@ returns a tool error.
   passage word for word in a page capture, and the citation carries the text cut from that capture, not the model's
   copy. Every claim links to the passage behind it.
 - **Numbers are computed.** For "how many", "the total" or "the cheapest", the decision model says which records on the pages
-  qualify. Code then counts, adds or compares them, checks the currencies match, and cites every record used.
+  qualify. Code then counts, adds or compares them, checks the currencies match, and cites every record used. Where the driver
+  wrote another value, it is told once and its answer then stands, citing what it quoted.
 - **Structured data cites its source.** With an output schema, data the schema refuses goes back to the driver to
   fix. Each top-level field cites the passages it came from. A required value the pages do not show is never
   invented.
@@ -97,7 +98,7 @@ against that passage. Quotes in a written answer are checked word for word.
 
 | Failure | What fastbrowse does |
 |:--|:--|
-| Made-up or misread data | Quotes must match a page the run read. Counts and totals are computed by code. A done with unsupported claims is refused. |
+| Made-up or misread data | Quotes must match a page the run read, and a done with a claim that quotes nothing and computes nothing is refused. Code also works out counts and totals and tells the run once where its own differ; the run's answer stands. |
 | Duplicate orders or submissions | A mutation is never retried automatically. Only an untouched opening page is reloaded. A run that already committed what the task asked for is refused a second commit. |
 | Prompt injection from the page | The questions that allow an action see only the task and the page's origin, never the page text. Checks that do read the page can only refuse. |
 | Runaway cost | `--max-dollars`, `--max-steps` and `--max-seconds` stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. On a cloud browser the run starts, the spend limit also holds the browser and proxy cost the service has metered so far. |
@@ -109,7 +110,8 @@ against that passage. Quotes in a written answer are checked word for word.
 You do not have to choose up front.
 
 - **HTTP first.** Unless the run uses your own Chrome, it reads pages over plain HTTP and opens a browser only when
-  a step needs one. `--fetch` never opens a browser, and `--browser` starts one from the first step.
+  a step needs one, such as a click or asking again for the address it has just read. `--fetch` never opens a browser,
+  and `--browser` starts one from the first step.
 Reading the page and checking the answer always run live.
 
 **Bot checks and rate limits.** An AI model does not bypass website rate limits or CAPTCHAs on its own; access

@@ -414,10 +414,9 @@ async def main() -> None:
 `result.citations` holds a `Citation` per numbered link in `result.answer`: `id`, `text`, `url`, `quote` and
 `deep_link`.
 
-- Each claim cites the notes it states. A total, cheapest or largest value is worked out in code from every note
-  read and cites each record it rests on. A count is worked out the same way; when the run's own count differs and it
-  writes that count again, the answer gives it as the run's reading of the passages it quotes, with code's count over
-  every note read beside it.
+- Each claim cites the notes it states. A count, total, cheapest or largest value is also worked out in code from
+  every note read, and cites each record it rests on when both agree. Code's value only advises the run: when they
+  differ the run is told once, and a value it keeps stands, citing the passages it quotes.
 - The text a site shows in reply to a step the run sent, such as a save confirmation, is a note too, and a claim
   about it cites it.
 - A `quote` is the page's text, a table row as its cells separated by spaces.

@@ -16,10 +16,10 @@ use fastbrowse_core::models::{
     Artifact, ArtifactKind, ArtifactSink, BrowserConnection, BrowserWarningEvent, BrowserWarningFailure,
     BrowserWarningOperation, BrowserWarningReason, BrowserWarningTag, FrameHandler,
 };
-use fastbrowse_core::origins::OriginGrant;
+use fastbrowse_core::origins::{OriginGrant, origin_of};
 use fastbrowse_core::page::{CaptchaSolve, Dialog, Tab};
 use fastbrowse_core::telemetry::Trace;
-use futures_util::future::{BoxFuture as FBoxFuture, try_join_all};
+use futures_util::future::{BoxFuture as FBoxFuture, join_all, try_join_all};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -27,7 +27,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, CdpError, Event, ProtocolFailure, browser_error, secs};
 use crate::error::BrowserError;
-use crate::page::LOAD_AWAITED_SECONDS;
+use crate::page::{FRAME_READ_SECONDS, LOAD_AWAITED_SECONDS};
 use crate::urlsplit::urlsplit;
 use crate::warn;
 
@@ -371,6 +371,19 @@ pub(crate) struct Popup {
     pub(crate) adopted: watch::Sender<Option<bool>>,
 }
 
+/// A request under way: its place in `requests_started`, and its type and origin for the settle trace.
+pub(crate) struct OpenRequest {
+    started: u64,
+    frame: String,
+    what: String,
+}
+
+/// The lifecycle generation a page change was reported at, and what reported it.
+pub(crate) struct Change {
+    mark: u64,
+    what: String,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     /// Insertion ordered: `tabs()` lists them in this order, and a closed active tab with neither
@@ -393,8 +406,8 @@ pub(crate) struct State {
     pub(crate) window_opens: u32,
     /// Fetch and XHR requests the run's pages have started, counted, for `requests_mark`.
     pub(crate) requests_started: u64,
-    /// (session, request id) -> its place in that count, for each such request not yet finished or failed.
-    pub(crate) requests_open: HashMap<(String, String), u64>,
+    /// (session, request id) -> each such request not yet finished or failed, ad requests apart.
+    pub(crate) requests_open: HashMap<(String, String), OpenRequest>,
     /// (session, request id) -> bytes of a declared body still to arrive, for each open request whose response has come.
     pub(crate) request_bytes_due: HashMap<(String, String), i64>,
     /// Session -> context id -> unique id, for each page world of a document that session shows: its own and every
@@ -458,6 +471,13 @@ pub(crate) struct State {
     /// The same for frames with a parent. A frame in a process of its own counts from its attach, under its own
     /// session.
     pub(crate) frames_loading: HashMap<(String, String), Instant>,
+    /// Frame id -> the origin it last asked to load, to name a frame that holds a settle.
+    pub(crate) frame_origins: HashMap<String, String>,
+    /// (session, frame id) -> the latest thing that frame reported that can change what a read finds, for
+    /// `settle_hold`.
+    pub(crate) changes: HashMap<(String, String), Change>,
+    /// Frames whose element had no area when last looked at, which show nothing and a look does not read.
+    pub(crate) unshown_frames: HashSet<String>,
     /// Frames with a parent.
     pub(crate) subframes: HashSet<String>,
     /// The CAPTCHA each target's solver has taken on in its current document and not solved, by target id.
@@ -936,6 +956,114 @@ impl BrowserSession {
         self.0.state.lock().unwrap().frame_sessions_of_active()
     }
 
+    /// The child frames a look reads: `frame_sessions` without ads and frames that show nothing, as of the last
+    /// `find_unshown_frames`.
+    pub(crate) fn read_frame_sessions(&self) -> Vec<(String, String)> {
+        self.0.state.lock().unwrap().read_frame_sessions()
+    }
+
+    /// Record which child frames of the active tab show nothing: their element has no area.
+    ///
+    /// Asked of each frame's parent, never of the frame: a tracking frame of no size whose renderer was busy answered
+    /// nothing for seconds, and every observation waited on it for text no one could see (#1870). Level by level, so
+    /// a frame inside one that shows nothing is not asked about either.
+    pub(crate) async fn find_unshown_frames(&self) {
+        let (mut pending, mut shown) = {
+            let state = self.0.state.lock().unwrap();
+            let Ok(active) = state.active_session_id() else { return };
+            let mut pending: Vec<(String, String, Option<String>)> = state
+                .frame_sessions_of_active()
+                .into_iter()
+                .filter_map(|(frame, sid)| Some((frame, state.frame_parents.get(&sid)?.clone(), Some(sid))))
+                .collect();
+            // A frame in its parent's process has no session of its own, nor has one whose document has not arrived, and
+            // what either does can hold a settle.
+            let mut known: HashSet<String> = pending.iter().map(|(frame, _, _)| frame.clone()).collect();
+            for (session, frame) in state.frames_loading.keys().chain(state.changes.keys()) {
+                if known.insert(frame.clone()) {
+                    pending.push((frame.clone(), session.clone(), None));
+                }
+            }
+            for ((session, _), request) in &state.requests_open {
+                if known.insert(request.frame.clone()) {
+                    pending.push((request.frame.clone(), session.clone(), None));
+                }
+            }
+            pending.retain(|(frame, _, _)| !state.ad_frames.contains(frame));
+            (pending, HashSet::from([active]))
+        };
+        loop {
+            let (level, rest): (Vec<_>, Vec<_>) =
+                pending.into_iter().partition(|(_, parent, _)| shown.contains(parent));
+            if level.is_empty() {
+                return;
+            }
+            pending = rest;
+            let areas = join_all(level.iter().map(|(frame, parent, _)| self.frame_has_area(frame, parent))).await;
+            let mut state = self.0.state.lock().unwrap();
+            for ((frame, _, session), has_area) in level.into_iter().zip(areas) {
+                if has_area {
+                    state.unshown_frames.remove(&frame);
+                    shown.extend(session);
+                } else {
+                    state.unshown_frames.insert(frame);
+                }
+            }
+        }
+    }
+
+    /// Whether the element showing `frame` in `parent`'s page covers anything. Unknown counts as covering.
+    async fn frame_has_area(&self, frame: &str, parent: &str) -> bool {
+        let ask = |method, params| timeout(secs(FRAME_READ_SECONDS), self.send(method, params, Some(parent)));
+        let Ok(Ok(owner)) = ask("DOM.getFrameOwner", json!({"frameId": frame})).await else { return true };
+        let Ok(client) = self.client() else { return true };
+        let params = json!({"backendNodeId": owner["backendNodeId"]});
+        match timeout(secs(FRAME_READ_SECONDS), client.answer("DOM.getBoxModel", params, Some(parent))).await {
+            // The padding box is what the page's scripts measure as `clientWidth` by `clientHeight`.
+            Ok(Ok(Ok(model))) => quad_has_area(&model["model"]["padding"]),
+            // The element has no box to report: it is not drawn at all. Any other refusal says nothing of its size.
+            Ok(Ok(Err(CdpError::Protocol { failure: Some(ProtocolFailure::NoBoxModel), .. }))) => false,
+            _ => true,
+        }
+    }
+
+    /// What keeps a settle waiting on the active tab, by name, with what did it: a request started after
+    /// `requests` still open, a frame still loading, or a change reported after the lifecycle mark `read`, taken
+    /// before the page was read. Only frames a look reads count, as no other can change what it finds.
+    pub(crate) fn settle_hold(&self, requests: Option<u64>, read: u64) -> Option<(&'static str, Vec<String>)> {
+        let state = self.0.state.lock().unwrap();
+        let sessions = state.read_sessions();
+        let open: Vec<String> = state
+            .requests_open
+            .iter()
+            .filter(|((session, _), request)| {
+                sessions.contains(session)
+                    && !state.unread_frame(&request.frame)
+                    && requests.is_some_and(|mark| request.started > mark)
+            })
+            .map(|(_, request)| request.what.clone())
+            .collect();
+        if !open.is_empty() {
+            return Some(("requests", open));
+        }
+        let loading: Vec<String> = state
+            .loading_read_frames()
+            .map(|((_, frame), _)| state.frame_origins.get(frame).cloned().unwrap_or_default())
+            .collect();
+        if !loading.is_empty() {
+            return Some(("frames_loading", loading));
+        }
+        let changed: Vec<String> = state
+            .changes
+            .iter()
+            .filter(|((session, frame), change)| {
+                sessions.contains(session) && !state.unread_frame(frame) && change.mark > read
+            })
+            .map(|(_, change)| change.what.clone())
+            .collect();
+        (!changed.is_empty()).then_some(("lifecycle", changed))
+    }
+
     /// Retained reads belong to attached frames across tabs; missed-read deadlines belong to the active tab.
     pub(crate) fn frame_read_liveness(&self) -> (HashSet<String>, HashSet<String>) {
         let state = self.0.state.lock().unwrap();
@@ -1009,34 +1137,16 @@ impl BrowserSession {
         self.0.state.lock().unwrap().navigating.keys().any(|(session, _)| *session == active)
     }
 
-    /// Whether a frame in the active tab's page is still loading its document.
-    ///
-    /// A frame's document is part of the page as much as the page's own is: one still loading when the page is ready
-    /// would show its controls during the next step, which would claim them as its effect. So a settle waits for it,
-    /// as Playwright's subtree lifecycle does, but its loading is not itself a change of the page.
-    pub fn frames_loading(&self) -> bool {
-        let Ok(active) = self.active_session_id() else { return false };
-        let state = self.0.state.lock().unwrap();
-        let frames = state.frame_sessions_of_active();
-        state
-            .frames_loading
-            .keys()
-            .any(|(session, _)| *session == active || frames.iter().any(|(_, frame_session)| frame_session == session))
-    }
-
     /// The seconds the active tab's page is still waited on to load: the most any of its navigations or frame loads
     /// has left of [`LOAD_AWAITED_SECONDS`] from its start. `None` when nothing is loading or every load has had it.
     pub fn loading_left(&self) -> Option<f64> {
         let Ok(active) = self.active_session_id() else { return None };
         let state = self.0.state.lock().unwrap();
-        let frames = state.frame_sessions_of_active();
-        let ours =
-            |session: &String| *session == active || frames.iter().any(|(_, frame_session)| frame_session == session);
         state
             .navigating
             .iter()
-            .chain(&state.frames_loading)
-            .filter(|((session, _), _)| ours(session))
+            .filter(|((session, _), _)| *session == active)
+            .chain(state.loading_read_frames())
             .map(|(_, started)| LOAD_AWAITED_SECONDS - started.elapsed().as_secs_f64())
             .reduce(f64::max)
             .filter(|left| *left > 0.0)
@@ -1053,7 +1163,7 @@ impl BrowserSession {
     /// A page that answers a click with a request (a cart that adds over fetch, then redraws) leaves its document as
     /// it was until the response arrives, so an unchanged page with one open is not yet an action that did nothing.
     pub fn requests_open_since(&self, mark: u64) -> bool {
-        self.0.state.lock().unwrap().requests_open.values().any(|started| *started > mark)
+        self.0.state.lock().unwrap().requests_open.values().any(|request| request.started > mark)
     }
 
     /// Whether a download landed since `since`, waiting briefly for the intercept's own task.
@@ -1802,6 +1912,49 @@ impl State {
         self.frame_sessions.iter().filter(|(_, sid)| self.root_session(sid) == active).cloned().collect()
     }
 
+    /// Whether a look leaves `frame` unread: an ad, or one that shows nothing.
+    fn unread_frame(&self, frame: &str) -> bool {
+        self.ad_frames.contains(frame) || self.unshown_frames.contains(frame)
+    }
+
+    /// The active tab's child frames a look reads: none that is, or is inside, a frame it leaves unread.
+    fn read_frame_sessions(&self) -> Vec<(String, String)> {
+        let mut frames = self.frame_sessions_of_active();
+        let unread: HashSet<&String> = self
+            .frame_sessions
+            .iter()
+            .filter(|(frame, _)| self.unread_frame(frame))
+            .map(|(_, session)| session)
+            .collect();
+        frames.retain(|(_, session)| {
+            let mut session = Some(session);
+            let mut seen = HashSet::new();
+            while let Some(at) = session.filter(|at| seen.insert(*at)) {
+                if unread.contains(at) {
+                    return false;
+                }
+                session = self.frame_parents.get(at);
+            }
+            true
+        });
+        frames
+    }
+
+    /// The sessions of the active tab a look reads, its own included.
+    fn read_sessions(&self) -> HashSet<String> {
+        let mut sessions: HashSet<String> = self.read_frame_sessions().into_iter().map(|(_, sid)| sid).collect();
+        sessions.extend(self.active_session_id().ok());
+        sessions
+    }
+
+    /// The loads under way in frames a look reads, by (session, frame id).
+    fn loading_read_frames(&self) -> impl Iterator<Item = (&(String, String), &Instant)> {
+        let sessions = self.read_sessions();
+        self.frames_loading
+            .iter()
+            .filter(move |((session, frame), _)| sessions.contains(session) && !self.unread_frame(frame))
+    }
+
     fn pending_dialog(&self) -> Option<(String, Dialog)> {
         let active = self.active_session_id().ok()?;
         std::iter::once(active)
@@ -1870,9 +2023,18 @@ impl Shared {
         let mut state = self.state.lock().unwrap();
         let top = state.navigating.remove(&key).is_some();
         if state.frames_loading.remove(&key).is_some() || top {
-            drop(state);
-            self.lifecycle.send_modify(|generation| *generation += 1);
+            self.changed(&mut state, key, "a frame's document arrived");
         }
+    }
+
+    /// Wake lifecycle waits for something that can change what a read of the frame, (session, frame id), finds.
+    fn changed(&self, state: &mut State, frame: (String, String), what: &str) {
+        let mut mark = 0;
+        self.lifecycle.send_modify(|generation| {
+            *generation += 1;
+            mark = *generation;
+        });
+        state.changes.insert(frame, Change { mark, what: what.to_owned() });
     }
 
     pub(crate) fn on_event(self: &Arc<Self>, event: &Event) {
@@ -1967,6 +2129,9 @@ impl Shared {
                 if let Some(session) = session {
                     let frame = str_of(&params["frameId"]);
                     let mut state = self.state.lock().unwrap();
+                    if let Some(origin) = params["url"].as_str().and_then(origin_of) {
+                        state.frame_origins.insert(frame.clone(), origin);
+                    }
                     let key = (session.to_owned(), frame);
                     // A load keeps the start it was first seen at until it lands: a navigation's request and its start,
                     // or a later navigation that replaces it unfinished, are not new time to wait.
@@ -1979,27 +2144,50 @@ impl Shared {
                 }
             }
             // A frame removed before it loaded, or handed to a process of its own, whose session then reports it.
-            "Page.frameStoppedLoading" | "Page.navigatedWithinDocument" | "Page.frameDetached" => {
+            "Page.frameStoppedLoading" | "Page.navigatedWithinDocument" => self.landed(params, session),
+            "Page.frameDetached" => {
                 self.landed(params, session);
+                // A frame that is gone has nothing left to read; what its removal did to its parent is the parent's.
+                if let Some(session) = session {
+                    let key = (session.to_owned(), str_of(&params["frameId"]));
+                    self.state.lock().unwrap().changes.remove(&key);
+                }
             }
             // A frame reported a lifecycle transition (init, DOMContentLoaded, load, networkIdle...).
             "Page.lifecycleEvent" => {
                 if params["name"] == "DOMContentLoaded" {
                     self.landed(params, session);
                 }
-                self.lifecycle.send_modify(|generation| *generation += 1);
+                // The rest report a document painted or gone quiet, which changes nothing on it.
+                let name = params["name"].as_str().unwrap_or_default();
+                match session {
+                    Some(session) if matches!(name, "init" | "commit" | "DOMContentLoaded" | "load") => {
+                        let frame = (session.to_owned(), str_of(&params["frameId"]));
+                        self.changed(&mut self.state.lock().unwrap(), frame, name);
+                    }
+                    _ => self.lifecycle.send_modify(|generation| *generation += 1),
+                }
             }
             // The scripts a page loads as it goes: a menu's bundle arrives after its click. Fetch and XHR are counted in
             // the page, which alone can tell the ones an input caused.
-            "Network.requestWillBeSent" if matches!(params["type"].as_str(), Some("Fetch" | "XHR" | "Script")) => {
+            // An ad's request, as Chrome's ad tagging reports it, brings only the ad, which is not the page's content.
+            "Network.requestWillBeSent"
+                if matches!(params["type"].as_str(), Some("Fetch" | "XHR" | "Script"))
+                    && params["request"]["isAdRelated"] != true =>
+            {
                 if let Some(session) = session {
                     let mut state = self.state.lock().unwrap();
                     let key = (session.to_owned(), str_of(&params["requestId"]));
                     // A redirect sends this again under the same id: the request keeps the age it started with.
                     if !state.requests_open.contains_key(&key) {
                         state.requests_started += 1;
-                        let started = state.requests_started;
-                        state.requests_open.insert(key, started);
+                        let origin = params["request"]["url"].as_str().and_then(origin_of).unwrap_or_default();
+                        let request = OpenRequest {
+                            started: state.requests_started,
+                            frame: str_of(&params["frameId"]),
+                            what: format!("{} {origin}", str_of(&params["type"])),
+                        };
+                        state.requests_open.insert(key, request);
                     }
                 }
             }
@@ -2028,10 +2216,10 @@ impl Shared {
                     };
                     if finished {
                         state.request_bytes_due.remove(&key);
-                        if state.requests_open.remove(&key).is_some() {
-                            drop(state);
+                        if let Some(request) = state.requests_open.remove(&key) {
                             // Wakes a settle waiting on lifecycle events to look at the page again.
-                            self.lifecycle.send_modify(|generation| *generation += 1);
+                            let what = format!("{} finished", request.what);
+                            self.changed(&mut state, (session.to_owned(), request.frame), &what);
                         }
                     }
                 }
@@ -2075,6 +2263,7 @@ impl Shared {
                 state.error_pages.remove(&child);
                 state.navigating.retain(|(sid, _), _| *sid != child);
                 state.frames_loading.retain(|(sid, _), _| *sid != child);
+                state.changes.retain(|(sid, _), _| *sid != child);
                 state.clicked.remove(&child);
                 state.downloads_begun.retain(|(sid, _)| *sid != child);
             }
@@ -2195,6 +2384,9 @@ impl Shared {
                     None => state.frame_sessions.push((target.clone(), child.clone())),
                 }
                 state.frame_parents.insert(child.clone(), parent.to_owned());
+                if let Some(origin) = info["url"].as_str().and_then(origin_of) {
+                    state.frame_origins.insert(target.clone(), origin);
+                }
                 // The frame's document may load before its session reports lifecycle events, so once it does, the
                 // document's own state says whether one is still to come.
                 state.frames_loading.entry((child.clone(), target.clone())).or_insert_with(Instant::now);
@@ -2654,7 +2846,12 @@ async fn screencast_command(shared: &Arc<Shared>, method: &str, params: Value, s
                 // The error text is built from the method and a typed reason, never Chrome's own message.
                 let reason = match refusal {
                     Some(ProtocolFailure::NotAttached) => Some(BrowserWarningReason::NotAttached),
-                    Some(ProtocolFailure::NavigationDenied | ProtocolFailure::ContextNotFound) | None => None,
+                    Some(
+                        ProtocolFailure::NavigationDenied
+                        | ProtocolFailure::ContextNotFound
+                        | ProtocolFailure::NoBoxModel,
+                    )
+                    | None => None,
                 };
                 browser_warning(shared, operation, browser_warning_failure(error.kind()), reason, || {
                     warn(&format!("{method} failed ({error})"))
@@ -3327,6 +3524,16 @@ const BLANK_DOCUMENT_JS: &str = r#"document.documentElement.outerHTML === "<html
 /// sites, and a blank window a page opened may hold whatever that page wrote into it.
 fn empty_window(target: &Value) -> bool {
     target["type"] == "page" && target["url"] == "about:blank" && target["openerId"].as_str().is_none_or(str::is_empty)
+}
+
+/// Whether a CDP quad, four x and y pairs, encloses any area.
+fn quad_has_area(quad: &Value) -> bool {
+    let Some(at) = quad.as_array().map(|quad| quad.iter().filter_map(Value::as_f64).collect::<Vec<_>>()) else {
+        return true;
+    };
+    let points = at.as_chunks::<2>().0;
+    let next = points.iter().cycle().skip(1);
+    points.iter().zip(next).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f64>() != 0.0
 }
 
 /// The body length a response's headers declare, whatever case they arrive in.

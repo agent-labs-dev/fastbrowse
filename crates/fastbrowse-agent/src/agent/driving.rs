@@ -270,6 +270,16 @@ impl Agent {
             let named = text::repr(&describe(require(decision.target.as_ref())?));
             return Err(Unsure::new(format!("the task gives no text for {named}: leave it empty")).into());
         }
+        // Fetching the address just read answers with the same markup, so asking for it again is asking for a
+        // browser: a challenge page served as content was fetched twice and then worked around (#1873). The action
+        // was built, so the address has passed the navigation gates.
+        if action.operation == Operation::Navigate
+            && self.page.over_http()
+            && self.page.can_browse()
+            && action.url.as_ref() == Some(&observation.url)
+        {
+            return Err(self.page.needs_browser("the model asked to load the page again".into()).into());
+        }
         // A click or Enter can replace this page before the step is recorded.
         let frame = if frames { self.frame().await? } else { None };
         if action.secret {
@@ -490,6 +500,11 @@ impl Agent {
             no_click: act.no_click,
             approved: sent && state.approved,
             ..HistoryEntry::new(Some(decision.operation), label.as_deref(), act.outcome, changed)
+        });
+        let typed = state.history.last().and_then(|entry| entry.text.clone());
+        state.chat.ran(match (&decision.target, &act.landed) {
+            (Some(target), Some(_)) => typed.map(|text| (target.id.clone(), text)),
+            _ => None,
         });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
             && let Some(left) = landed.value.as_deref().map(|value| self.mask(value)).or_else(|| entry.text.clone())
@@ -944,7 +959,8 @@ impl Agent {
         if self.images_withheld() || self.seen().secret_on_screen {
             return Ok(Err(SECRET.to_string()));
         }
-        let (now, image) = tokio::join!(self.trace.phase("drawing", self.page.glance()), self.page.drawing(id));
+        let taken = async { tokio::join!(self.page.glance(), self.page.drawing(id)) };
+        let (now, image) = self.trace.phase("drawing", taken).await;
         if self.reveals(&now?) || self.images_withheld() {
             return Ok(Err(SECRET.to_string()));
         }
@@ -1005,7 +1021,8 @@ impl Agent {
             Shot::Model => "screenshot",
             Shot::Frame => "frame",
         };
-        let (now, image) = tokio::join!(self.trace.phase(phase, self.page.glance()), self.page.screenshot());
+        let taken = async { tokio::join!(self.page.glance(), self.page.screenshot()) };
+        let (now, image) = self.trace.phase(phase, taken).await;
         if self.reveals(&now?) || self.images_withheld() {
             return Ok(None);
         }

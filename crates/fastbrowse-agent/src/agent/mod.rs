@@ -242,6 +242,13 @@ impl Agent {
         }
     }
 
+    /// The address a `goto` on the page at `base` asks for: read as a link there is, and as the caller wrote it
+    /// when the driver copied a masked one.
+    fn linked(&self, state: &RunState, base: &str, address: &str) -> String {
+        let address = self.written_address(state, address).unwrap_or_else(|| address.to_string());
+        url::Url::parse(base).and_then(|base| base.join(&address)).map(String::from).unwrap_or(address)
+    }
+
     // A task scoped to "the whole site" loses its referent after navigation unless its starting address stays
     // with it. It is stated as what happened, not as an instruction: worded "Start at <url>." it read as one more
     // step no action had taken, and Jev chose DONE over typing a sign-in code it had just read. Mask at the call

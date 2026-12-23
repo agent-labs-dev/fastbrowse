@@ -5657,6 +5657,30 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     );
 }
 
+/// A give-up as site_failed reports an outage only when code or Jev saw one: a harness grades a plain `Chat/give-up`
+/// as the agent's own result (#1878).
+#[tokio::test]
+async fn a_site_failed_give_up_names_an_outage_only_when_one_was_seen() {
+    use super::driver::{Act, GiveUp};
+    let give_up = || Act::GiveUp { status: GiveUp::SiteFailed, reason: "no results".into() };
+    for (response, pick, expected) in [
+        (200, "site_failed", (true, "SiteFailure/reported")),
+        (200, "", (true, "Chat/give-up")),
+        (404, "", (false, "Chat/give-up")),
+    ] {
+        let page = Observation { response_status: Some(response), ..at("https://shop.test/list", &[]) };
+        let jev = Arc::new(DoneCheckJev::new(Default::default(), 0.0, pick));
+        let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        agent.note_effect(&mut state, &page);
+        let stop = match agent.dispatch(&mut state, &page, give_up(), None, None).await {
+            Err(Flow::Stop(stop)) => stop,
+            ended => panic!("{ended:?}"),
+        };
+        assert_eq!((stop.status, stop.retryable, stop.rule.as_str()), (Status::Error, expected.0, expected.1));
+    }
+}
+
 /// A driver that declined a task over HTTP did not find the page unreadable, so no browser run is opened to resume the
 /// same refusal, and it is not reported as a bot check (BU Bench bu2-008: a refusal over a site's scraping notice ended
 /// `blocked` with `wall_kind: bot_check` after a browser run repeated it). A give-up that names a bot check on a page
@@ -5679,6 +5703,21 @@ async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_che
     let mut state = run_state();
     let ended = agent.dispatch(&mut state, &page, give_up(GiveUp::BotCheck), None, None).await;
     assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{ended:?}");
+}
+
+/// Fetching the address just read answers with the same markup, so a driver that asks to load it again is given a
+/// browser. A challenge page served over HTTP was fetched a second time and then worked around.
+#[tokio::test]
+async fn test_a_goto_to_the_fetched_pages_own_address_opens_it_in_a_browser() {
+    use super::driver::Act;
+    let page = at("https://shop.test/basket", &[]);
+    for address in ["https://shop.test/basket", "/basket"] {
+        let fetched = Arc::new(Unfetchable { opens: true, ..Default::default() });
+        let agent = Agent::new(fetched.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+        let ended = agent.dispatch(&mut run_state(), &page, Act::Goto { url: address.into() }, None, None).await;
+        assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{address}: {ended:?}");
+        assert_eq!(*fetched.opened.lock().unwrap(), Vec::<String>::new(), "{address}: not fetched again");
+    }
 }
 
 fn status_of(status: super::driver::GiveUp) -> Status {
@@ -8333,23 +8372,13 @@ async fn test_the_browser_driver_resumes_the_conversation_the_fetch_run_held() {
     let turns = llm.1.lock().unwrap().clone();
     let fetched = &turns[0];
     let resumed = &turns[1];
-    // The fetch run's turn and the reply it got are the start of the browser's first conversation, so the provider's
-    // cached prefix holds up to the page it was shown, which is cut to its title and address once the run moves on.
+    // The fetch run's turn and the reply it got are the start of the browser's first conversation, sent as they were,
+    // so the provider's cached prefix holds all of it.
     let kept = fetched.len() + 1;
     assert!(resumed.len() > kept, "the browser turn adds the switch and its page");
-    let (page, before) = fetched.split_last().unwrap();
-    for (before, after) in before.iter().zip(resumed) {
+    for (before, after) in fetched.iter().zip(resumed) {
         assert_eq!((&before.role, &before.content), (&after.role, &after.content));
     }
-    let cut = resumed[fetched.len() - 1].content.to_string();
-    let title = page.content.to_string();
-    let title = &title[..title.find("\nControls:").unwrap()];
-    let (head, named) = title.split_once("Page: ").unwrap();
-    let (name, address) = named.rsplit_once(' ').unwrap();
-    let line = format!(
-        "{head}(earlier page {name} at {address}: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
-    );
-    assert!(cut.starts_with(&line), "{cut}");
     assert!(
         resumed[kept - 1].content.contains(r#""tool":"click""#),
         "the fetch run's own reply: {:?}",

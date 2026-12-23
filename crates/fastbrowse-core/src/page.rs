@@ -534,6 +534,10 @@ pub struct Block {
     /// show. A record can be a `list_item` as well as a `record`, so its kind does not say this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole_record: bool,
+    /// Every word of this block is set in heavier type than the text around it, as a line that titles a section
+    /// often is on a page that gives it no heading element.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
     /// The place of the list item this block is, or sits inside: a label does not say it is the third of the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_place: Option<ItemPlace>,
@@ -719,6 +723,7 @@ impl Capture {
             href: None,
             links: Vec::new(),
             whole_record: false,
+            bold: false,
             item_place: None,
             item_path: Vec::new(),
             in_viewport: false,
@@ -1004,6 +1009,11 @@ pub trait Page: Send + Sync {
     /// leaves out what scripts build and what unread frames hold, links included. None when it took in all of it.
     fn unread(&self) -> Option<Unread> {
         None
+    }
+
+    /// Whether `needs_browser` can be answered: a run told to only fetch has no browser to go on to.
+    fn can_browse(&self) -> bool {
+        true
     }
 
     /// The error that ends this run's page and sends it on to a browser.

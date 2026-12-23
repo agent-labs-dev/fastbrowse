@@ -97,13 +97,6 @@ impl Tally {
         }
     }
 
-    /// A count with no place, by what it counts; None for a total, an extreme or a place. Which notes such a count
-    /// covers is only which are records, Jev's leaning from each note's text, so its driver may stand by its own reading
-    /// once told which notes code counted. A total, an extreme or a place is arithmetic over records, which code checks.
-    pub fn counted(&self) -> Option<String> {
-        (self.op == Op::Count && self.rank.is_none()).then(|| dumps(&json!([self.records(), self.by, self.group])))
-    }
-
     /// The group a count per group counts, with the field that groups the records.
     pub fn grouped(&self) -> Option<(&str, &str)> {
         self.by.as_deref().zip(self.group.as_deref())
@@ -408,7 +401,7 @@ fn joined(records: &[Vec<String>], found: &[Candidate]) -> Option<Vec<Candidate>
 /// their value; None when Jev left it unanswered. Code kept the driver's name as the claim's value and compared it
 /// with nothing: a run that kept its own running maximum over paged listings named "We Are Robin" at GBP 53.90 while
 /// code's winner, cited beside it, was another book at GBP 54.81, and the wrong name shipped (#1741). Whether a name
-/// identifies a record is a judgement, so Jev chooses among the winners, and code refuses the claim when it picks none.
+/// identifies a record is a judgement, so Jev chooses among the winners, and code does not confirm the claim when it picks none.
 #[allow(clippy::too_many_arguments)]
 async fn names_winner(
     jev: &dyn DecisionClient,
@@ -2232,9 +2225,8 @@ pub(super) async fn work_selected_with_slots(
             // "USD" would otherwise have written a total of GBP values as USD.
             let field = text::repr(tally.field.as_deref().unwrap_or("value"));
             let draft = format!(
-                "tally.written {} is not a {field} in the unit the notes give it, as {} is. Write tally.written as the notes write the {field}; code writes the computed part in that form, so the claim's prose never repeats a unit written there.",
-                text::repr(&tally.written),
-                text::repr(&result.value)
+                "tally.written {} is not a {field} in the unit the notes give it. Write tally.written as the notes write the {field}, with its sign or code; code writes the computed part in that form, so the claim's prose never repeats a unit written there.",
+                text::repr(&tally.written)
             );
             worked.insert(index, Ok(Worked { draft: Some(draft), ..result }));
             continue;
@@ -2473,15 +2465,21 @@ pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
             format!("count:{index}"),
             Question::Choice(ChoiceQuestion::written(
                 format!(
-                    "{UNTRUSTED}\nWhere does the number {claim} gives for how many records there are, or for a total of their values, come from? `claims.{index}.quotes` are the passages it quotes."
+                    "{UNTRUSTED}\nDoes {claim} say how many records there are, or give a total of their values, and if so, where does that number come from? `claims.{index}.quotes` are the passages it quotes."
                 ),
                 [
-                    ("counted", "Counting the records, or adding up a value of each, across what was read"),
+                    (
+                        "counted",
+                        "It does, and no quote writes that number: it was reached by counting the records, or adding up a value of each, across what was read",
+                    ),
                     (
                         "stated",
-                        "One of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
+                        "It does, and one of its quotes states the number itself, such as its own count of results, a stock level or a total it shows",
                     ),
-                    ("none", "The claim gives no number of records and no total of their values"),
+                    (
+                        "none",
+                        "It does not: the claim writes no number for how many records there are and no total of their values. It only names them, lists them, however many it lists, or says where one stands, such as the third",
+                    ),
                 ],
             )),
         ),
@@ -2497,8 +2495,14 @@ pub(crate) fn tally_need_questions(index: usize) -> [(String, Question); 2] {
 /// extreme dropped from the wording, counts and sums) as needing one, and 80 of 81 others, among them a page's own count,
 /// an award or version a page calls its latest, and a comment posted on the latest post, as not. Two questions per
 /// claim, since one with every kind as an option missed 3 of 36 and wrongly gated 9 of 36. Every claim of a done is
-/// asked in one evaluation, its questions keyed by its number: a request per claim resent the task for each. A claim Jev
-/// leaves unanswered is `Unjudged`, and its caller holds it back as a tally it cannot work out is held back: shipped
+/// asked in one evaluation, its questions keyed by its number: a request per claim resent the task for each.
+///
+/// The count question asks first whether there is a number at all: asking where "the number the claim gives" comes from,
+/// Jev answered `counted` for lists that give none, and done refused a list of image titles with nothing to count
+/// (#1882). Over 114 recorded claims the old wording flagged 5 such lists and this one none, with 14 of 15 counts
+/// and sums still flagged (the fifteenth wrote no number, "no images", and was not flagged before either).
+///
+/// A claim Jev leaves unanswered is `Unjudged`, and its caller holds it back as a tally it cannot work out is held back: shipped
 /// as checked, a Jev outage let every cheapest through unchecked.
 pub(crate) async fn needs_tally(
     jev: &dyn DecisionClient,

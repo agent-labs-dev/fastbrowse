@@ -173,6 +173,24 @@ def test_an_outage_is_an_environment_interruption_whatever_status_carries_it(sta
     assert turn_status(status, retryable=True) == "unavailable"
 
 
+@pytest.mark.parametrize("retryable", [True, False])
+def test_a_driver_give_up_with_no_reported_outage_is_graded(retryable: bool) -> None:
+    assert turn_status(Status.ERROR, retryable=retryable, failure_kind="Chat/give-up") == "done"
+
+
+@pytest.mark.parametrize(
+    ("retryable", "kind", "expected"),
+    [
+        (True, "SiteFailure/reported", "unavailable"),
+        (True, "Llm.Unavailable/openrouter/action/http-503", "unavailable"),
+        (False, "SiteFailure/http-503", "error"),
+        (False, "Failed/Page.navigate", "error"),
+    ],
+)
+def test_a_reported_outage_or_fault_is_still_retried(retryable: bool, kind: str, expected: str) -> None:
+    assert turn_status(Status.ERROR, retryable=retryable, failure_kind=kind) == expected
+
+
 def test_an_error_the_run_caused_is_the_agents() -> None:
     assert turn_status(Status.ERROR, retryable=False) == "error"
 

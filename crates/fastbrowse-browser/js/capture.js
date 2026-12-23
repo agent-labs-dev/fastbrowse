@@ -23,6 +23,12 @@
   // Each frame the read cannot see into, as the origin of the address the page gave it, or '' for one with none of
   // its own, as snapshot.js tells them.
   const unread = [];
+  // Whether a frame's element covers anything, as the session asks Chrome of it: a box of no size, or one scaled to
+  // none, shows nothing.
+  const showsSomething = e => {
+    const box = e.getBoundingClientRect();
+    return e.clientWidth > 0 && e.clientHeight > 0 && box.width > 0 && box.height > 0;
+  };
   const frameOrigin = e => {
     try {
       const origin = new URL(e.src).origin;
@@ -740,6 +746,27 @@
     return data.length ? data.map(row => of([row], true)) : [of([], true)];
   };
 
+  // Whether every word of `nodes` is set heavier than the text around the element that holds them: a line in bold of
+  // its own, which titles a section on pages that write no heading element. Compared with its surroundings, so no
+  // weight or size has to be picked, and text in a region that is bold throughout is not set apart.
+  function setApart(nodes, holder) {
+    const around = flatParent(holder);
+    if (around?.nodeType !== 1) return false;
+    const weight = e => Number(e.ownerDocument.defaultView.getComputedStyle(e).fontWeight);
+    const base = weight(around);
+    let words = false;
+    const heavy = node => {
+      if (node.nodeType === 3) {
+        if (!node.textContent.trim()) return true;
+        words = true;
+        return weight(flatParent(node)) > base;
+      }
+      if (node.nodeType !== 1 || SKIP.has(node.tagName) || hidden(node)) return true;
+      return [...(node.shadowRoot ?? node).childNodes].every(heavy);
+    };
+    return nodes.every(heavy) && words;
+  }
+
   function flush(run, before, after, container) {
     if (!run.length) {
       const text = clean(before + after);
@@ -772,7 +799,7 @@
       seen ||= !!clean(pieces[i]);
     });
     if (onlyLink) push('link', text, { href: hrefOf(elements[0]), links }, run);
-    else push('paragraph', text, { links }, run);
+    else push('paragraph', text, { links, ...(setApart(run, owner) ? { bold: true } : {}) }, run);
     for (const e of elements) pushFields(e);
     run.length = 0;
   }
@@ -1157,7 +1184,8 @@
       body = inner?.body;
     } catch {}
     if (!body || !granted(inner)) {
-      unread.push(frameOrigin(e));
+      // A frame of no size shows nothing, as snapshot.js tells it.
+      if (showsSomething(e)) unread.push(frameOrigin(e));
       return;
     }
     const child = `${framePath || 'root'}/${identity(e)}`;

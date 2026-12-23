@@ -47,6 +47,7 @@ pub(crate) mod testing {
                 href: None,
                 links: Vec::new(),
                 whole_record: false,
+                bold: false,
                 item_place: None,
                 item_path: Vec::new(),
                 in_viewport: false,

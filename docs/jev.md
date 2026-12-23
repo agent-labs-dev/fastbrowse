@@ -111,7 +111,7 @@ screenshot path is separate; it is governed by the LLM route, not by this policy
 
 ## What Jev is asked
 
-The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; which notes are records of a tally and which number in each is its field; and, at done, whether each claim written without a tally names a record's place among records by a compared value, or a count or total worked out across records, which code then refuses until it has a tally. Every address the driver or caller writes is.
+The LLM driver picks every action, so Jev answers only the questions code gates on: whether a click, key chord, file or dialog acceptance is irreversible and whether the task asked for it; which notes are records of a tally and which number in each is its field; and, at done, whether each claim written without a tally names a record's place among records by a compared value, or a count or total worked out across records, which code then asks a composer to give a tally and tells the driver about once. Every address the driver or caller writes is.
 
 A question that decides whether an action is harmless sees only the task and the page's origin: the page's own text is what would argue a harmful action is harmless. The questions for a control that saves a form also state what the run changed in that form, from its own steps: each field it filled, the value the field held before and the value typed, and the control the run clicked to open the form. Only the run's steps since it last opened that form count, so a form a page reuses for another record starts clean. Every question about an action is also told the steps the run has taken, in order, each as its operation and quoted target (a secret's value is never named): a task's word for a step ("confirm the dialog", "save") reaches a button labelled OK or Post only through them, and they are the run's records rather than page text.
 
@@ -216,7 +216,7 @@ row is a place fastbrowse keeps Jev out:
 
 | Jev's limit | What fastbrowse does instead |
 |:--|:--|
-| It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats. No question asks Jev whether a stated count holds; told once which notes were counted, the driver's own count stands as its reading of its quotes, marked as not checked |
+| It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats. No question asks Jev whether a stated count holds; code's count only advises the driver, which is told once which notes were counted and whose own count then stands |
 | It is not a calculator, and numeric representations underperform | A composed total or extreme takes the number Jev picks in each record, and code adds or compares them. No question asks Jev whether the claim around the value holds |
 | It does not generate | Prose, answers and table rows are the LLM's |
 
