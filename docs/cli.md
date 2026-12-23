@@ -456,7 +456,7 @@ With `--json`, the result says why a run stopped in fields a caller can act on:
   - A callback that threw: its method and the internal error code (`Callback/run/event/error/-32603`, the same from
     every SDK and transport).
   - A stop: the rule that made it (`SiteFailure/http-503`, `Chat/give-up`, `Confirm/irreversible`, or
-    `Chat/repeated-done` for a refused done sent again unchanged on an unchanged page).
+    `Chat/repeated-done` for a done sent again unchanged on an unchanged page and refused for the same reason).
 - `trace` is the file holding the run's trace, when it ended short of `complete` and neither `--trace` nor
   `FASTBROWSE_TRACE` chose where traces go. The plain output names it on stderr as `trace:`.
   - Every CLI and MCP run writes its trace to a file of its own under `$XDG_STATE_HOME/fastbrowse/traces`
