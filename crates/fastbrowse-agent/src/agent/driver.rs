@@ -1049,7 +1049,7 @@ impl Agent {
                  now open in a browser, where its controls have new ids; plan again from the page below.",
             ));
         }
-        // Each refused done, with the page state and the steps it was refused at.
+        // Each refused done, with the page state and the steps it was refused at, and why.
         let mut refused = Vec::new();
         loop {
             let observation = self.observe_step(state).await?;
@@ -1067,11 +1067,12 @@ impl Agent {
             // The driver has nothing more to say when it answers a refusal with the same done on the same page: told
             // why each time, one run sent 66 dones, 63 of them quoting the same title, until its budget ended it (#1875).
             // Each done is judged before it is compared, so one that passes now still ends the run complete, and any
-            // step taken since makes it a new one.
+            // step taken since makes it a new one. A reason it was not told yet is news to it: a screenshot, which is
+            // no step, can clear the first refusal and leave the same done to meet another.
             if let Some(done) = done
                 && let Some(reason) = state.chat.refused.take()
             {
-                let sent = (read_key(&observation), state.steps.len(), done);
+                let sent = (read_key(&observation), state.steps.len(), done, reason.text().to_owned());
                 if refused.contains(&sent) {
                     let error = format!("The same done was sent again after it was refused: {}", reason.text());
                     let stop = Stop::new(Status::Error, "Chat/repeated-done", error);

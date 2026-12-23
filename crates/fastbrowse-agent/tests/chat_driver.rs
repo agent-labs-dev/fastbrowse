@@ -978,6 +978,21 @@ async fn test_the_same_refused_done_on_the_same_page_ends_the_run_with_what_it_r
     assert_eq!(result.failure_kind.as_deref(), Some("Chat/give-up"), "{:?}", result.error);
 }
 
+/// A screenshot is no step, yet it clears a quote only the picture shows: the same done, then refused for the first time
+/// because the site failed, ended the run on a reason the driver was never told.
+#[tokio::test]
+async fn test_the_same_done_refused_for_a_new_reason_is_told_it_and_the_run_goes_on() {
+    let charted = || json!({"next": "", "actions": [done("Week 3 was 12 kg.", &["Week 3: 12 kg"])]});
+    let look = json!({"next": "", "actions": [{"tool": "screenshot"}]});
+    let page = Arc::new(DatePage { png: true, ..DatePage::default() });
+    let driver = Driver::new([charted(), look, charted(), give_up()]);
+    let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0)]));
+    let result = run_with(page, driver.clone(), jev).await;
+    assert_eq!(result.status, Status::Blocked, "{:?}", result.error);
+    assert!(driver.told(1).contains(r#"shows "Week 3: 12 kg" word for word"#), "{}", driver.told(1));
+    assert!(driver.told(3).contains("reports that the site failed"), "{}", driver.told(3));
+}
+
 /// A repeated done on a page Jev reads as the site's failure ends as that failure, which a caller may retry.
 #[tokio::test]
 async fn test_a_repeated_done_on_a_page_reporting_the_site_failed_ends_as_the_sites_failure() {
