@@ -29,7 +29,7 @@ The CLI prints the status, cost and step count, then the error and anything the 
 **Failure kind.** `failure_kind` names the cause without quoting the page or the provider: for example
 `Jev.Failed/openrouter/verify/http-500` for a decision call that failed on the provider's side, `Llm.Refused/openrouter/action/http-400` for a prompt the provider refused (the run still returns a partial answer from its notes), `Budget/dollars` for the spend
 limit, `Chat/give-up` for a run the driver ended itself, such as at a sign-in page, or `Chat/repeated-done` for a
-driver that sent the same refused done again on an unchanged page. Group failures by it, and read
+driver that sent the same done again on an unchanged page and was refused for the same reason. Group failures by it, and read
 `error` for the detail. See [Results](cli.md#results) for its parts.
 
 **Who decides what.** The causes below name Jev, the model that judges what code gates on, such as authorization. The

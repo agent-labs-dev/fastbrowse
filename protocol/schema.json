@@ -3860,7 +3860,7 @@
       "SESSION_CLOSE": "session/close",
       "SHUTDOWN": "shutdown"
     },
-    "PROTOCOL_VERSION": 11,
+    "PROTOCOL_VERSION": 12,
     "ServerMethod": {
       "RUN_AUTHORIZE": "run/authorize",
       "RUN_EVENT": "run/event",

@@ -9,7 +9,7 @@ import { PROTOCOL_VERSION } from '../src/protocol.ts';
 import { launcher } from './server.ts';
 
 /**
- * Minimal JSON-RPC server speaking protocol v11 `session/*` methods and callbacks (`run/event`, `run/authorize`,
+ * Minimal JSON-RPC server speaking protocol v12 `session/*` methods and callbacks (`run/event`, `run/authorize`,
  * `secrets/resolve`, `run/until`) over stdio so the TypeScript SDK's session lifecycle can be tested end to end.
  */
 function sessionServer() {

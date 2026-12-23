@@ -90,7 +90,7 @@ returns a tool error.
   invented.
 - **A refusal instead of a guess.** A claim code cannot back is left out. If the answer cannot be backed at all, or a
   list was not fully read, the driver's done is refused with the reason and the driver plans again. The same done
-  sent again on an unchanged page ends the run with what it read.
+  sent again on an unchanged page and refused for the same reason ends the run with what it read.
 
 One limit to know: a cite on a structured field shows where a value came from, but code does not check the value
 against that passage. Quotes in a written answer are checked word for word.
