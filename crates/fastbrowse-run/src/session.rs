@@ -477,7 +477,7 @@ async fn open_unboxed(
     redactor: Arc<Mutex<Redactor>>,
 ) -> Result<(Session, SessionOpenResult), RunError> {
     let secrets = host.secrets.as_ref().is_some_and(|secrets| !secrets.available().is_empty());
-    let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string())?;
+    let Checked { schema, origins } = checked(&task, secrets, &|field| field.sdk_name().to_string(), &mut Vec::new())?;
     if host.open_browser.is_some() && task.viewport.is_some() {
         return Err(RunError::Invalid("viewport cannot be applied to a browser handed through open_browser".into()));
     }

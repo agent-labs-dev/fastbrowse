@@ -106,8 +106,7 @@ pub(crate) fn body(
     schema: &Value,
     effort: Option<ReasoningEffort>,
 ) -> Result<Map<String, Value>, LLMError> {
-    let system: Vec<&str> =
-        messages.iter().filter(|message| message.role == Role::System).map(|m| m.content.as_str()).collect();
+    let system: Vec<&Message> = messages.iter().filter(|message| message.role == Role::System).collect();
     let mut turns = Vec::new();
     for message in messages.iter().filter(|message| message.role != Role::System) {
         turns.push(json!({"role": message.role.as_str(), "content": content(message)?}));
@@ -120,7 +119,14 @@ pub(crate) fn body(
     body.insert("model".into(), model.into());
     body.insert("max_tokens".into(), MAX_OUTPUT_TOKENS.into());
     if !system.is_empty() {
-        body.insert("system".into(), system.join("\n\n").into());
+        let text = system.iter().map(|message| message.content.as_str()).collect::<Vec<_>>().join("\n\n");
+        // A breakpoint is carried on a block, so a marked system prompt cannot be the plain string.
+        let system = if system.iter().any(|message| message.cache_through) {
+            json!([{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}])
+        } else {
+            text.into()
+        };
+        body.insert("system".into(), system);
     }
     body.insert("messages".into(), turns.into());
     body.insert("output_config".into(), output_config);

@@ -3,7 +3,8 @@
 //! Newer OpenAI models write several assistant messages in one reply, each with a `phase` of `commentary` or
 //! `final_answer`, and decode only the final answer against the schema. Chat Completions cannot represent several
 //! output items, so a gateway joins their text: the commentary landed before the JSON, or the JSON twice, in 62 of 624
-//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final.
+//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final. A
+//! commentary message holding another answer is not acted on, and the model is told so and asked once more.
 //!
 //! The request and reply are translated at the edge, as [`crate::anthropic`] does for Messages, and the retries, the
 //! one schema repair and the ledger stay [`crate::openai_compatible::OpenAICompatibleLLM`]'s.
@@ -18,15 +19,29 @@ use crate::openai_compatible::{ReasoningEffort, image_type};
 /// its final answer. The API asks for the phase back on each assistant item, and a model that loses it stops early.
 const FINAL_ANSWER: &str = "final_answer";
 
-/// A user or system turn. A text turn is a plain string, as the Chat Completions wire writes it.
-fn input_message(message: &Message) -> Result<Value, LLMError> {
-    if message.images.is_empty() {
+/// Whether a model takes explicit cache breakpoints, which OpenAI documents for GPT-5.6 and later. An earlier model
+/// refuses the request that names `prompt_cache_options`, and caches without a mark.
+pub(crate) fn takes_breakpoints(model: &str) -> bool {
+    let Some(version) = model.trim_start_matches("openai/").strip_prefix("gpt-") else { return false };
+    let version = version.split('-').next().unwrap_or_default();
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    matches!((major.parse::<u32>(), minor.parse::<u32>()), (Ok(major), Ok(minor)) if (major, minor) >= (5, 6))
+}
+
+/// A user or system turn. A text turn is a plain string, as the Chat Completions wire writes it. `breakpoints` says
+/// whether the model takes a cache breakpoint on a part, which a marked turn then carries on its last one.
+fn input_message(message: &Message, breakpoints: bool) -> Result<Value, LLMError> {
+    let cached = breakpoints && message.cache_through;
+    if message.images.is_empty() && !cached {
         return Ok(json!({"role": message.role.as_str(), "content": message.content}));
     }
     let mut parts = vec![json!({"type": "input_text", "text": message.content})];
     for image in &message.images {
         let url = format!("data:{};base64,{}", image_type(&image.0)?, base64::encode(&image.0));
         parts.push(json!({"type": "input_image", "image_url": url}));
+    }
+    if cached && let Some(last) = parts.last_mut() {
+        last["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
     }
     Ok(json!({"role": message.role.as_str(), "content": parts}))
 }
@@ -47,7 +62,8 @@ pub(crate) fn user_item(text: &str) -> Value {
 }
 
 /// The Responses request for one generation. `max_output_tokens` is set by the caller that routes, as `max_tokens` is
-/// on the other wires. Prompt caching needs no mark on OpenAI's models, so a message's cache breakpoint is not sent.
+/// on the other wires. A request with a marked message writes the cache at its marks alone: a driver turn's newest page
+/// is cut on the next turn, so the write OpenAI places after it by default is never read.
 pub(crate) fn body(
     extra: &Map<String, Value>,
     model: &str,
@@ -57,16 +73,21 @@ pub(crate) fn body(
     strict: bool,
     effort: Option<ReasoningEffort>,
 ) -> Result<Map<String, Value>, LLMError> {
+    let breakpoints = takes_breakpoints(model)
+        && messages.iter().any(|message| message.cache_through && message.role != Role::Assistant);
     let mut input = Vec::new();
     for message in messages {
         input.push(match message.role {
             Role::Assistant => assistant_item(&message.content),
-            _ => input_message(message)?,
+            _ => input_message(message, breakpoints)?,
         });
     }
     let mut body = extra.clone();
     body.insert("model".into(), model.into());
     body.insert("input".into(), input.into());
+    if breakpoints {
+        body.insert("prompt_cache_options".into(), json!({"mode": "explicit"}));
+    }
     body.insert(
         "text".into(),
         json!({"format": {"type": "json_schema", "name": name, "schema": schema, "strict": strict}}),
@@ -103,6 +124,18 @@ fn answer(payload: &Map<String, Value>) -> Option<String> {
         .and_then(message_text)
 }
 
+/// The commentary messages of a reply. The caller never acts on them, so it asks again when one holds another answer.
+fn commentary(payload: &Map<String, Value>) -> Vec<String> {
+    payload
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("phase").and_then(Value::as_str) == Some("commentary"))
+        .filter_map(message_text)
+        .collect()
+}
+
 /// Why the reply stopped, in Chat Completions' words.
 fn finish_reason(payload: &Map<String, Value>) -> &'static str {
     let reason = payload.get("incomplete_details").and_then(|details| details.get("reason")).and_then(Value::as_str);
@@ -119,6 +152,10 @@ pub(crate) fn as_chat_completion(payload: Map<String, Value>) -> Map<String, Val
     let mut message = json!({"role": "assistant"});
     if let Some(text) = answer(&payload) {
         message["content"] = text.into();
+    }
+    let commentary = commentary(&payload);
+    if !commentary.is_empty() {
+        message["commentary"] = commentary.into();
     }
     let mut completion = json!({"choices": [{"message": message, "finish_reason": finish_reason(&payload)}]});
     for key in ["id", "model", "error"] {

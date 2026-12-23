@@ -32,6 +32,10 @@ export type BrowserWarningFailure =
   | 'payload_decode'
   | 'capture_failed'
   | 'cancelled';
+/**
+ * A refusal the browser words the same way every time, so it can be named without repeating its text.
+ */
+export type BrowserWarningReason = 'not_attached';
 export type Operation =
   | 'click'
   | 'hover'
@@ -183,12 +187,16 @@ export interface BrowserUsed {
   browser: string | null;
 }
 /**
- * A browser warning with only a closed operation and failure kind; it contains no page or transport text.
+ * A browser warning with only a closed operation, failure and reason; it contains no page or transport text.
  */
 export interface BrowserWarningEvent {
   type: 'browser_warning';
   operation: BrowserWarningOperation;
   failure: BrowserWarningFailure;
+  /**
+   * None when the browser gave no refusal fastbrowse can name.
+   */
+  reason: BrowserWarningReason | null;
 }
 export interface BudgetStop {
   resource: 'steps' | 'dollars' | 'seconds' | 'jev_calls' | 'llm_calls' | 'context';

@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::models::{
-    Approval, AuthorizeRequest, BrowserEvent, BrowserTag, Decider, Event, Operation, RunResult, Status, StepEvent,
-    StepOutcome, StepResult, StepTag,
+    Approval, AuthorizeRequest, BrowserEvent, BrowserTag, BrowserWarningEvent, BrowserWarningFailure,
+    BrowserWarningOperation, BrowserWarningReason, BrowserWarningTag, Decider, Event, ImagesHeldEvent,
+    ImagesHeldReason, ImagesHeldTag, Operation, RunResult, Status, StepEvent, StepOutcome, StepResult, StepTag,
 };
 use fastbrowse_core::protocol::CancellationReceipt;
 use fastbrowse_core::safety::{origin_of, resolve_secret};
@@ -143,6 +144,25 @@ async fn run(name: &str, task: RunTask, host: Host, requests: Requests) -> Outco
             emit(&host, browser(Some("https://live.example/1"), Some("browser-1"))).await;
             emit(&host, step(0)).await;
             emit(&host, step(1)).await;
+            Ok(result(Status::Complete))
+        }
+        // Both events a run sends about what it could not do, or will not show.
+        "scripted_run:warnings" => {
+            emit(
+                &host,
+                Event::BrowserWarning(BrowserWarningEvent {
+                    kind: BrowserWarningTag,
+                    operation: BrowserWarningOperation::ScreencastStart,
+                    failure: BrowserWarningFailure::BrowserError,
+                    reason: Some(BrowserWarningReason::NotAttached),
+                }),
+            )
+            .await;
+            emit(
+                &host,
+                Event::ImagesHeld(ImagesHeldEvent { kind: ImagesHeldTag, reason: ImagesHeldReason::SecretTyped }),
+            )
+            .await;
             Ok(result(Status::Complete))
         }
         "scripted_run:needs_login" => {
@@ -302,7 +322,7 @@ fn mcp_result() -> RunResult {
     }
 }
 
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 20] = [
     "tests.test_mcp_server:Recorder",
     "fastbrowse.scripted:run_task",
     "tests.serve_scripts:echo",
@@ -312,6 +332,7 @@ const NAMES: [&str; 19] = [
     "scripted_run:found",
     "scripted_run:request_count",
     "scripted_run:three_events",
+    "scripted_run:warnings",
     "scripted_run:needs_login",
     "scripted_run:never_ends",
     "scripted_run:exits",

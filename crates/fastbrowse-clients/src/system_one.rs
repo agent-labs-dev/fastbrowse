@@ -5,7 +5,7 @@
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::decision::{
     DecisionClient, DecisionError, DecisionProfile, Evaluation, Images, JEV_REQUEST_BYTES, NO_IMAGES, Question,
-    image_tokens, png_size, questions_without_images, referenced, without_images,
+    questions_without_images, referenced, without_images,
 };
 use fastbrowse_core::models::CostLine;
 use fastbrowse_core::py::base64;
@@ -21,7 +21,7 @@ use crate::validation::{
 
 pub const TYPESAFE_URL: &str = "https://api.typesafe.ai";
 pub const OPENROUTER_URL: &str = "https://openrouter.ai/api";
-pub const OPENROUTER_MODEL: &str = "jev-1.16";
+pub const OPENROUTER_MODEL: &str = "jev-1.14";
 /// The SDK base URL Telnyx documents; it serves only its own models, and rejects a request that names none.
 pub const TELNYX_URL: &str = "https://api.telnyx.com/v2/ai/typesafe";
 pub const TELNYX_MODEL: &str = "telnyx/decision-flash";
@@ -46,7 +46,7 @@ pub struct SystemOneClient {
     http: Http,
     base_url: String,
     model: String,
-    image_accounting: ImageAccounting,
+    images_in_place: bool,
     profile: DecisionProfile,
     path: &'static str,
     headers: Vec<(&'static str, &'static str)>,
@@ -59,7 +59,7 @@ impl SystemOneClient {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
-            image_accounting: ImageAccounting::for_model(model),
+            images_in_place: reads_images_in_place(model),
             profile: DecisionProfile::for_model(model),
             path: SYSTEM_ONE_PATH,
             headers: Vec::new(),
@@ -80,7 +80,7 @@ impl SystemOneClient {
 
     pub(crate) fn openrouter_with_model(mut self, profile: DecisionProfile, model: &str) -> Self {
         self.profile = profile;
-        self.image_accounting = ImageAccounting::for_model(model);
+        self.images_in_place = reads_images_in_place(model);
         self
     }
 
@@ -135,7 +135,7 @@ impl SystemOneClient {
         // option is told by its text.
         // TypeSafe refuses an image nothing in the request refers to, and a batch of a split request asks only some of
         // the questions that refer to them.
-        let (state, stripped, images) = if images.is_empty() || self.image_accounting == ImageAccounting::Jev {
+        let (state, stripped, images) = if images.is_empty() || self.images_in_place {
             (state.clone(), None, referenced(images, state, questions))
         } else {
             let state = media_as_items(state, images);
@@ -258,92 +258,12 @@ impl DecisionClient for SystemOneClient {
     fn profile(&self) -> DecisionProfile {
         self.profile.clone()
     }
-
-    /// Reserve context for the pictures each route sends, using its own documented tokenization where available.
-    fn image_tokens(&self, state: &Value, questions: &IndexMap<String, Question>, images: &Images) -> i64 {
-        if !self.profile.images || images.is_empty() {
-            return 0;
-        }
-        if self.image_accounting == ImageAccounting::Jev {
-            return image_tokens(images, state, questions);
-        }
-        let state = media_as_items(state, images);
-        state_images(&state, images)
-            .map(|(_, png)| png)
-            .filter_map(|png| png_size(png))
-            .map(|(width, height)| self.image_accounting.tokens(width, height, questions.len()))
-            .sum()
-    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ImageAccounting {
-    Jev,
-    GeminiDecision,
-    LiquidPerQuestion,
-    LiquidPerRequest,
-    PerplexityDecider,
-    Clef,
-    Undocumented,
-}
-
-impl ImageAccounting {
-    fn for_model(model: &str) -> Self {
-        let (vendor, model) = model.trim_start_matches('~').split_once('/').unwrap_or(("", model));
-        match (vendor, model) {
-            ("" | "typesafe" | "typesafe-ai", _) if model == "jev" || model.starts_with("jev-") => Self::Jev,
-            ("google", "gemini-decision-1") => Self::GeminiDecision,
-            ("liquid", "d1" | "d1-ultra") => Self::LiquidPerQuestion,
-            ("liquid", "d1.2" | "d1.2-ultra") => Self::LiquidPerRequest,
-            (
-                "" | "perplexity",
-                "pplx-decider-latest"
-                | "pplx-decider-flash-latest"
-                | "pplx-decider-v1-27b"
-                | "pplx-decider-v1.1-27b"
-                | "pplx-decider-v1.2"
-                | "pplx-decider-flash-v1.2"
-                | "pplx-decider-v1.3"
-                | "pplx-decider-flash-v1.3"
-                | "pplx-decider-v1.3:free"
-                | "pplx-decider-flash-v1.3:free",
-            ) => Self::PerplexityDecider,
-            ("cloudflare", "clef" | "clef-flash" | "clef-omni") => Self::Clef,
-            _ => Self::Undocumented,
-        }
-    }
-
-    fn tokens(self, width: u64, height: u64, questions: usize) -> i64 {
-        match self {
-            // Google's Decisions API links to the default media resolution budget of 1,120 image tokens.
-            // https://aistudio.google.com/docs/media-resolution#token-counts
-            Self::GeminiDecision => 1120,
-            // Liquid bills 1.5 tokens per 32-pixel patch, rounded up. OpenRouter documents that the original
-            // d1 and d1-ultra count them per question. The d1.2 models count them once per request.
-            // https://openrouter.ai/docs/guides/community/multimodal-decisions#limits
-            // https://docs.liquid.ai/lfm/models/d1#image-token-usage
-            Self::LiquidPerQuestion | Self::LiquidPerRequest => {
-                let patches = width.div_ceil(32) * height.div_ceil(32);
-                let tokens = (3 * patches).div_ceil(2) as i64;
-                if self == Self::LiquidPerQuestion { tokens * questions as i64 } else { tokens }
-            }
-            // Perplexity documents about 1,000 tokens per megapixel.
-            // https://docs.perplexity.ai/docs/decisions/decisions
-            Self::PerplexityDecider => (width * height).div_ceil(1000) as i64,
-            // Cloudflare scales to an area between 256 squared and about 1 megapixel, rounds both sides to
-            // multiples of 32, and adds 3 markers to its patch count, capped at 1,024.
-            // https://developers.cloudflare.com/workers-ai/models/clef-flash/
-            Self::Clef => {
-                let area = (width * height) as f64;
-                let scale = (area.clamp(65_536.0, 1_048_576.0) / area).sqrt();
-                let patches = |side: u64| (side as f64 * scale / 32.0).round().max(1.0) as i64;
-                (patches(width) * patches(height) + 3).min(1024)
-            }
-            // Jev counts references before this point. For other models without a published calculation,
-            // no local estimate is available. The response's reported usage still includes the pictures.
-            Self::Jev | Self::Undocumented => 0,
-        }
-    }
+/// Jev reads an image wherever the request refers to it; another model reads one only as a top-level item of the state.
+fn reads_images_in_place(model: &str) -> bool {
+    let (vendor, model) = model.trim_start_matches('~').split_once('/').unwrap_or(("", model));
+    matches!(vendor, "" | "typesafe" | "typesafe-ai") && (model == "jev" || model.starts_with("jev-"))
 }
 
 /// Move an object's top-level images into separate state items. Strip nested references because OpenRouter refuses

@@ -193,6 +193,7 @@ impl AgentSession {
                     stopped_at = Some(index);
                     break;
                 }
+                let mut act = Act::Action(action.clone());
                 if index > 0 {
                     state.chat.queue = actions[index..end].iter().cloned().map(Act::Action).collect::<VecDeque<_>>();
                     match self.agent.observe_step(state).await {
@@ -212,11 +213,13 @@ impl AgentSession {
                         stopped_at = Some(index);
                         break;
                     }
-                    if state.chat.queued(&self.agent.redactor(), &observation).is_none() {
+                    // A key planned behind typing comes back naming the field that now holds the text.
+                    let Some(next) = state.chat.queued(&self.agent.redactor(), &observation) else {
                         stop_reason = SessionStopReason::PageChanged;
                         stopped_at = Some(index);
                         break;
-                    }
+                    };
+                    act = next;
                 }
                 already_observed = false;
                 let remaining_after = end.saturating_sub(index + 1);
@@ -228,13 +231,7 @@ impl AgentSession {
                 let counted = state.ledger.state().steps;
                 let dispatched = self
                     .agent
-                    .dispatch(
-                        state,
-                        &observation,
-                        Act::Action(action.clone()),
-                        self.output_schema.as_deref(),
-                        self.until.as_ref(),
-                    )
+                    .dispatch(state, &observation, act, self.output_schema.as_deref(), self.until.as_ref())
                     .await;
                 {
                     let mut ledger = state.ledger.state();

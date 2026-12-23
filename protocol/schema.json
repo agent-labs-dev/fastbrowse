@@ -176,7 +176,7 @@
     },
     "BrowserWarningEvent": {
       "additionalProperties": false,
-      "description": "A browser warning with only a closed operation and failure kind; it contains no page or transport text.",
+      "description": "A browser warning with only a closed operation, failure and reason; it contains no page or transport text.",
       "properties": {
         "type": {
           "const": "browser_warning",
@@ -189,12 +189,25 @@
         },
         "failure": {
           "$ref": "#/$defs/BrowserWarningFailure"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserWarningReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None when the browser gave no refusal fastbrowse can name."
         }
       },
       "required": [
         "type",
         "operation",
-        "failure"
+        "failure",
+        "reason"
       ],
       "title": "BrowserWarningEvent",
       "type": "object"
@@ -233,6 +246,14 @@
         "download_capture"
       ],
       "title": "BrowserWarningOperation",
+      "type": "string"
+    },
+    "BrowserWarningReason": {
+      "description": "A refusal the browser words the same way every time, so it can be named without repeating its text.",
+      "enum": [
+        "not_attached"
+      ],
+      "title": "BrowserWarningReason",
       "type": "string"
     },
     "BudgetStop": {

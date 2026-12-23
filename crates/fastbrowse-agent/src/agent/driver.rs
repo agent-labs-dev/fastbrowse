@@ -16,7 +16,8 @@ use fastbrowse_core::decision::Edges;
 use fastbrowse_core::effects::Drawing;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{
-    Image, ImagesHeldReason, LLMPurpose, Operation, RunResult, Status, Steer, StepChoice, StepOutcome, UntilCheck,
+    Image, ImagesHeldReason, LLMPurpose, Operation, RunResult, SourceControl, Status, Steer, StepChoice, StepOutcome,
+    UntilCheck,
 };
 use fastbrowse_core::page::{Control, Observation, Unread};
 use fastbrowse_core::protocol::{SessionAction, SessionPage};
@@ -28,7 +29,7 @@ use serde_json::{Value, json};
 use super::Agent;
 use super::notice::Notice;
 use super::render::{page_text, render};
-use super::state::{FailureCause, Flow, RunState, Step, Stop};
+use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop};
 use super::states_nothing;
 use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
@@ -56,6 +57,15 @@ impl Source {
     }
 }
 
+/// What a done's quotes rest on of the text the run typed and its fields still hold.
+#[derive(Debug, Clone)]
+pub(super) struct Drafts {
+    /// The steps that typed all that some claim or cited field quotes; empty when each quotes other page text.
+    pub(super) typed_by: Vec<usize>,
+    /// Some quote is of other page text.
+    pub(super) quotes_page: bool,
+}
+
 /// The conversation a run holds with the driver model.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chat {
@@ -72,6 +82,8 @@ pub(super) struct Chat {
     planned_ids: HashMap<String, ControlIdentity>,
     /// The modal that was open when the queue was planned.
     planned_modal: Option<String>,
+    /// The control the latest action named and the text it typed there, set only while that action was typing.
+    typed: Option<(String, String)>,
     /// The ids of the controls that were disabled when the queue was planned. A planned click on a delete that an
     /// earlier action disabled ran anyway and was refused as no progress; one the page enables meanwhile still runs.
     planned_disabled: HashSet<String>,
@@ -94,16 +106,15 @@ pub(super) struct Chat {
     /// reuses `main:47` for another control, which kept the old number and was not marked new.
     numbers: HashMap<(String, String), usize>,
     ids: Vec<(String, String)>,
-    /// The latest turn's message and where its page render and its reads start and end in it. The next turn cuts that
-    /// page to its title and address, so the conversation holds the page in front of the model in full and each earlier
-    /// turn as what was done and what changed, as browser-use keeps only the latest state; `read_text` with an earlier
-    /// page's address reads it again. Kept until the model's whole context filled, every earlier page was sent again
-    /// with every later turn, a fifth of the driver's spend (#1769). What `read_text` and `read_controls` returned
-    /// stays: cut with the page, the driver was shown none of the About text it had asked for, asked for it again, and
-    /// looped between the two pages until its steps ran out (#1796).
-    page: Option<Shown>,
-    /// The reads earlier turns keep, oldest first: each is cut to a line naming it, oldest first, when the conversation
-    /// would not otherwise fit the driver model's context.
+    /// Each turn's message that still holds its page in full, oldest first, and where the page render and the reads
+    /// start and end in it. A page stays as it was shown until the next turn would not fit the model's context, and is
+    /// only then cut to its title and address. Cut at the very next turn, a driver walking a list of 20 pages lost what
+    /// it had read: it took later pages for repeats of the first and went back to earlier ones instead of answering
+    /// (#1871). Turns left as sent also stay in the provider's cached prefix.
+    pages: Vec<Shown>,
+    /// What earlier turns keep read once their page is cut, oldest first: each is cut to a line naming it when the
+    /// conversation would still not fit. A read was asked for, so it outlasts the pages: cut with its page, the driver
+    /// asked for the same About text again and again until its steps ran out (#1796).
     kept_reads: Vec<KeptReads>,
     /// Each page state the model was shown, as captured then: a value it saw before an action moved on, such as an
     /// order's total on the page Finish replaces, was not on the page done is called on, and the run ended
@@ -118,9 +129,13 @@ pub(super) struct Chat {
     /// read of the page done was called on stood beside it, and saucedemo's emptied cart, "$0.00", replaced the order
     /// total the driver quoted from the page before.
     pub(super) answer: Option<WrittenAnswer>,
-    /// The counts, by `Tally::counted`, whose records a refused done listed to the model: told once, a count it writes
-    /// again stands as its reading.
-    pub(super) counts_told: HashSet<String>,
+    /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
+    pub(super) rests_on_typing: Option<Drafts>,
+    /// Whether the model was told what code's checks found against a done's values. It is told once, and its next
+    /// done stands (#1764).
+    pub(super) advised: bool,
+    /// What the latest done's data states that no claim's check covers, told with that check's findings.
+    pub(super) unchecked: Option<String>,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
     pub(super) record: Option<OutputModel>,
     /// The latest accepted done's `data`, as the caller's schema validated it.
@@ -189,7 +204,7 @@ impl Chat {
         // A turn's page render and reads start at byte offsets, which a name replacing a value moves.
         let mut marks: HashMap<usize, Vec<&mut usize>> = HashMap::new();
         // The line that stands for a read once it no longer fits quotes its address, which the secret may be.
-        if let Some(shown) = &mut self.page {
+        for shown in &mut self.pages {
             shown.named = shown.named.map_plain(|plain| redactor.redact(plain));
             shown.cut = shown.cut.map_plain(|plain| redactor.redact(plain));
             marks.entry(shown.at).or_default().extend([&mut shown.page, &mut shown.reads, &mut shown.end]);
@@ -220,10 +235,17 @@ impl Chat {
 
     /// Keeps `capture` for `read_text` and a done's quotes as the latest page shown, once per address and text:
     /// another address with the same text is a page of its own, which a result names by its address. A page state
-    /// shown again moves to the end, since `read_text` reads the latest: after A, B and A again it returned B.
+    /// shown again moves to the end, since `read_text` reads the latest: after A, B and A again it returned B. The same
+    /// text in a field is another state: an editor opened on a published text dropped the page that had shown it
+    /// published.
     pub(super) fn keep(&mut self, capture: fastbrowse_core::page::Capture) {
-        let place = crate::memory::address(&capture.url);
-        self.shown.retain(|shown| shown.sha256 != capture.sha256 || crate::memory::address(&shown.url) != place);
+        fn state<'a>(page: &'a fastbrowse_core::page::Capture) -> impl PartialEq + 'a {
+            let fields = page.blocks.iter().map(|block| block.control_context.as_ref());
+            let held = |field: &'a SourceControl| field.held.iter().map(|held| &held.value).collect();
+            let fields: Vec<Option<Vec<_>>> = fields.map(|field| field.map(held)).collect();
+            (&page.sha256, crate::memory::address(&page.url), fields)
+        }
+        self.shown.retain(|shown| state(shown) != state(&capture));
         // A page shown again is met again: its notes are replayed after what was shown between.
         let read = match self.sources.iter().position(|source| source.is(&capture)) {
             Some(at) => match self.sources.remove(at) {
@@ -426,7 +448,8 @@ const NOT_FIT: &str =
 /// The fixed instructions every request starts with, kept unchanged across a run so its prefix is cached.
 pub(super) const SYSTEM: &str = "You operate a web browser to complete the user's task. Each turn you are told what \
 your previous actions did, then the current page: its title and address, one line per control as \
-`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# `. A line \
+`[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# ` and a block the page sets in bold, which often titles a section, \
+written `**like this**`. A line \
 such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items it is nested in, and `(end of list)` \
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
@@ -442,7 +465,9 @@ Act only on ids listed in the current page. Check what the actions did in the ne
 
 Tools:
 - click(id) presses the control; a control marked drawn, such as a map or canvas, is one element, so a click presses \
-its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text; select(id, option) picks one of the listed options exactly.
+its centre and cannot choose a thing drawn inside it. type(id, text) replaces the field's text with exactly those \
+characters: text the task gives to be entered keeps every mark in it, such as ** or a leading -, which is part of that \
+text and not formatting for you to apply; select(id, option) picks one of the listed options exactly.
 - edit(id, old, new) changes part of the text a field holds: old is a passage of its value, copied exactly, that \
 occurs once in it, and it is replaced with new, an empty new removing it; the rest of the text is kept as it is. To \
 change part of a text a field already holds, use edit, not type, which writes the whole text again.
@@ -473,11 +498,17 @@ answer is the answer to what the task asks to be told, as claims in reading orde
 tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 A task that asks for a form to be filled in and leaves sending, saving or creating what it holds to the person is \
 carried out once every field it names holds what it gives, with that control left unpressed. \
-text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
-to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
-or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
-bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
-a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. Give an empty answer \
+text is self-contained, read alone with its own quotes, so it names the record its values belong to, and is one \
+sentence unless a value it gives whole is longer. A passage the task asks to be told, such as a comment, a \
+description or a message, is written in text whole, from its first word to its last, however long: its subject, its \
+opening or a summary of it does not give it. Write every value in text, numbers in digits. \
+quotes are the passages of text it rests on, from the current page or any page shown to you before, each copied \
+exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
+bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` and a bold block's `**` are not page text, and nor is \
+a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. A \
+control's label, such as a picture's or a link's, is often not page text: quote the page's own writing of those words, \
+finding it with read_text before done when it is not in front of you. A quote is never a page's address, which every \
+quote is already cited with. Give an empty answer \
 only when the task asks to be told nothing; a task that asks to have a page read for it is answered with what the page \
 says, quoted. When done has a data field, data is the record the caller's schema describes, written from the pages \
 shown to you, and done is refused with the schema's error when data does not fit it. A field the schema allows to be \
@@ -486,12 +517,9 @@ invent one, read on, and when no page shows it because what the task names does 
 of data that holds a value, the field and the passages it came from, copied exactly as a claim's are, so the answer \
 shows where each value was found; done is refused when such a field cites none. Set numbered when the task asks for a numbered list, and \
 write no numbers before the claims.
-  A claim that names a record's place among records by a value it compares, such as the cheapest, the latest or \
-the second highest, or which of two records is cheaper, or that states a count or total of several records, always \
-has a tally, even when it quotes only that one record, and even when a page's order by that value or its own summary \
+  A claim that names a record's place among records by a value it compares, such as the cheapest, the latest or the second highest, or that states a count or total of several records, always has a tally, even when it quotes only that one record, and even when a page's order by that value or its own summary \
 of the list, such as a starting price, shows it: code checks its value against every record read and against an \
-extreme a page states across them. A claim that states a record's values and no place among records by a value, an \
-item's place in the order the page lists it, such as the first result, or a count or total one page states as its \
+extreme a page states across them. A claim that states a record's values and no place among records by a value, that compares items the task itself names by the one value each gives as its own, such as which of two named products is cheaper (quote each one's value; the cheapest or latest of the many records one item has, such as a project's releases, is still a place among records), an item's place in the order the page lists it, such as the first result, or a count or total one page states as its \
 own, such as a page's own count of its results, has no tally.
   A count, total, minimum or maximum across records, such as the number of quotes by an author or the cheapest \
 book, is worked out by code from every record on the pages the claim names, which code reads whole and cites. Set \
@@ -501,21 +529,21 @@ of them the task lets count, such as \"by Albert Einstein\", or null for all; ne
 value added or compared, such as \"price\"; null for a count), rank (the place counted from the extreme, 2 for the second cheapest; for a count per group, the group's place by \
 its count, 1 for the most; else null), by and group (for a count per group, such as quotes per author: the field \
 that groups them and the group this claim counts; else null; a ranking of groups by their counts, such as the three \
-authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, written exactly once in text, which code replaces with \
-the value it computes; for a minimum or maximum that names the record, the record's name; do not repeat the written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
+authors with the most quotes, is one such claim per group with its rank, never a count scoped to each), written (the value as you work it out, with the currency sign or code the page writes beside it, such as \"$14.99\", written exactly once in text, which code checks against \
+the value it computes; for a minimum or maximum that names the record, the record's name, which code keeps as written, so it may appear again; do not repeat any other written value anywhere else in the claim's text, not even inside a longer title, version, address or phrase)}. When the records a \
 minimum or maximum compares are each group's own lowest or highest, such as each shop's latest offer, set within to \
 {by (the field that groups them), op (min or max), field (the value compared inside each group)}; else null. Any other \
 claim has tally and within null.
-  done is refused, and you are told why, when a quote is on no page shown to you, a claim quotes nothing and has no \
-tally, a claim naming such a place, count or total, or data stating one with no claim, has no tally, a tally's value is not the one code works out from every record read, \
-a count quotes nothing, or a minimum or maximum names a record other than the one code finds at that value. A \
-refused tally quotes the records code counted, each judged a record from its text alone, without the page around it, \
-which does not prove it is one, and names where on its page a record read apart from the page's text sits. Decide \
-from what you saw of the page, and from where each sits, whether each is a record the claim counts. When each is, \
-write code's value. When one is not, do not copy code's value: for a total or an extreme, set tally.scope to the \
-records the task names and write the value of the records left; for a count, keep the count you read, with the \
-quotes it rests on. Code tells you a count's records once: written again, your count stands as your reading of its \
-quotes, and the answer says it is not a count code checked.
+  done is refused, and you are told why, when a quote is on no page shown to you, or a claim quotes nothing and has no \
+tally. It is refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or \
+one of its claims or cited fields, quotes only text you typed, still in its field, or quotes nothing while a field \
+still holds it: quote where the site shows it took it. Code's check of your values only advises you. When a claim naming such a place, count \
+or total, or data stating one with no claim, has no tally, or code works out another value than a tally's or than data \
+holds, or a minimum or maximum at another record than the one a claim names, or cannot work a tally out, done waits once \
+while you are told what it found. It quotes the records code counted, each judged a record from its text alone, without the page \
+around it, which does not prove it is one, and names where on its page a record read apart from the page's text sits. \
+Your answer stands: send done again as it is, quoting the passages each such claim rests on, unless what you saw of the \
+page shows it is wrong.
 - give_up(status, reason) ends the whole run, once no way to finish the task is left; a check that bars one way, \
 such as a search, leaves the others. Its status: needs_login (a sign-in no secret covers), needs_input (a value the \
 task does not give), bot_check (a bot check on every way to the goal), refused (the site does not allow a step the \
@@ -813,9 +841,9 @@ pub(super) fn read_key(observation: &Observation) -> (String, String, String) {
 /// turn, and an older one shows a page the model has moved on from.
 const KEPT_IMAGES: usize = 2;
 
-/// Where the latest turn's message holds its page and its reads: the page runs from byte `page` to `reads`, and the
+/// Where a turn's message holds its page and its reads: the page runs from byte `page` to `reads`, and the
 /// reads from there to `end`. `named` is the line naming each read, which stands for them once they no longer fit, and
-/// `cut` the line that stands for the page once a later turn comes.
+/// `cut` the line that stands for the page once it no longer fits.
 #[derive(Debug, Clone)]
 struct Shown {
     at: usize,
@@ -835,6 +863,17 @@ struct KeptReads {
     named: Text,
 }
 
+/// Marks the cache breakpoints after the system prompt's: the two turns before the newest one. The newest turn's page is
+/// cut on the next turn, so nothing from it on is sent again as it is. The turn before it has been cut and stays so,
+/// which this request writes, and the one before that is what the last request wrote, which this one reads. Two marks
+/// keep within the four a provider takes.
+fn mark_cache(messages: &mut [Message]) {
+    let turns = messages.iter_mut().rev().filter(|message| message.role == Role::User);
+    for (back, message) in turns.enumerate() {
+        message.cache_through = back == 1 || back == 2;
+    }
+}
+
 /// The message `shown` names with its page cut to its title and address line, so what was said before it, a notice
 /// among it, keeps its words, and what the model read after it stays as it was shown; with where those reads now are.
 fn without_page(message: &Text, shown: &Shown) -> (Text, Option<KeptReads>) {
@@ -850,7 +889,7 @@ fn without_page(message: &Text, shown: &Shown) -> (Text, Option<KeptReads>) {
     (kept, held)
 }
 
-/// The line that stands for a page in the turns after the one that showed it, in code's words: a driver told only that
+/// The line that stands for a page once it no longer fits the model's context, in code's words: a driver told only that
 /// the page was "shown only in the turn it came in" clicked back to it to quote its text, twice in one run (#1796),
 /// where `read_text` with its address reads it without leaving the page in front. The title and address are the
 /// page's, so only they are plain text a secret is blanked from.
@@ -1100,6 +1139,31 @@ impl Chat {
         self.planned_ids = identities(observation);
         self.planned_modal = observation.modal.clone();
         self.planned_disabled = disabled_ids(observation);
+        self.typed = None;
+    }
+
+    /// Notes what the action just run typed, as the control it named and the text; `None` for any other action.
+    pub(super) fn ran(&mut self, typed: Option<(String, String)>) {
+        self.typed = typed;
+    }
+
+    /// The control a key planned right behind typing is pressed on: the focused one holding that text, in the frame
+    /// document of the field the plan named.
+    fn holder_of_typed(&self, observation: &Observation, id: &str) -> Option<String> {
+        let (named, text) = self.typed.as_ref()?;
+        if *named != self.id_of(&observation.document_key, id) {
+            return None;
+        }
+        let frame = &self.planned_ids.get(named)?.frame;
+        observation
+            .controls
+            .iter()
+            .find(|control| {
+                control.focused == Some(true)
+                    && control.value.as_deref() == Some(text.as_str())
+                    && identity(control).frame == *frame
+            })
+            .map(|control| control.id.clone())
     }
 
     /// The next planned action, while the page it was planned on keeps the controls the plan names. A plan is dropped
@@ -1109,6 +1173,18 @@ impl Chat {
     pub(super) fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
         let next = self.queue.front()?;
         let planned_on = self.planned_on.as_ref();
+        // Typing opens a list of suggestions, and some sites swap the field for another as it takes text: dropped as a
+        // changed page, the Enter that would have submitted the text was never sent.
+        if let Act::Action(SessionAction::Key { id, .. }) = next
+            && planned_on
+                .is_some_and(|(url, document, _)| (url, document) == (&observation.url, &observation.document_key))
+            && observation.modal == self.planned_modal
+            && let Some(holder) = self.holder_of_typed(observation, id)
+        {
+            let holder = self.number(&observation.document_key, &holder);
+            let Some(Act::Action(SessionAction::Key { key, .. })) = self.queue.pop_front() else { return None };
+            return Some(Act::Action(SessionAction::Key { id: holder, key }));
+        }
         // A field taking a value changes only the page key; a done or give_up planned behind actions that changed the
         // page would end the run on what the model has not seen, as a submission's error banner or a "Load more"'s
         // results add text and no control.
@@ -1337,6 +1413,8 @@ impl Agent {
         if let Some(png) = state.chat.image.take() {
             attach(&mut state.chat.messages, png);
         }
+        state.notes.remember_shown(&capture, state.steps_changing_site());
+        mark_cache(&mut state.chat.messages);
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
@@ -1477,6 +1555,7 @@ impl Agent {
         } else {
             state.chat.image.take().map(Image)
         };
+        state.notes.remember_shown(&capture, state.steps_changing_site());
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
@@ -1491,11 +1570,10 @@ impl Agent {
     }
 
     /// Appends the turn's message, `content` then `page`, counted with the screenshot `png` attached to it after, kept
-    /// within the driver model's context window, the limit its provider lists. The page the last turn showed is cut to
-    /// its title and address first, since the model acts on the page in front of it; what it read there stays. Every
-    /// page shown in full overflowed the context once a long comment thread opened (hn-comments: a refused request
-    /// billed $1.66): what goes next is an earlier turn's screenshot, oldest first, then what an earlier turn read,
-    /// then this page's text outside the viewport, which a scroll still reaches. True when the page went whole.
+    /// within the driver model's context window, the limit its provider lists. With nothing taken out, the conversation
+    /// overflowed it once a long comment thread opened (hn-comments: a refused request billed $1.66): what goes is an
+    /// earlier turn's screenshot, oldest first, then an earlier turn's page, then what an earlier turn read, then this
+    /// page's text outside the viewport, which a scroll still reaches. True when the page went whole.
     #[allow(clippy::too_many_arguments)]
     async fn fit(
         &self,
@@ -1507,12 +1585,6 @@ impl Agent {
         shown: &Observation,
         seen: &HashSet<String>,
     ) -> Step<bool> {
-        if let Some(shown) = chat.page.take() {
-            let message = &mut chat.messages[shown.at].content;
-            let (cut, kept) = without_page(message, &shown);
-            *message = cut;
-            chat.kept_reads.extend(kept);
-        }
         let mut whole = true;
         let mut kept: Vec<usize> = held.iter().map(|read| read.lines.len()).collect();
         let shown_reads = |kept: &[usize], cut: bool| {
@@ -1536,6 +1608,14 @@ impl Agent {
                 let Some(message) = chat_images(&mut chat.messages).next() else { break };
                 message.images.clear();
                 message.content.push_rule(SCREENSHOT_REMOVED);
+            }
+            // Then an earlier turn's page, oldest first: `read_text` with its address reads it again.
+            while !fits(&chat.messages, &page, &reads) && !chat.pages.is_empty() {
+                let shown = chat.pages.remove(0);
+                let message = &mut chat.messages[shown.at].content;
+                let (cut, kept) = without_page(message, &shown);
+                *message = cut;
+                chat.kept_reads.extend(kept);
             }
             // What an earlier turn read goes next, oldest first, each named so it can be read again.
             while !fits(&chat.messages, &page, &reads) && !chat.kept_reads.is_empty() {
@@ -1597,7 +1677,7 @@ impl Agent {
             page_cut(&shown.title, &shown.url, |part| self.redact(part))
         };
         let (start, end) = (content.len() + page.len(), content.len() + page.len() + reads.len());
-        chat.page = Some(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named, cut });
+        chat.pages.push(Shown { at: chat.messages.len(), page: content.len(), reads: start, end, named, cut });
         chat.messages.push(Message::user(turn_text(content, &page, &reads)));
         Ok(whole)
     }
@@ -1662,7 +1742,9 @@ impl Agent {
                 // field holding a value is a claim about the page, so it cites the text it came from, read into the
                 // evidence as a claim's quotes are: unchecked, a run ended complete on values no page showed.
                 state.chat.data = None;
+                state.chat.unchecked = None;
                 let mut cited_quotes = Vec::new();
+                let mut cited_fields = Vec::new();
                 let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
@@ -1692,6 +1774,7 @@ impl Agent {
                         }
                     });
                     cited_quotes = cites.iter().flat_map(|cite| cite.quotes.iter().cloned()).collect();
+                    cited_fields = cites.iter().map(|cite| cite.quotes.as_slice()).collect();
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
@@ -1729,31 +1812,24 @@ impl Agent {
                             .collect()
                     };
                     let (unranked, unasked) = (named(TallyNeed::Needs), named(TallyNeed::Unjudged));
-                    let tallied = answer.iter().any(WrittenClaim::ranges);
-                    let refusal = if !unasked.is_empty() {
-                        Some(Notice::new().rule("done was refused: Jev left unanswered whether data's ").quoted(
-                            self,
-                            &unasked.join(", "),
-                        ).rule(
-                            " names a record's place among records by a value, or a count or total of several records, \
-                             so it is not given as checked.",
-                        ))
-                    } else if !unranked.is_empty() && !tallied {
-                        Some(
-                            Notice::new()
-                                .rule("done was refused: data's ")
-                                .quoted(self, &unranked.join(", "))
-                                .rule(" names a record's place among records by a value it compares, or a count or total of several records, which code works out only from a claim's tally: write it as a claim with a tally too."),
-                        )
-                    } else {
-                        None
-                    };
-                    if let Some(refusal) = refusal {
-                        state.chat.data = None;
-                        state.chat.queue.clear();
-                        state.chat.notices.push(refusal);
-                        return Ok(None);
+                    // With claims written, their check compares each such field with what the tallies work out; these
+                    // are the fields it never sees.
+                    let mut unchecked = Vec::new();
+                    if !unasked.is_empty() {
+                        unchecked.push(format!(
+                            "Jev left unanswered whether data's {} names a record's place among records by a value, or \
+                             a count or total of several records, so it is not given as checked.",
+                            unasked.join(", ")
+                        ));
                     }
+                    if !unranked.is_empty() && answer.is_empty() {
+                        unchecked.push(format!(
+                            "data's {} names a record's place among records by a value it compares, or a count or \
+                             total of several records, which code checks only through a claim's tally.",
+                            unranked.join(", ")
+                        ));
+                    }
+                    state.chat.unchecked = (!unchecked.is_empty()).then(|| unchecked.join(" "));
                     tallied_fields = asked
                         .into_iter()
                         .zip(needs)
@@ -1762,6 +1838,7 @@ impl Agent {
                         .collect();
                 }
                 state.chat.answer = None;
+                state.chat.rests_on_typing = None;
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
@@ -1788,8 +1865,8 @@ impl Agent {
                         },
                     );
                     state.chat.shown = earlier;
-                    let ids = match read {
-                        Ok(ids) => ids,
+                    let read = match read {
+                        Ok(read) => read,
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.queue.clear();
@@ -1803,7 +1880,11 @@ impl Agent {
                                     Notice::new()
                                         .rule("no page shown to you in this run shows ")
                                         .quoted(self, &listed(&missing))
-                                        .rule(" word for word. Quote a page's text exactly, or carry out what is left"),
+                                        .rule(
+                                            " word for word. Quote a page's text exactly (a control's label and a page's address are \
+                                             not its text, and every quote is cited with its page's address), or leave that claim out \
+                                             of the answer: a step already carried out has happened and is not repeated to get a quote",
+                                        ),
                                 );
                             }
                             if !unshown.is_empty() {
@@ -1831,9 +1912,23 @@ impl Agent {
                             return Ok(None);
                         }
                     };
-                    let note = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| ids[at].clone());
+                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
+                    let note = |quote: &String| read_as(quote).map(|(id, _)| id.clone());
+                    let draft = |quote: &String| read_as(quote).and_then(|(_, typed_by)| *typed_by);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
+                    // The steps that typed all a claim quotes, or none when it quotes other page text too.
+                    let typed_by = |quoted: &[String]| quoted.iter().map(draft).collect::<Option<Vec<usize>>>();
+                    state.chat.rests_on_typing = (!quotes.is_empty()).then(|| Drafts {
+                        typed_by: answer
+                            .iter()
+                            .map(WrittenClaim::quotes)
+                            .chain(cited_fields)
+                            .filter_map(typed_by)
+                            .flatten()
+                            .collect(),
+                        quotes_page: typed_by(&quotes).is_none(),
+                    });
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)
@@ -1877,6 +1972,20 @@ impl Agent {
                 return Err(self.page.needs_browser("the page needs its scripts run to finish loading".into()).into());
             }
             Act::Terminal(TerminalAct::GiveUp { status, reason }) => {
+                // A harness tells an outage from the driver's own give-up by the recorded cause, so a failure no done
+                // check has met, such as an error page answered 200, is put to Jev here (#1878). A check that cannot
+                // be asked leaves the driver's ending as it is.
+                if *status == GiveUp::SiteFailed
+                    && state.site_failure.as_ref().is_none_or(|failure| !failure.sent && failure.url != observation.url)
+                    && matches!(self.site_failed(state, observation).await, Ok(true))
+                {
+                    state.site_failure = Some(SiteFailure {
+                        url: observation.url.clone(),
+                        cause: FailureCause::Reported,
+                        since: state.steps.len(),
+                        sent: false,
+                    });
+                }
                 // A bot check is a wall the page alone cannot name: a caller routing on `wall.kind` got no wall at all.
                 let wall = (*status == GiveUp::BotCheck).then_some(fastbrowse_core::models::WallKind::BotCheck);
                 // A failure the driver saw and code did not, such as an error page answered 200, can clear as one
@@ -1890,8 +1999,12 @@ impl Agent {
                     state.site_failure.as_ref().filter(|failure| failure.sent || failure.url == observation.url)
                 {
                     let site = failure.stop();
-                    stop.rule = site.rule;
                     stop.retryable = site.retryable;
+                    // A site_failed give-up over a status that cannot clear, such as a 404, reports no outage: it
+                    // stays the driver's own ending.
+                    if site.retryable || *status != GiveUp::SiteFailed {
+                        stop.rule = site.rule;
+                    }
                 }
                 return Err(stop.into());
             }
@@ -1974,13 +2087,8 @@ impl Agent {
                 Some(decision(Operation::Wait, None, None, Some(Given::Seconds(*seconds))))
             }
             Act::Action(SessionAction::Dialog) => Some(decision(Operation::Dialog, None, None, None)),
-            // An address is read as a link on the page in front of the model is: the model copied `/cart` off one.
             Act::Action(SessionAction::Goto { url }) => {
-                let url = &self.written_address(state, url).unwrap_or_else(|| url.clone());
-                let url = url::Url::parse(&observation.url)
-                    .and_then(|base| base.join(url))
-                    .map(String::from)
-                    .unwrap_or_else(|_| url.clone());
+                let url = self.linked(state, &observation.url, url);
                 Some(decision(Operation::Navigate, None, Some(url), None))
             }
             Act::Action(SessionAction::Click { id }) => {
@@ -2327,7 +2435,7 @@ mod tests {
         chat.messages.push(Message::system(Text::default().rule("rules here")));
         chat.messages.push(Message::user(content));
         let end = chat.messages[1].content.len();
-        chat.page = Some(Shown { at: 1, page: start, reads: end, end, named: Text::default(), cut: Text::default() });
+        chat.pages.push(Shown { at: 1, page: start, reads: end, end, named: Text::default(), cut: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "rules here");
         let rewritten = &chat.messages[1].content;
@@ -2335,7 +2443,7 @@ mod tests {
             rewritten.as_str(),
             "Note: click(\"Sav[secret:pin] [secret:pin]\") was refused: the page lets nothing act on it.\nPag[secret:pin]: héllo h[secret:pin]r[secret:pin]"
         );
-        assert_eq!(&rewritten[chat.page.unwrap().page..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
+        assert_eq!(&rewritten[chat.pages[0].page..], "Pag[secret:pin]: héllo h[secret:pin]r[secret:pin]");
         assert!(rewritten.contains("was refused: the page lets nothing act on it."));
     }
 
@@ -2348,10 +2456,10 @@ mod tests {
         let mut chat = Chat::default();
         chat.messages.push(Message::user("é hello"));
         // Byte 1 is inside the 'é'.
-        chat.page = Some(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default(), cut: Text::default() });
+        chat.pages.push(Shown { at: 0, page: 1, reads: 8, end: 8, named: Text::default(), cut: Text::default() });
         chat.redact_messages(&redactor);
         assert_eq!(chat.messages[0].content.as_str(), "é h[secret:pin]llo");
-        assert_eq!(chat.page.unwrap().page, 1);
+        assert_eq!(chat.pages[0].page, 1);
     }
 
     /// Cutting a page out of an earlier turn keeps the notice before it, multibyte text included, and its words
@@ -2480,6 +2588,38 @@ mod tests {
                 .mask_text(&read.named(1, str::to_string))
                 .contains("read_text showed lines 3 to 3 of 9 of https://b.t")
         );
+    }
+
+    /// Wikipedia swaps its search box for a combobox as it takes text and opens suggestions over the page, and the
+    /// planned Enter was dropped as a changed page.
+    #[test]
+    fn an_enter_planned_behind_typing_runs_on_the_field_that_holds_the_text() {
+        let search = Control::new("main:1", "searchbox", "Search", [Operation::Fill]);
+        let before = page(std::slice::from_ref(&search));
+        let combobox = Control::new("main:2", "combobox", "Search", [Operation::Fill]);
+        let combobox = Control { value: Some("Gödel".into()), ..combobox };
+        let focused = Control { focused: Some(true), ..combobox.clone() };
+        let focused_field = || focused.clone();
+        let suggestion = Control { layer: Some(1), ..Control::new("main:3", "option", "Result", [Operation::Click]) };
+        let after = page(&[focused.clone(), suggestion.clone()]);
+        let enter = || {
+            let mut chat = planned(&before, Vec::new());
+            let id = chat.number("d", "main:1");
+            chat.queue = vec![Act::Action(SessionAction::Key { id, key: "Enter".into() })].into();
+            chat.ran(Some(("main:1".into(), "Gödel".into())));
+            chat
+        };
+        let mut chat = enter();
+        let holder = chat.number("d", "main:2");
+        assert_eq!(
+            chat.queued(&Redactor::new(), &after),
+            Some(Act::Action(SessionAction::Key { id: holder, key: "Enter".into() }))
+        );
+        // Focus moved off the field: the plan is dropped as before.
+        assert_eq!(enter().queued(&Redactor::new(), &page(&[combobox, suggestion])), None);
+        // A form that reused the field for its next step no longer holds the text, and takes no Enter meant for it.
+        let next_step = Control { value: Some(String::new()), label: "House number".into(), ..focused_field() };
+        assert_eq!(enter().queued(&Redactor::new(), &page(&[next_step])), None);
     }
 
     /// The driver clicked `*` for a Save the list left out, and was told its plan was dropped because the page changed,
@@ -2631,6 +2771,17 @@ mod tests {
         ));
     }
 
+    /// A run ended complete quoting its own draft beside a save the site had refused (#1840): done is refused for it
+    /// now, and the driver is told it can be.
+    #[test]
+    fn the_system_prompt_says_a_draft_is_no_evidence_the_site_took_it() {
+        assert!(SYSTEM.contains(
+            "refused too when the task asks for text to be saved, sent or otherwise taken by the site and the done, or \
+             one of its claims or cited fields, quotes only text you typed, still in its field, or quotes nothing while a field still \
+             holds it: quote where the site shows it took it."
+        ));
+    }
+
     /// The driver ended a flights search complete on Google's "Oops, something went wrong. Reload" panel, which it
     /// named as an error: told nothing about site failures, it took the error for the search's outcome.
     /// A datepicker run set Date Picker 2 to 31/01/2027 and ended stuck: each done quoted the field's control line
@@ -2647,29 +2798,29 @@ mod tests {
         assert!(SYSTEM.contains("always has a tally, even when it quotes only that one record"));
         // A run that gave up on a site error after reading its fare returned only the fields it changed (#1800).
         assert!(SYSTEM.contains("What the run read comes back with every give_up, cited and marked partial"));
-        assert!(SYSTEM.contains("or which of two records is cheaper"));
         assert!(SYSTEM.contains("including the page of each record a comparison rules out"));
         assert!(SYSTEM.contains("such as a page's own count of its results, has no tally"));
         assert!(SYSTEM.contains("or data stating one with no claim, has no tally"));
-        // A maximum written as a book's name was never checked against the book code found, and the wrong name shipped
-        // beside the right book's citation (#1741): done is refused for it now, and the driver is told it can be.
-        assert!(SYSTEM.contains("or a minimum or maximum names a record other than the one code finds at that value"));
+        // Told a comparison of two records always has a tally, the driver wrote one for two release dates it had
+        // quoted and 532 records were judged for it; an extreme over one named thing's many records still has one (#1885).
+        assert!(SYSTEM.contains("compares items the task itself names by the one value each gives as its own"));
+        assert!(SYSTEM.contains("the many records one item has, such as a project's releases, is still a place"));
+        // A total written as "251.00" beside notes saying "$51.00" was sent back once in every run.
+        assert!(SYSTEM.contains("with the currency sign or code the page writes beside it"));
+        assert!(SYSTEM.contains("Code's check of your values only advises you."));
         // A one-star book tally was written with scope null and accepted other ratings, the driver repeated a written
         // value, and a paginated task gave up with earlier pages unread. The driver is told all three.
         assert!(SYSTEM.contains("scope holds every qualifier the task puts on the records"));
-        // Told only code's number, the driver copied 2, then 1, then 6 over its right answer of 0 (#1764).
+        // A code gate over these values had the driver copy code's count of 1 over its right count of 0, told only the
+        // number and nothing of where the note Jev counted sat on the page (#1764).
         assert!(SYSTEM.contains("each judged a record from its text alone, without the page around it"));
-        assert!(SYSTEM.contains("for a total or an extreme, set tally.scope to the records the task names"));
-        // Jev took the header's thumbnail for a gallery image however asked, and the driver, told nothing of where it
-        // sat, copied code's 1 over its right count of 0 (#1764).
         assert!(SYSTEM.contains("names where on its page a record read apart from the page's text sits"));
-        assert!(SYSTEM.contains("from where each sits, whether each is a record the claim counts"));
-        assert!(SYSTEM.contains("for a count, keep the count you read, with the quotes it rests on"));
-        assert!(SYSTEM.contains("your count stands as your reading of its quotes"));
+        assert!(SYSTEM.contains("Your answer stands: send done again as it is"));
         assert!(SYSTEM.contains("A count of 0 has no record to cite, so it quotes what shows there are none"));
         assert!(SYSTEM.contains("including one a pronoun such as \"them\" or \"those\" refers back to"));
         assert!(SYSTEM.contains("and is null only when the task puts no qualifier"));
-        assert!(SYSTEM.contains("do not repeat the written value anywhere else in the claim's text"));
+        assert!(SYSTEM.contains("do not repeat any other written value anywhere else in the claim's text"));
+        assert!(SYSTEM.contains("the record's name, which code keeps as written, so it may appear again"));
         assert!(SYSTEM.contains("read the pages in order through the page's own next-page control"));
         assert!(SYSTEM.contains("do not give up while any page is unread"));
         assert!(SYSTEM.contains("give up only if a page cannot load or open"));
@@ -2683,7 +2834,11 @@ mod tests {
         assert!(SYSTEM.contains("a task that asks to have a page read for it is answered with what the page"));
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
         assert!(SYSTEM.contains("refused when such a field cites none"));
-        assert!(SYSTEM.contains("A heading's `# ` is not page text"));
+        assert!(SYSTEM.contains("A heading's `# ` and a bold block's `**` are not page text"));
+        // Gallery titles quoted as their pictures' labels, and a page's address quoted as its text, were refused
+        // (#1880).
+        assert!(SYSTEM.contains("is often not page text: quote the page's own writing of those words"));
+        assert!(SYSTEM.contains("A quote is never a page's address"));
     }
 
     /// A flights search ended with an empty done, and the read that stood in for it picked the filter label "Nonstop"
@@ -2820,6 +2975,13 @@ mod tests {
                 .text()
                 .contains(inexact)
         );
+    }
+
+    /// Told only that type replaces the text, the driver left the `**` out of a message it was given to post (#1850).
+    #[test]
+    fn the_driver_is_told_that_typed_text_keeps_its_marks() {
+        assert!(SYSTEM.contains("type(id, text) replaces the field's text with exactly those characters"));
+        assert!(SYSTEM.contains("text the task gives to be entered keeps every mark in it"));
     }
 
     #[test]

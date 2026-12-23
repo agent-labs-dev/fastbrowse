@@ -237,7 +237,9 @@ fn canonical(body: &[u8]) -> String {
     if body.is_empty() {
         return String::new();
     }
-    write(&serde_json::from_slice(body).unwrap(), Style::HTTPX.sorted())
+    let mut body: Value = serde_json::from_slice(body).unwrap();
+    body.sort_all_objects();
+    write(&body, Style::HTTPX)
 }
 
 async fn replay(case: &Value) -> Value {

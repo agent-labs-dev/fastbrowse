@@ -93,7 +93,9 @@ async fn test_an_openai_model_through_openrouter_is_a_responses_request() {
         sent["input"],
         json!([
             {"role": "system", "content": "Plan."},
-            {"role": "user", "content": "What is shown?"},
+            {"role": "user", "content": [
+                {"type": "input_text", "text": "What is shown?", "prompt_cache_breakpoint": {"mode": "explicit"}},
+            ]},
             {"role": "user", "content": [
                 {"type": "input_text", "text": "And this?"},
                 {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgpyZXN0"},
@@ -106,12 +108,30 @@ async fn test_an_openai_model_through_openrouter_is_a_responses_request() {
         (&json!("json_schema"), &json!("Answer"), &json!(true))
     );
     assert_eq!(format["schema"]["additionalProperties"], false);
+    assert_eq!(sent["prompt_cache_options"], json!({"mode": "explicit"}));
     assert_eq!(sent["reasoning"], json!({"effort": "low"}));
     assert_eq!(sent["max_output_tokens"], 32_768);
     assert_eq!(sent["provider"]["order"], json!(["openai"]));
     assert_eq!(sent["provider"]["require_parameters"], true);
     for absent in ["messages", "response_format", "max_tokens", "max_completion_tokens"] {
         assert!(sent.get(absent).is_none(), "sent {absent}");
+    }
+}
+
+/// An OpenAI model before GPT-5.6 refuses a request that names a breakpoint, and an unmarked request keeps the cache
+/// OpenAI writes on its own.
+#[tokio::test]
+async fn test_cache_breakpoints_go_only_to_a_model_that_takes_them_on_a_marked_request() {
+    for (model, message) in [
+        ("openai/gpt-5.4-nano", Message::user("What is shown?").cached()),
+        ("openai/gpt-6-luna", Message::user("What is shown?")),
+    ] {
+        let env = [OPENROUTER.as_slice(), &[("FASTBROWSE_LLM_MODEL", model)]].concat();
+        let (seen, result) = generate(&env, &[message], vec![answer(r#"{"answer":"ok"}"#)]).await;
+        result.unwrap();
+        let sent = body(&seen[0]);
+        assert_eq!(sent["input"], json!([{"role": "user", "content": "What is shown?"}]), "{model}");
+        assert!(sent.get("prompt_cache_options").is_none(), "{model}");
     }
 }
 
@@ -124,6 +144,36 @@ async fn test_the_final_answer_is_read_and_the_commentary_before_it_is_not() {
     ]);
     let (_, result) = generate(&OPENROUTER, &[Message::user("?")], vec![reply]).await;
     assert_eq!(result.unwrap().data["answer"], "travel");
+}
+
+#[tokio::test]
+async fn test_commentary_holding_another_answer_is_asked_again_and_the_next_reply_stands() {
+    let split = || {
+        response(vec![
+            message(Some("commentary"), r#"{"answer":"add it to the cart"}"#),
+            message(Some("final_answer"), r#"{"answer":"it is in the cart"}"#),
+        ])
+    };
+    let (seen, result) =
+        generate(&OPENROUTER, &[Message::user("?")], vec![split(), answer(r#"{"answer":"add it"}"#)]).await;
+    assert_eq!(result.unwrap().data["answer"], "add it");
+    let input = body(&seen[1])["input"].as_array().unwrap().clone();
+    assert_eq!(input[1]["content"][0]["text"], r#"{"answer":"it is in the cart"}"#);
+    assert!(input[2]["content"].as_str().unwrap().starts_with("Only your final message is read"));
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![split(), split()]).await;
+    assert_eq!(result.unwrap().data["answer"], "it is in the cart");
+    assert_eq!(seen.len(), 2);
+}
+
+#[tokio::test]
+async fn test_commentary_repeating_the_answer_is_not_asked_again() {
+    let reply = response(vec![
+        message(Some("commentary"), r#"{"answer":"travel"}"#),
+        message(Some("final_answer"), r#"{"answer":"travel"}"#),
+    ]);
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![reply]).await;
+    assert_eq!(result.unwrap().data["answer"], "travel");
+    assert_eq!(seen.len(), 1);
 }
 
 #[tokio::test]

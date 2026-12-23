@@ -124,11 +124,12 @@ async fn test_a_site_failed_give_up_returns_the_fare_the_driver_read_before_any_
     assert!(answer.contains(FARE), "the fare shown to the driver was lost: {answer:?}");
     assert!(answer.contains("Partial evidence only."), "{answer}");
     assert!(result.evidence.iter().any(|evidence| evidence.quote.contains(FARE)));
-    // The stop's cost: one compose request over the page read whole, beside the driver's turn and the Jev question on
-    // its action, and one Jev question on whether the composed claim needs a tally. Before, the stop made no compose
+    // The stop's cost: one compose request over the page read whole, beside the driver's turn, the Jev question on its
+    // action, one on whether the page reports the failure it gave up on, and one on whether the composed claim needs a
+    // tally. Before, the stop made no compose
     // call and returned no answer.
     assert_eq!(*llm.0.lock().unwrap(), [LLMPurpose::Action, LLMPurpose::Compose]);
     let purposes: Vec<_> = result.cost.lines.iter().filter_map(|line| line.decision_purpose).collect();
-    assert_eq!(purposes.len(), 2, "the stop asks Jev only whether its claim needs a tally: {purposes:?}");
+    assert_eq!(purposes.len(), 3, "the stop adds only the failure and tally questions: {purposes:?}");
     assert_eq!(purposes.iter().filter(|purpose| **purpose == JevPurpose::TallyNeed).count(), 1, "{purposes:?}");
 }

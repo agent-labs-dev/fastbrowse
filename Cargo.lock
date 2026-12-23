@@ -535,7 +535,6 @@ dependencies = [
 name = "fastbrowse-py"
 version = "0.14.0"
 dependencies = [
- "fastbrowse-agent",
  "fastbrowse-browser",
  "fastbrowse-cli",
  "fastbrowse-clients",

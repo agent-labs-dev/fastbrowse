@@ -140,8 +140,8 @@ class FastbrowseHarness(BrowserHarness):
         async with httpx.AsyncClient() as http, self.browser(http) as browser:
             self._browser = browser
             self._details["browser"] = "cloud" if browser.browser_id else "pool"
-            # Browser Use clears the live link once the browser stops, so it is kept now or never (#1790).
-            self._browser_opened(browser.browser_id, browser.live_url)
+            # The id alone: whoever holds the live link controls the browser, and a trial's row is published.
+            self._browser_opened(browser.browser_id)
             self._agent_started(browser.open_seconds)
             began = time.perf_counter()
             # The caller opens the browser through this callback, so a run that drove it reports no owned browser on
@@ -363,7 +363,11 @@ def _run_result(
             item["page"] = seen_at[step.index]
         steps.append(item)
     return {
-        "status": turn_status(output.status, retryable=getattr(output, "retryable", False)),
+        "status": turn_status(
+            output.status,
+            retryable=getattr(output, "retryable", False),
+            failure_kind=getattr(output, "failure_kind", None),
+        ),
         "answer": result_answer(output.answer, output.data),
         "error": output.error,
         "final_page": page,

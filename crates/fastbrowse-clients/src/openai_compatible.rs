@@ -109,18 +109,19 @@ fn image_url(content: &[u8]) -> Result<String, LLMError> {
     Ok(format!("data:{};base64,{}", image_type(content)?, base64::encode(content)))
 }
 
-/// A message on the Chat Completions wire. `breakpoints` says whether the endpoint takes `cache_control` on a part.
-fn wire_message(message: &Message, breakpoints: bool) -> Result<Value, LLMError> {
-    let cached = breakpoints && message.cache_through;
-    if message.images.is_empty() && !cached {
+/// A message on the Chat Completions wire. `mark` is the field and value a cache breakpoint takes on a part, where the
+/// endpoint takes one.
+fn wire_message(message: &Message, mark: Option<&(&str, Value)>) -> Result<Value, LLMError> {
+    let mark = mark.filter(|_| message.cache_through);
+    if message.images.is_empty() && mark.is_none() {
         return Ok(json!({"role": message.role.as_str(), "content": message.content}));
     }
     let mut parts = vec![json!({"type": "text", "text": message.content})];
     for image in &message.images {
         parts.push(json!({"type": "image_url", "image_url": {"url": image_url(&image.0)?}}));
     }
-    if cached && let Some(last) = parts.last_mut() {
-        last["cache_control"] = json!({"type": "ephemeral"});
+    if let (Some((field, value)), Some(last)) = (mark, parts.last_mut()) {
+        last[*field] = value.clone();
     }
     Ok(json!({"role": message.role.as_str(), "content": parts}))
 }
@@ -480,8 +481,8 @@ pub struct LLMOptions {
     pub output_format: OutputFormat,
     /// The header that carries the key in place of `Authorization: Bearer`, such as Azure's `api-key`.
     pub auth_header: Option<&'static str>,
-    /// Whether a cached prefix is marked with `cache_control`, which OpenRouter and the gateway pass to providers that
-    /// cache only up to such a mark. A provider's own endpoint may refuse the field, and caches without it.
+    /// Whether a cached prefix is marked, which OpenRouter and the gateway pass to providers that cache only up to such
+    /// a mark. A provider's own endpoint may refuse the field, and caches without it.
     pub cache_breakpoints: bool,
     pub extra_body: Map<String, Value>,
     /// The provider this endpoint is, named in each failure's cause.
@@ -868,10 +869,18 @@ impl OpenAICompatibleLLM {
         let Some(model) = self.models.get(&purpose) else {
             return Err(LLMError::failed(FaultClass::Request, format!("No model configured for {purpose}")));
         };
-        let mut wire_messages = messages
-            .iter()
-            .map(|message| wire_message(message, self.cache_breakpoints))
-            .collect::<Result<Vec<_>, _>>()?;
+        // The gateway passes `cache_control` to Anthropic and Google, but an OpenAI model ignores it and writes its
+        // cache at the end of each request instead, page and all. It takes OpenAI's own fields.
+        let explicit = self.cache_breakpoints
+            && self.provider == LLMProvider::Gateway
+            && responses::takes_breakpoints(model)
+            && messages.iter().any(|message| message.cache_through);
+        let mark = self.cache_breakpoints.then(|| match explicit {
+            false => ("cache_control", json!({"type": "ephemeral"})),
+            true => ("prompt_cache_breakpoint", json!({"mode": "explicit"})),
+        });
+        let mut wire_messages =
+            messages.iter().map(|message| wire_message(message, mark.as_ref())).collect::<Result<Vec<_>, _>>()?;
         // Strict mode needs every property required and no defaults; a decoder without strict support (some local
         // vLLM builds) gets the model's own schema instead.
         let json_schema = if self.strict {
@@ -916,6 +925,9 @@ impl OpenAICompatibleLLM {
         let mut body = self.extra_body.clone();
         body.insert("model".into(), model.clone().into());
         body.insert("messages".into(), wire_messages.into());
+        if explicit {
+            body.insert("prompt_cache_options".into(), json!({"mode": "explicit"}));
+        }
         body.insert("response_format".into(), response_format);
         self.route(&mut body, model, "max_tokens");
         if deepseek(model) {
@@ -1053,6 +1065,17 @@ impl OpenAICompatibleLLM {
                 } else {
                     content.clone()
                 }) {
+                    // The model wrote one answer as commentary and another as final, and may word the second as if the
+                    // first had been carried out: a run claimed a cart item it had only proposed to add.
+                    Ok(data) if attempt == 0 && superseded(&payload, schema, &data) => {
+                        ask_again(
+                            body,
+                            &content,
+                            "Only your final message is read: nothing you wrote before it was carried out. Reply with \
+                             one message, for what has actually happened.",
+                        );
+                        continue;
+                    }
                     Ok(data) => {
                         let cost = CostLine {
                             seconds: Some(started.elapsed().as_secs_f64()),
@@ -1079,14 +1102,7 @@ impl OpenAICompatibleLLM {
                     format!("LLM schema validation failed after one retry: {detail}"),
                 ));
             }
-            let correction = format!("Correct the JSON to match the schema. Validation errors:\n{detail}");
-            if let Some(Value::Array(input)) = body.get_mut("input") {
-                input.push(responses::assistant_item(&content));
-                input.push(responses::user_item(&correction));
-            } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
-                messages.push(json!({"role": "assistant", "content": content}));
-                messages.push(json!({"role": "user", "content": correction}));
-            }
+            ask_again(body, &content, &format!("Correct the JSON to match the schema. Validation errors:\n{detail}"));
         }
         Err(LLMError::failed(FaultClass::Schema, "unreachable"))
     }
@@ -1100,6 +1116,28 @@ impl OpenAICompatibleLLM {
                 billing.costs[index] = self.bounded(line, body).await;
             }
         }
+    }
+}
+
+/// Whether a commentary message of the reply holds an answer to the schema other than the final one.
+fn superseded(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer: &Value) -> bool {
+    payload
+        .get("choices")
+        .and_then(|choices| choices[0]["message"]["commentary"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|text| schema.validate_json(text.as_str()?).ok())
+        .any(|other| other != *answer)
+}
+
+/// Append the model's reply and what is wrong with it to the request, for its one other attempt.
+fn ask_again(body: &mut Map<String, Value>, reply: &str, correction: &str) {
+    if let Some(Value::Array(input)) = body.get_mut("input") {
+        input.push(responses::assistant_item(reply));
+        input.push(responses::user_item(correction));
+    } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
+        messages.push(json!({"role": "assistant", "content": reply}));
+        messages.push(json!({"role": "user", "content": correction}));
     }
 }
 

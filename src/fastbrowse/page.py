@@ -254,6 +254,9 @@ class Block(Frozen):
     between: Between | None = Field(default=None, exclude_if=lambda between: between is None)
     """For a block read apart from the page text, such as an image's metadata, the blocks the page shows just before
     and after its element."""
+    from_control: bool = Field(default=False, exclude_if=lambda written: not written)
+    """Code wrote this block from a control's state, such as a field's value or a checked choice: the page shows no
+    such text."""
 
 
 class Capture(Frozen):

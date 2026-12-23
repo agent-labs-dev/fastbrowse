@@ -574,6 +574,8 @@ fn progress(
     })
 }
 
+const OWN_CHROME: &str = "https://github.com/agent-labs-dev/fastbrowse/blob/main/docs/cli.md#a-profile-of-its-own";
+
 /// The exit code of a run that got as far as starting, or the configuration error that stopped it.
 pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationError> {
     if args.hosted {
@@ -673,8 +675,19 @@ pub async fn run(args: &Args, context: &Context) -> Result<i32, ConfigurationErr
         ..RunTask::default()
     };
     let secrets_given = !args.secret.is_empty() || args.bitwarden.is_some();
-    fastbrowse_run::check_named(&task, secrets_given, &|field| flag_name(field, args))
-        .map_err(|error| ConfigurationError(error.to_string()))?;
+    fastbrowse_run::check_named(&task, secrets_given, &|field| flag_name(field, args)).map_err(|refusal| {
+        // Dropping --profile or --headed leaves the run in the person's own Chrome, and a cloud browser cannot reach
+        // localhost, so the refusal alone left a caller who needs a separate browser with no way forward (#1842).
+        let own_chrome = refusal.drop.iter().any(|field| matches!(field, Field::ChromeHeaded | Field::ChromeProfile));
+        let error = refusal.error;
+        ConfigurationError(if own_chrome {
+            format!(
+                "{error}. For a separate local Chrome, headless with its own profile, use the Python SDK: {OWN_CHROME}"
+            )
+        } else {
+            error.to_string()
+        })
+    })?;
     read_attachments(&mut task.attachments, &args.file)?;
     // Check secrets before browser setup so a missing credential names what the operator needs to supply.
     let secrets = secrets(&args.secret, args.bitwarden.as_deref(), args.start.as_deref(), &context.environ)?;

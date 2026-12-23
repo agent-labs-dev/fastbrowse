@@ -12,7 +12,7 @@ use fastbrowse_core::llm::ExternalLlm;
 use fastbrowse_core::models::{
     Approval, Artifact, CostBasis, CostComponent, CostLine, Limits, Operation, SecretRef, SecretResolver, Status,
 };
-use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation, Page};
+use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, FillReceiver, Observation, Page};
 use fastbrowse_core::protocol::{
     SessionAction, SessionActionOutcome, SessionClaim, SessionGiveUpStatus, SessionStopReason,
 };
@@ -131,12 +131,17 @@ impl Page for MockPage {
             } else {
                 false
             };
-            Ok(serde_json::from_value(json!({
+            let mut result: ActResult = serde_json::from_value(json!({
                 "outcome": "executed",
                 "page_changed": moved || action.operation == Operation::Fill,
                 "moved": moved,
             }))
-            .unwrap())
+            .unwrap();
+            if action.operation == Operation::Fill {
+                result.landed =
+                    Some(FillReceiver { element: "field".into(), document: "document".into(), value: None });
+            }
+            Ok(result)
         })
     }
 
@@ -334,6 +339,40 @@ async fn external_session_runs_batch_stops_on_page_change_and_completes_with_cit
         result.cost.lines
     );
     assert!(session.is_terminal());
+}
+
+/// A site that swaps its search field for another as it takes text leaves the id the batch named on no control: the
+/// Enter planned behind the typing is sent to the focused field that holds the text, as in a run (#1872).
+#[tokio::test]
+async fn external_session_sends_a_planned_enter_to_the_field_that_took_the_text() {
+    let search = Control::new("main:1", "searchbox", "Search", [Operation::Fill]);
+    let swapped = Control {
+        focused: Some(true),
+        value: Some("cats".into()),
+        ..Control::new("main:2", "combobox", "Search", [Operation::Fill])
+    };
+    let page = |control| obs("https://wiki.test/", "doc1", "Search the wiki.", vec![control]);
+    let mock = Arc::new(MockPage::new(vec![page(search), page(swapped)]));
+    let agent = Agent::new(mock.clone(), Arc::new(ScriptedDecision::new(0.0)), Arc::new(ExternalLlm));
+    let (mut session, _) =
+        AgentSession::open(agent, "sess-enter".into(), "Search for cats.", RunOptions::default()).await.unwrap();
+
+    let acted = session
+        .act(vec![
+            SessionAction::Type { id: "1".into(), text: "cats".into() },
+            SessionAction::Key { id: "1".into(), key: "Enter".into() },
+        ])
+        .await
+        .unwrap();
+
+    assert_eq!(acted.stop_reason, SessionStopReason::Completed, "{:?}", acted.page.notices);
+    let sent: Vec<_> = mock.actions.lock().unwrap().iter().map(|a| (a.operation, a.target_id.clone())).collect();
+    assert_eq!(
+        sent,
+        [(Operation::Fill, Some("main:1".into())), (Operation::Enter, Some("main:2".into()))],
+        "{:?}",
+        acted.page.notices
+    );
 }
 
 #[tokio::test]

@@ -133,10 +133,12 @@ async fn an_owned_local_run_applies_viewport_before_its_first_decision() {
     let start = "data:text/html,<body><script>document.body.textContent=innerWidth+'x'+innerHeight</script>";
     for (width, height) in [(640, 480), (1024, 700)] {
         let (driver, seen) = Shown::new("", 0);
+        let trace = fastbrowse_core::telemetry::Trace::collecting();
         let host = Host {
             jev: Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(Vec::new()))),
             llm: Some(driver),
             settings: Some(Settings::from_sources::<&str, &str>(&[], None).unwrap()),
+            http: Some(Http::hyper().with_trace(trace.clone())),
             ..Host::default()
         };
         let task = RunTask {
@@ -151,6 +153,15 @@ async fn an_owned_local_run_applies_viewport_before_its_first_decision() {
         assert_eq!(result.status, Status::Error);
         let prompts = seen.lock().unwrap();
         assert!(prompts.iter().any(|prompt| prompt.contains(&format!("{width}x{height}"))), "shown: {prompts:?}");
+        // A trace accounts for the wait before the first page: the browser's start and the attach to it.
+        let events = trace.events();
+        let phases: Vec<&str> = events.iter().filter_map(|event| event["phase"].as_str()).collect();
+        let waited: Vec<&str> = phases
+            .iter()
+            .copied()
+            .filter(|phase| ["browser_start", "browser_attach", "open"].contains(phase))
+            .collect();
+        assert_eq!(waited, ["browser_start", "browser_attach", "open"], "{phases:?}");
     }
 }
 

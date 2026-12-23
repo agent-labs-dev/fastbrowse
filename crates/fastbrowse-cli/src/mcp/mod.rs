@@ -16,12 +16,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastbrowse_clients::environment::{ConfigurationError, Settings};
-use fastbrowse_core::models::{Authorization, Event, Limits, LocalChrome, RunResult, SecretRef, SecretValue, Status};
+use fastbrowse_core::models::{
+    Authorization, BrowserUsed, BudgetStop, Event, Limits, LocalChrome, RunResult, SecretRef, SecretValue, Status,
+};
 use fastbrowse_core::protocol::CancellationReceipt;
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::json::{self, Floats, Style};
 use fastbrowse_core::py::text::{self, repr};
 use fastbrowse_core::safety::{Redactor, ScopedSecrets, origin_of, secret_allowed};
+use fastbrowse_core::schema::{Field, ModelTy, Schema, Ty};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
@@ -356,6 +359,38 @@ fn download(name: &str, mime_type: &str, size_bytes: i64, uri: &str) -> Value {
     json!({"name": name, "mime_type": mime_type, "size_bytes": size_bytes, "uri": uri})
 }
 
+/// `BrowseResult`'s type, as `OUTPUT_SCHEMA` lists it: which strings of a result are free text, to be masked, and which
+/// are closed values and field names a client reads as written.
+fn browse_result_ty() -> Ty {
+    let model = |name: &str, fields: Vec<(&str, Ty)>| {
+        ModelTy::frozen(name, fields.into_iter().map(|(name, ty)| Field::required(name, ty)).collect()).ty()
+    };
+    let text = || Ty::optional(Ty::Str);
+    let download =
+        model("Download", vec![("name", Ty::Str), ("mime_type", Ty::Str), ("size_bytes", Ty::Int), ("uri", Ty::Str)]);
+    model(
+        "BrowseResult",
+        vec![
+            ("budget", Ty::optional(BudgetStop::ty())),
+            ("status", Status::ty()),
+            ("answer", text()),
+            ("data", Ty::optional(Ty::JsonValue)),
+            ("citations", Ty::list(model("Citation", vec![("quote", Ty::Str), ("url", Ty::Str)]))),
+            ("next_step", text()),
+            ("error", text()),
+            ("final_url", text()),
+            ("live_url", text()),
+            ("steps", Ty::Int),
+            ("dollars", Ty::Float),
+            ("cost_complete", Ty::Bool),
+            ("browser", Ty::optional(BrowserUsed::ty())),
+            ("downloads", Ty::list(download.clone())),
+            ("screenshot", Ty::optional(download)),
+            ("trace", text()),
+        ],
+    )
+}
+
 /// `BrowseResult`, dumped.
 pub fn browse_result(
     result: &RunResult,
@@ -621,6 +656,7 @@ fn notification(method: &str, params: Value) -> Value {
     json!({"method": method, "params": params, "jsonrpc": "2.0"})
 }
 
+/// A reply. Its `result` goes out as given, so whoever builds one masks the free text it quotes.
 fn response(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
@@ -721,14 +757,14 @@ impl McpServer {
         Arc::new(McpServer { config, runner, slots })
     }
 
-    fn tool(&self) -> Value {
+    fn tool(&self, learnt: &Redactor) -> Value {
         let parse = |schema: &str| serde_json::from_str::<Value>(schema).unwrap_or(Value::Null);
         // A client shows one or the other, so they cannot be allowed to drift apart.
         let title = "Browse the web";
         json!({
             "name": "browse",
             "title": title,
-            "description": description(&self.config),
+            "description": learnt.mask(&description(&self.config)),
             "inputSchema": parse(INPUT_SCHEMA),
             "outputSchema": parse(OUTPUT_SCHEMA),
             "annotations": {
@@ -765,14 +801,10 @@ impl McpServer {
         let outbox: Outbox = {
             let (outbox, session) = (outbox.clone(), session.clone());
             Arc::new(move |mut message: Value| {
-                // What quotes the caller: a result, an error, a progress note's message and a log message's data.
-                let quoting: &[&[&str]] = &[
-                    &["result"],
-                    &["error", "message"],
-                    &["error", "data"],
-                    &["params", "message"],
-                    &["params", "data"],
-                ];
+                // What quotes the caller, all of it free text: an error, a progress note's message and a log message's
+                // data. A result holds closed values too, so what builds one masks it by its type (`response`).
+                let quoting: &[&[&str]] =
+                    &[&["error", "message"], &["error", "data"], &["params", "message"], &["params", "data"]];
                 session.learnt().mask_members(&mut message, quoting);
                 outbox(message);
             })
@@ -848,7 +880,7 @@ impl McpServer {
                 *session.initialized.lock().unwrap_or_else(|p| p.into_inner()) = true;
             }
             "ping" if object(&params) => outbox(response(&id, json!({}))),
-            "tools/list" if object(&params) => outbox(response(&id, json!({"tools": [self.tool()]}))),
+            "tools/list" if object(&params) => outbox(response(&id, json!({"tools": [self.tool(learnt)]}))),
             "resources/list" if object(&params) => outbox(response(&id, json!({"resources": []}))),
             "resources/templates/list" if object(&params) => outbox(response(&id, json!({"resourceTemplates": []}))),
             "prompts/list" if object(&params) => outbox(response(&id, json!({"prompts": []}))),
@@ -924,7 +956,10 @@ impl McpServer {
                     *events_open.lock().unwrap_or_else(|p| p.into_inner()) = false;
                     session.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
                     let reply = match outcome {
-                        Ok(structured) => {
+                        Ok(mut structured) => {
+                            // The text is written from the masked result: masked as text, its JSON lost field names
+                            // and closed values, and kept a password holding a quote, which JSON escapes.
+                            session.learnt().mask_typed(&browse_result_ty(), &mut structured);
                             let text = json::write(&structured, Style::PYDANTIC.indented(2));
                             let result = json!({
                                 "content": [{"type": "text", "text": text}],
@@ -954,9 +989,12 @@ impl McpServer {
                             if let Some(path) = trace {
                                 text.push_str(&format!(" (trace: {})", path.display()));
                             }
+                            let text = session.learnt().mask(&text);
                             let mut result = json!({"content": [{"type": "text", "text": text}], "isError": true});
                             if let Some((key, receipt)) = receipt {
-                                result["_meta"] = json!({key: receipt.dump()});
+                                let mut receipt = receipt.dump();
+                                session.learnt().mask_typed(&CancellationReceipt::ty(), &mut receipt);
+                                result["_meta"] = json!({key: receipt});
                             }
                             response(&id, result)
                         }
@@ -1130,3 +1168,33 @@ pub async fn serve_stdio(server: Arc<McpServer>) {
 }
 
 pub mod http;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field the type does not list is masked as free text, its field names and closed values with it, so one added
+    /// to the published schema alone would bring that back.
+    #[test]
+    fn test_the_result_type_lists_what_the_published_schema_does() {
+        fn listed(schema: &Value) -> Vec<(String, Vec<String>, Value)> {
+            let defs = schema["$defs"].as_object().unwrap();
+            let mut listed: Vec<_> = std::iter::once(("BrowseResult", schema))
+                .chain(defs.iter().map(|(name, schema)| (name.as_str(), schema)))
+                .map(|(name, schema)| {
+                    let mut fields: Vec<String> = schema["properties"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|fields| fields.keys().cloned())
+                        .collect();
+                    fields.sort();
+                    (name.to_string(), fields, schema["enum"].clone())
+                })
+                .collect();
+            listed.sort_by(|a, b| a.0.cmp(&b.0));
+            listed
+        }
+        let published: Value = serde_json::from_str(OUTPUT_SCHEMA).unwrap();
+        assert_eq!(listed(&fastbrowse_core::schema::json_schema(&browse_result_ty())), listed(&published));
+    }
+}

@@ -21,6 +21,9 @@ pub(super) struct Cited<'a> {
     pub pictured: Option<&'a [u8]>,
 }
 
+/// The note each quote was read into, with the step that typed it when it was cut from nothing but what the run typed.
+type QuotesRead = Vec<(String, Option<usize>)>;
+
 impl Agent {
     /// Read `quotes` as the facts that answer the task, each off `capture` or else the latest of `earlier`, the pages
     /// the driver was shown before, returning the note each was read into, or else those no page holds verbatim. The
@@ -38,7 +41,7 @@ impl Agent {
         earlier: &[Capture],
         observation: &Observation,
         cited: Cited<'_>,
-    ) -> std::result::Result<Vec<String>, (Vec<String>, Vec<String>)> {
+    ) -> std::result::Result<QuotesRead, (Vec<String>, Vec<String>)> {
         let Cited { quotes, ranging, pages, pictured } = cited;
         let mut missing = Vec::new();
         // The pages kept whole: the current one, and the earlier ones by their place in `earlier`.
@@ -61,23 +64,36 @@ impl Agent {
         let mut before: Vec<(usize, Vec<Fact>)> = Vec::new();
         // The fact is the evidence's text, which for a table row is the row under its header.
         let fact = |evidence: Evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::LlmQuote).answering();
+        let notes = &state.notes;
+        let mut drafts = Vec::new();
         for quote in quotes {
-            if let Some(evidence) = super::render::quoted_in(&capture, quote) {
-                whole_current |= ranging.contains(quote);
+            let typed_by = |evidence: &Evidence| notes.drafted_by_step(evidence, quote);
+            let draft = |evidence: &Evidence| typed_by(evidence).is_some();
+            let mut found = std::iter::once((earlier.len(), &capture))
+                .chain(earlier.iter().enumerate().rev())
+                .filter_map(|(at, page)| super::render::quoted_in(page, quote, &draft).map(|evidence| (at, evidence)));
+            let mut latest = found.next();
+            // An editor opened again on a saved text holds the words as the run typed them, but the page that published
+            // them was already shown. Only a page shown since the typing can show that the site took it: one from before
+            // it held the same words for another reason.
+            if let Some(step) = latest.as_ref().and_then(|(_, evidence)| typed_by(evidence)) {
+                let published = found.find(|(_, evidence)| {
+                    !draft(evidence) && notes.steps_taken(evidence).is_some_and(|taken| taken >= step)
+                });
+                latest = published.or(latest);
+            }
+            if let Some((at, evidence)) = latest {
+                drafts.push(typed_by(&evidence));
                 let fact = fact(evidence);
                 ids.push(crate::memory::fact_id(&fact));
-                current.push(fact);
-            } else if let Some((at, evidence)) = earlier
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(at, page)| super::render::quoted_in(page, quote).map(|evidence| (at, evidence)))
-            {
+                if at == earlier.len() {
+                    whole_current |= ranging.contains(quote);
+                    current.push(fact);
+                    continue;
+                }
                 if ranging.contains(quote) {
                     whole_before.insert(at);
                 }
-                let fact = fact(evidence);
-                ids.push(crate::memory::fact_id(&fact));
                 match before.iter_mut().find(|(page, _)| *page == at) {
                     Some((_, facts)) => facts.push(fact),
                     None => before.push((at, vec![fact])),
@@ -86,6 +102,7 @@ impl Agent {
                 // A chart's bars and a product drawn as an image are in no text layer: the driver read the value off the
                 // screenshot it took, as the invariant allows, and the evidence says so.
                 let fact = Fact::read_from_image(&self.mask(quote), &capture.url, observation.captured_at, png);
+                drafts.push(None);
                 ids.push(crate::memory::fact_id(&fact));
                 current.push(fact);
             } else {
@@ -131,7 +148,7 @@ impl Agent {
         state.mark_read(observation);
         self.end_read(state, capture, current, compose);
         state.compose |= compose;
-        Ok(ids)
+        Ok(ids.into_iter().zip(drafts).collect())
     }
 
     /// Rebuild the notes a stopped run's composer is given by replaying every page the run met, in the order it met

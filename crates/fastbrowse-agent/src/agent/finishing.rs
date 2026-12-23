@@ -7,7 +7,7 @@ use fastbrowse_core::py::text;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-use super::helpers::unsent_fact;
+use super::helpers::{unsent_fact, unsent_fields};
 use super::notice::Notice;
 use super::state::{FailureCause, OutputIntent, RunState, SiteFailure, Step, Stop};
 use super::{Agent, Outcome};
@@ -41,6 +41,17 @@ impl Agent {
     fn refuse(&self, state: &mut RunState, reason: Notice) {
         state.chat.queue.clear();
         state.chat.notices.push(Notice::new().rule("done was refused: ").then(reason));
+    }
+
+    /// Tell the driver, once a run, what code's checks found against a done's values. The done is not refused: sent
+    /// again, its answer stands.
+    fn advise(&self, state: &mut RunState, findings: &str) {
+        state.chat.advised = true;
+        let notice = Notice::new().rule("done is not refused, and its answer stands. Code checked it and found: ");
+        state.chat.notices.push(notice.quoted(self, findings).rule(
+            " You are told this once: send done again as it is, quoting the passages each claim rests on, unless what \
+             you saw of the page shows it is wrong.",
+        ));
     }
 
     /// Whether the answer goes out with a screenshot of the page the run ends on, which the checks that judge it are
@@ -87,7 +98,7 @@ impl Agent {
         until: Option<&UntilCheck>,
     ) -> Step<Option<RunResult>> {
         // A form filled and left unsent is an ending of its own when that is where the task said to stop and ask.
-        if let Some(unsent) = unsent_fact(&state.history, observation)
+        if let Some(unsent) = unsent_fact(&unsent_fields(&state.history, observation))
             && self.stops_to_confirm(state, observation).await?
         {
             return Err(Stop::new(Status::NeedsInput, "Confirm/unsent-form", unsent).into());
@@ -109,7 +120,7 @@ impl Agent {
         // reading: refused here, a run asked to "open the page and fill the record" was refused every done and stalled.
         if !acted && state.chat.data.is_none() && matches!(intent, OutputIntent::CarriedOut) {
             // What was read did not do it, so it answers nothing yet.
-            state.notes = Notes::default();
+            state.notes.forget_reads();
             self.refuse(state, Notice::new().rule(reason));
             return Ok(None);
         }
@@ -166,6 +177,15 @@ impl Agent {
         {
             return Err(failure.stop().into());
         }
+        // The run's own text, still in the field it typed it into, shows what was typed and not that the site took it. A
+        // run whose save the site refused twice ended complete citing its replacement in the open editor, while the
+        // posted message kept its old words (#1840). Code knows whose text a quote is; Jev says whether the task wants
+        // more than the typing.
+        if let Some(reason) = self.undelivered(state, observation).await? {
+            self.stop_at_wall(state, observation).await?;
+            self.refuse(state, reason);
+            return Ok(None);
+        }
         // A drawn page's answer may be only in its pixels, so it is read before the run treats "nothing read" as a
         // step short of the answer. Without this the run recovers on a page whose answer is in the image it shows.
         if intent != OutputIntent::Image {
@@ -202,6 +222,73 @@ impl Agent {
             ..crate::policy::HistoryEntry::new(Some(Operation::Done), None, StepOutcome::Failed, false)
         });
         self.record_failure(state, observation, Operation::Done, reason, None, None, None, Decider::Code).await?;
+        Ok(None)
+    }
+
+    /// Why a done rests on text the run typed and left in a field, when the task wants that field's text taken by the
+    /// site: one of its claims quotes nothing else, no action has sent what was typed, or, when it quotes no page text
+    /// but such drafts, a field still holds it. None when every claim quotes other page text, or the task wants no more
+    /// than the typing.
+    async fn undelivered(&self, state: &mut RunState, observation: &Observation) -> Step<Option<Notice>> {
+        const TYPED: &str = "text this run typed, still in its field, which shows what was typed and not that the site \
+            took it.";
+        let mut quotes_page = false;
+        // A field can rest on each check below, and is put to Jev once.
+        let mut asked = HashSet::new();
+        if let Some(cited) = state.chat.rests_on_typing.clone() {
+            if cited.typed_by.is_empty() {
+                return Ok(None);
+            }
+            quotes_page = cited.quotes_page;
+            let why = Notice::new().rule("it rests on ").rule(TYPED);
+            let fields = typed_into(state, cited.typed_by);
+            if let Some(refusal) = self.wanted_more(state, observation, &mut asked, fields, why).await? {
+                return Ok(Some(refusal));
+            }
+        }
+        // Data holding a value cites it, so a done that quotes nothing states none.
+        let unsent = unsent_fields(&state.history, observation);
+        if let Some(fact) = unsent_fact(&unsent) {
+            let why = Notice::new().quoted(self, &fact);
+            if let Some(refusal) = self.wanted_more(state, observation, &mut asked, unsent, why).await? {
+                return Ok(Some(refusal));
+            }
+        }
+        // A click after the typing is no sign the site took it: a refused save leaves the field as typed.
+        if quotes_page || !state.notes.has_typing() {
+            return Ok(None);
+        }
+        let capture = self.capture(observation).await?;
+        let controls = capture.blocks.iter().filter_map(|block| block.control_context.as_ref());
+        let held: Vec<usize> = controls.flat_map(|control| state.notes.typing_held(control)).collect();
+        let why = Notice::new().rule("a field still holds ").rule(TYPED);
+        let fields = typed_into(state, held);
+        self.wanted_more(state, observation, &mut asked, fields, why).await
+    }
+
+    /// `why` as a refusal naming the first of `fields` whose text the task wants the site to take; None when it wants
+    /// none taken.
+    async fn wanted_more(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        asked: &mut HashSet<String>,
+        fields: Vec<String>,
+        why: Notice,
+    ) -> Step<Option<Notice>> {
+        for field in fields {
+            if !asked.insert(field.clone()) {
+                continue;
+            }
+            if self.asks_to_deliver(state, observation, &field).await? {
+                return Ok(Some(
+                    why.rule(" The task asks for more than typing it into ").quoted(self, &text::repr(&field)).rule(
+                        ". Carry out what is left, then quote where the site shows it took the text, such as its \
+                         notice, the published text, or the page opened again; or give_up when the site does not take it.",
+                    ),
+                ));
+            }
+        }
         Ok(None)
     }
 
@@ -287,13 +374,12 @@ impl Agent {
         // Data is the result whatever the answer shows, so a field Jev judged to need a tally is checked against the
         // claims' tallies even where no written answer is worked out: a task asking for a screenshot or an action
         // shipped a lowest price of $489 its claim's tally worked out as $476.
-        let data_problem = match state.chat.answer.clone().filter(WrittenAnswer::checks_data) {
+        let data_advice = match state.chat.answer.clone().filter(WrittenAnswer::checks_data) {
             Some(written) if matches!(intent, OutputIntent::Image | OutputIntent::CarriedOut) => {
                 let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
                 let steps = state.executed_steps();
-                let told = &state.chat.counts_told;
                 let checked =
-                    written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps, told);
+                    written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps);
                 let checked = match self.trace.phase("tally", checked).await {
                     Ok(checked) => checked,
                     Err(crate::error::AgentError::Llm(LLMError::Unconfigured)) => {
@@ -307,8 +393,7 @@ impl Agent {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                state.chat.counts_told.extend(checked.told.iter().cloned());
-                checked.problem
+                checked.advice
             }
             _ => None,
         };
@@ -324,9 +409,8 @@ impl Agent {
             // to 3 took in the records of page 1, read whole on the way.
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
             let steps = state.executed_steps();
-            let told = &state.chat.counts_told;
             let answer =
-                written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps, told);
+                written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps);
             let answer = match self.trace.phase("tally", answer).await {
                 Ok(answer) => answer,
                 Err(crate::error::AgentError::Llm(LLMError::Unconfigured)) => {
@@ -340,7 +424,6 @@ impl Agent {
                 }
                 Err(error) => return Err(error.into()),
             };
-            state.chat.counts_told.extend(answer.told.iter().cloned());
             Some(answer)
         } else if state.compose {
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
@@ -377,15 +460,32 @@ impl Agent {
             self.refuse(state, Notice::new().rule(UNANSWERED));
             return Ok(None);
         }
-        // A tally code cannot work out, or works out as another value, goes back with what code found.
-        if let Some(problem) = answered.as_ref().and_then(|answer| answer.problem.clone()).or(data_problem) {
+        // Code's checks of the driver's values are advice, told once: a code gate that refused them had the driver copy
+        // code's count over its own right one (#1764).
+        let checked = answered.as_ref().and_then(|answer| answer.advice.clone()).or(data_advice);
+        let advice = [checked, state.chat.unchecked.clone()]
+            .into_iter()
+            .flatten()
+            .reduce(|checked, unchecked| format!("{checked} {unchecked}"));
+        let advice = advice.filter(|_| !state.chat.advised);
+        let problem = answered.as_ref().and_then(|answer| answer.problem.clone());
+        if problem.is_some() || advice.is_some() {
             self.stop_at_wall(state, observation).await?;
+        }
+        if let Some(problem) = problem {
             // An answer that fails its checks on the page the site failed is that failure: a DONE on a 404 that read
             // only "Not Found" is refused for "no supported claims", naming nothing of the 404.
             if let Some(failure) = state.site_failure.as_ref().filter(|failure| failure.url == observation.url) {
                 return Err(failure.stop().into());
             }
+            // Advice waits for an answer that passes: told beside a refusal that its answer stands, the driver is told
+            // both to rewrite it and to send it again.
             self.refuse(state, Notice::new().quoted(self, &problem).rule(" Rewrite the answer."));
+            return Ok(None);
+        }
+        if let Some(advice) = advice {
+            state.chat.queue.clear();
+            self.advise(state, &advice);
             return Ok(None);
         }
         let mut answer_text = None;
@@ -447,6 +547,12 @@ pub(super) fn sent_by_last(history: &[crate::policy::HistoryEntry]) -> Vec<Strin
         .unwrap_or_default()
 }
 
+/// The field each of `steps`, counted as `steps_changing_site` counts them, typed into.
+fn typed_into(state: &RunState, steps: Vec<usize>) -> Vec<String> {
+    let taken: Vec<_> = state.history.iter().filter(|entry| entry.changed_site()).collect();
+    steps.into_iter().filter_map(|step| taken.get(step.checked_sub(1)?)?.target.clone()).collect()
+}
+
 /// A field's latest state: the step that directly targeted it, what it was left holding as recorded, and the text a
 /// fill typed.
 type Left = (Option<usize>, String, Option<String>);
@@ -461,28 +567,33 @@ struct Sent {
     typed: Vec<String>,
 }
 
-/// Each commit the executed steps sent, with what it entered in its form, and the fields left changed after them.
+/// Each commit the executed steps sent, with what it entered in its form, and the fields left changed after them, by a
+/// failed fill that left text too.
 /// `latest_sent` counts the latest step as a commit even before it records one: the step being noted is the commit.
 fn walk(history: &[crate::policy::HistoryEntry], latest_sent: bool) -> (Vec<Sent>, Fields<'_>) {
     // Each field's latest value, with its form and the step that directly targeted it.
     let mut changed = Fields::new();
     let mut committed = Vec::new();
-    for (index, entry) in history.iter().enumerate().filter(|(_, entry)| entry.outcome == StepOutcome::Executed) {
+    for (index, entry) in history
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.outcome == StepOutcome::Executed || entry.left_text.is_some())
+    {
         let form = entry.form.as_ref();
         let mut put = |form, field, left, was_target: bool, typed| {
             let key = (form, field);
             changed.shift_remove(&key);
             changed.insert(key, (was_target.then_some(index), left, typed));
         };
-        match (entry.operation, &entry.text, entry.target.as_deref()) {
+        match (entry.operation, entry.entered(), entry.target.as_deref()) {
             (Some(Operation::Fill | Operation::Select), Some(text), Some(target)) => {
-                put(form, target, text::repr(text), true, Some(text.clone()))
+                put(form, target, text::repr(text), true, Some(text.to_string()))
             }
             _ => entry.set.iter().for_each(|field| {
                 put(field.form.as_ref(), field.label.as_str(), field.value.clone(), field.was_target, None);
             }),
         }
-        let last = latest_sent && index + 1 == history.len();
+        let last = latest_sent && index + 1 == history.len() && entry.outcome == StepOutcome::Executed;
         let Some(commit) = entry.commit.or(last.then_some(crate::policy::Commit::Taken)) else { continue };
         let step = match (entry.operation, entry.target.as_deref()) {
             (Some(operation), Some(target)) => format!("{operation} {}", text::repr(target)),
@@ -540,7 +651,7 @@ pub(super) fn changed_fields(history: &[crate::policy::HistoryEntry]) -> Option<
 /// read after that step. A read that joined two spans of "hello" into one answering fact had no quote of its own, was
 /// dropped, and a run asked to write "hello" and read it back ended `complete` with no answer (#1343).
 pub(super) fn outcome_notes(state: &RunState) -> Notes {
-    let taken = state.history.iter().filter(|entry| entry.changed_site()).count();
+    let taken = state.steps_changing_site();
     let notes = &state.notes;
     let after = |evidence: &Evidence| notes.steps_taken(evidence) == Some(taken);
     let sources = notes.evidence();
