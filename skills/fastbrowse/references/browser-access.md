@@ -77,6 +77,7 @@ to change browser configuration when necessary, rather than passing unsupported 
 
 For the CLI, pass `--downloads DIR` and include the desired download in the task. Use a directory reserved for
 the task. Check the returned download metadata and the resulting files before reporting their paths.
+Without it, downloaded files and page captures are removed when the run ends and the result lists none.
 For MCP, check the tool result and server configuration for download access. A path on a remote server is not
 automatically a local file the user can open.
 
