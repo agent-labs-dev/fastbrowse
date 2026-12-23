@@ -127,6 +127,12 @@ fn the_driver_is_told_a_tallys_kind_of_record_is_singular() {
 }
 
 #[test]
+fn the_driver_is_told_a_requested_passage_is_written_whole() {
+    // Told a claim is one sentence, the driver answered a long comment with its opening or its subject (#1848).
+    assert!(super::driver::SYSTEM.contains("is written in text whole, from its first word to its last"));
+}
+
+#[test]
 fn result_normalizes_evidence_to_the_latest_capture() {
     let read = |sha: &str, start: u32, at: &str| {
         serde_json::from_value(json!({
@@ -4150,6 +4156,63 @@ async fn test_a_stop_keeps_its_declared_status_and_returns_a_partial_answer() {
         assert!(answer.starts_with("Partial evidence only.") && answer.contains("Record B: 34"), "{status}: {answer}");
         assert!(!stopped.evidence.is_empty(), "{status}: the partial answer cites what it read");
     }
+}
+
+/// A composer that keeps each request and writes one claim for each of three notes.
+struct WritesEveryNote(Mutex<Vec<Vec<Message>>>);
+
+impl LLMClient for WritesEveryNote {
+    fn generate_value<'a>(
+        &'a self,
+        _: LLMPurpose,
+        messages: &'a [Message],
+        schema: &'a dyn ResponseSchema,
+        _: Option<&'a Ledger>,
+    ) -> BoxFuture<'a, Result<Generation<serde_json::Value>, LLMError>> {
+        self.0.lock().unwrap().push(messages.to_vec());
+        Box::pin(async move {
+            let claims: Vec<_> = (0..3)
+                .map(|at| json!({"text": [{"prose": format!("Paragraph {at}.")}], "evidence_ids": [format!("e{at}")]}))
+                .collect();
+            let data = schema.validate_json(&json!({"claims": claims}).to_string()).map_err(LLMError::schema)?;
+            Ok(Generation { data, cost: CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0)) })
+        })
+    }
+}
+
+/// A run the driver gave up held a note for each paragraph of a description, and the answer composed from them cited
+/// the first alone (#1823): the composer is sent every note and told to cite each part of a value.
+#[tokio::test]
+async fn test_a_give_up_asks_the_composer_for_every_part_of_a_value_and_keeps_each_citation() {
+    let llm = Arc::new(WritesEveryNote(Mutex::new(Vec::new())));
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(ComposeSupport(true)), llm.clone());
+    let mut state = run_state();
+    state.output_intent = super::state::OutputIntent::Text;
+    state.compose = true;
+    state.raw_task = "Report this addon's full description text exactly.".into();
+    let paragraphs = ["Draws the route on the map.", "Ships with every quest giver.", "Needs no other addon."];
+    let page = capture(&paragraphs.map(|text| (BlockKind::Paragraph, text)));
+    for (at, text) in paragraphs.iter().enumerate() {
+        state.notes.add(Fact::read(text, block_evidence(&page, &format!("s{at}")), FactReader::Code).answering());
+    }
+    let ledger = state.ledger.clone();
+    let stop = Flow::Stop(super::state::Stop::new(Status::Error, "Chat/give-up", "the gallery did not load"));
+    let stopped = agent.stopped(stop, Some(&mut state), &ledger).await;
+
+    let requests = llm.0.lock().unwrap();
+    let [system, user] = requests[0].as_slice() else { panic!("{:?}", requests[0]) };
+    assert!(system.content.contains("include every distinct part and cite the note that supplies it"));
+    for (at, text) in paragraphs.iter().enumerate() {
+        assert!(user.content.contains(text), "e{at} is missing: {}", user.content);
+    }
+    // The raw-notes fallback also returns all three as evidence, so the composed claims and their citations are what
+    // show the composer's answer was kept.
+    let answer = stopped.answer.unwrap_or_default();
+    for at in 0..paragraphs.len() {
+        assert!(answer.contains(&format!("Paragraph {at}.")), "{answer}");
+    }
+    let cited: Vec<&str> = stopped.citations.iter().map(|citation| citation.quote.as_str()).collect();
+    assert_eq!(cited, paragraphs, "{answer}");
 }
 
 /// A run that composes its answer stopped on its spend limit with the limit already spent could not write the answer:

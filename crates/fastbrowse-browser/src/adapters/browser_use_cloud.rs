@@ -8,7 +8,7 @@
 //! cloud.cost(); // metered lines, available after stop
 //! ```
 //!
-//! A browser that outlives the value that started it is `keep`'s, and `running` stops it later by its id.
+//! A browser that outlives the value that started it is `keep`'s, and `running_with_seams` stops it later by its id.
 //!
 //! Creating and stopping the browser both have to survive cancellation. Rust cannot run async work in a dropped
 //! future, so both requests run as spawned tasks: a `start` dropped mid-create leaves its task
@@ -343,7 +343,7 @@ struct Api {
     root: String,
     api_key: String,
     http_timeout: Duration,
-    /// Unknown for a browser `running` names, which another value started.
+    /// Unknown for a browser `running_with_seams` names, which another value started.
     timeout_minutes: Option<u32>,
     clock: Clock,
     sleep: Sleep,
@@ -480,36 +480,13 @@ impl BrowserUseCloudBrowser {
         })
     }
 
-    /// A browser already running in the default US region, started by a value that `keep` let go of, so that `stop`
-    /// stops it.
-    pub fn running(api_key: &str, browser_id: &str) -> Self {
-        Self::running_in_region(api_key, browser_id, BrowserUseRegion::Us)
-    }
-
-    /// A browser already running in `region`, started by a value that `keep` let go of.
-    pub fn running_in_region(api_key: &str, browser_id: &str, region: BrowserUseRegion) -> Self {
-        let (clock, sleep) = real_time();
-        Self::running_with_seams(api_key, browser_id, region_origin(region), clock, sleep)
-    }
-
-    /// `running` against another origin, with the clock and sleep swapped, as `with_seams` is.
+    /// A browser already running at `origin`, started by a value that `keep` let go of, so that `stop` stops it.
     pub fn running_with_seams(api_key: &str, browser_id: &str, origin: &str, clock: Clock, sleep: Sleep) -> Self {
         Self::attached_with_seams(api_key, browser_id, origin, clock, sleep, true)
     }
 
     /// A non-owning handle for inspecting or updating a kept browser (`get_proxy`, `update_proxy`, `downloads`):
     /// dropping it never stops the remote browser.
-    pub fn inspect(api_key: &str, browser_id: &str) -> Self {
-        Self::inspect_in_region(api_key, browser_id, BrowserUseRegion::Us)
-    }
-
-    /// [`inspect`] in a specific Browser Use Cloud region.
-    pub fn inspect_in_region(api_key: &str, browser_id: &str, region: BrowserUseRegion) -> Self {
-        let (clock, sleep) = real_time();
-        Self::inspect_with_seams(api_key, browser_id, region_origin(region), clock, sleep)
-    }
-
-    /// [`inspect`] against another origin, with the clock and sleep swapped.
     pub fn inspect_with_seams(api_key: &str, browser_id: &str, origin: &str, clock: Clock, sleep: Sleep) -> Self {
         Self::attached_with_seams(api_key, browser_id, origin, clock, sleep, false)
     }
@@ -776,7 +753,7 @@ impl Drop for BrowserUseCloudBrowser {
     }
 }
 
-/// The clock and sleep `new` and `running` use, for a caller that only swaps the origin.
+/// The clock and sleep `new` uses, for a caller that only swaps the origin.
 pub fn real_time() -> (Clock, Sleep) {
     let sleep: Sleep = Arc::new(|seconds| Box::pin(tokio::time::sleep(Duration::from_secs_f64(seconds.max(0.0)))));
     (Arc::new(fastbrowse_core::telemetry::monotonic), sleep)
@@ -1763,11 +1740,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(eu.api.root, "https://api.eu.browser-use.com/api/v4");
-        let running_eu = BrowserUseCloudBrowser::running_in_region("key", "b1", BrowserUseRegion::Eu);
-        assert_eq!(running_eu.api.root, "https://api.eu.browser-use.com/api/v4");
-        let inspect_eu = BrowserUseCloudBrowser::inspect_in_region("key", "b1", BrowserUseRegion::Eu);
-        assert_eq!(inspect_eu.api.root, "https://api.eu.browser-use.com/api/v4");
-        assert!(!inspect_eu.owned);
     }
 
     #[tokio::test(flavor = "multi_thread")]

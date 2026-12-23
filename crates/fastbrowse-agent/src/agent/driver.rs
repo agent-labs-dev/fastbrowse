@@ -583,9 +583,12 @@ answer is the answer to what the task asks to be told, as claims in reading orde
 tally, within}; for a task that asks only for something to be done, the claims state what the page shows of it done. \
 A task that asks for a form to be filled in and leaves sending, saving or creating what it holds to the person is \
 carried out once every field it names holds what it gives, with that control left unpressed. \
-text is one self-contained sentence, read alone with its own quotes, so it names the record its values belong \
-to; write every value in it, numbers in digits. quotes are the passages of text it rests on, from the current page \
-or any page shown to you before, each copied exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
+text is self-contained, read alone with its own quotes, so it names the record its values belong to, and is one \
+sentence unless a value it gives whole is longer. A passage the task asks to be told, such as a comment, a \
+description or a message, is written in text whole, from its first word to its last, however long: its subject, its \
+opening or a summary of it does not give it. Write every value in text, numbers in digits. \
+quotes are the passages of text it rests on, from the current page or any page shown to you before, each copied \
+exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` is not page text, and nor is \
 a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. Give an empty answer \
 only when the task asks to be told nothing; a task that asks to have a page read for it is answered with what the page \

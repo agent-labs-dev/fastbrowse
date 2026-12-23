@@ -307,6 +307,8 @@ headings of an opener and the window it opened, is the one the task asks about.
 
 Answer claims use numbered Markdown links built from those notes. `RunResult.citations` exposes the cited facts and
 text-fragment deep links; unused facts have no citation. The LLM writes a composed answer from the notes, and code works out its tallies.
+The composer is told to give every part of a requested value that spans notes from its source, such as successive
+paragraphs of a description, and to cite the note behind each.
 The composer selects source wording by note id in private text parts, either the whole note or a part of it, such as
 one field of a record, that code finds in the note's text exactly as written. Code copies the selection and adds
 quotation delimiters when requested; prose parts, objects like the others so the composer does not write connecting
