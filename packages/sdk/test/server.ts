@@ -1,11 +1,11 @@
 // The server the SDK is tested against: `fastbrowse serve --stdio` from the repository's uv environment, or the
 // binary FASTBROWSE_TEST_RUST_BINARY names. Both carry the altered servers behind FASTBROWSE_TEST_SERVER.
 
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { scratch } from './scratch.ts';
 import type { StartOptions } from '../src/index.ts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
@@ -31,7 +31,7 @@ export interface Launcher {
  * arguments, so a server that needs an interpreter and a script gets this around it.
  */
 export function launcher(...command: string[]): Launcher {
-  const directory = mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-'));
+  const directory = scratch();
   const path = join(directory, 'fastbrowse');
   const pidFile = join(directory, 'pid');
   const quoted = command.map(word => `'${word}'`).join(' ');
@@ -73,7 +73,7 @@ export const processOnly = addon ? 'a test of the fastbrowse process, and this r
  */
 export function scriptedRun(run: string): StartOptions & { env: Record<string, string> } {
   // `--record` is refused without an ffmpeg to encode with, and the machine running the tests may have none.
-  const tools = mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-'));
+  const tools = scratch();
   writeFileSync(join(tools, 'ffmpeg'), '#!/bin/sh\n');
   chmodSync(join(tools, 'ffmpeg'), 0o755);
   // The server refuses a run it has no model keys for, whatever would have run it.

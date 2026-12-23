@@ -397,10 +397,9 @@ async def test_the_local_arms_latency_stops_when_the_run_returns_not_after_retai
     assert result["latency_ms"] < 300  # ty: ignore[unsupported-operator]
 
 
-async def test_a_cloud_trial_records_its_browser_and_live_view_link(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cloud trial kept only `browser: cloud`, and Browser Use clears the live link once the browser stops, so no
-    trial could be watched or reviewed from its row (#1790)."""
-    live_url = "https://live.browser-use.com/?wss=browser-1"
+async def test_a_cloud_trial_records_its_browser_id_and_no_live_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The id finds the session (#1790). The live link controls the browser, and a trial's row is published."""
+    live_url = "https://live.browser-use.com/#wss=browser-1"
 
     @asynccontextmanager
     async def cloud_browser(http: object, *, screen: tuple[int, int], minutes: int):
@@ -421,7 +420,8 @@ async def test_a_cloud_trial_records_its_browser_and_live_view_link(monkeypatch:
     harness._task = SimpleNamespace(id="t", secrets={}, meta=SimpleNamespace(authorizes=False))  # ty: ignore[invalid-assignment]
     harness._turn_ends_at = time.monotonic() + 600
     await harness.execute(SimpleNamespace(text="t"))  # ty: ignore[invalid-argument-type]
-    assert harness.trial_details()["browsers"] == [{"browser_id": "browser-1", "live_url": live_url}]
+    assert harness.trial_details()["browsers"] == [{"browser_id": "browser-1", "live_url": None}]
+    assert live_url not in json.dumps([harness.trial_details(), harness.trial_metadata])
 
 
 async def test_a_run_that_opens_the_callers_browser_keeps_its_final_page(

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use fastbrowse_core::models::Evidence;
 use fastbrowse_core::page::{Block, BlockKind, Capture, Control, Observation, PathItem};
 use fastbrowse_core::py::text;
 use unicode_segmentation::UnicodeSegmentation;
@@ -323,16 +324,17 @@ fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
     (plain != quote).then_some(plain)
 }
 
-/// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's marks.
-pub(super) fn quoted_in(capture: &Capture, quote: &str) -> Option<fastbrowse_core::models::Evidence> {
-    crate::retrieval::quoted(capture, quote).or_else(|| {
+/// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's marks. A
+/// `draft`, the run's own typing, is given only when the page shows the words nowhere else.
+pub(super) fn quoted_in(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -> bool) -> Option<Evidence> {
+    crate::retrieval::quoted(capture, quote, draft).or_else(|| {
         let mut items: &[PathItem] = &[];
         let mut marks = HashSet::new();
         for block in read_blocks(capture) {
             marks.extend(item_mark(items, &block.item_path));
             items = &block.item_path;
         }
-        unmarked(quote, &marks).and_then(|plain| crate::retrieval::quoted(capture, &plain))
+        unmarked(quote, &marks).and_then(|plain| crate::retrieval::quoted(capture, &plain, draft))
     })
 }
 
@@ -595,9 +597,13 @@ mod tests {
     #[test]
     fn a_quote_copied_across_item_marks_is_the_pages_words() {
         let capture = thread();
-        let evidence = quoted_in(&capture, "Report\n\n(item 4 of 20)\nlinda535 1 day ago Thanks!").expect("as shown");
+        let evidence =
+            quoted_in(&capture, "Report\n\n(item 4 of 20)\nlinda535 1 day ago Thanks!", &|_| false).expect("as shown");
         assert_eq!(evidence.quote, "Report\n\nlinda535 1 day ago Thanks!");
-        assert!(quoted_in(&capture, "Report\n\n(item 5 of 20)\nlinda535").is_none(), "a mark the page lacks");
+        assert!(
+            quoted_in(&capture, "Report\n\n(item 5 of 20)\nlinda535", &|_| false).is_none(),
+            "a mark the page lacks"
+        );
     }
 
     #[test]
@@ -718,9 +724,10 @@ mod tests {
         ]);
         let shown = page_text(&capture);
         assert!(shown.starts_with("# 15.5.20."), "{shown}");
-        let evidence = quoted_in(&capture, "# 15.5.20. 421 Misdirected Request").expect("the heading as shown");
+        let evidence =
+            quoted_in(&capture, "# 15.5.20. 421 Misdirected Request", &|_| false).expect("the heading as shown");
         assert_eq!(evidence.quote, "15.5.20. 421 Misdirected Request");
-        assert!(quoted_in(&capture, "# 15.5.21. 422").is_none(), "words the page lacks stay refused");
+        assert!(quoted_in(&capture, "# 15.5.21. 422", &|_| false).is_none(), "words the page lacks stay refused");
         let none = HashSet::new();
         assert_eq!(unmarked("The 421 status\n# 15.5.20. x", &none), Some("The 421 status\n15.5.20. x".into()));
         assert_eq!(unmarked("a # b", &none), None);

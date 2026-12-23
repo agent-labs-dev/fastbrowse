@@ -539,7 +539,8 @@ fn candidates(notes: &Notes, repeats: Repeats) -> Vec<Candidate> {
                     quote: evidence.quote.clone(),
                     note: shown(notes, evidence),
                     span: (evidence.capture_sha256.clone(), evidence.start, evidence.end),
-                    literal: evidence.rendered_text,
+                    // A line code wrote from a control sits under the page's headings as its text does.
+                    literal: evidence.rendered_text || notes.source_kind(evidence) == Some(BlockKind::Paragraph),
                     page: address(&evidence.url),
                     whole_record: notes.whole_record(evidence),
                     source_kind: notes.source_kind(evidence),

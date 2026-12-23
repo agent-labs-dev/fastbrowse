@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { scratch } from './scratch.ts';
 import { Fastbrowse, type RunOptions, type SecretRef } from '../src/index.ts';
 import { scriptedRun } from './server.ts';
 
@@ -231,7 +231,7 @@ test('an onEvent that throws ends the run as an error', async () => {
 
 test('an onEvent that rejects stops a run that would have gone on, and its browser closes', async () => {
   await withRun('until_cancelled', async fb => {
-    const marker = join(mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-')), 'closed');
+    const marker = join(scratch(), 'closed');
     const result = await fb.run('Wait for the sale to open', {
       ...ownBrowser,
       inputs: { closed: marker },

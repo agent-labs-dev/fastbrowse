@@ -27,47 +27,18 @@ pub struct Style {
     pub item_separator: &'static str,
     pub key_separator: &'static str,
     pub ensure_ascii: bool,
-    pub sort_keys: bool,
     pub floats: Floats,
     /// Spaces per level; `None` writes everything on one line.
     pub indent: Option<usize>,
 }
 
 impl Style {
-    pub const DUMPS: Style = Style {
-        item_separator: ", ",
-        key_separator: ": ",
-        ensure_ascii: true,
-        sort_keys: false,
-        floats: Floats::Repr,
-        indent: None,
-    };
-    pub const HTTPX: Style = Style {
-        item_separator: ",",
-        key_separator: ":",
-        ensure_ascii: false,
-        sort_keys: false,
-        floats: Floats::Repr,
-        indent: None,
-    };
-    pub const PYDANTIC: Style = Style {
-        item_separator: ",",
-        key_separator: ":",
-        ensure_ascii: false,
-        sort_keys: false,
-        floats: Floats::Pydantic,
-        indent: None,
-    };
-
-    /// `json.dumps(..., sort_keys=True)`.
-    pub const fn sorted(self) -> Style {
-        Style { sort_keys: true, ..self }
-    }
-
-    /// `json.dumps(..., ensure_ascii=False)`.
-    pub const fn unicode(self) -> Style {
-        Style { ensure_ascii: false, ..self }
-    }
+    pub const DUMPS: Style =
+        Style { item_separator: ", ", key_separator: ": ", ensure_ascii: true, floats: Floats::Repr, indent: None };
+    pub const HTTPX: Style =
+        Style { item_separator: ",", key_separator: ":", ensure_ascii: false, floats: Floats::Repr, indent: None };
+    pub const PYDANTIC: Style =
+        Style { item_separator: ",", key_separator: ":", ensure_ascii: false, floats: Floats::Pydantic, indent: None };
 
     /// `model_dump_json(indent=n)`, whose item separator is `,` before the newline.
     pub const fn indented(self, spaces: usize) -> Style {
@@ -78,11 +49,6 @@ impl Style {
 /// `json.dumps(value)`.
 pub fn dumps(value: &Value) -> String {
     write(value, Style::DUMPS)
-}
-
-/// `model_dump_json()` of whatever `value` was dumped from.
-pub fn dump_json(value: &Value) -> String {
-    write(value, Style::PYDANTIC)
 }
 
 pub fn write(value: &Value, style: Style) -> String {
@@ -128,11 +94,7 @@ fn write_value(out: &mut String, value: &Value, style: Style, depth: usize) {
                 return;
             }
             out.push('{');
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            if style.sort_keys {
-                entries.sort_by(|a, b| a.0.cmp(b.0));
-            }
-            for (index, (key, item)) in entries.into_iter().enumerate() {
+            for (index, (key, item)) in map.iter().enumerate() {
                 if index > 0 {
                     out.push_str(style.item_separator);
                 }
@@ -287,7 +249,10 @@ mod tests {
         let value = json!({"a": ["\u{e9}\u{2028}</\u{7f}\u{1}\u{1f600}", 1, 1.5, null, true]});
         let escaped = ["u00e9", "u2028</", "u007f", "u0001", "ud83d", "ude00"].join("\\");
         assert_eq!(dumps(&value), format!("{{\"a\": [\"\\{escaped}\", 1, 1.5, null, true]}}"));
-        assert_eq!(dump_json(&value), "{\"a\":[\"\u{e9}\u{2028}</\u{7f}\\u0001\u{1f600}\",1,1.5,null,true]}");
+        assert_eq!(
+            write(&value, Style::PYDANTIC),
+            "{\"a\":[\"\u{e9}\u{2028}</\u{7f}\\u0001\u{1f600}\",1,1.5,null,true]}"
+        );
     }
 
     #[test]

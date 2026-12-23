@@ -243,6 +243,8 @@ public sealed class FastbrowseClient : IAsyncDisposable
                 {
                     "browser" => new Event(@event.Deserialize<BrowserEvent>(Json.Options), null),
                     "step" => new Event(null, @event.Deserialize<StepEvent>(Json.Options)),
+                    "browser_warning" => new Event(null, null) { BrowserWarning = @event.Deserialize<BrowserWarningEvent>(Json.Options) },
+                    "images_held" => new Event(null, null) { ImagesHeld = @event.Deserialize<ImagesHeldEvent>(Json.Options) },
                     var other => throw new FastbrowseException($"an event of unknown type {other}"),
                 });
             }

@@ -465,8 +465,12 @@ impl Agent {
         if act.outcome == StepOutcome::Executed && observation.dialog.is_none() {
             state.dialog_form.clone_from(&form);
         }
+        let left_text = act.landed.as_ref().filter(|_| act.outcome != StepOutcome::Executed).map(|landed| {
+            let left = landed.value.as_deref().filter(|_| !action.secret);
+            left.map_or_else(|| "<secret>".to_string(), |value| self.mask(value))
+        });
         // The field's value when the step began, which a later save states beside what the run typed over it.
-        let before = typed.as_ref().and(decision.target.as_ref()).and_then(|target| {
+        let before = typed.as_ref().or(left_text.as_ref()).and(decision.target.as_ref()).and_then(|target| {
             let held = observation.controls.iter().find(|c| c.id == target.id).filter(|c| !c.sensitive)?;
             Some(self.mask(held.value.as_deref().unwrap_or_default()))
         });
@@ -479,6 +483,7 @@ impl Agent {
             pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
             set,
+            left_text,
             // A step that dispatched nothing submitted nothing.
             submitted: decision
                 .target
@@ -502,12 +507,14 @@ impl Agent {
             _ => None,
         });
         if let (Some(entry), Some(landed)) = (state.history.last(), &act.landed)
-            && let Some(text) = &entry.text
+            && let Some(left) = landed.value.as_deref().map(|value| self.mask(value)).or_else(|| entry.text.clone())
             && entry.changed_site()
         {
-            // The control is the one the browser reported the text in, which a later read of that control reports.
-            let step = state.history.iter().filter(|entry| entry.changed_site()).count();
-            state.notes.remember_typing(step, &landed.document, &landed.element, text);
+            // The control is the one the browser reported the text in, which a later read of that control reports, as
+            // is what it was left holding: an editor draws its paragraphs in its own spacing, and compared with the
+            // characters typed, the run's draft read as the site's text (#1840).
+            let step = state.steps_changing_site();
+            state.notes.remember_typing(step, &landed.document, &landed.element, &left);
         }
         if let Some(value) = state.history.last().and_then(|entry| entry.text.clone()) {
             self.event("typed", || {

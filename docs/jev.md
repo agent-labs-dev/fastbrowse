@@ -100,35 +100,14 @@ Direct TypeSafe remains available and adds no service between fastbrowse and the
 The Vercel AI Gateway is a last resort rather than a recommended Jev route. `AI_GATEWAY_API_KEY` alone
 serves the LLM and also serves Jev as the last resort; beside a direct or OpenRouter key it adds a Jev backup.
 
-Jev images go to OpenRouter and to TypeSafe's own API. On those routes the questions that find a drawn control on the page are sent the viewport
-screenshot: the state names it `viewport_screenshot`, and the request carries the PNG in TypeSafe's
-`assets` map with the `TypeSafe-Danger-Zone-Images` header. A screenshot outside TypeSafe's documented
-sizes, or one taken while a secret shows as page text, is not sent. A Jev request is fitted to TypeSafe's
-32 MiB body limit by its bytes as sent, base64 pictures included, before it goes: past it, recent actions'
-cards are left out from the oldest, then targets' cards, then the screenshot, before any text or control is cut. A
-request Jev still refuses as too large is asked again without a kind of picture, never with the same ones. The
-pictures also take room from the request's text before it is sent: Jev counts each image at two tokens for every
-28-pixel tile it covers, rounded up on each side, plus 13, and again for each place the request refers to it
-(**ours**, measured on 2026-11-22 against Jev 1.14 through OpenRouter, where TypeSafe publishes no rate: 280x280
-added 213 tokens, 560x560 813, 1568x882 3,597). A request with eight cards once fitted its text and was refused
-with `max_tokens_exceeded` because nothing counted them ([#1303](https://github.com/agent-labs-dev/fastbrowse/issues/1303)).
-When pictures overflow the token budget, fastbrowse drops the screenshot first, then cards, before reducing
-text or controls. For non-Jev System One routes, the client counts the image items it sends using the published
-rules for Gemini Decisions, Liquid D1 and D1.2, Perplexity Decider and Cloudflare Clef where available. A model
-without a published image token rule has no local image token estimate. Billing uses the provider's reported
-usage when available.
-
-A control that fills the viewport has no card beside the screenshot, which would show it again; a question sent no
-screenshot, as the irreversible-action check is, still gets that card. The gateway and every backup
-are asked the rest of the state, without the image or its reference. The LLM's own screenshot path is separate; it is governed by the LLM route, not by
-this policy.
-
-A click the hit test refuses, because another element is topmost at every point of the control it tried,
-is put to Jev's [Box](https://docs.typesafe.ai/primitives/box) on the same route. Jev is shown the viewport and
-the control, and asked whether the control is shown with nothing drawn over it, and where it is. Box always
-answers with a box, so the click lands at the box's centre only when both answers clear even odds; otherwise the
-click stays refused. The step's irreversible-action check
-runs on that click as on any other.
+One kind of picture goes to a decision model. When the control a click is judged on is drawn rather than labelled,
+the irreversible-action question is sent its card: the control cut from the viewport and outlined in magenta. The
+state names it `looks_like`, and a Jev request carries the PNG in TypeSafe's `assets` map with the
+`TypeSafe-Danger-Zone-Images` header. Another System One model that takes images is sent it as a separate item of
+the state. Only a route that takes images is sent one. A card outside TypeSafe's documented sizes, or one taken
+while a secret shows as page text, is not sent. The gateway and every backup are asked the rest of the state, without
+the image or its reference. A request body over TypeSafe's 32 MiB limit is refused before it is sent. The LLM's own
+screenshot path is separate; it is governed by the LLM route, not by this policy.
 
 ## What Jev is asked
 

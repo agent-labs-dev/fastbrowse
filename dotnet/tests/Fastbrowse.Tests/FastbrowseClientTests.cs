@@ -193,6 +193,17 @@ public sealed class FastbrowseClientTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task WarningAndImagesHeldEventsReachTheCallback()
+    {
+        var events = new List<Event>();
+        RunResult result = await (await Scripted("warnings")).RunAsync("t", new RunOptions { OnEvent = events.Add }, TestContext.Current.CancellationToken);
+        Assert.True(result.Status == Status.Complete, result.Error);
+        Assert.Equal(2, events.Count);
+        Assert.Equal(BrowserWarningOperation.ScreencastStart, events[0].BrowserWarning!.Operation);
+        Assert.Equal(ImagesHeldReason.SecretTyped, events[1].ImagesHeld!.Reason);
+    }
+
+    [Fact]
     public async Task AStatusIsAResultNotAnException()
     {
         RunResult result = await (await Scripted("needs_login")).RunAsync("t", cancellationToken: TestContext.Current.CancellationToken);

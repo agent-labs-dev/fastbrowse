@@ -323,7 +323,12 @@ impl Relay {
                     // A tab of the user's that `--attach --target-match` chose: the extension moves it into the
                     // run's group and attaches it.
                     None => {
-                        let got = self.op("adopt", json!({"tabId": tab})).await?;
+                        let got = self.op("adopt", json!({"tabId": tab})).await.map_err(|reason| {
+                            format!(
+                                "Could not attach to {}. Try opening the page in a new tab and selecting it again. {reason}",
+                                target_id(tab)
+                            )
+                        })?;
                         let info = tab_info(&got);
                         self.tabs.lock().unwrap().attached.insert(tab, info.clone());
                         info
@@ -855,6 +860,8 @@ mod tests {
         let denied = Some(ProtocolFailure::NavigationDenied);
         assert_eq!(native_refusal("Page.navigate", native).1, denied);
         assert_eq!(native_refusal("Runtime.evaluate", native).1, None);
+        let detached = r#"{"code":-32000,"message":"Not attached to an active page"}"#;
+        assert_eq!(native_refusal("Page.startScreencast", detached).1, Some(ProtocolFailure::NotAttached));
         for message in [
             "Not allowed",
             r#"{"code":-32000,"message":"private page text"}"#,
@@ -896,6 +903,9 @@ mod tests {
         let (out, mut to_extension) = mpsc::unbounded_channel();
         let relay = Arc::new(relay_to(out));
         let mut message = json!({"id": 42, "method": method, "params": {"url": "https://example.test/"}});
+        if method == "Target.attachToTarget" {
+            message["params"] = json!({"targetId": target_id(7)});
+        }
         if let Some(session) = session {
             message["sessionId"] = session.into();
         }
@@ -911,6 +921,10 @@ mod tests {
         // #1314: Chrome's reason for refusing a new tab was dropped, so the run said only that createTarget failed.
         let refused = failed_reply(None, "Target.createTarget", "Cannot attach to this target").await;
         assert_eq!(refused["error"]["fastbrowseReason"], "Cannot attach to this target");
+        let denied = "Cannot access a chrome-extension:// URL of different extension";
+        let reply = failed_reply(None, "Target.attachToTarget", denied).await;
+        let reason = reply["error"]["fastbrowseReason"].as_str().unwrap();
+        assert!(reason.contains("fbx-tab-7") && reason.contains(denied), "{reason}");
         let native = failed_reply(Some(&top_session(7)), "Runtime.evaluate", "private page text").await;
         assert!(native["error"].get("fastbrowseReason").is_none(), "{native}");
     }

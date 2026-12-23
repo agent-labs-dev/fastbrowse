@@ -18,7 +18,7 @@ pub(crate) mod text;
 pub use answers::{Claim, ComposedAnswer, assemble_answer, compose, draft_answer, marked_partial, partial_answer};
 pub(crate) use answers::{cited_quote, context_limit, latest_reads, noted_evidence, request_bytes};
 pub use chunks::page_quotes;
-pub(crate) use chunks::{line_quotes, quoted, whole_page_facts};
+pub(crate) use chunks::{holds_words, line_quotes, quoted, whole_page_facts};
 pub(crate) use screenshot::read_image;
 
 #[cfg(test)]
@@ -53,6 +53,7 @@ pub(crate) mod testing {
                 in_viewport: false,
                 fields: Vec::new(),
                 between: None,
+                from_control: false,
             });
             start += length + 2;
         }

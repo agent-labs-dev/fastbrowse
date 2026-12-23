@@ -134,11 +134,6 @@ pub async fn settle_delivery(session: &BrowserSession) {
     }
 }
 
-/// The last observation's page key.
-pub fn last_page_key(page: &CdpPage) -> Option<String> {
-    page.state.lock().unwrap().last.as_ref().map(|l| l.page_key.clone())
-}
-
 /// The last observation's target for `control_id`: (session id, frame key, local node id, guard digest).
 pub fn last_target(page: &CdpPage, control_id: &str) -> Option<(String, String, i64, Option<String>)> {
     page.state.lock().unwrap().last.as_ref().and_then(|l| l.controls.get(control_id).cloned())
