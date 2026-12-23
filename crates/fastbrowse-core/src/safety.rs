@@ -500,7 +500,7 @@ pub fn leaves_question(action: &Text) -> NoulQuestion {
 /// itself, asked beside [`leaves_question`] of a click and of an address opened. Asked whether the site keeps the item
 /// as read or unread, Jev took a notification ending "Go to project page" for navigation; asked what doing this opens,
 /// it did not. Asked whether the element itself is such an item, it passed a control that opens another one: "Next
-/// unread" and its like were past even odds in 3 of 27 labelled cases, and are in 20 of 27 asked this way (#1877).
+/// unread" and its like were past even odds in 3 of 27 labelled cases, and are in 21 of 27 asked this way (#1877).
 /// "Newer" and "Older message" beside an open message are what it still puts below them. Every item opened by its link
 /// or its address was past them, and none of 72 menus, lists, filters and public pages, nor of 131 recorded actions.
 pub fn received_question(action: &Text) -> NoulQuestion {
