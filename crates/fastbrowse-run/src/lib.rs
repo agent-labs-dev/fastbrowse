@@ -653,6 +653,15 @@ impl Drop for Scratch {
     }
 }
 
+/// Take out of `result` the files a run with no downloads directory kept: they are in its [`Scratch`], so each address
+/// would lead nowhere once the run has ended.
+fn forget_files(result: &mut RunResult) {
+    result.artifacts.clear();
+    for evidence in &mut result.evidence {
+        evidence.capture_artifact = None;
+    }
+}
+
 fn sink(downloads: Option<&Path>, scratch: &Scratch) -> Result<Arc<dyn ArtifactSink>, BrowserError> {
     let root = downloads.unwrap_or(&scratch.0);
     DirectorySink::new(root).map(|sink| Arc::new(sink) as Arc<dyn ArtifactSink>).map_err(|error| {
@@ -1845,6 +1854,9 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     };
     let mut result = finish(result, recording_failed, &told, fetch_spent, browser_cost, recordings)?;
     result.browser = browser_used;
+    if task.downloads.is_none() {
+        forget_files(&mut result);
+    }
     Ok(result)
 }
 

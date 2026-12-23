@@ -62,6 +62,12 @@ fn serve_command(invocation: &Invocation, argv: &[String]) -> i32 {
         Ok(parsed) => parsed,
         Err(exit) => return report(invocation, exit),
     };
+    #[cfg(not(feature = "scripted"))]
+    if std::env::var_os("FASTBROWSE_TEST_SERVER").is_some() {
+        // Without the stand-ins, a test that asked for one would start the real runner, a real browser and a paid model.
+        eprintln!("fastbrowse serve: FASTBROWSE_TEST_SERVER needs a build with `--features scripted`");
+        return 2;
+    }
     let transport: Arc<dyn Transport> = Arc::new(StdioTransport::start());
     #[cfg(feature = "scripted")]
     let (runner, protocol, transport) = crate::scripted::setup(parsed.value("--run-task"), transport);

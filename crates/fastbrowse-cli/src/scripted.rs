@@ -393,6 +393,7 @@ pub enum TestServer {
     ScriptedRun(String),
 }
 
+/// The server FASTBROWSE_TEST_SERVER names. A name that is none of them stops the process, as [`known`] does for a run.
 pub fn test_server() -> Option<TestServer> {
     match std::env::var("FASTBROWSE_TEST_SERVER").ok()?.as_str() {
         "environment" => Some(TestServer::Environment),
@@ -400,8 +401,12 @@ pub fn test_server() -> Option<TestServer> {
         "stderr_line" => Some(TestServer::StderrLine),
         "outlives_shutdown" => Some(TestServer::OutlivesShutdown),
         "scripted_run" => Some(TestServer::ScriptedRun(std::env::var("FASTBROWSE_TEST_RUN").unwrap_or_default())),
-        _ => None,
+        name => unknown_server(name),
     }
+}
+
+pub fn unknown_server(name: &str) -> ! {
+    panic!("no test server named {name:?}")
 }
 
 /// The runner, protocol version and transport `serve` runs with, as `--run-task` and FASTBROWSE_TEST_SERVER alter
