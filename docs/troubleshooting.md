@@ -28,7 +28,8 @@ The CLI prints the status, cost and step count, then the error and anything the 
 
 **Failure kind.** `failure_kind` names the cause without quoting the page or the provider: for example
 `Jev.Failed/openrouter/verify/http-500` for a decision call that failed on the provider's side, `Llm.Refused/openrouter/action/http-400` for a prompt the provider refused (the run still returns a partial answer from its notes), `Budget/dollars` for the spend
-limit, or `Chat/give-up` for a run the driver ended itself, such as at a sign-in page. Group failures by it, and read
+limit, `Chat/give-up` for a run the driver ended itself, such as at a sign-in page, or `Chat/repeated-done` for a
+driver that sent the same refused done again on an unchanged page. Group failures by it, and read
 `error` for the detail. See [Results](cli.md#results) for its parts.
 
 **Who decides what.** The causes below name Jev, the model that judges what code gates on, such as authorization. The
@@ -173,9 +174,9 @@ With `--fetch`, which starts no browser, a step that needs one also ends `blocke
 
 ## budget_exceeded (exit 7)
 
-**What it means.** The run reached a limit, or it cannot enforce its dollar cap. No rule ends a run for making no
-progress: a driver that keeps trying ends on the step limit, which counts every action, a read or a refused done
-included.
+**What it means.** The run reached a limit, or it cannot enforce its dollar cap. A driver that keeps trying ends
+on the step limit, which counts every action, a read or a refused done included. Only the same refused done sent again
+on an unchanged page ends sooner, as `error`.
 
 **Common causes.** The JSON result's `budget.resource` names the limit and `budget.limit` its value:
 

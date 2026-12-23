@@ -1422,6 +1422,40 @@ async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
     }
 }
 
+/// The driver can open an item by its address as well as by its link, and the gate asked nothing of that route
+/// (#1877). Jev is told what the page that offered the address called it, since an address alone can say nothing.
+#[tokio::test]
+async fn test_opening_a_notification_by_its_address_is_refused_as_its_click_is() {
+    for (received, acts) in [(0.93, false), (0.02, true)] {
+        let given = IndexMap::from([
+            ("irreversible", 0.02),
+            ("prohibits", 0.99),
+            ("forbidden", 0.41),
+            ("conditional", 0.01),
+            ("leaves", 0.81),
+            ("received", received),
+        ]);
+        let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
+        let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        state.raw_task = "Summarise my notifications. Do not mark anything as read.".into();
+        state.prohibits = None;
+        let href = "https://example.test/n/4471";
+        let entry = Control { href: Some(href.into()), ..button("Priya Shah commented on Roof repair") };
+        let page = at("https://example.test/notifications", &[entry]);
+        state.note_offered(&page);
+        let decision = Decision { url: Some(href.into()), ..code_decision(Operation::Navigate, None) };
+        let acted = agent.action(&mut state, &page, &decision).await;
+        assert_eq!(acted.is_ok(), acts, "received {received}");
+        if let Err(flow) = acted {
+            assert!(matches!(flow, Flow::Unsure(_)), "refused for another step, not stopped");
+        }
+        let requests = jev.asked.lock().unwrap();
+        let question = &requests.last().unwrap().1["received"];
+        assert!(question.contains(href) && question.contains("'Priya Shah commented on Roof repair'"), "{question}");
+    }
+}
+
 /// Assigning a file can send it before any click: an input whose change handler uploads at once commits on the
 /// assignment. A file the task says not to attach is refused at the upload itself, and the gate is told which file.
 #[tokio::test]

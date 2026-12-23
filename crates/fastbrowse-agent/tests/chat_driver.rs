@@ -34,7 +34,7 @@ struct DatePage {
     framed: bool,
     /// The page's text before its date field is opened, when it differs from after.
     before: Option<String>,
-    /// The modal open over the page, which lists none of its own controls.
+    /// The modal open over the page, which lists none of its own controls and whose text is all the snapshot reads.
     modal: Option<String>,
     /// The note belongs to a customer record, and the inline Next shows the next customer in the same row.
     records: bool,
@@ -118,7 +118,7 @@ impl Page for DatePage {
     fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
         let open = self.open.load(std::sync::atomic::Ordering::SeqCst);
         let controls = self.controls();
-        let offscreen = self.offscreen.clone();
+        let offscreen = if self.modal.is_some() { String::new() } else { self.offscreen.clone() };
         let viewport = if self.unplaced { "" } else { "Pick a date" };
         let modal = self.modal.clone();
         let url = if self.blank { "about:blank" } else { "https://example.test/" };
@@ -578,7 +578,7 @@ async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_a_give
     let page = Arc::new(DatePage::default());
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "done"}]}),
-        json!({"next": "", "actions": [{"tool": "done"}]}),
+        json!({"next": "", "actions": [done("The page says pick a date.", &["Pick a date"])]}),
         give_up(),
     ]);
     let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0)]));
@@ -588,6 +588,46 @@ async fn test_a_done_on_a_page_reporting_the_site_failed_is_sent_back_and_a_give
     assert!(driver.told(2).contains("reports that the site failed"), "{}", driver.told(2));
     let told = driver.told(1);
     assert!(told.contains("reports that the site failed") && told.contains("goto(its address)"), "{told}");
+}
+
+/// The scripted Jev, except that it reads a page as the site's failure only when it is sent the page's error text.
+struct ReadsError(ScriptedJev, &'static str);
+
+impl DecisionClient for ReadsError {
+    fn profile(&self) -> DecisionProfile {
+        self.0.profile()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        state: &'a Value,
+        questions: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(async move {
+            let mut evaluation = self.0.evaluate(state, questions).await?;
+            if let Some(Answer::Noul(answer)) = evaluation.answers.get_mut("site_failure") {
+                let shown = state["page"]["text"].as_str().is_some_and(|text| text.contains(self.1));
+                answer.probability = if shown { 1.0 } else { 0.0 };
+            }
+            Ok(evaluation)
+        })
+    }
+}
+
+/// An error page with a cookie dialog open over it ended complete: the snapshot reads only the dialog's text while one
+/// is open, and the site-failure check was sent that alone, though the driver was shown the whole page (#1876).
+#[tokio::test]
+async fn test_an_error_behind_an_open_dialog_refuses_the_done() {
+    let error = "Something went wrong and the results could not be loaded.";
+    let page = Arc::new(DatePage { modal: Some("Cookies".into()), offscreen: error.into(), ..DatePage::default() });
+    let driver = Driver::new([
+        json!({"next": "", "actions": [done("The page says pick a date.", &["Pick a date"])]}),
+        give_up(),
+    ]);
+    let jev = Arc::new(ReadsError(ScriptedJev::new(Vec::new()), error));
+    let result = run_with(page, driver.clone(), jev).await;
+    assert_eq!(result.failure_kind.as_deref(), Some("SiteFailure/reported"), "{:?}", result.error);
+    assert!(driver.told(1).contains("reports that the site failed"), "{}", driver.told(1));
 }
 
 #[tokio::test]
@@ -910,6 +950,42 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
     assert!(told.contains(r#"no page shown to you in this run shows "Pick a day" word for word"#), "{told}");
     assert!(told.contains("leave that claim out of the answer"), "{told}");
     assert!(told.contains("a step already carried out has happened and is not repeated to get a quote"), "{told}");
+}
+
+/// A driver sent the same refused done 63 times on one page until its time ran out (#1875). Told why and sending it
+/// again with nothing done in between, it has no other answer, so the run ends there with what it read. A read is no
+/// step, and a step taken in between is a new state to judge the done in.
+#[tokio::test]
+async fn test_the_same_refused_done_on_the_same_page_ends_the_run_with_what_it_read() {
+    let refused = || json!({"next": "", "actions": [done("The page says pick a day.", &["Pick a day"])]});
+    let other = json!({"next": "", "actions": [done("The page says choose a day.", &["Choose a day"])]});
+    let read =
+        json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 1, "lines": 1, "find": null}]});
+    let step = json!({"next": "", "actions": [{"tool": "click", "id": "2"}]});
+    let page = || Arc::new(DatePage::default());
+
+    let turns = [refused(), other.clone(), read, refused()];
+    let composition = json!({"claims": [{"text": [{"prose": "It asks for a date."}], "evidence_ids": ["e0"]}]});
+    let driver = Arc::new(Driver { composition: Some(composition), ..Arc::into_inner(Driver::new(turns)).unwrap() });
+    let result = run(page(), driver).await;
+    assert_eq!((result.status, result.retryable), (Status::Error, false), "{:?}", result.error);
+    assert_eq!(result.failure_kind.as_deref(), Some("Chat/repeated-done"));
+    assert!(result.error.as_deref().is_some_and(|error| error.contains(r#"shows "Pick a day" word for word"#)));
+    assert!(result.evidence.iter().any(|evidence| evidence.quote.contains("Pick a date")), "{:?}", result.evidence);
+
+    let driver = Driver::new([refused(), step, refused(), other, give_up()]);
+    let result = run(page(), driver).await;
+    assert_eq!(result.failure_kind.as_deref(), Some("Chat/give-up"), "{:?}", result.error);
+}
+
+/// A repeated done on a page Jev reads as the site's failure ends as that failure, which a caller may retry.
+#[tokio::test]
+async fn test_a_repeated_done_on_a_page_reporting_the_site_failed_ends_as_the_sites_failure() {
+    let turn = || json!({"next": "", "actions": [{"tool": "done"}]});
+    let jev = Arc::new(Answering(ScriptedJev::new(Vec::new()), &[("site_failure", 1.0)]));
+    let result = run_with(Arc::new(DatePage::default()), Driver::new([turn(), turn()]), jev).await;
+    assert_eq!((result.status, result.retryable), (Status::Error, true), "{:?}", result.error);
+    assert_eq!(result.failure_kind.as_deref(), Some("SiteFailure/reported"));
 }
 
 #[tokio::test]

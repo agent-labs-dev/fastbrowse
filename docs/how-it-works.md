@@ -89,7 +89,8 @@ returns a tool error.
   fix. Each top-level field cites the passages it came from. A required value the pages do not show is never
   invented.
 - **A refusal instead of a guess.** A claim code cannot back is left out. If the answer cannot be backed at all, or a
-  list was not fully read, the driver's done is refused with the reason and the driver plans again.
+  list was not fully read, the driver's done is refused with the reason and the driver plans again. The same done
+  sent again on an unchanged page ends the run with what it read.
 
 One limit to know: a cite on a structured field shows where a value came from, but code does not check the value
 against that passage. Quotes in a written answer are checked word for word.
@@ -103,7 +104,7 @@ against that passage. Quotes in a written answer are checked word for word.
 | Prompt injection from the page | The questions that allow an action see only the task and the page's origin, never the page text. Checks that do read the page can only refuse. |
 | Runaway cost | `--max-dollars`, `--max-steps` and `--max-seconds` stop a run mid-way and keep what it found. A cost that cannot be priced stops a capped run. On a cloud browser the run starts, the spend limit also holds the browser and proxy cost the service has metered so far. |
 | Sign-in walls and MFA | The run stops at `needs_login` and describes the wall. Secrets are typed only on their declared origin, and one-time codes come from Bitwarden or your own resolver. |
-| Loops | A step that changes nothing is stated to the driver, which plans another way. Every action spends a step, so the step limit (100 by default) ends a run that never ends itself. |
+| Loops | A step that changes nothing is stated to the driver, which plans another way. A refused done sent again unchanged on an unchanged page ends the run. Every action spends a step, so the step limit (100 by default) ends any other run that never ends itself. |
 
 ## Agent or script?
 

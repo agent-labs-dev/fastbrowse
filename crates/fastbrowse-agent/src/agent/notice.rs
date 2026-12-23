@@ -54,8 +54,7 @@ impl Notice {
         self
     }
 
-    /// What the notice says, for a test to read.
-    #[cfg(test)]
+    /// What the notice says, already redacted.
     pub(super) fn text(&self) -> &str {
         self.text.as_str()
     }

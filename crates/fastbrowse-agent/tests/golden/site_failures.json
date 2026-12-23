@@ -217,7 +217,7 @@
   "chat": "click Prices; navigate https://shop.test/prices; done=[{\"text\": \"The price list shows Kettle $20 and Mug $5.\", \"quotes\": [\"Kettle $20\", \"Mug $5\"], \"pages\": [], \"tally\": null, \"within\": null}]"
  },
  {
-  "name": "a navigation the browser cannot complete is stated to the driver, and a driver that never gives up ends on the step limit",
+  "name": "a navigation the browser cannot complete is stated to the driver, and a driver that repeats a refused done ends there",
   "task": "Read the status page at https://down.test/status.",
   "start": "https://shop.test/",
   "site": {
@@ -342,7 +342,7 @@
    "max_steps": 30
   },
   "expect": {
-   "status": "budget_exceeded",
+   "status": "error",
    "steps": [
     "navigate https://down.test/status"
    ],

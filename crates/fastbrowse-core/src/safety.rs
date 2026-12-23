@@ -496,19 +496,21 @@ pub fn leaves_question(action: &Text) -> NoulQuestion {
     )
 }
 
-/// Whether the control is an item sent to the user that this action would open, the one kind of navigation a site
-/// commonly records by itself, asked beside [`leaves_question`]. Both past even odds refused all 54 replays of the
-/// notification clicks of #1849 and none of 619 other recorded actions, and let through a message the task asks to
-/// open. Asked whether the site keeps the item as read or unread, Jev took a notification ending "Go to project page"
-/// for navigation; asked what the element is, it did not.
+/// Whether this action would open an item sent to the user, the one kind of navigation a site commonly records by
+/// itself, asked beside [`leaves_question`] of a click and of an address opened. Asked whether the site keeps the item
+/// as read or unread, Jev took a notification ending "Go to project page" for navigation; asked what doing this opens,
+/// it did not. Asked whether the element itself is such an item, it passed a control that opens another one: "Next
+/// unread" and its like were past even odds in 3 of 27 labelled cases, and are in 20 of 27 asked this way (#1877).
+/// "Newer" and "Older message" beside an open message are what it still puts below them. Every item opened by its link
+/// or its address was past them, and none of 72 menus, lists, filters and public pages, nor of 131 recorded actions.
 pub fn received_question(action: &Text) -> NoulQuestion {
     NoulQuestion::new(
         about_to(action).rule(
-            "Is the element itself a message, an email or a notification to this user, which doing this would open or \
-             expand?",
+            "Would doing this open or expand a message, an email or a notification to this user, whether that item \
+             itself or another one it moves on to, such as the next unread?",
         ),
-        Some("The element is a message, an email or a notification, and this would open or expand it."),
-        Some("The element is something else, such as a menu, a list of them, a setting, a page or public content."),
+        Some("This would open or expand one message, email or notification."),
+        Some("This would do something else, such as open a menu, a list of them, a setting, a page or public content."),
     )
 }
 

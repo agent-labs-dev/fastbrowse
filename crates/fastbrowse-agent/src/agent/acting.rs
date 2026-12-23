@@ -364,7 +364,17 @@ impl Agent {
                 }
                 // Jev classifies the address as the task shows it, credentials masked (#1381).
                 let shown = self.mask(&url);
-                let action = Text::default().rule("open the address ").quoting(&shown).rule(".\n");
+                let mut action = Text::default().rule("open the address ").quoting(&shown).rule(".\n");
+                // An address says little of what it opens, so the gate is told what the link to it says, as it is for
+                // a click on that link.
+                let labels: Vec<String> =
+                    state.labels_of(&url).iter().map(|label| text::repr(&self.redact(label))).collect();
+                if !labels.is_empty() {
+                    action = action
+                        .rule("A page the agent was shown links to it, with the element labelled ")
+                        .quoting(&labels.join(" and "))
+                        .rule(".\n");
+                }
                 self.gate_download(state, observation, decision, &caller_link(&shown)).await?;
                 let irreversible = navigation_question(&shown);
                 self.gate_question(state, observation, decision, &shown, Some(irreversible), &action, None).await?;
@@ -908,7 +918,7 @@ impl Agent {
         let prohibiting = self.prohibits(state).await?;
         if prohibiting {
             questions.insert("forbidden".to_string(), Question::Noul(forbidden_question(action)));
-            if decision.target.is_some() {
+            if decision.target.is_some() || decision.operation == Operation::Navigate {
                 questions.insert("leaves".to_string(), Question::Noul(leaves_question(action)));
                 questions.insert("received".to_string(), Question::Noul(received_question(action)));
             }
@@ -1618,10 +1628,10 @@ impl Agent {
         let context = self.verdict_context(state);
         // What the driver is shown of the page: its window, with what lies outside it named. This one question was sent
         // the whole page text and every control, however long the page, on every check (#1770).
-        let window = super::driving::shown_capture(state, observation)
-            .and_then(|capture| Some((super::render::page_text(capture), super::render::window_of(capture)?)));
-        let page = match window {
-            Some((text, window)) => {
+        let shown = super::driving::shown_capture(state, observation)
+            .map(|capture| (super::render::page_text(capture), super::render::window_of(capture)));
+        let page = match shown {
+            Some((text, Some(window))) => {
                 let lines: Vec<&str> = text.lines().collect();
                 let (controls, outside): (Vec<_>, Vec<_>) =
                     observation.controls.iter().cloned().partition(super::render::in_window);
@@ -1637,9 +1647,14 @@ impl Agent {
                     ..observation.clone()
                 }
             }
-            // A page the driver was not shown as text (a screenshot-only finish), or one the browser could not place
-            // in a viewport, goes as the observation reads it: capturing it again for this one question cost a browser
-            // read the driver never made, and a window the browser did not place would be a guess.
+            // A page with no window was shown whole, so it is judged whole. The observation's own text is not that text:
+            // while a dialog is open it holds the dialog alone, and an error the driver was shown behind it was judged
+            // absent (#1876).
+            Some((text, None)) => {
+                Observation { viewport_text: text, offscreen_text: String::new(), ..observation.clone() }
+            }
+            // A page the driver was not shown as text (a screenshot-only finish) goes as the observation reads it:
+            // capturing it again for this one question cost a browser read the driver never made.
             None => Observation {
                 viewport_text: [observation.viewport_text.as_str(), observation.offscreen_text.as_str()]
                     .into_iter()

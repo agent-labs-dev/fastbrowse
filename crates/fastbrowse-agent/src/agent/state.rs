@@ -200,6 +200,22 @@ impl SiteFailure {
     }
 }
 
+impl RunState {
+    /// `stop`, the driver's own ending on the page at `url`, with a failure the site reported there or on a send carried
+    /// as information: its kind and whether it can clear, which a harness reads to judge an interruption. An `error`
+    /// over a status that cannot clear, such as a 404, reports no outage, so it keeps the driver's own rule.
+    pub fn with_site_failure(&self, url: &str, mut stop: Stop) -> Stop {
+        if let Some(failure) = self.site_failure.as_ref().filter(|failure| failure.sent || failure.url == url) {
+            let site = failure.stop();
+            stop.retryable = site.retryable;
+            if site.retryable || stop.status != Status::Error {
+                stop.rule = site.rule;
+            }
+        }
+        stop
+    }
+}
+
 /// A step the gate holds, by what it acts on: the operation, the page, and the control's label with the context that
 /// tells it from another of that label (its form, its frame's origin, its section, where it links). Two "Delete"
 /// controls on one page or on two pages are two steps, so declining one says nothing about the other.
@@ -310,6 +326,9 @@ pub(crate) struct RunState {
     pub read_urls: HashSet<String>,
     /// The addresses the pages the model was shown offered as links, each as a browser reads it with no fragment.
     pub offered: HashSet<String>,
+    /// What the latest page to link each address called it, by the address in full: an app that keeps its place in the
+    /// fragment gives each item its own.
+    pub link_labels: HashMap<String, Vec<String>>,
     /// The addresses the driver opened with goto that nothing gave it: not written in the task or its context, not
     /// the start, and not a link any page it was shown offered. Such an address is the driver's own construction.
     pub built: HashSet<String>,
@@ -452,14 +471,26 @@ impl RunState {
     /// Note the links `observation` offers, so a later goto to one is told from an address the driver built itself.
     pub fn note_offered(&mut self, observation: &Observation) {
         let Ok(here) = url::Url::parse(&observation.url) else { return };
-        for href in observation.controls.iter().filter_map(|control| control.href.as_deref()) {
-            if let Ok(leads_to) = here.join(href) {
+        let mut labels: HashMap<String, Vec<String>> = HashMap::new();
+        for control in &observation.controls {
+            if let Some(Ok(leads_to)) = control.href.as_deref().map(|href| here.join(href)) {
+                let called = labels.entry(leads_to.to_string()).or_default();
+                if !control.label.is_empty() && !called.contains(&control.label) {
+                    called.push(control.label.clone());
+                }
                 // A page that offers an address the driver first built has since confirmed it.
                 let address = Self::read_address(leads_to.as_str());
                 self.built.remove(&address);
                 self.offered.insert(address);
             }
         }
+        self.link_labels.extend(labels);
+    }
+
+    /// What the page that links `address` calls it, when a page the model was shown does.
+    pub fn labels_of(&self, address: &str) -> &[String] {
+        let read = url::Url::parse(address).ok();
+        read.and_then(|address| self.link_labels.get(address.as_str())).map_or(&[], Vec::as_slice)
     }
 
     /// Note that the driver opened `address` with goto, and keep it as built when nothing gave it to the driver.
@@ -578,6 +609,7 @@ impl RunState {
             commits: 0,
             read_urls: HashSet::new(),
             offered: HashSet::new(),
+            link_labels: HashMap::new(),
             built: HashSet::new(),
             followed: None,
             arrived_by: None,

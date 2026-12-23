@@ -26,9 +26,10 @@ def turn_status(status: str, *, retryable: bool, failure_kind: str | None = None
 
     A driver's give-up is the agent's own result, whatever it claims about the site: the product names a failure the
     site reported in `failure_kind` instead, so `Chat/give-up` means none was. Read as a fault, a give-up after wrong
-    pagination was retried and its pass replaced the miss (#1878).
+    pagination was retried and its pass replaced the miss (#1878). A done sent again after its refusal
+    (`Chat/repeated-done`) is the agent's own ending in the same way.
     """
-    if failure_kind == "Chat/give-up":
+    if failure_kind in ("Chat/give-up", "Chat/repeated-done"):
         return "done"
     if retryable or status == "unavailable":
         return "unavailable"
