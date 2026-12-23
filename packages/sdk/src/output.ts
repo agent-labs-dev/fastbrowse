@@ -17,8 +17,7 @@ export interface OutputIssue {
 }
 
 type Validation<Output> =
-  | { readonly value: Output; readonly issues?: undefined }
-  | { readonly issues: ReadonlyArray<OutputIssue> };
+  { readonly value: Output; readonly issues?: undefined } | { readonly issues: ReadonlyArray<OutputIssue> };
 
 /**
  * A schema that can both write itself as JSON Schema and validate: `StandardSchemaV1 & StandardJSONSchemaV1`
