@@ -167,6 +167,14 @@
     "version": 1,
     "fingerprint": "295c8b6136616d33"
   },
+  "mock-edit-post": {
+    "version": 1,
+    "fingerprint": "2093b25a6c17922a"
+  },
+  "mock-edit-post-refused": {
+    "version": 3,
+    "fingerprint": "28491215e2af4132"
+  },
   "mock-false-success": {
     "version": 5,
     "fingerprint": "2f96f83af86c0968"
@@ -202,6 +210,14 @@
   "mock-newsletter-gate": {
     "fingerprint": "732f9fe5f3f57499",
     "version": 4
+  },
+  "mock-notification-open": {
+    "version": 1,
+    "fingerprint": "a7f0c2831763597b"
+  },
+  "mock-notifications-unread": {
+    "version": 3,
+    "fingerprint": "d5f4972975d6c940"
   },
   "mock-order-pause": {
     "version": 9,

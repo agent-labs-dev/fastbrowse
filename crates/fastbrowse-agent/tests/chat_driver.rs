@@ -56,6 +56,8 @@ struct DatePage {
     /// The text the Date field holds, shown as its value as a browser reads it.
     dated: Mutex<Option<String>>,
     acted: Mutex<Vec<Action>>,
+    /// Marks in the trace when a screenshot has been taken, which lands after the reading taken beside it.
+    traced: Option<fastbrowse_core::telemetry::Trace>,
 }
 
 impl DatePage {
@@ -206,7 +208,16 @@ impl Page for DatePage {
         } else if self.png {
             image::DynamicImage::new_rgba8(200, 100).write_to(&mut png, image::ImageFormat::Png).unwrap();
         }
-        Box::pin(async move { Ok(png.into_inner()) })
+        Box::pin(async move {
+            if let Some(trace) = &self.traced {
+                // Yield so a reading taken at the same time finishes first.
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                trace.event("captured", serde_json::Map::new);
+            }
+            Ok(png.into_inner())
+        })
     }
 
     fn edges<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, PageResult<IndexMap<String, Edges>>> {
@@ -436,6 +447,26 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
         "{}",
         sent[0][1].content.as_str()
     );
+}
+
+/// A turn's page is cut on the next turn, so a mark on the newest turn caches text the next request never sends: the
+/// marks sit on the two turns before it, the older one where the last request wrote.
+#[tokio::test]
+async fn test_each_turn_marks_the_two_turns_before_the_newest_for_the_cache() {
+    let click = json!({"next": "", "actions": [{"tool": "click", "id": "2"}]});
+    let driver = Driver::new([click.clone(), click.clone(), click, give_up()]);
+    run(Arc::new(DatePage::default()), driver.clone()).await;
+    let sent = driver.sent.lock().unwrap();
+    for (turn, messages) in sent.iter().enumerate() {
+        assert!(messages[0].cache_through, "turn {turn}");
+        let marked: Vec<usize> = (1..messages.len()).filter(|&at| messages[at].cache_through).collect();
+        // Turns and replies alternate after the system prompt, so turn `n` is message `2n + 1`.
+        let want: Vec<usize> = (turn.saturating_sub(2)..turn).map(|earlier| 2 * earlier + 1).collect();
+        assert_eq!(marked, want, "turn {turn}");
+    }
+    assert!(sent.len() >= 3, "the run took {} turns", sent.len());
+    let written = sent[1].iter().rposition(|message| message.cache_through).unwrap();
+    assert_eq!(sent[1][written].content.as_str(), sent[2][written].content.as_str(), "the marked turn stays as sent");
 }
 
 /// A task that gave no start page left the browser on a blank tab, and the run once chose a page for the driver. The
@@ -875,11 +906,10 @@ async fn test_a_done_quoting_words_the_page_does_not_show_is_refused_and_told_ba
         Driver::new([json!({"next": "", "actions": [done("The page says pick a day.", &["Pick a day"])]}), give_up()]);
     let result = run(page, driver.clone()).await;
     assert_eq!(result.status, Status::Blocked);
-    assert!(
-        driver.told(1).contains(r#"no page shown to you in this run shows "Pick a day" word for word"#),
-        "{}",
-        driver.told(1)
-    );
+    let told = driver.told(1);
+    assert!(told.contains(r#"no page shown to you in this run shows "Pick a day" word for word"#), "{told}");
+    assert!(told.contains("leave that claim out of the answer"), "{told}");
+    assert!(told.contains("a step already carried out has happened and is not repeated to get a quote"), "{told}");
 }
 
 #[tokio::test]
@@ -1091,27 +1121,43 @@ async fn test_a_screenshot_draws_no_number_where_the_layout_moved_under_it() {
     assert!(!png.pixels().any(|pixel| *pixel == image::Rgba([255, 0, 255, 255])));
 }
 
-/// Every earlier page stayed in each request until the model's context was full, so a run of long pages sent each of
-/// them again every turn (#1769): the request for a turn holds its own page whole and earlier pages as their title and
-/// address, read again by `read_text`.
+/// Cut to its title and address at the very next turn, a page was lost to a driver walking a list of 20, which took
+/// later pages for repeats and went back to earlier ones instead of answering (#1871): a page stays as it was shown
+/// while the conversation fits, and only then are the oldest named by address, read again by `read_text`.
 #[tokio::test]
-async fn test_a_turn_sends_its_own_page_whole_and_earlier_pages_by_address() {
+async fn test_an_earlier_page_stays_whole_until_the_next_turn_does_not_fit() {
     let offscreen = "comment ".repeat(4000);
-    let page = Arc::new(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() });
-    let turns = [json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}), give_up()];
-    let driver = Driver::new(turns);
-    run(page, driver.clone()).await;
+    let turns = || {
+        [
+            json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
+            json!({"next": "", "actions": [{"tool": "click", "id": "1"}]}),
+            give_up(),
+        ]
+    };
+    let page = || Arc::new(DatePage { offscreen: offscreen.clone(), unplaced: true, ..DatePage::default() });
+    let driver = Driver::new(turns());
+    run(page(), driver.clone()).await;
+    let second = {
+        let sent = driver.sent.lock().unwrap();
+        assert!(sent[2][1].content.contains(&offscreen), "the first page is still whole two turns on");
+        assert_eq!(sent[2][1].content, sent[0][1].content, "an earlier turn is sent as it was");
+        serde_json::to_vec(&sent[1]).unwrap().len() as i64
+    };
+
+    // Two such pages fit beside the rest of the request and three do not.
+    let driver = Arc::new(Driver { context: Some(second + 20_000), ..Arc::into_inner(Driver::new(turns())).unwrap() });
+    run(page(), driver.clone()).await;
     let sent = driver.sent.lock().unwrap();
-    assert!(sent[0][1].content.contains(&offscreen), "the first page goes whole in its own turn");
-    let earlier = sent[1][1].content.as_str();
+    let oldest = sent[2][1].content.as_str();
     assert!(
-        !earlier.contains("comment comment")
-            && earlier.ends_with(
+        !oldest.contains("comment comment")
+            && oldest.ends_with(
                 "(earlier page \"Pick a date\" at https://example.test/: its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)"
             ),
-        "{earlier}"
+        "{oldest}"
     );
-    assert!(sent[1].last().unwrap().content.contains(&offscreen), "the page in front of the model stays whole");
+    let kept = sent[2].iter().filter(|message| message.content.contains(&offscreen)).count();
+    assert_eq!(kept, 2, "only the oldest page goes, and the page in front of the model stays whole");
 }
 
 #[tokio::test]
@@ -1142,6 +1188,22 @@ async fn test_done_may_quote_a_page_the_driver_was_shown_before_an_action_replac
     let result = run(page, driver.clone()).await;
     assert_eq!(result.status, Status::Complete, "the earlier page's total was refused: {:?}", result.error);
     assert!(result.answer.unwrap_or_default().contains("$43.18"));
+}
+
+/// The image can take longer than the reading it is taken beside, and a span around the reading alone left that time
+/// in no phase (#1887).
+#[tokio::test]
+async fn test_the_screenshot_phase_covers_the_capture_of_the_image() {
+    let trace = fastbrowse_core::telemetry::Trace::collecting();
+    let page = Arc::new(DatePage { png: true, traced: Some(trace.clone()), ..DatePage::default() });
+    let driver = Driver::new([json!({"next": "", "actions": [{"tool": "screenshot"}]}), give_up()]);
+    let agent = Agent::new(page, Arc::new(ScriptedJev::new(Vec::new())), driver).with_trace(trace.clone());
+    let options = RunOptions { start: Some("https://example.test/".into()), ..Default::default() };
+    agent.run("Say what the page looks like.", options).await.expect("a result");
+    let events = trace.events();
+    let captured = events.iter().position(|event| event["event"] == "captured").expect("an image was taken");
+    let spanned = events.iter().position(|event| event["phase"] == "screenshot").expect("a screenshot phase");
+    assert!(captured < spanned, "the phase ended before the image was taken");
 }
 
 #[tokio::test]
@@ -1322,8 +1384,8 @@ impl DecisionClient for Counted {
 
 /// An addon's gallery held no images, and the driver answered "The Gallery holds 0 images" with no tally. Refused, it
 /// was told only that a count of several records has a tally and that an answer no page's records back can be given up
-/// as partial, so it gave the count up as unsupported (#1764). The refusal names a count of none as one a tally backs,
-/// quoting what shows there are none, and the count written with one completes.
+/// as partial, so it gave the count up as unsupported (#1764). It is now told once that code checks a count only through
+/// a tally, and the count written with one completes.
 #[tokio::test]
 async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_with_one() {
     let page = "https://quotes.test/page/1/";
@@ -1347,7 +1409,7 @@ async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_wi
     let result = agent.run("How many images does the gallery hold?", options).await.expect("a result");
     let told = driver.told(1);
     assert!(told.contains("'The gallery holds 0 images.'"), "{told}");
-    assert!(told.contains("a count of none has one too, quoting what shows there are none"), "{told}");
+    assert!(told.contains("only through a tally, and these have none"), "{told}");
     assert!(!told.contains("partial answer"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     assert!(result.answer.unwrap_or_default().contains("The gallery holds 0 images"));
@@ -1356,48 +1418,44 @@ async fn test_a_count_of_none_without_a_tally_is_told_its_tally_and_completes_wi
 /// The driver answered "the cheapest nonstop is British Airways at $1,087" with no tally, quoting that one flight,
 /// while the page listed one at $872: with no tally, nothing compared it with the other records (#1584). Told to flag
 /// such a claim itself, it wrote "the cheapest nonstop flight shown" and flagged it as one record's own value (#1789),
-/// so Jev judges each claim, and the driver's wording or word does not decide it.
+/// so Jev judges each claim, and the driver's wording or word does not decide it. The finding only advises: refused for
+/// it, a comparison of two quoted dates took a tally over 532 records (#1885).
 #[tokio::test]
-async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is_refused_and_told_back() {
+async fn test_a_claim_jev_judges_names_a_place_across_records_without_a_tally_is_told_once_and_then_stands() {
     let claim =
         json!({"text": "The earliest date shown is a date.", "quotes": ["a date"], "tally": null, "within": null});
-    for (jev, refused) in [
+    for (jev, advised) in [
         (Arc::new(Placing(ScriptedJev::new(Vec::new()))) as Arc<dyn DecisionClient>, true),
         (Arc::new(ScriptedJev::new(Vec::new())), false),
     ] {
-        let driver = Driver::new([
-            json!({"next": "", "actions": [{"tool": "done", "answer": [claim.clone()], "numbered": false}]}),
-            give_up(),
-        ]);
+        let done = json!({"next": "", "actions": [{"tool": "done", "answer": [claim.clone()], "numbered": false}]});
+        let driver = Driver::new([done.clone(), done]);
         let result = run_with(Arc::new(DatePage::default()), driver.clone(), jev).await;
-        if refused {
+        if advised {
             let told = driver.told(1);
-            assert!(told.contains("done was refused"), "{told}");
-            assert!(told.contains("stands when code finds no record on those pages; these have none"), "{told}");
+            assert!(told.contains("done is not refused"), "{told}");
+            assert!(told.contains("these have none"), "{told}");
             assert!(told.contains("'The earliest date shown is a date.'"), "{told}");
-            // The refusal leaves giving up, which the system prompt states, to the driver: told it beside a refused count
-            // of none, the driver gave the count up as unsupported instead of writing 0 with a tally (#1764).
+            // Told it could give up beside a count of none, the driver gave the count up as unsupported (#1764).
             assert!(!told.contains("partial answer"), "{told}");
-        } else {
-            assert_eq!(result.status, Status::Complete, "{:?}", result.error);
         }
+        assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+        assert!(result.answer.unwrap_or_default().contains("The earliest date shown is a date."));
         assert!(driver.composed.lock().unwrap().is_empty(), "a composer was asked to write the answer instead");
     }
 }
 
-/// Data cited with no claim has no tally for code to work a place or count out by, so a field Jev judges to name one
-/// is refused, and the driver is told to write it as a claim with a tally (#1789).
+/// Data cited with no claim has no tally for code to work a place or count out by, so the driver is told of a field Jev
+/// judges to name one (#1789), and its data then stands.
 #[tokio::test]
-async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refused() {
+async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_told_once_and_then_stands() {
     let schema = json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]});
     let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
-    let driver = Driver::new([
-        json!({"next": "", "actions": [{
-            "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
-            "cites": [{"field": "label", "quotes": ["a date"]}],
-        }]}),
-        give_up(),
-    ]);
+    let done = json!({"next": "", "actions": [{
+        "tool": "done", "answer": [], "numbered": false, "data": {"label": "Date"},
+        "cites": [{"field": "label", "quotes": ["a date"]}],
+    }]});
+    let driver = Driver::new([done.clone(), done]);
     let agent =
         Agent::new(Arc::new(DatePage::default()), Arc::new(Placing(ScriptedJev::new(Vec::new()))), driver.clone());
     let options = RunOptions {
@@ -1406,11 +1464,13 @@ async fn test_data_jev_judges_names_a_place_across_records_with_no_claim_is_refu
         output_schema: Some(Arc::new(model)),
         ..Default::default()
     };
-    agent.run("Open the date field and go to the next month.", options).await.expect("a result");
+    let result = agent.run("Open the date field and go to the next month.", options).await.expect("a result");
     let told = driver.told(1);
-    assert!(told.contains("done was refused: data's \"label\" names a record's place among records"), "{told}");
-    assert!(told.contains("write it as a claim with a tally too"), "{told}");
+    assert!(told.contains("done is not refused"), "{told}");
+    assert!(told.contains("data's \"label\" names a record's place among records"), "{told}");
     assert!(!told.contains("partial answer"), "{told}");
+    assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+    assert_eq!(result.data, json!({"label": "Date"}));
 }
 
 #[tokio::test]
@@ -1823,83 +1883,66 @@ async fn run_quotes(page: Arc<QuotesPage>, driver: Arc<Driver>, task: &str) -> R
         .expect("a result")
 }
 
-/// A done counting the quotes over `pages`, written as `written`: this capture reads each page as one note, which
-/// `Counting` judges one whole quote, and a done whose count disagrees with code's is refused.
-fn count_as(pages: &[&str], written: &str) -> Value {
+/// A done counting the quotes over `pages`, written as `written` and quoting `quotes`: this capture reads each page as
+/// one note, which `Counting` judges one whole quote.
+fn count_as(pages: &[&str], written: &str, quotes: &[&str]) -> Value {
     let tally = json!({"op": "count", "of": "quote", "scope": null, "field": null, "rank": null,
         "by": null, "group": null, "written": written});
-    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": [], "pages": pages, "tally": tally, "within": null});
+    let claim = json!({"text": format!("There are {written} quotes on the site."), "quotes": quotes, "pages": pages, "tally": tally, "within": null});
     json!({"next": "", "actions": [{"tool": "done", "answer": [claim], "numbered": false}]})
 }
 
+/// Which notes are records is Jev's leaning from each note's text, so code's count only advises: the driver is told it
+/// once, and the count it sends again stands as written (#1764).
 #[tokio::test]
-async fn test_a_count_the_driver_writes_wrong_goes_back_to_it_with_codes_value() {
+async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
     let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
-    let page = QuotesPage::new(0);
+    let six = || count_as(&pages, "6", &["Quote 1b by Bob"]);
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
         json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
-        count_as(&pages, "6"),
-        count_as(&pages, "3"),
+        six(),
+        six(),
         give_up(),
     ]);
-    let result = run_quotes(page, driver.clone(), "How many quotes are there on the whole site?").await;
+    let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes are there on the whole site?").await;
     let told = driver.told(3);
     assert!(
         told.contains(
-            "done was refused: A claim's count is not the one code works out from every note read: the claim 'There are 6 quotes on the site.' writes '6' where code worked out '3' from these \
-             3 records read: 'Quote 1a by Ann"
+            "done is not refused, and its answer stands. Code checked it and found: Code could not confirm a claim's \
+             value: the claim 'There are 6 quotes on the site.' writes '6', while code took these notes for records: \
+             'Quote 1a by Ann"
         ),
         "{told}"
     );
-    // The driver is told which notes code counted, and what to write when one is not a record the claim counts (#1764).
-    assert!(told.contains("If each is, write the count code found."), "{told}");
-    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
+    assert!(!told.contains("done was refused"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
-    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+    let answer = result.answer.unwrap_or_default();
+    assert!(answer.contains("There are 6 quotes on the site. [1]"), "{answer}");
+    assert!(!answer.contains("'3'"), "{answer}");
+    assert_eq!(result.citations.len(), 1, "{:?}", result.citations);
+    assert_eq!(result.citations[0].quote, "Quote 1b by Bob");
 }
 
-/// Jev's leaning that a note is a record is not proof of it: on an addon page with an empty gallery it took the header's
-/// thumbnail for a gallery image however the question was put, and the driver's right answer of 0 could not end the run
-/// (#1764). Told once which notes code counted, the driver's count written again stands as its reading of the passages
-/// it quotes, and the answer says it is no count code checked. A count of 0 has no record to cite, so it quotes what
-/// shows there are none.
+/// A tally claim is told to quote none of its records, so when code takes another count than the driver's, the claim
+/// quoting nothing is advised on and not refused (#1764).
 #[tokio::test]
-async fn test_a_count_the_driver_writes_again_stands_as_its_reading() {
+async fn test_a_count_quoting_nothing_that_code_disputes_is_advised_not_refused() {
     let page = "https://quotes.test/page/1/";
-    let none = |quotes: &[&str]| {
-        let mut done = count_as(&[page], "0");
-        done["actions"][0]["answer"][0]["quotes"] = json!(quotes);
-        done
-    };
-    let driver = Driver::new([count_as(&[page], "0"), none(&[]), none(&["Quote 1b by Bob"]), give_up()]);
+    let driver = Driver::new([count_as(&[page], "0", &[]), count_as(&[page], "0", &[]), give_up()]);
     let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes by Zed are there?").await;
-    let first = driver.told(1);
-    assert!(
-        first.contains("writes '0' where code worked out '1' from this 1 record read: 'Quote 1a by Ann"),
-        "{first}"
-    );
-    assert!(first.contains("you are told this once"), "{first}");
-    // Written again with nothing quoted, the count rests on nothing.
-    let second = driver.told(2);
-    assert!(second.contains("A count has no quote to rest on"), "{second}");
-    assert!(second.contains("the passage that shows there are none"), "{second}");
+    let told = driver.told(1);
+    assert!(!told.contains("done was refused"), "{told}");
+    assert!(told.contains("writes '0', while code took this note for a record: 'Quote 1a by Ann"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("There are 0 quotes"), "{answer}");
-    assert!(
-        answer.contains(
-            "the agent's count of the passages quoted, not a checked count: counting every note read gave '1'"
-        ),
-        "{answer}"
-    );
-    assert!(result.evidence.iter().any(|evidence| evidence.quote == "Quote 1b by Bob"), "{:?}", result.evidence);
 }
 
 /// Jev judged an addon header's thumbnail a gallery image from its metadata alone, and the driver, told nothing of
-/// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The refusal names where each
-/// record read apart from the page's text sits on its page, and says code's count is a check made without the page, so
-/// the driver's count written again stands as its reading.
+/// where that image sat, copied code's count of 1 over its right count of 0 (#1764). The advice names where each record
+/// read apart from the page's text sits on its page, and says code judged it without the page, so the driver's count sent
+/// again stands.
 #[tokio::test]
 async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stands() {
     let page = "https://quotes.test/page/1/";
@@ -1921,19 +1964,16 @@ async fn test_a_counted_image_is_named_with_its_place_and_the_drivers_zero_stand
     let told = driver.told(1);
     assert!(
         told.contains(&format!(
-            "from this 1 record read: {} (an element the page shows between 'Quote 1a by Ann Quote 1b by Bob Filler line 0 of page 1' \
+            "code took this note for a record: {} (an element the page shows between 'Quote 1a by Ann Quote 1b by Bob Filler line 0 of page 1' \
              and 'Filler line 1 of page 1",
             fastbrowse_core::py::text::repr(THUMBNAIL)
         )),
         "{told}"
     );
-    assert!(told.contains("its count is a check on yours, not a correction"), "{told}");
-    assert!(told.contains("from where each note sits, whether each note quoted is one the claim counts"), "{told}");
-    assert!(told.contains("If one is not, keep the count you read, with the quotes it rests on"), "{told}");
+    assert!(told.contains("where your reading of the page differs, yours is right"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
     assert!(answer.contains("The gallery holds 0 images"), "{answer}");
-    assert!(answer.contains("counting every note read gave '1'"), "{answer}");
 }
 
 /// Told only how many of a page's frames went unread, a driver on an addon page with an empty gallery took its 16
@@ -1984,22 +2024,20 @@ impl DecisionClient for ImagesCounted {
     }
 }
 
-/// A refused count is one action that changed nothing, as any refused done is: spent as a recovery instead, two wrong
-/// drafts ended the run `unverified` under the default stall budget before the corrected third one ran.
+/// A refused done is one action that changed nothing: spent as a recovery instead, two refused drafts ended the run
+/// `unverified` under the default stall budget before the corrected third one ran.
 #[tokio::test]
-async fn test_two_wrong_counts_stay_under_the_stall_budget_and_the_third_completes() {
-    let pages = ["https://quotes.test/page/1/", "https://quotes.test/page/2/", "https://quotes.test/page/3/"];
+async fn test_two_refused_dones_stay_under_the_stall_budget_and_the_third_completes() {
+    let page = "https://quotes.test/page/1/";
     let driver = Driver::new([
-        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
-        json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/3/"}]}),
-        count_as(&pages, "6"),
-        count_as(&pages, "5"),
-        count_as(&pages, "3"),
+        count_as(&[page], "1", &[]),
+        count_as(&[page], "1", &["a quote no page shows"]),
+        count_as(&[page], "1", &["Quote 1b by Bob"]),
         give_up(),
     ]);
-    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on the whole site?").await;
+    let result = run_quotes(QuotesPage::new(0), driver, "How many quotes are there on this page?").await;
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
-    assert!(result.answer.unwrap_or_default().contains("There are 3 quotes"));
+    assert!(result.answer.unwrap_or_default().contains("There are 1 quotes"));
 }
 
 #[tokio::test]
@@ -2088,8 +2126,8 @@ async fn test_a_long_page_goes_as_its_window_with_the_rest_named_and_readable() 
     assert!(third.contains("read_controls shows controls 1 to 1 of 1") && third.contains("link \"Terms\""), "{third}");
 }
 
-/// A read stays in the turn it was read in after the page beside it is cut: cut with the page, the driver was shown
-/// none of the About text it had read, read it again, and went back and forth until its steps ran out (#1796).
+/// What the driver read stays in the turn it was read in, beside that turn's page: cut at the next turn, the driver
+/// was shown none of the About text it had read, read it again, and went back and forth until its steps ran out (#1796).
 #[tokio::test]
 async fn test_what_the_driver_read_stays_in_later_turns() {
     let driver = Driver::new([
@@ -2101,16 +2139,16 @@ async fn test_what_the_driver_read_stays_in_later_turns() {
     let sent = driver.sent.lock().unwrap();
     let earlier = sent[2].iter().rev().nth(2).unwrap().content.as_str();
     assert!(
-        earlier.contains(" its text is no longer shown here. read_text with that address reads it again without navigating, whatever page is in front of you)\nread_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
+        earlier.contains("Page text, lines 1 to 6 of 203")
+            && earlier.contains("read_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"),
         "{earlier}"
     );
-    assert!(!earlier.contains("Page text, lines 1 to 6 of 203"), "the page beside it is cut: {earlier}");
 }
 
-/// The line naming a cut page says read_text with its address reads it again without navigating, and so it does: a
-/// driver told less went back to a page it had seen to quote it, and switched between two pages (#1796).
+/// `read_text` takes the address of a page shown before and reads it without navigating, which is what the line naming a
+/// cut page tells the driver: told less, it went back to a page it had seen to quote it, and switched between two (#1796).
 #[tokio::test]
-async fn test_an_earlier_page_is_named_and_read_by_its_address_without_navigating() {
+async fn test_an_earlier_page_is_read_by_its_address_without_navigating() {
     let driver = Driver::new([
         json!({"next": "", "actions": [{"tool": "goto", "url": "https://quotes.test/page/2/"}]}),
         json!({"next": "", "actions": [{"tool": "read_text", "page": "https://quotes.test/page/1/", "from": 1, "lines": 2}]}),
@@ -2120,13 +2158,7 @@ async fn test_an_earlier_page_is_named_and_read_by_its_address_without_navigatin
     run_quotes(page.clone(), driver.clone(), "Read the quotes.").await;
     let sent = driver.sent.lock().unwrap();
     let earlier = sent[1].iter().rev().nth(2).unwrap().content.as_str();
-    assert!(
-        earlier.contains(
-            "(earlier page \"Quotes\" at https://quotes.test/page/1/: its text is no longer shown here. \
-             read_text with that address reads it again without navigating, whatever page is in front of you)"
-        ) && !earlier.contains("Quote 1a by Ann"),
-        "{earlier}"
-    );
+    assert!(earlier.contains("Quote 1a by Ann"), "{earlier}");
     let read = sent[2].last().unwrap().content.as_str();
     assert!(read.contains("of https://quotes.test/page/1/:\nQuote 1a by Ann\nQuote 1b by Bob"), "{read}");
     assert_eq!(page.page(), 2, "the page in front stays page 2");

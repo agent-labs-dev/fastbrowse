@@ -87,6 +87,8 @@ fn settling_site() -> &'static str {
                     delay: Duration::from_secs_f64(0.35),
                     ..Reply::of("application/javascript", "document.title = 'Parsed';")
                 },
+                "/never" => Reply { delay: Duration::from_secs(60), ..Reply::of("text/plain", "") },
+                "/beacon" => Reply::html(r#"<!doctype html><title>Beacon</title><script>fetch('/never')</script>"#),
                 "/parsing" => Reply::html(r#"<!doctype html><script src="/parser.js"></script><button>Ready</button>"#),
                 "/ready" => Reply::html(
                     r#"<!doctype html><title>Settling fixture</title>
@@ -104,6 +106,57 @@ fn settling_site() -> &'static str {
         );
         format!("http://127.0.0.1:{port}")
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_settle_waits_on_what_can_change_the_page_and_names_it() {
+    let _turn = turn().await;
+    let trace = Trace::collecting();
+    let Some(h) =
+        harness_with(Config::default(), SessionOptions { trace: trace.clone(), ..SessionOptions::default() }).await
+    else {
+        return;
+    };
+    let last = || {
+        let settles: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "settle").collect();
+        settles.into_iter().next_back().expect("a settle")
+    };
+    h.page.navigate(&format!("{}/ready", settling_site()), None).await.expect("navigate");
+    // A request the loaded page keeps open is its load's, so the navigation that brought it is not held by it.
+    let obs = h.observe().await;
+    let beacon = Action { url: Some(format!("{}/beacon", settling_site())), ..Action::new(Operation::Navigate) };
+    h.page.act(&beacon, &obs).await.expect("navigate");
+    assert_eq!(last()["ended"], "settled", "{}", last());
+    for (change, held_by) in [
+        // A frame of no size shows nothing, whether or not its document ever arrives.
+        (
+            "const f = document.createElement('iframe'); f.width = 0; f.height = 0; f.src = remote; document.body.append(f)",
+            None,
+        ),
+        ("fetch('/never')", Some("requests")),
+    ] {
+        eval_active(
+            &h.session,
+            &format!(
+                "{{ document.body.innerHTML = '<button>Go</button>'; \
+                 const remote = location.origin.replace('127.0.0.1', 'localhost') + '/never'; \
+                 document.querySelector('button').onclick = () => {{ {change} }}; }}"
+            ),
+        )
+        .await;
+        let obs = h.observe().await;
+        let result = h.page.act(&targeted(Operation::Click, &find(&obs, "Go").id), &obs).await.expect("act");
+        assert_eq!(result.outcome, StepOutcome::Executed, "{change}: {result:?} {:?}", trace.events());
+        let settle = last();
+        match held_by {
+            None => assert_eq!(settle["ended"], "settled", "{settle}"),
+            Some(held_by) => {
+                assert!(settle["ended"] == "deadline" && settle["held_by"] == held_by, "{settle}");
+                assert_eq!(settle["holders"], json!([format!("Fetch {}", settling_site())]), "{settle}");
+            }
+        }
+    }
+    h.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -345,6 +398,26 @@ fn hung_frame_site() -> &'static str {
                     "<!doctype html><p>Advertisement</p><script>\
                      window.addEventListener('message', () => { while (true) {} });</script>",
                 ),
+                // The same frame where no one can see it: of no size, and not drawn at all.
+                "/unshown" => Reply::html(format!(
+                    "<!doctype html><button>Sign in</button>\
+                     <iframe width=0 height=0 src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='display:none' src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='width:0;height:0;padding:4px;border:0;transform:scale(0)' \
+                     src='http://localhost:{port}/frame'></iframe>\
+                     <iframe style='transform:scale(0)' src='http://localhost:{port}/frame'></iframe>"
+                )),
+                // A payment form hidden until it is asked for, whose second document is slow to arrive.
+                "/reveal" => Reply::html(format!(
+                    "<!doctype html><iframe style='display:none' src='http://localhost:{port}/step'></iframe>\
+                     <button onclick=\"const f = document.querySelector('iframe'); f.style.display = 'block'; \
+                     f.src = 'http://localhost:{port}/card'\">Pay</button>"
+                )),
+                "/step" => Reply::html("<!doctype html><p>Basket</p>"),
+                "/card" => Reply {
+                    delay: Duration::from_secs(1),
+                    ..Reply::html("<!doctype html><label>Card number <input></label>")
+                },
                 _ => Reply::html(format!(
                     "<!doctype html><title>Sign in</title><label>Email <input id=email></label>\
                      <button>Sign in</button><iframe src='http://localhost:{port}/frame'></iframe>"
@@ -364,7 +437,9 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
         return;
     }
     let (mut process, connection) = LocalChromeProcess::launch(&LocalChrome::default()).await.expect("Chrome launches");
-    let h = harness_on(connection, Config::default(), SessionOptions::default()).await.expect("harness");
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let h = harness_on(connection, Config::default(), options).await.expect("harness");
     h.page.navigate(hung_frame_site(), None).await.expect("navigate");
     wait_until(|| async { !h.session.frame_sessions().is_empty() }, 5.0).await;
     observe_until(&h.page, "Sign in").await;
@@ -384,6 +459,10 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
     assert!(has(&observation, "Sign in") && observation.inaccessible_frames == 1, "{observation:?}");
     assert!(observation.inaccessible_frame_origins.len() == 1, "{observation:?}");
     assert!(observation.inaccessible_frame_origins[0].starts_with("http://localhost:"), "{observation:?}");
+    let missed: Vec<Value> = trace.events().into_iter().filter(|e| e["event"] == "frame_unread").collect();
+    let first = missed.first().unwrap_or_else(|| panic!("no frame_unread event in {:?}", trace.events()));
+    assert_eq!(first["origin"], observation.inaccessible_frame_origins[0].as_str(), "{first}");
+    assert_eq!(first["seconds"], seams::frame_read_seconds(), "{first}");
     assert!(!observation.viewport_text.contains("could not be read"), "{:?}", observation.viewport_text);
     let capture = h.page.capture().await.expect("capture");
     assert!(capture.text.contains("Sign in") && capture.inaccessible_frames == 1);
@@ -402,6 +481,52 @@ async fn test_a_frame_that_stops_answering_costs_one_short_deadline() {
     assert!(elapsed >= seams::frame_read_seconds(), "{elapsed}");
     h.close().await;
     process.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_that_shows_nothing_is_never_waited_on() {
+    let _turn = turn().await;
+    if chrome().is_none() {
+        return;
+    }
+    let (mut process, connection) = LocalChromeProcess::launch(&LocalChrome::default()).await.expect("Chrome launches");
+    let trace = Trace::collecting();
+    let options = SessionOptions { trace: trace.clone(), ..SessionOptions::default() };
+    let h = harness_on(connection, Config::default(), options).await.expect("harness");
+    h.page.navigate(&format!("{}unshown", hung_frame_site()), None).await.expect("navigate");
+    wait_until(|| async { h.session.frame_sessions().len() == 4 }, 5.0).await;
+    observe_until(&h.page, "Sign in").await;
+    let (_, frame) = h.session.frame_sessions().into_iter().next().expect("the frame's session");
+    eval_active(&h.session, "for (const f of document.querySelectorAll('iframe')) f.contentWindow.postMessage(1, '*')")
+        .await;
+    let answers = || async { timeout(Duration::from_millis(250), eval_value(&h.session, &frame, "1")).await.is_ok() };
+    wait_until(|| async { !answers().await }, 5.0).await;
+    let started = Instant::now();
+    let observation = h.observe().await;
+    let elapsed = started.elapsed().as_secs_f64();
+    assert!(elapsed < seams::frame_read_seconds(), "{elapsed}");
+    assert_eq!(observation.inaccessible_frames, 0, "{observation:?}");
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Sign in") && capture.inaccessible_frames == 0, "{capture:?}");
+    assert!(!trace.events().iter().any(|e| e["event"] == "frame_unread"), "{:?}", trace.events());
+    h.close().await;
+    process.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hidden_frame_that_is_shown_is_waited_on_again() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.page.navigate(&format!("{}reveal", hung_frame_site()), None).await.expect("navigate");
+    wait_until(|| async { !h.session.frame_sessions().is_empty() }, 5.0).await;
+    let observation = h.observe().await;
+    let started = Instant::now();
+    h.page.act(&targeted(Operation::Click, &find(&observation, "Pay").id), &observation).await.expect("act");
+    // The step itself waits for the second document, which takes a second to arrive.
+    assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+    let shown = h.observe().await;
+    assert!(has(&shown, "Card number"), "{shown:?}");
+    h.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

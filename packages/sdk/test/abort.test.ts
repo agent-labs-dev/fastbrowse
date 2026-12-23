@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { scratch } from './scratch.ts';
 import { AbortError, Fastbrowse, FastbrowseError, RpcError, type RunOptions } from '../src/index.ts';
 import { scriptedRun } from './server.ts';
 
@@ -24,7 +24,7 @@ async function withServer<T>(use: (fb: Fastbrowse) => Promise<T>): Promise<T> {
 
 /** A run that goes on until it is cancelled, and the file that is there once its browser has closed. */
 function endless(): { options: RunOptions; closed: () => boolean } {
-  const marker = join(mkdtempSync(join(tmpdir(), 'fastbrowse-sdk-')), 'closed');
+  const marker = join(scratch(), 'closed');
   return { options: { ...ownBrowser, inputs: { closed: marker } }, closed: () => existsSync(marker) };
 }
 

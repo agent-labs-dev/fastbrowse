@@ -83,6 +83,9 @@ struct SettleEnded {
     /// The last condition that kept the wait going: `navigating`, `requests`, `frames_loading`, `lifecycle`,
     /// `unsettled` or `context_lost`.
     held_by: Option<&'static str>,
+    /// What that was: each open request's type and origin, each loading frame's origin, or each change a frame
+    /// reported. Empty for the others.
+    holders: Vec<String>,
     reads: u32,
     /// Seconds spent waiting for a navigation's own events.
     navigating: f64,
@@ -90,7 +93,7 @@ struct SettleEnded {
 
 impl Default for SettleEnded {
     fn default() -> Self {
-        Self { by: "error", page: None, held_by: None, reads: 0, navigating: 0.0 }
+        Self { by: "error", page: None, held_by: None, holders: vec![], reads: 0, navigating: 0.0 }
     }
 }
 
@@ -101,6 +104,7 @@ impl SettleEnded {
         fields.insert("ended".into(), self.by.into());
         fields.insert("page_end".into(), self.page.clone().into());
         fields.insert("held_by".into(), self.held_by.into());
+        fields.insert("holders".into(), self.holders.clone().into());
         fields.insert("reads".into(), self.reads.into());
         fields.insert("navigating_seconds".into(), self.navigating.into());
         fields
@@ -382,6 +386,9 @@ struct SnapshotBlock {
     /// The block is a record's whole text, its textless parts named.
     #[serde(default)]
     whole_record: bool,
+    /// Every word of the block is set heavier than the text around it.
+    #[serde(default)]
+    bold: bool,
     /// The place of the list item the block is or sits inside.
     #[serde(default)]
     item_place: Option<ItemPlace>,
@@ -395,6 +402,8 @@ struct SnapshotBlock {
     /// the frame's blocks.
     #[serde(default)]
     between: Option<[Option<usize>; 2]>,
+    #[serde(default)]
+    from_control: bool,
     /// Where the capture script wrote its own advice into the block's text, such as a link's title, as code point
     /// ranges with the space before each.
     #[serde(default)]
@@ -780,6 +789,7 @@ impl CdpPage {
     {
         let mut rereads = 0;
         loop {
+            let began = Instant::now();
             match read().await {
                 Err(BrowserError::ContextLost(lost)) => {
                     if rereads == REREADS {
@@ -792,8 +802,22 @@ impl CdpPage {
                 other => return other,
             }
             rereads += 1;
-            self.await_document().await?;
+            let settled = self.await_document().await;
+            self.report_reread("context_lost", rereads, began);
+            settled?;
         }
+    }
+
+    /// Traced so a slow observe names what it waited on: a read thrown away for another, with the seconds it and the
+    /// wait before the next one took (#1889).
+    fn report_reread(&self, reason: &'static str, attempt: u32, began: Instant) {
+        self.session.0.trace.event("observe_reread", || {
+            serde_json::Map::from_iter([
+                ("reason".into(), reason.into()),
+                ("attempt".into(), attempt.into()),
+                ("seconds".into(), began.elapsed().as_secs_f64().into()),
+            ])
+        });
     }
 
     /// Wait for the document that replaced the one a read lost to be interactive and quiet, as `navigate` does.
@@ -819,6 +843,7 @@ impl CdpPage {
 
     fn observe_once(&self, attempt: u32, bind: bool) -> BoxFuture<'_, Result<Observation, BrowserError>> {
         Box::pin(async move {
+            let began = Instant::now();
             self.session.assert_clear().await?;
             if let Some(dialog) = self.session.pending_dialog() {
                 // A JavaScript dialog blocks the renderer, so any page evaluate would hang until it is handled.
@@ -865,6 +890,7 @@ impl CdpPage {
                 && search_address(entry_url) != search_address(&main.raw.url)
             {
                 if attempt < HISTORY_REREADS {
+                    self.report_reread("history", attempt + 1, began);
                     return self.observe_once(attempt + 1, bind).await;
                 }
                 history_entry = None;
@@ -1092,7 +1118,8 @@ impl CdpPage {
         let target_id = self.session.active_target_id();
         let mut sources: Vec<(String, String)> = vec![(MAIN.to_owned(), main_session)];
         // An ad is not the page's content: read as it, an ad's text was given as a page's answer.
-        sources.extend(self.session.frame_sessions().into_iter().filter(|(frame, _)| !self.session.ad_frame(frame)));
+        self.session.find_unshown_frames().await;
+        sources.extend(self.session.read_frame_sessions());
         let mut result: Vec<(String, FrameObservation<T>)> = vec![];
         // Preserve source order regardless of completion order so capture offsets and hashes stay stable.
         let reads = sources.iter().map(|(key, sid)| self.read_frame::<T>(key, sid, expression, retry));
@@ -1266,6 +1293,7 @@ impl CdpPage {
         let budget = if short { FRAME_RETRY_SECONDS } else { FRAME_READ_SECONDS };
         match timeout(secs(budget), self.evaluate(session_id, script)).await {
             Err(_) => {
+                self.report_unread_frame(session_id, budget).await;
                 if !short {
                     self.state.lock().unwrap().unanswered.insert(session_id.to_owned(), Instant::now());
                 }
@@ -1277,6 +1305,26 @@ impl CdpPage {
                 Ok(raw)
             }
         }
+    }
+
+    /// Traced so a slow observe names the frame that used the time (#1870). The browser is asked for the frame's
+    /// address, as the frame's own renderer is what did not answer.
+    async fn report_unread_frame(&self, session_id: &str, seconds: f64) {
+        let frame = self.session.frame_sessions().into_iter().find(|(_, session)| session == session_id);
+        let origin = match &frame {
+            Some((frame, _)) => timeout(
+                secs(FRAME_RETRY_SECONDS),
+                self.session.send("Target.getTargetInfo", json!({"targetId": frame}), None),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|info| info["targetInfo"]["url"].as_str().and_then(origin_of)),
+            None => None,
+        };
+        self.session.0.trace.event("frame_unread", || {
+            serde_json::Map::from_iter([("origin".into(), origin.into()), ("seconds".into(), seconds.into())])
+        });
     }
 
     /// The origin of each frame of the active tab no document read, '' for one with no address of its own.
@@ -1374,11 +1422,13 @@ impl CdpPage {
                         href: None,
                         links: Vec::new(),
                         whole_record: block.whole_record,
+                        bold: false,
                         item_place: None,
                         item_path: Vec::new(),
                         in_viewport: false,
                         fields: block.fields.into_iter().map(|field| field.shifted(int(start))).collect(),
                         between: None,
+                        from_control: false,
                     });
                 }
                 continue;
@@ -1443,6 +1493,7 @@ impl CdpPage {
                     href: block.href.clone(),
                     links,
                     whole_record: block.whole_record,
+                    bold: block.bold,
                     item_place: block.item_place,
                     // A frame's capture numbers its own items, so the frame names them within the page's.
                     item_path: block
@@ -1456,6 +1507,7 @@ impl CdpPage {
                         before: before.and_then(source_of),
                         after: after.and_then(source_of),
                     }),
+                    from_control: block.from_control,
                 });
             }
         }
@@ -1496,11 +1548,13 @@ impl CdpPage {
                     href: None,
                     links: Vec::new(),
                     whole_record: false,
+                    bold: false,
                     item_place: None,
                     item_path: Vec::new(),
                     in_viewport: false,
                     fields: Vec::new(),
                     between: None,
+                    from_control: false,
                 });
                 text.push_str("\n\n");
                 offset += 2;
@@ -1900,7 +1954,8 @@ impl CdpPage {
     ///
     /// Settled is what the browser says: no navigation of the page is on its way, no frame in it is still loading its
     /// document, no fetch, XHR or script request started after `requests` (a `requests_mark`) is open, and the tasks
-    /// the action queued have run. A click that navigates has requested it by the time the input is answered, and a
+    /// the action queued have run. A frame a look does not read, an ad or one that shows nothing, holds none of this,
+    /// and neither does an ad's request. A click that navigates has requested it by the time the input is answered, and a
     /// request a handler starts is reported before the reply to the read that follows. A quick-add cart redrew 0.5s
     /// after its DOM went quiet, and the run took the add for a click that did nothing and added the item again: its
     /// open request is what holds the settle now. A blocking JavaScript dialog freezes the renderer, and a read that fails
@@ -1946,6 +2001,7 @@ impl CdpPage {
             if self.session.navigating() {
                 unchanged = false;
                 ended.held_by = Some("navigating");
+                ended.holders = vec![];
                 let waiting = Instant::now();
                 tokio::select! {
                     () = &mut dialog => {
@@ -1959,7 +2015,13 @@ impl CdpPage {
             }
             // Decorative mutations may never become quiet. Bound this wait like a progress indicator,
             // then compare the fingerprint while the outer deadline still bounds a stuck renderer.
-            let settled = self.settle_read(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS));
+            // The frames' areas are asked beside the read, under the same dialog and deadline, and after every read: a
+            // frame attached since the last look may show nothing, and one hidden then may be shown now.
+            let settled = async {
+                let read = self.settle_read(remaining.as_secs_f64().min(SETTLE_LOADING_SECONDS)).await;
+                self.session.find_unshown_frames().await;
+                read
+            };
             tokio::select! {
                 () = &mut dialog => {
                     ended.by = "dialog";
@@ -1976,34 +2038,30 @@ impl CdpPage {
                         let differs = current.as_deref() != Some(before);
                         // A load has its own end in `ready`; a request only holds an action. One that never
                         // answers, as on a page's first load, would otherwise hold every run to the deadline.
-                        let held = if requests.is_some_and(|mark| self.session.requests_open_since(mark)) {
-                            Some("requests")
-                        } else if self.session.navigating() {
-                            Some("navigating")
-                        } else if self.session.frames_loading() {
-                            Some("frames_loading")
-                        } else if self.lifecycle_mark() != mark {
-                            Some("lifecycle")
-                        } else {
-                            None
-                        };
-                        if held.is_none() {
+                        let mut held = self.session.settle_hold(requests, mark);
+                        if self.session.navigating() {
+                            held = Some(("navigating", vec![]));
+                        }
+                        let Some((held_by, holders)) = held else {
                             ended.by = "settled";
                             return Ok(differs);
-                        }
-                        ended.held_by = held;
+                        };
+                        ended.held_by = Some(held_by);
+                        ended.holders = holders;
                         unchanged = !differs;
                     }
                     Ok((false, _, end)) => {
                         ended.reads += 1;
                         ended.page = Some(end);
                         ended.held_by = Some("unsettled");
+                        ended.holders = vec![];
                         unchanged = false;
                     }
                     // Navigation destroys the promise with its execution context, which is itself a change, so a
                     // deadline reached here is not read as a page left as it was. Only this read is retried.
                     Err(_) => {
                         ended.held_by = Some("context_lost");
+                        ended.holders = vec![];
                         unchanged = false;
                     }
                 },

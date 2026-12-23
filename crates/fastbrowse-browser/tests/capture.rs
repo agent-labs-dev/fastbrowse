@@ -30,6 +30,26 @@ async fn document_title_is_citable_without_a_body_heading() {
 
 // -- test_capture.py: capture blocks preserve the records a reader needs to cite together -----------------------
 
+/// A page titles a section with a bold paragraph as often as with a heading element: the capture says which blocks are
+/// set heavier than their surroundings, whatever their words or size (#1884).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_in_bold_type_of_its_own_is_marked() {
+    let Some(h) = harness().await else { return };
+    h.page.navigate("about:blank", None).await.expect("navigate");
+    set_body(
+        &h.session,
+        "<div><p><strong>Known limitations</strong></p><p>One <b>bold</b> word.</p>\
+         <p style='font-weight: 600'><span>Styled so</span></p><p><b>Partly</b> bold</p></div>\
+         <div style='font-weight: bold'><p>Bold throughout</p><p>All of it</p></div>",
+    )
+    .await;
+    let capture = h.page.capture().await.expect("capture");
+    let bold: Vec<&str> =
+        capture.blocks.iter().filter(|block| block.bold).map(|block| capture.block_text(block)).collect();
+    assert_eq!(bold, ["Known limitations", "Styled so"]);
+    h.close().await;
+}
+
 /// An inline shadow host was left out of its sentence and its shadow text read later as a block apart, so
 /// `Price: <span>` holding `pre` in its shadow root read "Price: total" and "pre" (#1275). Its shadow text is read
 /// where the host stands, once, with what it slots and nests, and its controls are still observed.

@@ -4,8 +4,9 @@
 
 Prefer the user's own signed-in Chrome, the CLI default, which keeps cookies and sign-ins as they are. A
 `--cloud-profile ID` with `--cloud` uses a Browser Use Cloud profile. Use only a profile the user has selected.
-A kept local profile or a headless Chrome is an SDK option (`LocalChrome(profile=...)`); the CLI refuses
-`--profile` and `--headed`. Profile reuse preserves sign-in, not the agent's plan or memory.
+A kept local profile or a headless Chrome is an SDK option (`LocalChrome(profile=...)`, with a
+[complete example](https://github.com/agent-labs-dev/fastbrowse/blob/main/docs/cli.md#a-profile-of-its-own)); the CLI
+refuses `--profile` and `--headed`. Profile reuse preserves sign-in, not the agent's plan or memory.
 
 For CLI credentials, have the user configure environment variables outside the conversation, then pass their
 names with an explicit origin. Do not read secret values, put them in task text, or print them in diagnostics.
@@ -53,7 +54,8 @@ and `--cursor`. If the user reports Chrome taking their keyboard focus on Hyprla
 
 `--attach` drives a window the user has open instead of a tab of its own; `--target-match TEXT` selects a window
 by title or URL and implies attach. The window stays open after the run, but actions can change it. Treat
-cookies and other browser state as belonging to the user.
+cookies and other browser state as belonging to the user. If attachment fails, report the tab ID and
+browser reason. Confirm the intended tab before retrying with a narrower match.
 
 ```sh
 uvx --from fastbrowse fastbrowse \

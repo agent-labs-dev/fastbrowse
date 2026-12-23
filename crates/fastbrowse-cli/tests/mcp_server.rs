@@ -270,6 +270,42 @@ async fn test_a_refused_call_masks_the_credential_it_quotes() {
     assert!(!recorder.called());
 }
 
+/// A closed value is code's word, not the caller's: a password whose letters it happens to hold (`plet` in
+/// `complete`, `ext` in a content item's `text`) masked it into one no client can read. Free text is still masked, a
+/// key the caller chose included, and the text block is the masked result: masked after it was written as JSON, it
+/// showed a password holding a quote, which JSON escapes.
+#[tokio::test]
+async fn test_a_credential_masks_free_text_and_never_a_closed_value() {
+    let task =
+        "Compare https://a:plet@h.test/, https://b:ext@h.test/, https://c:loud@h.test/ and https://d:tep@h.test/";
+    // Only a string that is an address whole is learnt past the quote.
+    let start = "https://e:q\"uot@shop.example.com/cart";
+    let recorder = Recorder::new(RunResult {
+        answer: Some("plet ext loud tep q\"uot".into()),
+        data: json!({"plet": ["ext"], "price": 29.99}),
+        browser: Some(BrowserUsed { via: BrowserVia::Cloud, profile: Some("loud".into()), browser: None }),
+        budget: Some(BudgetStop { resource: BudgetResource::Steps, limit: 3.0 }),
+        ..answered(Status::Complete)
+    });
+    let (result, _) = call(ServerConfig::default(), &recorder, json!({"task": task, "start": start})).await;
+    assert_eq!(result["content"][0]["type"], "text", "{result}");
+    let structured = &result["structuredContent"];
+    assert_eq!(structured["status"], "complete", "{structured}");
+    assert_eq!(structured["browser"]["via"], "cloud", "{structured}");
+    assert_eq!(structured["budget"]["resource"], "steps", "{structured}");
+    let blank = |length: usize| "\u{2022}".repeat(length);
+    assert_eq!(structured["browser"]["profile"], blank(4), "{structured}");
+    assert_eq!(structured["answer"], [4, 3, 4, 3, 5].map(blank).join(" "), "{structured}");
+    assert_eq!(structured["data"], json!({blank(4): [blank(3)], "price": 29.99}), "{structured}");
+    assert_eq!(serde_json::from_str::<Value>(&text(&result)).unwrap(), *structured);
+
+    let refused = json!({"task": task, "max_steps": "ext"});
+    let (result, _) = call(ServerConfig::default(), &recorder, refused).await;
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(result["content"][0]["type"], "text", "{result}");
+    assert!(!text(&result).contains("ext"), "{result}");
+}
+
 /// The method and the id are the caller's strings too: a method whose password holds a quote was quoted past the
 /// quote, and an id is echoed whole to be matched, so one holding a credential is refused with a null id (#1381).
 #[tokio::test]

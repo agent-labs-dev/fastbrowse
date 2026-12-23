@@ -112,8 +112,9 @@ pub fn written_addresses(task: &str) -> Vec<String> {
         .collect()
 }
 
-/// The addresses a task names, in order, each once: written out in full, or as a path on the caller's `start`.
-pub fn task_urls(task: &str, start: Option<&str>, include_start: bool) -> Vec<String> {
+/// The addresses a task names, in order, each once: written out in full, or as a path on the caller's `start`, and then
+/// `start` itself.
+pub fn task_urls(task: &str, start: Option<&str>) -> Vec<String> {
     let mut urls: IndexSet<String> = IndexSet::new();
     let task = space_after_separators(task).replace("](", "] (");
     for (at, found) in absolute_addresses(&task) {
@@ -139,29 +140,9 @@ pub fn task_urls(task: &str, start: Option<&str>, include_start: bool) -> Vec<St
                 }
             }
         }
-        if include_start {
-            urls.insert(start.to_string());
-        }
+        urls.insert(start.to_string());
     }
     urls.into_iter().collect()
-}
-
-/// Eligible destinations, excluding the current document and its initial redirect alias.
-pub fn navigation_urls(
-    task: &str,
-    current: &str,
-    start: Option<&str>,
-    start_landing: Option<&str>,
-    include_start: bool,
-) -> Vec<String> {
-    task_urls(task, start, include_start)
-        .into_iter()
-        .filter(|url| {
-            !same_address(url, current)
-                && !matches!((start, start_landing), (Some(start), Some(landing))
-                    if same_address(url, start) && same_address(landing, current))
-        })
-        .collect()
 }
 
 /// Whether the authority as written carries userinfo. WHATWG cannot tell `https://@host/` from `https://host/` once
@@ -197,35 +178,17 @@ pub fn valid_address(url: &str) -> bool {
     host_ok && parsed.port() != Some(0)
 }
 
-/// The path (`/` when empty), query and fragment, as the comparison reads them.
-fn location(url: &str) -> (String, String, String) {
-    match Url::parse(url) {
-        Ok(parsed) => (
-            if parsed.path().is_empty() { "/".into() } else { parsed.path().into() },
-            parsed.query().unwrap_or("").into(),
-            parsed.fragment().unwrap_or("").into(),
-        ),
-        Err(_) => (url.into(), String::new(), String::new()),
-    }
-}
-
-/// Whether two addresses open the same document: one origin, one path, query and fragment.
-pub fn same_address(left: &str, right: &str) -> bool {
-    origin_of(left) == origin_of(right) && location(left) == location(right)
-}
-
 #[cfg(test)]
 mod tests {
-    //! The task_urls and navigation_urls cases; the rest drive the policy and the agent.
+    //! The task_urls cases; the rest drive the policy and the agent.
     use super::*;
 
     const ALPHA: &str = "https://alpha.example.test/project";
     const BETA: &str = "https://beta.example.test/project?tab=issues#top";
-    const HERE: &str = "https://example.test/";
     const ENTRY: &str = "https://example.test/entry";
 
     fn urls(task: &str) -> Vec<String> {
-        task_urls(task, None, true)
+        task_urls(task, None)
     }
 
     #[test]
@@ -297,21 +260,22 @@ mod tests {
                 vec!["https://example.test/login?next=/settings#top".into()],
             ),
         ] {
-            assert_eq!(navigation_urls(&task, ENTRY, Some(ENTRY), None, false), expected, "{task}");
+            let given: Vec<String> = expected.into_iter().chain([ENTRY.into()]).collect();
+            assert_eq!(task_urls(&task, Some(ENTRY)), given, "{task}");
         }
     }
 
     #[test]
-    fn test_text_that_is_not_another_path_on_the_site_names_no_address() {
+    fn test_text_that_is_not_a_path_on_the_site_names_no_address() {
         for (task, expected) in [
             ("Open it 24/7 and/or tell me 1/2 of the price in $/kg".to_string(), vec![]),
             ("Read the / page".into(), vec![]),
             ("Open //other.example.test/login".into(), vec![]),
-            ("Read the review at /entry".into(), vec![]),
             ("Sign in \u{2014} then read the team page".into(), vec![]),
             (format!("Open {ALPHA}/issues"), vec![format!("{ALPHA}/issues")]),
         ] {
-            assert_eq!(navigation_urls(&task, ENTRY, Some(ENTRY), None, false), expected, "{task}");
+            let given: Vec<String> = expected.into_iter().chain([ENTRY.into()]).collect();
+            assert_eq!(task_urls(&task, Some(ENTRY)), given, "{task}");
         }
     }
 
@@ -320,28 +284,25 @@ mod tests {
     #[test]
     fn test_a_path_resolves_on_a_credentialed_start_with_its_credentials() {
         let start = "https://admin:p%2Fss@shop.test/orders";
-        assert_eq!(
-            task_urls("Open /next and report", Some(start), true),
-            ["https://admin:p%2Fss@shop.test/next", start]
-        );
+        assert_eq!(task_urls("Open /next and report", Some(start)), ["https://admin:p%2Fss@shop.test/next", start]);
         // An address the task writes with credentials is still none to open; only the caller's start carries them.
-        assert_eq!(task_urls("Open https://u:p@other.test/", Some(start), false), Vec::<String>::new());
+        assert_eq!(task_urls("Open https://u:p@other.test/", Some(start)), [start]);
     }
 
     #[test]
     fn test_a_path_names_no_address_without_a_caller_start() {
-        assert!(navigation_urls("Sign in at /login", ENTRY, None, None, false).is_empty());
+        assert!(task_urls("Sign in at /login", None).is_empty());
     }
 
     #[test]
     fn test_explicit_start_is_available_without_repeating_it_in_task() {
-        assert_eq!(task_urls("Fill the form and return", Some(ALPHA), true), [ALPHA]);
+        assert_eq!(task_urls("Fill the form and return", Some(ALPHA)), [ALPHA]);
     }
 
     #[test]
     fn test_structured_start_preserves_url_punctuation() {
         for start in [format!("{ALPHA}."), format!("{ALPHA})"), format!("{ALPHA}_"), format!("{ALPHA}?q=1,2;")] {
-            assert_eq!(task_urls("Return to the initial page", Some(&start), true), std::slice::from_ref(&start));
+            assert_eq!(task_urls("Return to the initial page", Some(&start)), std::slice::from_ref(&start));
         }
     }
 
@@ -349,7 +310,7 @@ mod tests {
     fn test_a_path_written_in_the_task_is_an_address_on_the_start_site() {
         let task = "Sign in at /login as grace@example.com, and/or read 3/4 of https://alpha.example/a/b.";
         assert_eq!(
-            task_urls(task, Some("http://shop.example/entry"), true),
+            task_urls(task, Some("http://shop.example/entry")),
             ["https://alpha.example/a/b", "http://shop.example/login", "http://shop.example/entry"]
         );
         assert_eq!(urls(task), ["https://alpha.example/a/b"]);
@@ -359,20 +320,9 @@ mod tests {
     fn test_a_path_in_the_task_keeps_its_query_and_fragment() {
         let task = "Open /login?next=/settings#top, then report the plan.";
         assert_eq!(
-            task_urls(task, Some("http://shop.example/entry"), true),
+            task_urls(task, Some("http://shop.example/entry")),
             ["http://shop.example/login?next=/settings#top", "http://shop.example/entry"]
         );
-    }
-
-    #[test]
-    fn the_current_page_and_the_start_alias_are_not_destinations() {
-        assert!(navigation_urls(&format!("Compare these projects: {HERE}"), HERE, None, None, false).is_empty());
-        assert!(same_address("HTTPS://EXAMPLE.TEST:443", HERE));
-        assert!(!same_address("https://example.test/#details", HERE));
-        let task = "Fill the form and return to https://example.test/";
-        let left =
-            navigation_urls(task, "https://example.test/form", Some(HERE), Some("https://example.test/form"), false);
-        assert!(left.is_empty());
     }
 
     /// The address is the one Chrome opens.
@@ -383,8 +333,6 @@ mod tests {
         // An empty label is a host WHATWG keeps.
         assert_eq!(urls("Open https://a..example.test/"), ["https://a..example.test/"]);
         // A path joined onto the start is percent-encoded as Chrome writes it.
-        assert_eq!(task_urls("Open /caf\u{e9}", Some(ENTRY), false), ["https://example.test/caf%C3%A9"]);
-        // One address written two ways is one document.
-        assert!(same_address("https://example.test/a b", "https://example.test/a%20b"));
+        assert_eq!(task_urls("Open /caf\u{e9}", Some(ENTRY)), ["https://example.test/caf%C3%A9", ENTRY]);
     }
 }

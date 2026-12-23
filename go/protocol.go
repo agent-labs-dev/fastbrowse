@@ -70,11 +70,13 @@ const (
 	BrowserViaExtension BrowserVia = "extension"
 )
 
-// A browser warning with only a closed operation and failure kind; it contains no page or transport text.
+// A browser warning with only a closed operation, failure and reason; it contains no page or transport text.
 type BrowserWarningEvent struct {
 	Type      string                  `json:"type"`
 	Operation BrowserWarningOperation `json:"operation"`
 	Failure   BrowserWarningFailure   `json:"failure"`
+	// None when the browser gave no refusal fastbrowse can name.
+	Reason *BrowserWarningReason `json:"reason"`
 }
 
 type BrowserWarningFailure string
@@ -109,6 +111,13 @@ const (
 	BrowserWarningOperationFrameCallbackShutdown BrowserWarningOperation = "frame_callback_shutdown"
 	BrowserWarningOperationLiveFrameDelivery     BrowserWarningOperation = "live_frame_delivery"
 	BrowserWarningOperationDownloadCapture       BrowserWarningOperation = "download_capture"
+)
+
+// A refusal the browser words the same way every time, so it can be named without repeating its text.
+type BrowserWarningReason string
+
+const (
+	BrowserWarningReasonNotAttached BrowserWarningReason = "not_attached"
 )
 
 type BudgetStop struct {

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use fastbrowse_core::models::Evidence;
 use fastbrowse_core::page::{Block, BlockKind, Capture, Control, Observation, PathItem};
 use fastbrowse_core::py::text;
 use unicode_segmentation::UnicodeSegmentation;
@@ -244,6 +245,8 @@ pub(super) fn render_view(
 ///
 /// A heading starts `# `: given the page's lines unmarked, a run asked for a new window's heading answered with its
 /// title, "Example of a new window", over the `h1` "Example of a new window page for Automation Testing Practice".
+/// A block in bold type is written `**so**`: asked for a page's sections, a run searched for `# ` and left out
+/// "Known limitations", a bold paragraph (#1884).
 ///
 /// Blocks are cut through one offset table: `Capture::block_text` walks the text from its start for each block, and a
 /// fetched page of 30000 rows spent four minutes in this function before the driver's first turn.
@@ -261,6 +264,11 @@ fn shown_blocks(capture: &Capture) -> Vec<(&Block, String)> {
         let text = page.slice(block.start, block.end);
         let text = match block.kind {
             BlockKind::Heading => format!("# {text}"),
+            // Line by line, as a quote may hold any of the lines and is unmarked line by line.
+            _ if block.bold => {
+                let marked = |line: &str| if line.is_empty() { String::new() } else { format!("**{line}**") };
+                text.split('\n').map(marked).collect::<Vec<_>>().join("\n")
+            }
             _ => text.to_string(),
         };
         let text = match item_mark(items, &block.item_path) {
@@ -302,7 +310,7 @@ fn item_mark(before: &[PathItem], now: &[PathItem]) -> Option<String> {
 }
 
 /// `quote` without the marks `page_text` adds to the page's words, as the page itself has it, or None when it has none:
-/// the `# ` before a heading, and the lines `item_mark` writes, of which `marks` are those this page's text holds. The
+/// the `# ` before a heading, the `**` around a bold block, and the lines `item_mark` writes, of which `marks` are those this page's text holds. The
 /// marking is code's own, so a quote copied with it is the page's words all the same: a run read "# 15.5.20. 421
 /// Misdirected Request" off the page it was shown, quoted it so, and was refused four times with the section on screen.
 fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
@@ -310,21 +318,23 @@ fn unmarked(quote: &str, marks: &HashSet<String>) -> Option<String> {
         .split('\n')
         .filter(|line| !marks.contains(*line))
         .map(|line| line.strip_prefix("# ").unwrap_or(line))
+        .map(|line| line.strip_prefix("**").and_then(|rest| rest.strip_suffix("**")).unwrap_or(line))
         .collect();
     let plain = plain.join("\n");
     (plain != quote).then_some(plain)
 }
 
-/// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's marks.
-pub(super) fn quoted_in(capture: &Capture, quote: &str) -> Option<fastbrowse_core::models::Evidence> {
-    crate::retrieval::quoted(capture, quote).or_else(|| {
+/// The evidence `quote` has in `capture`: the words as written, else as the page has them without code's marks. A
+/// `draft`, the run's own typing, is given only when the page shows the words nowhere else.
+pub(super) fn quoted_in(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -> bool) -> Option<Evidence> {
+    crate::retrieval::quoted(capture, quote, draft).or_else(|| {
         let mut items: &[PathItem] = &[];
         let mut marks = HashSet::new();
         for block in read_blocks(capture) {
             marks.extend(item_mark(items, &block.item_path));
             items = &block.item_path;
         }
-        unmarked(quote, &marks).and_then(|plain| crate::retrieval::quoted(capture, &plain))
+        unmarked(quote, &marks).and_then(|plain| crate::retrieval::quoted(capture, &plain, draft))
     })
 }
 
@@ -421,6 +431,14 @@ fn q(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quote_copied_with_the_bold_mark_is_the_page_s_words() {
+        assert_eq!(
+            super::unmarked("**Known**\n**limitations**", &Default::default()).as_deref(),
+            Some("Known\nlimitations")
+        );
+    }
+
     use super::*;
     use fastbrowse_core::models::Operation;
 
@@ -579,9 +597,13 @@ mod tests {
     #[test]
     fn a_quote_copied_across_item_marks_is_the_pages_words() {
         let capture = thread();
-        let evidence = quoted_in(&capture, "Report\n\n(item 4 of 20)\nlinda535 1 day ago Thanks!").expect("as shown");
+        let evidence =
+            quoted_in(&capture, "Report\n\n(item 4 of 20)\nlinda535 1 day ago Thanks!", &|_| false).expect("as shown");
         assert_eq!(evidence.quote, "Report\n\nlinda535 1 day ago Thanks!");
-        assert!(quoted_in(&capture, "Report\n\n(item 5 of 20)\nlinda535").is_none(), "a mark the page lacks");
+        assert!(
+            quoted_in(&capture, "Report\n\n(item 5 of 20)\nlinda535", &|_| false).is_none(),
+            "a mark the page lacks"
+        );
     }
 
     #[test]
@@ -702,9 +724,10 @@ mod tests {
         ]);
         let shown = page_text(&capture);
         assert!(shown.starts_with("# 15.5.20."), "{shown}");
-        let evidence = quoted_in(&capture, "# 15.5.20. 421 Misdirected Request").expect("the heading as shown");
+        let evidence =
+            quoted_in(&capture, "# 15.5.20. 421 Misdirected Request", &|_| false).expect("the heading as shown");
         assert_eq!(evidence.quote, "15.5.20. 421 Misdirected Request");
-        assert!(quoted_in(&capture, "# 15.5.21. 422").is_none(), "words the page lacks stay refused");
+        assert!(quoted_in(&capture, "# 15.5.21. 422", &|_| false).is_none(), "words the page lacks stay refused");
         let none = HashSet::new();
         assert_eq!(unmarked("The 421 status\n# 15.5.20. x", &none), Some("The 421 status\n15.5.20. x".into()));
         assert_eq!(unmarked("a # b", &none), None);

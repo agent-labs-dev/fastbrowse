@@ -127,7 +127,7 @@ impl DecisionClient for Judge {
     }
 }
 
-async fn check(data: Value, field_schema: Value, should_refuse: bool) {
+async fn check(data: Value, field_schema: Value, should_wait: bool) {
     let schema = json!({"type":"object", "properties":{"prices":field_schema}, "required":["prices"]});
     let model = fastbrowse_core::output_schema::output_model(&schema).unwrap();
     let turn = json!({"next":"", "actions":[{
@@ -152,7 +152,7 @@ async fn check(data: Value, field_schema: Value, should_refuse: bool) {
     )
     .await
     .unwrap();
-    if should_refuse {
+    if should_wait {
         assert_ne!(
             result.status,
             Status::Complete,
