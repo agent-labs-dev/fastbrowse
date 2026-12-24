@@ -208,22 +208,8 @@ pub(super) fn render_view(
     // The driver reads the text its quotes are checked against. Shown the visible text, a table came as one cell a
     // line with its icons left out, so the flag marking the Best Picture winner never reached it and every quote it
     // took of the row failed against the captured "| Argo | 7 | 3 | [flag icon] |".
-    if let (Some(text), Some(window)) = (text, window) {
-        let lines: Vec<&str> = text.lines().collect();
-        out += &format!(
-            "Page text, lines {} to {} of {}: the viewport and the screen above and below it:\n",
-            window.first + 1,
-            window.last + 1,
-            lines.len()
-        );
-        out += &window.shown(&lines);
-        let left = window.left_out(&lines);
-        out += &format!(
-            "\n({left}: read_text(null, from, lines, null) reads any lines of the page, read_text(null, 1, lines, text) lists the lines holding text under their numbers, and scroll moves the viewport.)"
-        );
-    } else if let Some(text) = text {
-        out += "Page text:\n";
-        out += text;
+    if let Some(text) = text {
+        out += &text_view(text, window);
     } else {
         out += "Visible text:\n";
         out += &observation.viewport_text;
@@ -236,6 +222,20 @@ pub(super) fn render_view(
         out += &format!("\n(not the page's text: {frames})");
     }
     out
+}
+
+/// The page `text` as the driver is shown it: the lines of `window` with what they leave out, or all of it.
+pub(super) fn text_view(text: &str, window: Option<Window>) -> String {
+    let Some(window) = window else { return format!("Page text:\n{text}") };
+    let lines: Vec<&str> = text.lines().collect();
+    format!(
+        "Page text, lines {} to {} of {}: the viewport and the screen above and below it:\n{}\n({}: read_text(null, from, lines, null) reads any lines of the page, read_text(null, 1, lines, text) lists the lines holding text under their numbers, and scroll moves the viewport.)",
+        window.first + 1,
+        window.last + 1,
+        lines.len(),
+        window.shown(&lines),
+        window.left_out(&lines)
+    )
 }
 
 /// What the driver reads of `capture`: every block but the capture's own observations and its title. Observations

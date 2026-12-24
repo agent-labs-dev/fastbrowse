@@ -71,6 +71,15 @@ impl Agent {
         });
     }
 
+    /// The page text and reads the driver was sent for the page `record_page` traced last, in the trace. The viewport
+    /// alone, which that event holds, left out a total the driver had read a screen below it, and a judge of the trace
+    /// failed the right answer as one no page showed.
+    pub(super) fn record_shown(&self, state: &RunState, text: String) {
+        self.event("shown", || {
+            Map::from_iter([("step".into(), state.steps.len().into()), ("text".into(), text.into())])
+        });
+    }
+
     pub(super) fn redecide(&self, state: &mut RunState, observation: &Observation) {
         self.event("redecide", || Map::from_iter([("url".into(), observation.url.clone().into())]));
         state.redecided = true;
