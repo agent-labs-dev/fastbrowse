@@ -6,15 +6,20 @@ package fastbrowse
 import "encoding/json"
 
 // ProtocolVersion is the version of the wire format this client speaks.
-const ProtocolVersion = 11
+const ProtocolVersion = 12
 
 // What a client can ask of the server.
 const (
-	MethodInitialize = "initialize"
-	MethodRun        = "run"
-	MethodRunCancel  = "run/cancel"
-	MethodRunSteer   = "run/steer"
-	MethodShutdown   = "shutdown"
+	MethodInitialize    = "initialize"
+	MethodRun           = "run"
+	MethodRunCancel     = "run/cancel"
+	MethodRunSteer      = "run/steer"
+	MethodSessionAct    = "session/act"
+	MethodSessionClose  = "session/close"
+	MethodSessionDone   = "session/done"
+	MethodSessionGiveUp = "session/give_up"
+	MethodSessionOpen   = "session/open"
+	MethodShutdown      = "shutdown"
 )
 
 type Artifact struct {
@@ -38,6 +43,10 @@ const (
 type Authorization struct {
 	// Allow submit/pay/delete/send style actions without pausing for confirmation.
 	IrreversibleActions bool `json:"irreversible_actions,omitempty"`
+}
+
+type BackAction struct {
+	Tool string `json:"tool"`
 }
 
 // Sent once, when the browser is open and before the first step.
@@ -147,6 +156,15 @@ type Citation struct {
 	DeepLink string `json:"deep_link"`
 }
 
+type ClickAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+}
+
+type CloseAction struct {
+	Tool string `json:"tool"`
+}
+
 // The Browser Use Cloud region a cloud browser runs in.
 type CloudRegion string
 
@@ -209,6 +227,23 @@ const (
 	DeciderCode Decider = "code"
 )
 
+type DialogAction struct {
+	Tool string `json:"tool"`
+}
+
+type DragAction struct {
+	Tool string  `json:"tool"`
+	ID   string  `json:"id"`
+	To   *string `json:"to,omitempty"`
+}
+
+type EditAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+	Old  string `json:"old"`
+	New  string `json:"new"`
+}
+
 type Error struct {
 	Code    ErrorCode            `json:"code"`
 	Message string               `json:"message"`
@@ -266,6 +301,16 @@ const (
 	FactReaderLLMQuote FactReader = "llm_quote"
 )
 
+type GotoAction struct {
+	Tool string `json:"tool"`
+	URL  string `json:"url"`
+}
+
+type HoverAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+}
+
 // Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
 // of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
 // the page shows it gone. The transient hold while an observation shows a resolved secret sends nothing. While a
@@ -305,6 +350,12 @@ const (
 	JevPurposeVerify        JevPurpose = "verify"
 	JevPurposeTallyNeed     JevPurpose = "tally_need"
 )
+
+type KeyAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+	Key  string `json:"key"`
+}
 
 type LLMPurpose string
 
@@ -386,6 +437,20 @@ const (
 
 // A method's params. An unknown field is refused, so a misspelled option is never dropped in silence.
 type Params struct {
+}
+
+type ReadControlsAction struct {
+	Tool  string `json:"tool"`
+	From  int64  `json:"from"`
+	Count int64  `json:"count"`
+}
+
+type ReadTextAction struct {
+	Tool  string  `json:"tool"`
+	Page  *string `json:"page,omitempty"`
+	From  int64   `json:"from"`
+	Lines int64   `json:"lines"`
+	Find  *string `json:"find,omitempty"`
 }
 
 // Who refused a step the run did not take: a rule in code, or the person the client asked.
@@ -543,6 +608,16 @@ type RunUntilParams struct {
 	URL   string `json:"url"`
 }
 
+type ScreenshotAction struct {
+	Tool string `json:"tool"`
+}
+
+type ScrollAction struct {
+	Tool string  `json:"tool"`
+	ID   *string `json:"id,omitempty"`
+	Down bool    `json:"down"`
+}
+
 type SecretRef struct {
 	Name string `json:"name"`
 	// Origins (scheme://host[:port]) the value may be typed into; models only ever see `name`.
@@ -554,6 +629,12 @@ type SecretsResolveParams struct {
 	RunID  string `json:"run_id"`
 	Name   string `json:"name"`
 	Origin string `json:"origin"`
+}
+
+type SelectAction struct {
+	Tool   string `json:"tool"`
+	ID     string `json:"id"`
+	Option string `json:"option"`
 }
 
 // What the server sends without being asked.
@@ -577,6 +658,182 @@ type ServerRequest struct {
 	Method  ServerMethod    `json:"method"`
 	Params  json.RawMessage `json:"params"`
 }
+
+// Execute one or more browser actions in an open session.
+type SessionActParams struct {
+	SessionID string            `json:"session_id"`
+	Actions   []json.RawMessage `json:"actions"`
+}
+
+// The reply of `session/act`: which actions ran, why the batch stopped, and the resulting page.
+type SessionActResult struct {
+	SessionID      string             `json:"session_id"`
+	StopReason     SessionStopReason  `json:"stop_reason"`
+	StoppedAt      *int64             `json:"stopped_at"`
+	Ran            []SessionRanAction `json:"ran"`
+	Page           SessionPage        `json:"page"`
+	TerminalResult *RunResult         `json:"terminal_result"`
+}
+
+// What happened to one action in a `session/act` batch.
+type SessionActionOutcome string
+
+const (
+	SessionActionOutcomeExecuted   SessionActionOutcome = "executed"
+	SessionActionOutcomeRefused    SessionActionOutcome = "refused"
+	SessionActionOutcomeFailed     SessionActionOutcome = "failed"
+	SessionActionOutcomeRedrawn    SessionActionOutcome = "redrawn"
+	SessionActionOutcomeRead       SessionActionOutcome = "read"
+	SessionActionOutcomeScreenshot SessionActionOutcome = "screenshot"
+)
+
+// One claim supplied by an external driver at `session/done`, citing verbatim page quotes.
+type SessionClaim struct {
+	Text   string          `json:"text"`
+	Quotes []string        `json:"quotes"`
+	Pages  []string        `json:"pages,omitempty"`
+	Tally  json.RawMessage `json:"tally,omitempty"`
+	Within json.RawMessage `json:"within,omitempty"`
+}
+
+// Close an open session and release its browser and recording.
+type SessionCloseParams struct {
+	SessionID string `json:"session_id"`
+}
+
+// The reply of `session/close`: the final `RunResult` or a `CancellationReceipt`.
+type SessionCloseResult struct {
+	SessionID string               `json:"session_id"`
+	Result    *RunResult           `json:"result"`
+	Receipt   *CancellationReceipt `json:"receipt"`
+}
+
+// The passages one top-level field of `data` came from, quoted verbatim from shown pages.
+type SessionDataCite struct {
+	Field  string   `json:"field"`
+	Quotes []string `json:"quotes"`
+}
+
+// Propose completion of an open session with cited claims and optional structured data.
+type SessionDoneParams struct {
+	SessionID string            `json:"session_id"`
+	Answer    []SessionClaim    `json:"answer,omitempty"`
+	Numbered  bool              `json:"numbered,omitempty"`
+	Data      json.RawMessage   `json:"data,omitempty"`
+	Cites     []SessionDataCite `json:"cites,omitempty"`
+}
+
+// The reply of `session/done`: either an accepted terminal `RunResult`, or a refusal with notices.
+type SessionDoneResult struct {
+	SessionID string       `json:"session_id"`
+	Accepted  bool         `json:"accepted"`
+	Page      *SessionPage `json:"page"`
+	Result    *RunResult   `json:"result"`
+}
+
+// End an open session with a non-complete status and reason.
+type SessionGiveUpParams struct {
+	SessionID string              `json:"session_id"`
+	Status    SessionGiveUpStatus `json:"status"`
+	Reason    string              `json:"reason"`
+}
+
+// The reply of `session/give_up`: the terminal `RunResult`.
+type SessionGiveUpResult struct {
+	SessionID string    `json:"session_id"`
+	Result    RunResult `json:"result"`
+}
+
+// Why an external driver gives up on a session short of `done`.
+type SessionGiveUpStatus string
+
+const (
+	SessionGiveUpStatusNeedsLogin SessionGiveUpStatus = "needs_login"
+	SessionGiveUpStatusNeedsInput SessionGiveUpStatus = "needs_input"
+	SessionGiveUpStatusBotCheck   SessionGiveUpStatus = "bot_check"
+	SessionGiveUpStatusRefused    SessionGiveUpStatus = "refused"
+	SessionGiveUpStatusSiteFailed SessionGiveUpStatus = "site_failed"
+)
+
+// Open an externally driven browser session and return the initial masked page.
+type SessionOpenParams struct {
+	SessionID               string            `json:"session_id"`
+	Secrets                 []SecretRef       `json:"secrets,omitempty"`
+	Frames                  bool              `json:"frames,omitempty"`
+	Until                   bool              `json:"until,omitempty"`
+	Authorize               bool              `json:"authorize,omitempty"`
+	Task                    string            `json:"task"`
+	Start                   *string           `json:"start,omitempty"`
+	Context                 *string           `json:"context,omitempty"`
+	Inputs                  map[string]string `json:"inputs,omitempty"`
+	Attachments             []RunAttachment   `json:"attachments,omitempty"`
+	Limits                  *Limits           `json:"limits,omitempty"`
+	Authorization           *Authorization    `json:"authorization,omitempty"`
+	OutputSchema            json.RawMessage   `json:"output_schema,omitempty"`
+	Downloads               *string           `json:"downloads,omitempty"`
+	Record                  *string           `json:"record,omitempty"`
+	Cursor                  *bool             `json:"cursor,omitempty"`
+	Local                   bool              `json:"local,omitempty"`
+	Launch                  bool              `json:"launch,omitempty"`
+	Chrome                  *LocalChrome      `json:"chrome,omitempty"`
+	CloudProfile            *string           `json:"cloud_profile,omitempty"`
+	CDPURL                  *string           `json:"cdp_url,omitempty"`
+	CDPPort                 *int64            `json:"cdp_port,omitempty"`
+	Attach                  bool              `json:"attach,omitempty"`
+	TargetMatch             *string           `json:"target_match,omitempty"`
+	Foreground              bool              `json:"foreground,omitempty"`
+	ProxyCountry            *string           `json:"proxy_country,omitempty"`
+	Viewport                *[2]int64         `json:"viewport,omitempty"`
+	CloudExtensions         []string          `json:"cloud_extensions,omitempty"`
+	CloudTimeoutMinutes     *int64            `json:"cloud_timeout_minutes,omitempty"`
+	CloudRegion             *CloudRegion      `json:"cloud_region,omitempty"`
+	CloudAllowResizing      bool              `json:"cloud_allow_resizing,omitempty"`
+	CloudNetworkPolicyID    *string           `json:"cloud_network_policy_id,omitempty"`
+	CloudSolveCaptchas      *bool             `json:"cloud_solve_captchas,omitempty"`
+	CloudPdfRendererEnabled *bool             `json:"cloud_pdf_renderer_enabled,omitempty"`
+	CloudNoProxy            bool              `json:"cloud_no_proxy,omitempty"`
+	CloudMetadata           map[string]string `json:"cloud_metadata,omitempty"`
+	AllowedOrigins          []string          `json:"allowed_origins,omitempty"`
+	Fetch                   bool              `json:"fetch,omitempty"`
+	Browser                 bool              `json:"browser,omitempty"`
+	Extension               bool              `json:"extension,omitempty"`
+	ExtensionBrowser        *string           `json:"extension_browser,omitempty"`
+}
+
+// The reply of `session/open`: the initial masked page and any immediate terminal result.
+type SessionOpenResult struct {
+	SessionID      string      `json:"session_id"`
+	Page           SessionPage `json:"page"`
+	TerminalResult *RunResult  `json:"terminal_result"`
+}
+
+// The masked page state returned to an external driver after opening, acting, or a refused `done`.
+type SessionPage struct {
+	URL        string   `json:"url"`
+	Title      string   `json:"title"`
+	Rendered   string   `json:"rendered"`
+	Notices    []string `json:"notices"`
+	Screenshot *string  `json:"screenshot"`
+	Step       int64    `json:"step"`
+}
+
+// One action from a `session/act` request that ran, paired with its input index and outcome.
+type SessionRanAction struct {
+	Index   int64                `json:"index"`
+	Action  json.RawMessage      `json:"action"`
+	Outcome SessionActionOutcome `json:"outcome"`
+}
+
+// Why an externally driven action batch stopped.
+type SessionStopReason string
+
+const (
+	SessionStopReasonCompleted   SessionStopReason = "completed"
+	SessionStopReasonPageChanged SessionStopReason = "page_changed"
+	SessionStopReasonRefused     SessionStopReason = "refused"
+	SessionStopReasonScreenshot  SessionStopReason = "screenshot"
+	SessionStopReasonTerminal    SessionStopReason = "terminal"
+)
 
 type SourceControl struct {
 	Role    string  `json:"role"`
@@ -673,6 +930,34 @@ type StepResult struct {
 	// that turn. A steer whose id appears on no step was not read before the run ended, or was read by the turn that
 	// ended it, before any step: the run's end is the signal.
 	SteerIds []string `json:"steer_ids,omitempty"`
+}
+
+type SwitchTabAction struct {
+	Tool string `json:"tool"`
+	Tab  string `json:"tab"`
+}
+
+type TypeAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+type TypeSecretAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type UploadAction struct {
+	Tool string `json:"tool"`
+	ID   string `json:"id"`
+	File string `json:"file"`
+}
+
+type WaitAction struct {
+	Tool    string  `json:"tool"`
+	Seconds float64 `json:"seconds"`
 }
 
 // The wall a `needs_login` or `blocked` run stopped at, typed so a caller can route it without parsing `error`.

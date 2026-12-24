@@ -6,6 +6,9 @@
 //! result, downloads kept when a directory is given, and owned tabs closed on every path out.
 
 pub mod fetch;
+pub mod session;
+
+pub use session::Session;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -991,6 +994,38 @@ pub fn on_cloud(task: &RunTask, chrome: &LocalChrome) -> bool {
         || chrome.profile.is_some())
 }
 
+/// Checked again once declared secrets and settings credentials are learnt, so neither a secret value nor a provider
+/// credential from settings can leak into cloud session labels.
+fn check_cloud_metadata(task: &RunTask, redactor: &Mutex<Redactor>) -> Result<(), RunError> {
+    let Some(metadata) = &task.cloud_metadata else { return Ok(()) };
+    let value =
+        serde_json::to_value(metadata).map_err(|_| RunError::Invalid("cloud_metadata cannot be read".into()))?;
+    let held = redactor
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .holds_typed(&fastbrowse_core::schema::Ty::map(fastbrowse_core::schema::Ty::Str), &value);
+    if held {
+        return Err(RunError::Invalid(
+            "cloud_metadata holds a credential; only task, start, context, inputs and cdp_url may carry an address's credentials"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The cloud's viewport bounds, for a run that only its settings put on the cloud.
+fn check_cloud_viewport(task: &RunTask, host: &Host, chrome: &LocalChrome) -> Result<(), RunError> {
+    if host.open_browser.is_none()
+        && task.chrome.is_none()
+        && on_cloud(task, chrome)
+        && let Some(viewport) = task.viewport
+        && let Err(error) = validate_viewport(viewport)
+    {
+        return Err(RunError::Invalid(error.to_string()));
+    }
+    Ok(())
+}
+
 /// The browser a run drives: one it is handed, a cloud browser, or local Chrome.
 async fn browser(
     task: &RunTask,
@@ -1429,22 +1464,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     // come before the agent, and each took an address's credentials as the caller wrote them (#1381).
     learn_credentials(&redactor, &settings);
     settings.validate_credentials(&mut redactor.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
-    // Re-check cloud_metadata after declared secrets and settings credentials are learnt so a secret value or a
-    // provider credential from settings cannot leak into cloud session labels.
-    if let Some(metadata) = &task.cloud_metadata {
-        let value =
-            serde_json::to_value(metadata).map_err(|_| RunError::Invalid("cloud_metadata cannot be read".into()))?;
-        let held = redactor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .holds_typed(&fastbrowse_core::schema::Ty::map(fastbrowse_core::schema::Ty::Str), &value);
-        if held {
-            return Err(RunError::Invalid(
-                "cloud_metadata holds a credential; only task, start, context, inputs and cdp_url may carry an address's credentials"
-                    .into(),
-            ));
-        }
-    }
+    check_cloud_metadata(&task, &redactor)?;
     let (warning_task, warning_tx, warning_stop_tx) = host
         .on_event
         .clone()
@@ -1474,14 +1494,7 @@ async fn run_unboxed(task: RunTask, mut host: Host, redactor: Arc<Mutex<Redactor
     let default_region = settings.cloud_region;
     let mut fetch_spent: Vec<CostLine> = Vec::new();
     let chrome = task.chrome.clone().unwrap_or_else(|| settings.local_chrome());
-    if host.open_browser.is_none()
-        && task.chrome.is_none()
-        && on_cloud(&task, &chrome)
-        && let Some(viewport) = task.viewport
-        && let Err(error) = validate_viewport(viewport)
-    {
-        return Err(RunError::Invalid(error.to_string()));
-    }
+    check_cloud_viewport(&task, &host, &chrome)?;
     let mut limits = task.limits.clone();
     let mut resume = None;
     let mut handed_cookies = Vec::new();

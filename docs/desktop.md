@@ -13,7 +13,7 @@ npm --prefix apps/desktop start
 ```
 
 The app runs the `fastbrowse` on `PATH`; `FASTBROWSE_BINARY` names another binary, as it does for the SDKs. The binary must
-speak serve protocol 11. Model keys come from the environment, as for any run ([`.env.example`](../.env.example)).
+speak serve protocol 12. Model keys come from the environment, as for any run ([`.env.example`](../.env.example)).
 
 ## What it shows
 

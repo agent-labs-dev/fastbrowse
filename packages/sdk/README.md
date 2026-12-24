@@ -66,6 +66,37 @@ To write one, set `FASTBROWSE_TRACE` to a file path in the environment the SDK s
 For a separate CLI run, `fastbrowse doctor` checks the local setup. `FASTBROWSE_STATS` and
 `fastbrowse stats` enable and summarise the CLI's local run log.
 
+## Turn-by-turn sessions
+
+To drive each step with your own model while fastbrowse owns browser lifecycle, control numbering, Jev authorization,
+secret resolution, frame holds, and quote-checked completion, open a session with `openSession`:
+
+```ts
+import { Fastbrowse } from 'fastbrowse';
+
+const fb = await Fastbrowse.start({ local: true, launch: true });
+try {
+  const session = await fb.openSession('Read the headline.', { start: 'https://example.com' });
+  try {
+    console.log(session.initialPage.rendered);
+    const acted = await session.act([{ tool: 'click', id: '1' }]);
+    const done = await session.done({
+      answer: [{ text: 'The page title is Example Domain.', quotes: ['Example Domain'] }],
+    });
+    console.log(done.accepted, done.result?.status, done.result?.answer);
+  } finally {
+    await session.close();
+  }
+} finally {
+  await fb.close();
+}
+```
+
+External sessions start a browser from the first step unless `fetch: true` is set, need only a decision model key
+(`TYPESAFE_API_KEY` or `OPENROUTER_API_KEY`, no action LLM key required when passing cited claims to `done`), and keep
+`onEvent`, `onFrame`, `approve`, `until`, and `secrets` callbacks active until `close()` or a terminal turn.
+`openSession` requires the subprocess mode and rejects when `inProcess: true` is set.
+
 ## Processes and errors
 
 `Fastbrowse.start` starts one fastbrowse process and `run` sends it a task. The process serves one run at a time:

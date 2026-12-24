@@ -787,6 +787,19 @@ async fn browser_choices_that_contradict_each_other_are_errors_before_any_browse
 }
 
 #[tokio::test]
+async fn a_session_refuses_cloud_metadata_holding_a_settings_credential() {
+    // `session/open` shapes a cloud browser as `run` does, so it must refuse the same labels before one is started.
+    let (task, host) = task(|o, h| {
+        o.cloud_metadata = Some([("tag".into(), "s3tt-pw".into())].into_iter().collect());
+        let mut settings = h.settings.clone().unwrap_or_default();
+        settings.llm_base_url = Some("https://ops:s3tt-pw@proxy.test/v1".into());
+        h.settings = Some(settings);
+    });
+    let Err(error) = fastbrowse_run::Session::open("s".into(), task, host).await else { panic!("session opened") };
+    assert!(error.to_string().contains("cloud_metadata holds a credential"), "{error}");
+}
+
+#[tokio::test]
 async fn a_fetch_run_given_a_resolver_that_declares_no_secret_is_not_refused_for_secrets() {
     // Python's `ScopedSecrets.per_secret({})` installs a resolver with nothing in it, which `serve` sees as an empty
     // list: counting the resolver itself refused that fetch run for secrets it was never given.

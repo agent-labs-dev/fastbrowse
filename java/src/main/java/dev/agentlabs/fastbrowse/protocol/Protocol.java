@@ -5,12 +5,17 @@ package dev.agentlabs.fastbrowse.protocol;
 /** The values a client has to hold the same as the server. */
 public final class Protocol {
     /** The version of the wire format this client speaks. */
-    public static final int VERSION = 11;
+    public static final int VERSION = 12;
 
     public static final String METHOD_INITIALIZE = "initialize";
     public static final String METHOD_RUN = "run";
     public static final String METHOD_RUN_CANCEL = "run/cancel";
     public static final String METHOD_RUN_STEER = "run/steer";
+    public static final String METHOD_SESSION_OPEN = "session/open";
+    public static final String METHOD_SESSION_ACT = "session/act";
+    public static final String METHOD_SESSION_DONE = "session/done";
+    public static final String METHOD_SESSION_GIVE_UP = "session/give_up";
+    public static final String METHOD_SESSION_CLOSE = "session/close";
     public static final String METHOD_SHUTDOWN = "shutdown";
 
     public static final String SERVER_METHOD_RUN_AUTHORIZE = "run/authorize";

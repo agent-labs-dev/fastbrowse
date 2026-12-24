@@ -595,6 +595,10 @@ once and may be asked about again. A `Steering` passed as `steering` sends the p
 not read before the run ended. The other options are `run_task`'s in camelCase; the
 [SDK README](packages/sdk/README.md) lists them with the error model.
 
+To drive browser actions turn by turn with your own model while fastbrowse keeps its authorization, secret, citation,
+and budget gates, call `fb.openSession(task, options)` and step through `session.act`, `session.done`, `session.giveUp`,
+and `session.close` (see the [SDK README](packages/sdk/README.md#turn-by-turn-sessions)).
+
 There is no binary for musl systems such as Alpine; point `binaryPath` or `FASTBROWSE_BINARY` at your own. The
 macOS binaries are ad-hoc signed, not notarized, and the Windows binary is unsigned. Bun and Deno are untested.
 

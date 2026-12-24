@@ -7,7 +7,7 @@
 //! The fourth entry point, beside the CLI, the MCP server and `run_task`. It is what the language SDKs start and
 //! talk to. The messages are in `fastbrowse_core::protocol`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +21,8 @@ use fastbrowse_core::protocol::{
     CancellationReceipt, Error, ErrorCode, ErrorResponse, InitializeParams, InitializeResult, JsonRpc, Method,
     NoParams, Notification, PROTOCOL_VERSION, Request, RequestId, Response, RunAuthorizeParams, RunCancelParams,
     RunEvent, RunFrame, RunParams, RunSteerParams, RunUntilParams, SecretsResolveParams, ServerMethod, ServerRequest,
+    SessionActParams, SessionCloseParams, SessionCloseResult, SessionDoneParams, SessionGiveUpParams,
+    SessionOpenParams,
 };
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text::repr;
@@ -35,7 +37,7 @@ use tokio::task::JoinHandle;
 
 use crate::log;
 use crate::options;
-use crate::runner::{Cancel, Host, RunError, RunTask, Runner};
+use crate::runner::{Cancel, Host, RunError, RunTask, Runner, SessionHandle};
 
 /// Where an error reply quotes the caller; its type keeps `code` as written.
 fn error_shape() -> Option<(&'static [&'static str], Ty)> {
@@ -171,14 +173,49 @@ struct Question {
 
 pub type SettingsSource = Arc<dyn Fn() -> Result<Settings, ConfigurationError> + Send + Sync>;
 
+#[derive(Clone)]
+struct ActiveSession {
+    id: String,
+    context: RunContext,
+    handle: Arc<tokio::sync::Mutex<Option<Box<dyn SessionHandle>>>>,
+    in_flight: bool,
+}
+
+enum Active {
+    Run(String),
+    Session(ActiveSession),
+}
+
+impl Active {
+    fn id(&self) -> &str {
+        match self {
+            Active::Run(id) => id,
+            Active::Session(session) => &session.id,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Active::Run(_) => "run",
+            Active::Session(_) => "session",
+        }
+    }
+}
+
+/// Maximum cached close results kept for idempotent `session/close` calls on a long-lived server.
+const MAX_CLOSED_SESSIONS: usize = 16;
+
 #[derive(Default)]
 struct State {
     closing: bool,
-    // One run at a time: a caller that wants more starts more processes.
-    active: Option<String>,
+    // One active run or session at a time: a caller that wants more starts more processes.
+    active: Option<Active>,
     running: Option<Cancel>,
     /// Where `run/steer` text goes: the active run reads it at its driver's next turn.
     steering: Option<mpsc::UnboundedSender<Steer>>,
+    /// Bounded cache of close replies so `session/close` is idempotent without unbounded growth.
+    closed_sessions: HashMap<String, SessionCloseResult>,
+    closed_order: VecDeque<String>,
     answering: Vec<JoinHandle<()>>,
     last_request_id: i64,
     pending: HashMap<i64, Question>,
@@ -237,12 +274,32 @@ impl Server {
             let Some(line) = self.0.transport.receive().await else { break };
             self.receive(&line).await;
         }
-        // A run outlives the loop that started it. Stopping it closes its browser, and the process stays until that
-        // is done and the run is answered.
+        // A run or session outlives the loop that started it. Stopping it closes its browser, and the process stays
+        // until that is done and the run is answered.
         self.cancel_run();
         let answering = std::mem::take(&mut self.state().answering);
         for task in answering {
             let _ = task.await;
+        }
+        let leftover = {
+            let mut state = self.state();
+            match state.active.take() {
+                Some(Active::Session(session)) => {
+                    state.running = None;
+                    state.steering = None;
+                    Some(session.handle)
+                }
+                other => {
+                    state.active = other;
+                    None
+                }
+            }
+        };
+        if let Some(handle) = leftover {
+            let mut guard = handle.lock().await;
+            if let Some(mut session) = guard.take() {
+                let _ = session.close().await;
+            }
         }
         0
     }
@@ -297,7 +354,14 @@ impl Server {
         let checked = match known {
             Method::Initialize => read::<InitializeParams>(known, params.clone()).map(drop),
             Method::Shutdown => read::<NoParams>(known, params.clone()).map(drop),
-            Method::RunCancel | Method::RunSteer | Method::Run => Ok(()),
+            Method::RunCancel
+            | Method::RunSteer
+            | Method::Run
+            | Method::SessionOpen
+            | Method::SessionAct
+            | Method::SessionDone
+            | Method::SessionGiveUp
+            | Method::SessionClose => Ok(()),
         };
         if let Err(refusal) = checked {
             return self.refuse(id.as_ref(), refusal).await;
@@ -316,8 +380,39 @@ impl Server {
             }
             Method::RunCancel => match read::<RunCancelParams>(known, params) {
                 Ok(cancel) => {
-                    if self.state().active.as_deref() == Some(cancel.run_id.as_str()) {
-                        self.cancel_run();
+                    let idle_session = {
+                        let state = self.state();
+                        match state.active.as_ref() {
+                            Some(Active::Run(id)) if id == &cancel.run_id => {
+                                drop(state);
+                                self.cancel_run();
+                                None
+                            }
+                            Some(Active::Session(session)) if session.id == cancel.run_id => {
+                                let idle = (!session.in_flight).then(|| session.clone());
+                                drop(state);
+                                self.cancel_run();
+                                idle
+                            }
+                            _ => None,
+                        }
+                    };
+                    // Cancelling a session while it is idle between turns still tears down its browser and releases the
+                    // server instead of leaving an orphaned session behind.
+                    if let Some(active) = idle_session {
+                        let server = self.clone();
+                        let session_id = active.id.clone();
+                        self.poll_or_spawn(Box::pin(async move {
+                            let mut guard = active.handle.lock().await;
+                            if let Some(mut session) = guard.take() {
+                                let close = session.close().await;
+                                server.finish_session(&session_id, Some(close));
+                            } else {
+                                server.finish_session(&session_id, None);
+                            }
+                            drop(guard);
+                        }))
+                        .await;
                     }
                     self.respond(id.as_ref(), Value::Null, Ty::Null).await;
                 }
@@ -331,6 +426,26 @@ impl Server {
                 Ok(params) => self.start_run(id, params).await,
                 Err(refusal) => self.refuse(id.as_ref(), refusal).await,
             },
+            Method::SessionOpen => match read::<SessionOpenParams>(known, params) {
+                Ok(params) => self.open_session(id, params).await,
+                Err(refusal) => self.refuse(id.as_ref(), refusal).await,
+            },
+            Method::SessionAct => match read::<SessionActParams>(known, params) {
+                Ok(params) => self.session_act(id, params).await,
+                Err(refusal) => self.refuse(id.as_ref(), refusal).await,
+            },
+            Method::SessionDone => match read::<SessionDoneParams>(known, params) {
+                Ok(params) => self.session_done(id, params).await,
+                Err(refusal) => self.refuse(id.as_ref(), refusal).await,
+            },
+            Method::SessionGiveUp => match read::<SessionGiveUpParams>(known, params) {
+                Ok(params) => self.session_give_up(id, params).await,
+                Err(refusal) => self.refuse(id.as_ref(), refusal).await,
+            },
+            Method::SessionClose => match read::<SessionCloseParams>(known, params) {
+                Ok(params) => self.session_close(id, params).await,
+                Err(refusal) => self.refuse(id.as_ref(), refusal).await,
+            },
         }
     }
 
@@ -338,6 +453,18 @@ impl Server {
         if let Some(id) = id {
             self.write(&Response { jsonrpc: JsonRpc, id: id.clone(), result }, Some((&["result"], ty))).await;
         }
+    }
+
+    /// `respond` with a session's reply, whose `session_id` is echoed to be matched and so goes out as written even
+    /// when an earlier message carried a short credential.
+    async fn respond_typed<T: Schema + Serialize>(&self, id: Option<&RequestId>, result: &T, session_id: Option<&str>) {
+        let Some(id) = id else { return };
+        let mut result = result.dump();
+        self.lock_learnt().mask_typed(&T::ty(), &mut result);
+        if let (Some(session_id), Some(echoed)) = (session_id, result.get_mut("session_id")) {
+            *echoed = session_id.into();
+        }
+        self.write(&Response { jsonrpc: JsonRpc, id: id.clone(), result }, None).await;
     }
 
     fn lock_learnt(&self) -> std::sync::MutexGuard<'_, Redactor> {
@@ -373,9 +500,13 @@ impl Server {
         let busy = {
             let mut state = self.state();
             match &state.active {
-                Some(active) => Some(format!("run {} is still active, and a server runs one at a time", repr(active))),
+                Some(active) => Some(format!(
+                    "{} {} is still active, and a server runs one at a time",
+                    active.label(),
+                    repr(active.id())
+                )),
                 None => {
-                    state.active = Some(params.run_id.clone());
+                    state.active = Some(Active::Run(params.run_id.clone()));
                     state.running = Some(cancel.clone());
                     state.steering = Some(steering);
                     None
@@ -424,13 +555,374 @@ impl Server {
         state.steering = None;
     }
 
+    fn finish_session(&self, session_id: &str, cached: Option<SessionCloseResult>) {
+        let mut state = self.state();
+        if let Some(close) = cached
+            && state.closed_sessions.insert(session_id.to_string(), close).is_none()
+        {
+            state.closed_order.push_back(session_id.to_string());
+            while state.closed_order.len() > MAX_CLOSED_SESSIONS {
+                if let Some(oldest) = state.closed_order.pop_front() {
+                    state.closed_sessions.remove(&oldest);
+                }
+            }
+        }
+        if state.active.as_ref().map(Active::id) == Some(session_id) {
+            state.active = None;
+            state.running = None;
+            state.steering = None;
+        }
+    }
+
+    fn finish_session_step(&self, session_id: &str) {
+        let mut state = self.state();
+        if let Some(Active::Session(session)) = state.active.as_mut()
+            && session.id == session_id
+        {
+            session.in_flight = false;
+        }
+    }
+
+    async fn poll_or_spawn(&self, mut work: BoxFuture<'static, ()>) {
+        self.state().answering.retain(|task| !task.is_finished());
+        if std::future::poll_fn(|context| std::task::Poll::Ready(work.as_mut().poll(context))).await.is_pending() {
+            let task = tokio::spawn(work);
+            self.state().answering.push(task);
+        }
+    }
+
+    async fn open_session(&self, id: Option<RequestId>, params: SessionOpenParams) {
+        if holds_session_credential(&params) {
+            let message = "session_id holds a credential; choose an id that holds none";
+            return self.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
+        }
+        let cancel = Cancel::default();
+        let (steering, inbox) = mpsc::unbounded_channel();
+        let context = RunContext {
+            server: self.clone(),
+            run_id: params.session_id.clone(),
+            cancel: cancel.clone(),
+            failure: Arc::default(),
+        };
+        let handle: Arc<tokio::sync::Mutex<Option<Box<dyn SessionHandle>>>> = Arc::default();
+        let busy = {
+            let mut state = self.state();
+            match &state.active {
+                Some(active) => Some(format!(
+                    "{} {} is still active, and a server runs one at a time",
+                    active.label(),
+                    repr(active.id())
+                )),
+                None => {
+                    state.closed_sessions.remove(&params.session_id);
+                    state.closed_order.retain(|existing| existing != &params.session_id);
+                    state.active = Some(Active::Session(ActiveSession {
+                        id: params.session_id.clone(),
+                        context: context.clone(),
+                        handle: handle.clone(),
+                        in_flight: true,
+                    }));
+                    state.running = Some(cancel.clone());
+                    state.steering = Some(steering);
+                    None
+                }
+            }
+        };
+        if let Some(message) = busy {
+            return self.refuse(id.as_ref(), refused(ErrorCode::Busy, message)).await;
+        }
+        let session_id = params.session_id.clone();
+        let arguments = match self.session_arguments(params, &context, inbox) {
+            Ok(arguments) => arguments,
+            Err(refusal) => {
+                self.finish_session(&session_id, None);
+                return self.refuse(id.as_ref(), refusal).await;
+            }
+        };
+        // Acquire the handle lock before spawning so a concurrent `session/close` cannot race past an opening
+        // session and clear `active` or return an empty close result before teardown completes.
+        let mut guard = handle.clone().lock_owned().await;
+        let server = self.clone();
+        let running: BoxFuture<'static, ()> = Box::pin(async move {
+            let (task, host) = arguments;
+            let outcome = server.0.runner.open_session(session_id.clone(), task, host).await;
+            let failure = context.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            match outcome {
+                Ok((mut session, mut reply)) => {
+                    if let Some(result) = reply.terminal_result.as_mut() {
+                        attach_final_frame(result);
+                        let cached = SessionCloseResult {
+                            session_id: session_id.clone(),
+                            result: Some(result.clone()),
+                            receipt: None,
+                        };
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                        server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+                    } else if context.cancel.is_tripped() {
+                        // Cancelled just after open returned: tear down cleanly and cache the receipt for `close`.
+                        let close = session.close().await;
+                        let receipt = close.receipt.clone();
+                        server.finish_session(&session_id, Some(close));
+                        drop(guard);
+                        let error = RunError::Cancelled(receipt.unwrap_or_default());
+                        server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
+                    } else {
+                        *guard = Some(session);
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                        server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+                    }
+                }
+                Err(error) => {
+                    let cached = matches!(error, RunError::Cancelled(_)).then(|| SessionCloseResult {
+                        session_id: session_id.clone(),
+                        result: None,
+                        receipt: error.receipt().cloned(),
+                    });
+                    server.finish_session(&session_id, cached);
+                    drop(guard);
+                    server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
+                }
+            }
+        });
+        self.poll_or_spawn(running).await;
+    }
+
+    fn take_active_session(&self, method: Method, session_id: &str) -> Result<ActiveSession, Refused> {
+        let mut state = self.state();
+        match state.active.as_mut() {
+            Some(Active::Session(session)) if session.id == session_id => {
+                if session.in_flight {
+                    return Err(refused(
+                        ErrorCode::Busy,
+                        format!("{}: session {} already has a request in flight", method.as_str(), repr(session_id)),
+                    ));
+                }
+                session.in_flight = true;
+                Ok(session.clone())
+            }
+            _ => Err(refused(
+                ErrorCode::InvalidParams,
+                format!("{}: session {} is not active", method.as_str(), repr(session_id)),
+            )),
+        }
+    }
+
+    async fn session_act(&self, id: Option<RequestId>, params: SessionActParams) {
+        if params.actions.is_empty() {
+            return self
+                .refuse(id.as_ref(), refused(ErrorCode::InvalidParams, "session/act: actions must not be empty"))
+                .await;
+        }
+        let active = match self.take_active_session(Method::SessionAct, &params.session_id) {
+            Ok(active) => active,
+            Err(refusal) => return self.refuse(id.as_ref(), refusal).await,
+        };
+        let session_id = params.session_id;
+        let actions = params.actions;
+        let server = self.clone();
+        let running: BoxFuture<'static, ()> = Box::pin(async move {
+            let mut guard = active.handle.lock().await;
+            let Some(session) = guard.as_mut() else {
+                server.finish_session(&session_id, None);
+                drop(guard);
+                let message = format!("session/act: session {} is not active", repr(&session_id));
+                return server.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
+            };
+            let outcome = session.act(actions).await;
+            let failure = active.context.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            match outcome {
+                Ok(mut reply) => {
+                    if let Some(result) = reply.terminal_result.as_mut() {
+                        attach_final_frame(result);
+                        let cached = SessionCloseResult {
+                            session_id: session_id.clone(),
+                            result: Some(result.clone()),
+                            receipt: None,
+                        };
+                        *guard = None;
+                        // Publish cached close BEFORE dropping `guard` so concurrent `session/close` always finds it.
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                    } else {
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                    }
+                    server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+                }
+                Err(error) => {
+                    if matches!(error, RunError::Cancelled(_)) {
+                        let receipt = error.receipt().cloned();
+                        let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
+                        *guard = None;
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                    } else {
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                    }
+                    server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
+                }
+            }
+        });
+        self.poll_or_spawn(running).await;
+    }
+
+    async fn session_done(&self, id: Option<RequestId>, params: SessionDoneParams) {
+        let active = match self.take_active_session(Method::SessionDone, &params.session_id) {
+            Ok(active) => active,
+            Err(refusal) => return self.refuse(id.as_ref(), refusal).await,
+        };
+        let session_id = params.session_id;
+        let server = self.clone();
+        let running: BoxFuture<'static, ()> = Box::pin(async move {
+            let mut guard = active.handle.lock().await;
+            let Some(session) = guard.as_mut() else {
+                server.finish_session(&session_id, None);
+                drop(guard);
+                let message = format!("session/done: session {} is not active", repr(&session_id));
+                return server.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
+            };
+            let outcome = session.done(params.answer, params.numbered, params.data, params.cites).await;
+            let failure = active.context.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            match outcome {
+                Ok(mut reply) => {
+                    if let Some(result) = reply.result.as_mut() {
+                        attach_final_frame(result);
+                        let cached = SessionCloseResult {
+                            session_id: session_id.clone(),
+                            result: Some(result.clone()),
+                            receipt: None,
+                        };
+                        *guard = None;
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                    } else {
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                    }
+                    server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+                }
+                Err(error) => {
+                    if matches!(error, RunError::Cancelled(_)) {
+                        let receipt = error.receipt().cloned();
+                        let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
+                        *guard = None;
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                    } else {
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                    }
+                    server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
+                }
+            }
+        });
+        self.poll_or_spawn(running).await;
+    }
+
+    async fn session_give_up(&self, id: Option<RequestId>, params: SessionGiveUpParams) {
+        let active = match self.take_active_session(Method::SessionGiveUp, &params.session_id) {
+            Ok(active) => active,
+            Err(refusal) => return self.refuse(id.as_ref(), refusal).await,
+        };
+        let session_id = params.session_id;
+        let server = self.clone();
+        let running: BoxFuture<'static, ()> = Box::pin(async move {
+            let mut guard = active.handle.lock().await;
+            let Some(session) = guard.as_mut() else {
+                server.finish_session(&session_id, None);
+                drop(guard);
+                let message = format!("session/give_up: session {} is not active", repr(&session_id));
+                return server.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
+            };
+            let outcome = session.give_up(params.status, params.reason).await;
+            let failure = active.context.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            match outcome {
+                Ok(mut reply) => {
+                    attach_final_frame(&mut reply.result);
+                    let cached = SessionCloseResult {
+                        session_id: session_id.clone(),
+                        result: Some(reply.result.clone()),
+                        receipt: None,
+                    };
+                    *guard = None;
+                    server.finish_session(&session_id, Some(cached));
+                    drop(guard);
+                    server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+                }
+                Err(error) => {
+                    if matches!(error, RunError::Cancelled(_)) {
+                        let receipt = error.receipt().cloned();
+                        let cached = SessionCloseResult { session_id: session_id.clone(), result: None, receipt };
+                        *guard = None;
+                        server.finish_session(&session_id, Some(cached));
+                        drop(guard);
+                    } else {
+                        // Keep live session active on non-cancelled error so browser/recording are not leaked.
+                        server.finish_session_step(&session_id);
+                        drop(guard);
+                    }
+                    server.refuse(id.as_ref(), session_error_refusal(error, failure, &session_id)).await;
+                }
+            }
+        });
+        self.poll_or_spawn(running).await;
+    }
+
+    async fn session_close(&self, id: Option<RequestId>, params: SessionCloseParams) {
+        let session_id = params.session_id;
+        let (cached, active) = {
+            let state = self.state();
+            if let Some(cached) = state.closed_sessions.get(&session_id).cloned() {
+                (Some(cached), None)
+            } else if let Some(Active::Session(session)) = state.active.as_ref()
+                && session.id == session_id
+            {
+                (None, Some(session.clone()))
+            } else {
+                (None, None)
+            }
+        };
+        if let Some(cached) = cached {
+            return self.respond_typed(id.as_ref(), &cached, Some(&session_id)).await;
+        }
+        let Some(active) = active else {
+            let message = format!("session/close: session {} is not active", repr(&session_id));
+            return self.refuse(id.as_ref(), refused(ErrorCode::InvalidParams, message)).await;
+        };
+        active.context.cancel.trip();
+        let server = self.clone();
+        let running: BoxFuture<'static, ()> = Box::pin(async move {
+            let mut guard = active.handle.lock().await;
+            let reply = if let Some(mut session) = guard.take() {
+                let close = session.close().await;
+                server.finish_session(&session_id, Some(close.clone()));
+                drop(guard);
+                close
+            } else {
+                let cached = server.state().closed_sessions.get(&session_id).cloned();
+                server.finish_session(&session_id, None);
+                drop(guard);
+                cached.unwrap_or(SessionCloseResult {
+                    session_id: session_id.clone(),
+                    result: None,
+                    receipt: Some(CancellationReceipt::default()),
+                })
+            };
+            server.respond_typed(id.as_ref(), &reply, Some(&session_id)).await;
+        });
+        self.poll_or_spawn(running).await;
+    }
+
     /// Hand the person's text to the run it is for. A run that is not active has no driver to read it, and a client
     /// that was told it was read would wait for a `steer_id` that never comes.
     async fn steer_run(&self, id: Option<RequestId>, steer: RunSteerParams) {
         let sent = {
             let state = self.state();
             match (&state.active, &state.steering) {
-                (Some(active), Some(steering)) if *active == steer.run_id => {
+                (Some(active), Some(steering)) if active.id() == steer.run_id => {
                     steering.send(Steer { steer_id: steer.steer_id, text: steer.text }).is_ok()
                 }
                 _ => false,
@@ -451,16 +943,10 @@ impl Server {
         }
     }
 
-    /// The callbacks a run of this server reaches its client through, and the run's arguments with them.
-    fn arguments(
-        &self,
-        params: RunParams,
-        context: &RunContext,
-        steer: mpsc::UnboundedReceiver<Steer>,
-    ) -> Result<(RunTask, Host), Refused> {
+    fn callbacks(&self, context: &RunContext, steer: mpsc::UnboundedReceiver<Steer>) -> Callbacks {
         let (events, frames, checks, secrets) = (context.clone(), context.clone(), context.clone(), context.clone());
         let approvals = context.clone();
-        let callbacks = Callbacks {
+        Callbacks {
             cancel: context.cancel.clone(),
             on_event: Arc::new(move |event: Event| {
                 let context = events.clone();
@@ -525,8 +1011,28 @@ impl Server {
                     }
                 })
             })),
-        };
+        }
+    }
+
+    /// The callbacks a run of this server reaches its client through, and the run's arguments with them.
+    fn arguments(
+        &self,
+        params: RunParams,
+        context: &RunContext,
+        steer: mpsc::UnboundedReceiver<Steer>,
+    ) -> Result<(RunTask, Host), Refused> {
+        let callbacks = self.callbacks(context, steer);
         arguments(params, &self.0.settings, callbacks)
+    }
+
+    fn session_arguments(
+        &self,
+        params: SessionOpenParams,
+        context: &RunContext,
+        steer: mpsc::UnboundedReceiver<Steer>,
+    ) -> Result<(RunTask, Host), Refused> {
+        let callbacks = self.callbacks(context, steer);
+        session_arguments(params, &self.0.settings, callbacks)
     }
 
     async fn notify(&self, method: ServerMethod, params: Value) {
@@ -630,6 +1136,42 @@ pub fn arguments(
     Ok((task, host))
 }
 
+/// A `session/open` request as the run task and host, checking decision keys and allowing absent LLM keys.
+pub fn session_arguments(
+    params: SessionOpenParams,
+    settings: &SettingsSource,
+    callbacks: Callbacks,
+) -> Result<(RunTask, Host), Refused> {
+    let SessionOpenParams { secrets, frames, until, authorize, run: mut task, .. } = params;
+    let settings = settings()?;
+    if !task.fetch {
+        let local = task.chrome.clone().unwrap_or_default();
+        task.chrome = Some(options::chrome(&settings, local.headed, local.profile.as_deref(), local.binary.as_deref()));
+    }
+    fastbrowse_run::check(&task, !secrets.is_empty()).map_err(|error| match error {
+        RunError::UnsupportedSchema(message) => refused(ErrorCode::UnsupportedSchema, message),
+        RunError::Configuration(message) => refused(ErrorCode::Configuration, message),
+        other => refused(ErrorCode::InvalidParams, other.to_string()),
+    })?;
+    let browser_api_key = options::session_environment(&task, &settings)?;
+    let host = Host {
+        browser_api_key,
+        settings: Some(settings),
+        secrets: match callbacks.resolve {
+            Some(resolve) if !secrets.is_empty() => Some(Arc::new(ClientSecrets { refs: secrets, resolve }) as _),
+            _ => None,
+        },
+        cancel: callbacks.cancel,
+        on_event: Some(callbacks.on_event),
+        on_frame: callbacks.on_frame.filter(|_| frames),
+        until: callbacks.until.filter(|_| until),
+        approve: callbacks.approve.filter(|_| authorize),
+        steer: callbacks.steer,
+        ..Host::default()
+    };
+    Ok((task, host))
+}
+
 /// What a run's callbacks reach, wherever the client is: over the wire for `serve`, in this process for the bindings.
 pub struct Callbacks {
     pub cancel: Cancel,
@@ -667,6 +1209,64 @@ fn holds_credential(params: &RunParams) -> bool {
     let run_id = Value::from(params.run_id.as_str());
     redactor.register_tree(&run_id);
     redactor.holds_typed(&fastbrowse_core::schema::Ty::Str, &run_id)
+}
+
+fn holds_session_credential(params: &SessionOpenParams) -> bool {
+    let mut redactor = fastbrowse_core::safety::Redactor::default();
+    if let Ok(run) = serde_json::to_value(&params.run) {
+        redactor.register_tree(&run);
+    }
+    params
+        .secrets
+        .iter()
+        .filter_map(|secret| serde_json::to_value(secret).ok())
+        .for_each(|secret| redactor.register_tree(&secret));
+    let session_id = Value::from(params.session_id.as_str());
+    redactor.register_tree(&session_id);
+    redactor.holds_typed(&fastbrowse_core::schema::Ty::Str, &session_id)
+}
+
+fn attach_final_frame(result: &mut RunResult) {
+    if let Some(frame) = result.final_frame.as_ref() {
+        let sha256 = sha256_hex(frame);
+        if !result.artifacts.iter().any(|artifact| {
+            artifact.kind == fastbrowse_core::models::ArtifactKind::Screenshot && artifact.sha256 == sha256
+        }) {
+            result.artifacts.push(fastbrowse_core::models::Artifact {
+                kind: fastbrowse_core::models::ArtifactKind::Screenshot,
+                name: "screenshot.png".into(),
+                mime_type: "image/png".into(),
+                size_bytes: frame.len() as i64,
+                sha256,
+                uri: format!("data:image/png;base64,{}", base64::encode(frame)),
+            });
+        }
+    }
+}
+
+fn session_error_refusal(error: RunError, failure: Option<ClientError>, session_id: &str) -> Refused {
+    match error {
+        RunError::AfterSpending { error, receipt } => {
+            let mut refusal = session_error_refusal(*error, failure, session_id);
+            refusal.data = Some(Box::new(receipt));
+            refusal
+        }
+        RunError::Configuration(message) => refused(ErrorCode::Configuration, message),
+        RunError::UnsupportedSchema(message) => refused(ErrorCode::UnsupportedSchema, message),
+        RunError::Cancelled(receipt) => match failure {
+            Some(failure) => {
+                Refused { data: Some(Box::new(receipt)), ..refused(ErrorCode::InternalError, failure.to_string()) }
+            }
+            None => {
+                let why = receipt
+                    .reason
+                    .as_deref()
+                    .map_or_else(|| format!("session {} was cancelled", repr(session_id)), str::to_owned);
+                Refused { data: Some(Box::new(receipt)), ..refused(ErrorCode::Cancelled, why) }
+            }
+        },
+        RunError::Invalid(message) | RunError::Recording(message) => refused(ErrorCode::InvalidParams, message),
+    }
 }
 
 pub fn read<T: DeserializeOwned>(method: Method, params: Value) -> Result<T, Refused> {

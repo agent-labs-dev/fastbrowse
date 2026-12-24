@@ -562,6 +562,7 @@ dependencies = [
  "indexmap",
  "percent-encoding",
  "psl",
+ "serde",
  "serde_json",
  "tokio",
  "url",

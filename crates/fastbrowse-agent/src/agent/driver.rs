@@ -16,10 +16,11 @@ use fastbrowse_core::decision::Edges;
 use fastbrowse_core::effects::Drawing;
 use fastbrowse_core::llm::{LLMError, Message, ResponseSchema, Role, Text};
 use fastbrowse_core::models::{
-    ImagesHeldReason, LLMPurpose, Operation, RunResult, SourceControl, Status, Steer, StepChoice, StepOutcome,
+    Image, ImagesHeldReason, LLMPurpose, Operation, RunResult, SourceControl, Status, Steer, StepChoice, StepOutcome,
     UntilCheck,
 };
 use fastbrowse_core::page::{Control, Observation, Unread};
+use fastbrowse_core::protocol::{SessionAction, SessionPage};
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
 use serde::{Deserialize, Serialize};
@@ -98,7 +99,7 @@ pub(super) struct Chat {
     pub(super) notices: Vec<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
     /// whether it did anything, and a plan built on an action that did nothing is dropped.
-    judging: Option<String>,
+    pub(super) judging: Option<String>,
     /// The number the model knows each control by, in the order controls were first shown. The page's own ids carry a
     /// frame (`main:47`), and the model wrote back `47`, a control that did not exist, on 4 of 5 calendar runs.
     /// Numbers are kept per document: the snapshot counts ids from 1 in each document it loads, so a page opened next
@@ -292,93 +293,24 @@ impl Chat {
     }
 }
 
-/// One action the model asks for.
+/// The passages one of `data`'s top-level fields came from, quoted as a claim's are, so the result's evidence holds them.
+pub(super) use fastbrowse_core::protocol::SessionDataCite as DataCite;
+/// The ways the model or an external driver may end a run short of done.
+pub(super) use fastbrowse_core::protocol::SessionGiveUpStatus as GiveUp;
+
+fn give_up_status(give_up: GiveUp) -> Status {
+    match give_up {
+        GiveUp::NeedsLogin => Status::NeedsLogin,
+        GiveUp::NeedsInput => Status::NeedsInput,
+        GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
+        GiveUp::SiteFailed => Status::Error,
+    }
+}
+
+/// Terminal actions that end a turn-by-turn run (`done` and `give_up`).
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case")]
-pub(super) enum Act {
-    Click {
-        id: String,
-    },
-    Type {
-        id: String,
-        text: String,
-    },
-    /// Replaces the one passage `old` of what a field holds with `new`, which code applies to the field's value. Asked
-    /// to remove the last line of a 10,575-character description, the driver retyped it whole and added five spaces to
-    /// a table row it was to keep (#1434): a long text copied back through a model is not copied exactly.
-    Edit {
-        id: String,
-        old: String,
-        new: String,
-    },
-    TypeSecret {
-        id: String,
-        name: String,
-    },
-    Select {
-        id: String,
-        option: String,
-    },
-    Key {
-        id: String,
-        key: String,
-    },
-    Scroll {
-        id: Option<String>,
-        down: bool,
-    },
-    Goto {
-        url: String,
-    },
-    /// Drags a control onto another, or along a path the screenshot model draws when `to` is null on a drawn surface. With
-    /// no drag tool, a task that moves a card between board columns had nothing to do it with and ended stuck.
-    Drag {
-        id: String,
-        to: Option<String>,
-    },
-    /// Attaches the file of that name to a file input. Without it, a run given `--file report.pdf` reached a file input
-    /// that can upload and had no action that attached the file.
-    Upload {
-        id: String,
-        file: String,
-    },
-    /// Moves the pointer over a control, for a menu or tooltip that opens on hover.
-    Hover {
-        id: String,
-    },
-    /// Shows another of the browser's open tabs, by the id its `Tabs:` line gives.
-    SwitchTab {
-        tab: String,
-    },
-    Back,
-    /// Shows `lines` lines of a page's text from line `from`: the page in front of the model when `page` is null, else a
-    /// page shown earlier, by address. The page in front is windowed to its viewport, and this reads the rest.
-    ReadText {
-        page: Option<String>,
-        from: u64,
-        lines: u64,
-        find: Option<String>,
-    },
-    /// Lists `count` of the controls further than a screen from the viewport, from the `from`th, which a windowed page
-    /// names but leaves out.
-    ReadControls {
-        from: u64,
-        count: u64,
-    },
-    /// Presses Escape to close the open modal. Controls behind a modal are not listed, so one that lists none of its
-    /// own left the model no control to press Escape in, and the run stalled behind it.
-    Close,
-    /// Shows the model the viewport as an image in its next turn.
-    Screenshot,
-    /// Waits until the page changes, for at most `seconds`: a page that never changes would otherwise hold the run
-    /// until its deadline, with the model never told that nothing happened (a "Loading" page the site serves until
-    /// it is reloaded).
-    Wait {
-        seconds: f64,
-    },
-    /// Answers the open dialog. Whether to accept it is judged against the task, so a confirmation the task did not ask
-    /// for is dismissed, and accepting an irreversible one goes through the commit gate.
-    Dialog,
+pub(super) enum TerminalAct {
     Done {
         #[serde(default)]
         answer: Vec<WrittenClaim>,
@@ -397,6 +329,17 @@ pub(super) enum Act {
     },
 }
 
+/// One action the model or an external session asks for.
+///
+/// `Action` sits last so `Terminal`'s `done` and `give_up` tags always match first while preserving the exact
+/// internally tagged JSON shape for every action.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum Act {
+    Terminal(TerminalAct),
+    Action(SessionAction),
+}
+
 impl Act {
     /// The action as the model wrote it, for a note that names it: Rust's debug form showed the driver
     /// `TypeSecret { id: "23", name: "username" }`, a shape it never writes.
@@ -408,52 +351,20 @@ impl Act {
     /// whole: their fields are the answer module's, and Debug keeps a value with no quote or escape in it verbatim.
     fn written(&self) -> Vec<String> {
         match self {
-            Act::Type { text, .. } => vec![text.clone()],
-            Act::Edit { old, new, .. } => vec![old.clone(), new.clone()],
-            Act::Select { option, .. } => vec![option.clone()],
-            Act::Key { key, .. } => vec![key.clone()],
-            Act::Goto { url } => vec![url.clone()],
-            Act::Upload { file, .. } => vec![file.clone()],
-            Act::GiveUp { reason, .. } => vec![reason.clone()],
-            Act::Done { answer, data, cites, .. } => answer
+            Act::Action(SessionAction::Type { text, .. }) => vec![text.clone()],
+            Act::Action(SessionAction::Edit { old, new, .. }) => vec![old.clone(), new.clone()],
+            Act::Action(SessionAction::Select { option, .. }) => vec![option.clone()],
+            Act::Action(SessionAction::Key { key, .. }) => vec![key.clone()],
+            Act::Action(SessionAction::Goto { url }) => vec![url.clone()],
+            Act::Action(SessionAction::Upload { file, .. }) => vec![file.clone()],
+            Act::Terminal(TerminalAct::GiveUp { reason, .. }) => vec![reason.clone()],
+            Act::Terminal(TerminalAct::Done { answer, data, cites, .. }) => answer
                 .iter()
                 .map(|claim| format!("{claim:?}"))
                 .chain(data.iter().map(Value::to_string))
                 .chain(cites.iter().flat_map(|cite| cite.quotes.iter().cloned()))
                 .collect(),
             _ => Vec::new(),
-        }
-    }
-}
-
-/// The passages one of `data`'s top-level fields came from, quoted as a claim's are, so the result's evidence holds them.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-pub(super) struct DataCite {
-    pub(super) field: String,
-    pub(super) quotes: Vec<String>,
-}
-
-/// The ways the model may end a run short of done. `BotCheck` and `Refused` both end `blocked`; only a bot check names
-/// a wall, since a caller routing on `wall.kind` solves a bot check and cannot solve a site's refusal. `SiteFailed`
-/// ends `error`: offered none, a driver that gave up on a send the site answered 503 picked `refused`, and the run ended
-/// `blocked`, which tells a caller the site will not allow the task rather than that it failed and may clear.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum GiveUp {
-    NeedsLogin,
-    NeedsInput,
-    BotCheck,
-    Refused,
-    SiteFailed,
-}
-
-impl GiveUp {
-    fn status(self) -> Status {
-        match self {
-            GiveUp::NeedsLogin => Status::NeedsLogin,
-            GiveUp::NeedsInput => Status::NeedsInput,
-            GiveUp::BotCheck | GiveUp::Refused => Status::Blocked,
-            GiveUp::SiteFailed => Status::Error,
         }
     }
 }
@@ -1033,7 +944,7 @@ fn chat_images(messages: &mut [Message]) -> impl DoubleEndedIterator<Item = &mut
 /// Where a drag drops its control, the second control an action names.
 fn destination_of(act: &Act) -> Option<&str> {
     match act {
-        Act::Drag { to, .. } => to.as_deref(),
+        Act::Action(SessionAction::Drag { to, .. }) => to.as_deref(),
         _ => None,
     }
 }
@@ -1046,30 +957,74 @@ fn disabled_ids(observation: &Observation) -> HashSet<String> {
 /// What the action acts on, for a refusal that names it.
 fn target_of(act: &Act) -> Option<&str> {
     match act {
-        Act::Click { id }
-        | Act::Type { id, .. }
-        | Act::Edit { id, .. }
-        | Act::TypeSecret { id, .. }
-        | Act::Select { id, .. }
-        | Act::Key { id, .. }
-        | Act::Drag { id, .. }
-        | Act::Upload { id, .. }
-        | Act::Hover { id } => Some(id),
-        Act::Scroll { id, .. } => id.as_deref(),
-        Act::ReadText { .. } | Act::ReadControls { .. } => None,
-        Act::Goto { .. }
-        | Act::SwitchTab { .. }
-        | Act::Back
-        | Act::Close
-        | Act::Screenshot
-        | Act::Wait { .. }
-        | Act::Dialog
-        | Act::Done { .. }
-        | Act::GiveUp { .. } => None,
+        Act::Action(
+            SessionAction::Click { id }
+            | SessionAction::Type { id, .. }
+            | SessionAction::Edit { id, .. }
+            | SessionAction::TypeSecret { id, .. }
+            | SessionAction::Select { id, .. }
+            | SessionAction::Key { id, .. }
+            | SessionAction::Drag { id, .. }
+            | SessionAction::Upload { id, .. }
+            | SessionAction::Hover { id },
+        ) => Some(id),
+        Act::Action(SessionAction::Scroll { id, .. }) => id.as_deref(),
+        Act::Action(
+            SessionAction::ReadText { .. }
+            | SessionAction::ReadControls { .. }
+            | SessionAction::Goto { .. }
+            | SessionAction::SwitchTab { .. }
+            | SessionAction::Back
+            | SessionAction::Close
+            | SessionAction::Screenshot
+            | SessionAction::Wait { .. }
+            | SessionAction::Dialog,
+        )
+        | Act::Terminal(_) => None,
     }
 }
 
 impl Agent {
+    /// Observe the current page, reconcile the previous step's effect and drawing diff, and apply steering.
+    ///
+    /// Shared by `chat_loop` and `AgentSession` so both internal and external drivers run the exact same budget,
+    /// observation, arrival, quiet-action, and steering checks.
+    pub(super) async fn observe_step(&self, state: &mut RunState) -> Step<Observation> {
+        state.ledger.check(0.0)?;
+        if let Some(stop) = super::out_of_browsing_time(state) {
+            return Err(Flow::Stop(stop));
+        }
+        super::browsing_spend(state)?;
+        let observation = self.observe().await?;
+        self.compare_drawing(state, &observation).await?;
+        // A drawing that changed, or was not compared, is not a step that changed nothing.
+        let drawing_still = state.drew.as_ref().is_none_or(|(_, drawing)| *drawing == Drawing::Unchanged);
+        let quiet = state.chat.judging.take().filter(|_| {
+            drawing_still
+                && state.history.last().is_some_and(|entry| !entry.page_changed)
+                && state.acted_from.as_ref().is_some_and(|before| {
+                    let done = fastbrowse_core::effects::effect(before, &observation, None, false);
+                    !done.changed && !done.set_something
+                })
+        });
+        self.arrive(state, &observation).await?;
+        if let Some(shown) = quiet
+            && !state.chat.queue.is_empty()
+        {
+            let dropped = state.chat.queue.len();
+            state.chat.queue.clear();
+            state.chat.notices.push(
+                Notice::new()
+                    .count(dropped)
+                    .rule(" planned action(s) were not run because ")
+                    .quoted(self, &shown)
+                    .rule(" changed nothing; plan again from the page below."),
+            );
+        }
+        self.hear(state);
+        Ok(observation)
+    }
+
     pub(super) async fn chat_loop(
         &self,
         state: &mut RunState,
@@ -1090,38 +1045,7 @@ impl Agent {
             ));
         }
         loop {
-            state.ledger.check(0.0)?;
-            if let Some(stop) = super::out_of_browsing_time(state) {
-                return Err(Flow::Stop(stop));
-            }
-            super::browsing_spend(state)?;
-            let observation = self.observe().await?;
-            self.compare_drawing(state, &observation).await?;
-            // A drawing that changed, or was not compared, is not a step that changed nothing.
-            let drawing_still = state.drew.as_ref().is_none_or(|(_, drawing)| *drawing == Drawing::Unchanged);
-            let quiet = state.chat.judging.take().filter(|_| {
-                drawing_still
-                    && state.history.last().is_some_and(|entry| !entry.page_changed)
-                    && state.acted_from.as_ref().is_some_and(|before| {
-                        let done = fastbrowse_core::effects::effect(before, &observation, None, false);
-                        !done.changed && !done.set_something
-                    })
-            });
-            self.arrive(state, &observation).await?;
-            if let Some(shown) = quiet
-                && !state.chat.queue.is_empty()
-            {
-                let dropped = state.chat.queue.len();
-                state.chat.queue.clear();
-                state.chat.notices.push(
-                    Notice::new()
-                        .count(dropped)
-                        .rule(" planned action(s) were not run because ")
-                        .quoted(self, &shown)
-                        .rule(" changed nothing; plan again from the page below."),
-                );
-            }
-            self.hear(state);
+            let observation = self.observe_step(state).await?;
             let queued = state.chat.queued(&self.redactor(), &observation);
             let act = match queued {
                 Some(act) => act,
@@ -1209,6 +1133,15 @@ impl Agent {
 }
 
 impl Chat {
+    /// Snapshot the page's controls and modal so queued actions validate against what the driver saw.
+    pub(super) fn plan_from(&mut self, observation: &Observation) {
+        self.planned_on = Some(read_key(observation));
+        self.planned_ids = identities(observation);
+        self.planned_modal = observation.modal.clone();
+        self.planned_disabled = disabled_ids(observation);
+        self.typed = None;
+    }
+
     /// Notes what the action just run typed, as the control it named and the text; `None` for any other action.
     pub(super) fn ran(&mut self, typed: Option<(String, String)>) {
         self.typed = typed;
@@ -1237,26 +1170,25 @@ impl Chat {
     /// once a popup opens, a named control goes or changes, or the document changes, and the model is told: after a
     /// popup or redraw the ids it named may mean other controls. A field taking a value changes the page but no
     /// control, and dropping the plan there ran one field of a form per turn.
-    fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
+    pub(super) fn queued(&mut self, redactor: &Redactor, observation: &Observation) -> Option<Act> {
         let next = self.queue.front()?;
         let planned_on = self.planned_on.as_ref();
         // Typing opens a list of suggestions, and some sites swap the field for another as it takes text: dropped as a
         // changed page, the Enter that would have submitted the text was never sent.
-        if let Act::Key { id, .. } = next
+        if let Act::Action(SessionAction::Key { id, .. }) = next
             && planned_on
                 .is_some_and(|(url, document, _)| (url, document) == (&observation.url, &observation.document_key))
             && observation.modal == self.planned_modal
             && let Some(holder) = self.holder_of_typed(observation, id)
         {
             let holder = self.number(&observation.document_key, &holder);
-            let Some(Act::Key { key, .. }) = self.queue.pop_front() else { return None };
-            return Some(Act::Key { id: holder, key });
+            let Some(Act::Action(SessionAction::Key { key, .. })) = self.queue.pop_front() else { return None };
+            return Some(Act::Action(SessionAction::Key { id: holder, key }));
         }
         // A field taking a value changes only the page key; a done or give_up planned behind actions that changed the
         // page would end the run on what the model has not seen, as a submission's error banner or a "Load more"'s
         // results add text and no control.
-        let unseen =
-            matches!(next, Act::Done { .. } | Act::GiveUp { .. }) && planned_on != Some(&read_key(observation));
+        let unseen = matches!(next, Act::Terminal(_)) && planned_on != Some(&read_key(observation));
         let changed = planned_on.map(|(url, document, _)| (url, document))
             != Some((&observation.url, &observation.document_key))
             || unseen
@@ -1510,12 +1442,131 @@ impl Agent {
         let mut actions = VecDeque::from(turn.actions);
         let first = actions.pop_front().ok_or_else(|| LLMError::schema("actions holds no action"))?;
         state.chat.queue = actions;
-        state.chat.planned_on = Some(read_key(observation));
-        state.chat.planned_ids = identities(observation);
-        state.chat.planned_modal = observation.modal.clone();
-        state.chat.planned_disabled = disabled_ids(observation);
-        state.chat.typed = None;
+        state.chat.plan_from(observation);
         Ok(first)
+    }
+
+    /// Produce the masked page state for an externally driven session without calling an internal action LLM.
+    ///
+    /// Uses the same control numbering, link marking, capture recording, secret redaction, and `render_view` output as
+    /// `turn`, so external drivers see the exact page representation fastbrowse's gates validate against.
+    pub(super) async fn prepare_external_page(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+    ) -> Step<SessionPage> {
+        let mut notices = Vec::new();
+        let origins = std::iter::once(fastbrowse_core::safety::origin_of(&observation.url))
+            .chain(observation.controls.iter().filter_map(|control| control.frame_origin.clone()));
+        for origin in origins {
+            if state.chat.secrets_told.insert(origin.clone()) {
+                let secrets = self.secret_names(&origin);
+                if !secrets.is_empty() {
+                    notices.push(format!(
+                        "Secrets you may type on {}, by name: {}",
+                        self.redact(&origin),
+                        self.redact(&secrets.join(", "))
+                    ));
+                }
+            }
+        }
+        if let Some(used) = budget_used(&state.ledger, state.compose) {
+            let text = used.as_str().trim();
+            if !text.is_empty() {
+                notices.push(text.to_string());
+            }
+        }
+        let results = self.results(state);
+        let results_text = results.as_str().trim();
+        if !results_text.is_empty() {
+            notices.push(format!("What your last actions did:\n{results_text}"));
+        }
+        if !state.chat.images_told && self.images_withheld() {
+            state.chat.images_told = true;
+            state.chat.notices.push(Notice::new().rule(super::IMAGES_WITHHELD));
+            self.tell_images_held(state, ImagesHeldReason::AddressCredential).await;
+        }
+        for notice in state.chat.notices.drain(..) {
+            let mut line = Text::default();
+            notice.write_into(&mut line);
+            let text = line.as_str().trim();
+            if !text.is_empty() {
+                notices.push(text.to_string());
+            }
+        }
+        if let Some(solve) = self.page.captcha_solve().filter(|solve| solve.url == observation.url) {
+            let notice = Notice::new().rule(if solve.working {
+                "the browser's own CAPTCHA solver is working on this page's "
+            } else {
+                "the browser's own CAPTCHA solver could not solve this page's "
+            });
+            let notice = notice.quoted(self, &solve.vendor).rule(if solve.working {
+                " CAPTCHA; wait(seconds) lets it finish."
+            } else {
+                " CAPTCHA."
+            });
+            let mut line = Text::default();
+            notice.write_into(&mut line);
+            let text = line.as_str().trim();
+            if !text.is_empty() {
+                notices.push(text.to_string());
+            }
+        }
+        if !observation.controls.iter().any(Control::actionable) {
+            let mut line = Text::default();
+            page_reach(self.page.unread()).write_into(&mut line);
+            let text = line.as_str().trim();
+            if !text.is_empty() {
+                notices.push(text.to_string());
+            }
+        }
+        let mut shown = observation.clone();
+        state.note_offered(observation);
+        state.mark_links(&mut shown);
+        let chat = &mut state.chat;
+        let seen: HashSet<String> = chat.seen.iter().map(|key| chat.numbers[key].to_string()).collect();
+        for control in &mut shown.controls {
+            control.id = chat.number(&observation.document_key, &control.id);
+        }
+        let reads = std::mem::take(&mut state.chat.reads);
+        let capture = self.capture(observation).await?;
+        let text = page_text(&capture);
+        let window = super::render::window_of(&capture);
+        let mut rendered = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window));
+        if !reads.is_empty() {
+            let shown_reads: String = reads.iter().map(|read| read.render(read.lines.len())).collect();
+            rendered.push_str(&self.redact(&shown_reads));
+        }
+        if window.is_none() {
+            state.read_urls.insert(observation.url.clone());
+        }
+        let screenshot = if self.images_withheld() || self.seen().secret_on_screen {
+            let had_image = state.chat.image.take().is_some();
+            state.chat.pictures.clear();
+            if self.images_withheld() && !state.chat.images_told {
+                state.chat.images_told = true;
+                notices.push(super::IMAGES_WITHHELD.to_string());
+                self.tell_images_held(state, ImagesHeldReason::AddressCredential).await;
+            } else if had_image && self.seen().secret_on_screen {
+                notices
+                    .push("No screenshot was taken: a secret shows on the page, and pixels cannot be masked.".into());
+            }
+            None
+        } else {
+            state.chat.image.take().map(Image)
+        };
+        state.notes.remember_shown(&capture, state.steps_changing_site());
+        state.chat.keep(capture);
+        state.chat.seen =
+            observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
+        Ok(SessionPage {
+            url: self.redact(&observation.url),
+            title: self.redact(&observation.title),
+            rendered,
+            notices,
+            screenshot,
+            step: state.steps.len(),
+        })
     }
 
     /// Appends the turn's message, `content` then `page`, counted with the screenshot `png` attached to it after, kept
@@ -1684,7 +1735,7 @@ impl Agent {
         };
         let on = |id: &Option<String>| id.as_deref().map(control);
         let made = match &act {
-            Act::Done { answer, numbered, data, cites } => {
+            Act::Terminal(TerminalAct::Done { answer, numbered, data, cites }) => {
                 // Done means the page in front of the model shows the task done, and the model names what answers.
                 // A caller's schema is the model's to fill too, from what it read: checked here against that schema,
                 // a record that does not fit goes back with the schema's error, as a quote no page holds does. Each
@@ -1914,13 +1965,13 @@ impl Agent {
             // word: a browser opens it before the run is given up on. A give-up for another reason (a refusal, a
             // missing input, a sign-in) is not about the HTTP read, and a browser run would resume the same refusal
             // (BU Bench bu2-008: the driver declined over a site's terms, and the browser run repeated it).
-            Act::GiveUp { status: GiveUp::BotCheck, reason } if self.page.over_http() => {
+            Act::Terminal(TerminalAct::GiveUp { status: GiveUp::BotCheck, reason }) if self.page.over_http() => {
                 return Err(self.page.needs_browser(self.redact(reason)).into());
             }
-            Act::Wait { .. } if self.page.over_http() => {
+            Act::Action(SessionAction::Wait { .. }) if self.page.over_http() => {
                 return Err(self.page.needs_browser("the page needs its scripts run to finish loading".into()).into());
             }
-            Act::GiveUp { status, reason } => {
+            Act::Terminal(TerminalAct::GiveUp { status, reason }) => {
                 // A harness tells an outage from the driver's own give-up by the recorded cause, so a failure no done
                 // check has met, such as an error page answered 200, is put to Jev here (#1878). A check that cannot
                 // be asked leaves the driver's ending as it is.
@@ -1941,7 +1992,7 @@ impl Agent {
                 // code saw can.
                 let retryable = *status == GiveUp::SiteFailed;
                 let mut stop =
-                    Stop { wall, retryable, ..Stop::new(status.status(), "Chat/give-up", self.redact(reason)) };
+                    Stop { wall, retryable, ..Stop::new(give_up_status(*status), "Chat/give-up", self.redact(reason)) };
                 // The driver's status stands. A failure the site reported on this page, or on a send, is carried as
                 // information: its kind and whether it can clear, which a harness reads to judge an interruption.
                 if let Some(failure) =
@@ -1958,11 +2009,11 @@ impl Agent {
                 return Err(stop.into());
             }
             // A page fetched over HTTP was never drawn: a browser opens it to show it.
-            Act::Screenshot if self.page.over_http() => {
+            Act::Action(SessionAction::Screenshot) if self.page.over_http() => {
                 return Err(self.page.needs_browser("the model asked to see the page as drawn".into()).into());
             }
             // Actions planned behind it were planned without the image, which is what the model asked to see first.
-            Act::Screenshot => {
+            Act::Action(SessionAction::Screenshot) => {
                 state.chat.queue.clear();
                 // The model's copy carries each listed control's number; the clean one is kept, as quotes are read
                 // off it. A control in another process's frame has no box, so no number drawn.
@@ -2011,17 +2062,17 @@ impl Agent {
                 }
                 return Ok(None);
             }
-            Act::ReadText { page, from, lines, find } => {
+            Act::Action(SessionAction::ReadText { page, from, lines, find }) => {
                 self.read_text(state, observation, page.as_deref(), *from, *lines, find.as_deref()).await?;
                 return Ok(None);
             }
-            Act::ReadControls { from, count } => {
+            Act::Action(SessionAction::ReadControls { from, count }) => {
                 self.read_controls(state, observation, *from, *count).await?;
                 return Ok(None);
             }
-            Act::Back => Some(decision(Operation::Back, None, None, None)),
+            Act::Action(SessionAction::Back) => Some(decision(Operation::Back, None, None, None)),
             // The modal stands as the control Escape is pressed in, so it is asked about as any key press is.
-            Act::Close => match observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
+            Act::Action(SessionAction::Close) => match observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
                 Some(modal) => {
                     let modal = Control::new("", "dialog", modal, [Operation::Escape]);
                     Some(decision(Operation::Escape, Some(modal), None, Some(Given::Text("Escape".into()))))
@@ -2032,24 +2083,30 @@ impl Agent {
                     return Ok(None);
                 }
             },
-            Act::Wait { seconds } => Some(decision(Operation::Wait, None, None, Some(Given::Seconds(*seconds)))),
-            Act::Dialog => Some(decision(Operation::Dialog, None, None, None)),
-            Act::Goto { url } => {
+            Act::Action(SessionAction::Wait { seconds }) => {
+                Some(decision(Operation::Wait, None, None, Some(Given::Seconds(*seconds))))
+            }
+            Act::Action(SessionAction::Dialog) => Some(decision(Operation::Dialog, None, None, None)),
+            Act::Action(SessionAction::Goto { url }) => {
                 let url = self.linked(state, &observation.url, url);
                 Some(decision(Operation::Navigate, None, Some(url), None))
             }
-            Act::Click { id } => control(id).map(|target| decision(Operation::Click, Some(target), None, None)),
-            Act::Hover { id } => control(id).map(|target| decision(Operation::Hover, Some(target), None, None)),
-            Act::Upload { id, file } => control(id)
+            Act::Action(SessionAction::Click { id }) => {
+                control(id).map(|target| decision(Operation::Click, Some(target), None, None))
+            }
+            Act::Action(SessionAction::Hover { id }) => {
+                control(id).map(|target| decision(Operation::Hover, Some(target), None, None))
+            }
+            Act::Action(SessionAction::Upload { id, file }) => control(id)
                 .map(|target| decision(Operation::Upload, Some(target), None, Some(Given::Text(file.clone())))),
             // A tab that is not open is told as a missing id: the browser refused it and the run ended in error.
-            Act::SwitchTab { tab } => observation
+            Act::Action(SessionAction::SwitchTab { tab }) => observation
                 .tabs
                 .iter()
                 .any(|open| open.id == *tab)
                 .then(|| Decision { tab_id: Some(tab.clone()), ..decision(Operation::SwitchTab, None, None, None) }),
             // A drop target that is not on the page is told as the missing id, as a dragged control would be.
-            Act::Drag { id, to } => match (control(id), on(to)) {
+            Act::Action(SessionAction::Drag { id, to }) => match (control(id), on(to)) {
                 (Some(target), None) => Some(decision(Operation::Drag, Some(target), None, None)),
                 (Some(target), Some(Some(destination))) => Some(Decision {
                     destination: Some(destination),
@@ -2057,23 +2114,25 @@ impl Agent {
                 }),
                 _ => None,
             },
-            Act::Type { id, text } => {
+            Act::Action(SessionAction::Type { id, text }) => {
                 control(id).map(|target| decision(Operation::Fill, Some(target), None, Some(Given::Text(text.clone()))))
             }
             // The new text is worked out once the control is known to take a fill, below.
-            Act::Edit { id, .. } => control(id).map(|target| decision(Operation::Fill, Some(target), None, None)),
-            Act::TypeSecret { id, name } => control(id)
+            Act::Action(SessionAction::Edit { id, .. }) => {
+                control(id).map(|target| decision(Operation::Fill, Some(target), None, None))
+            }
+            Act::Action(SessionAction::TypeSecret { id, name }) => control(id)
                 .map(|target| decision(Operation::Fill, Some(target), None, Some(Given::Secret(name.clone())))),
-            Act::Select { id, option } => control(id)
+            Act::Action(SessionAction::Select { id, option }) => control(id)
                 .map(|target| decision(Operation::Select, Some(target), None, Some(Given::Text(option.clone())))),
-            Act::Scroll { id, down } => {
+            Act::Action(SessionAction::Scroll { id, down }) => {
                 let operation = if *down { Operation::Scroll } else { Operation::ScrollUp };
                 match on(id) {
                     Some(None) => None,
                     target => Some(decision(operation, target.flatten(), None, None)),
                 }
             }
-            Act::Key { id, key } => {
+            Act::Action(SessionAction::Key { id, key }) => {
                 // Escape is pressed in its control and asked about like any other key: as the untargeted Escape step it
                 // went to whatever held focus, unasked, and a widget that discards a draft on Escape lost it ungated.
                 let operation = if key == "Enter" { Operation::Enter } else { Operation::Press };
@@ -2083,7 +2142,7 @@ impl Agent {
         };
         let Some(mut decision) = made else {
             let id = match &act {
-                Act::Drag { id, to: Some(to) } if control(id).is_some() => to.as_str(),
+                Act::Action(SessionAction::Drag { id, to: Some(to) }) if control(id).is_some() => to.as_str(),
                 _ => target_of(&act).unwrap_or_default(),
             };
             self.event("driver_no_control", || {
@@ -2097,7 +2156,7 @@ impl Agent {
             });
             state.chat.queue.clear();
             state.chat.notices.push(match &act {
-                Act::SwitchTab { tab } => Notice::new()
+                Act::Action(SessionAction::SwitchTab { tab }) => Notice::new()
                     .rule("there is no open tab [")
                     .quoted(self, tab)
                     .rule("]; use an id from the Tabs list."),
@@ -2144,7 +2203,7 @@ impl Agent {
             );
             return Ok(None);
         }
-        if let (Act::Edit { id, old, new }, Some(target)) = (&act, &decision.target) {
+        if let (Act::Action(SessionAction::Edit { id, old, new }), Some(target)) = (&act, &decision.target) {
             // A fetched page holds no values to edit: the browser reads the field's value first.
             if self.page.over_http() {
                 let reason = format!("{} can only be edited in a browser", text::repr(&target.label));
@@ -2546,13 +2605,16 @@ mod tests {
         let enter = || {
             let mut chat = planned(&before, Vec::new());
             let id = chat.number("d", "main:1");
-            chat.queue = vec![Act::Key { id, key: "Enter".into() }].into();
+            chat.queue = vec![Act::Action(SessionAction::Key { id, key: "Enter".into() })].into();
             chat.ran(Some(("main:1".into(), "Gödel".into())));
             chat
         };
         let mut chat = enter();
         let holder = chat.number("d", "main:2");
-        assert_eq!(chat.queued(&Redactor::new(), &after), Some(Act::Key { id: holder, key: "Enter".into() }));
+        assert_eq!(
+            chat.queued(&Redactor::new(), &after),
+            Some(Act::Action(SessionAction::Key { id: holder, key: "Enter".into() }))
+        );
         // Focus moved off the field: the plan is dropped as before.
         assert_eq!(enter().queued(&Redactor::new(), &page(&[combobox, suggestion])), None);
         // A form that reused the field for its next step no longer holds the text, and takes no Enter meant for it.
@@ -2566,27 +2628,29 @@ mod tests {
     fn a_planned_id_no_control_has_is_told_missing_and_a_change_as_a_change() {
         let bio = Control::new("main:1", "textbox", "Bio", [Operation::Fill]);
         let before = page(std::slice::from_ref(&bio));
-        let mut chat = planned(&before, vec![Act::Click { id: "*".into() }]);
+        let mut chat = planned(&before, vec![Act::Action(SessionAction::Click { id: "*".into() })]);
         assert_eq!(chat.queued(&Redactor::new(), &before), None);
         assert_eq!(
             chat.notices.iter().map(Notice::text).collect::<Vec<_>>(),
             ["1 planned action(s) were not run: there is no control [*] on the page; use an id listed below."]
         );
         let after = page(&[bio.clone(), Control::new("main:2", "button", "Save", [Operation::Click])]);
-        let mut chat = planned(&before, vec![Act::Click { id: "main:1".into() }]);
+        let mut chat = planned(&before, vec![Act::Action(SessionAction::Click { id: "main:1".into() })]);
         assert_eq!(
             chat.queued(&Redactor::new(), &page(&[Control::new("main:1", "textbox", "Notes", [Operation::Fill])])),
             None
         );
         assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
-        let mut chat = planned(&before, vec![Act::Click { id: "*".into() }]);
+        let mut chat = planned(&before, vec![Act::Action(SessionAction::Click { id: "*".into() })]);
         assert_eq!(chat.queued(&Redactor::new(), &after), None);
         assert!(chat.notices[0].text().contains("no control [*]"), "{:?}", chat.notices);
-        let mut chat = planned(&before, vec![Act::Type { id: "main:1".into(), text: "x".into() }]);
+        let mut chat =
+            planned(&before, vec![Act::Action(SessionAction::Type { id: "main:1".into(), text: "x".into() })]);
         assert!(chat.queued(&Redactor::new(), &before).is_some());
         assert!(chat.notices.is_empty());
         // A drag names two controls, and a destination no control has is as missing as a target.
-        let mut chat = planned(&before, vec![Act::Drag { id: "main:1".into(), to: Some("*".into()) }]);
+        let mut chat =
+            planned(&before, vec![Act::Action(SessionAction::Drag { id: "main:1".into(), to: Some("*".into()) })]);
         assert_eq!(chat.queued(&Redactor::new(), &before), None);
         assert!(chat.notices[0].text().contains("there is no control [*]"), "{:?}", chat.notices);
     }
@@ -2599,7 +2663,7 @@ mod tests {
         let mut disabled = save.clone();
         disabled.disabled = Some(true);
         disabled.operations.clear();
-        let click = || vec![Act::Click { id: "main:1".into() }];
+        let click = || vec![Act::Action(SessionAction::Click { id: "main:1".into() })];
         let mut chat = planned(&page(std::slice::from_ref(&save)), click());
         assert_eq!(chat.queued(&Redactor::new(), &page(std::slice::from_ref(&disabled))), None);
         assert!(chat.notices[0].text().contains("because the page changed"), "{:?}", chat.notices);
@@ -2615,7 +2679,7 @@ mod tests {
         let bike = Control::new("main:2", "button", "Add to cart", [Operation::Click]);
         let next = Control::new("main:3", "button", "Next", [Operation::Click]);
         let before = page(&[add.clone(), bike.clone(), next.clone()]);
-        let click = |id: &str| Act::Click { id: id.into() };
+        let click = |id: &str| Act::Action(SessionAction::Click { id: id.into() });
         let relabelled = |control: &Control, label: &str| Control { label: label.into(), ..control.clone() };
         let mut chat = planned(&before, vec![click("main:2"), click("main:3")]);
         let after = page(&[relabelled(&add, "Remove"), bike.clone(), next.clone()]);
@@ -2820,10 +2884,46 @@ mod tests {
             {"tool":"key","id":"5","key":"Enter"},{"tool":"wait","seconds":5},{"tool":"give_up","status":"needs_login","reason":"wall"}]}"#;
         let value = (Actions { record: None }).validate_json(text).unwrap();
         let turn: Turn = serde_json::from_value(value).unwrap();
-        assert_eq!(turn.actions[0], Act::Click { id: "4".into() });
-        assert_eq!(turn.actions[2], Act::Key { id: "5".into(), key: "Enter".into() });
-        assert_eq!(turn.actions[3], Act::Wait { seconds: 5.0 });
-        assert_eq!(turn.actions[4], Act::GiveUp { status: GiveUp::NeedsLogin, reason: "wall".into() });
+        assert_eq!(turn.actions[0], Act::Action(SessionAction::Click { id: "4".into() }));
+        assert_eq!(turn.actions[2], Act::Action(SessionAction::Key { id: "5".into(), key: "Enter".into() }));
+        assert_eq!(turn.actions[3], Act::Action(SessionAction::Wait { seconds: 5.0 }));
+        assert_eq!(
+            turn.actions[4],
+            Act::Terminal(TerminalAct::GiveUp { status: GiveUp::NeedsLogin, reason: "wall".into() })
+        );
+    }
+
+    #[test]
+    fn act_round_trips_all_nineteen_session_actions_and_terminal_actions() {
+        let cases: Vec<Act> = vec![
+            Act::Action(SessionAction::Click { id: "1".into() }),
+            Act::Action(SessionAction::Type { id: "2".into(), text: "hello".into() }),
+            Act::Action(SessionAction::Edit { id: "3".into(), old: "a".into(), new: "b".into() }),
+            Act::Action(SessionAction::TypeSecret { id: "4".into(), name: "pw".into() }),
+            Act::Action(SessionAction::Select { id: "5".into(), option: "US".into() }),
+            Act::Action(SessionAction::Key { id: "6".into(), key: "Enter".into() }),
+            Act::Action(SessionAction::Scroll { id: Some("7".into()), down: true }),
+            Act::Action(SessionAction::Goto { url: "https://example.test/".into() }),
+            Act::Action(SessionAction::Drag { id: "8".into(), to: Some("9".into()) }),
+            Act::Action(SessionAction::Upload { id: "10".into(), file: "report.pdf".into() }),
+            Act::Action(SessionAction::Hover { id: "11".into() }),
+            Act::Action(SessionAction::SwitchTab { tab: "tab-2".into() }),
+            Act::Action(SessionAction::Back),
+            Act::Action(SessionAction::ReadText { page: None, from: 1, lines: 50, find: Some("price".into()) }),
+            Act::Action(SessionAction::ReadControls { from: 1, count: 20 }),
+            Act::Action(SessionAction::Close),
+            Act::Action(SessionAction::Screenshot),
+            Act::Action(SessionAction::Wait { seconds: 2.5 }),
+            Act::Action(SessionAction::Dialog),
+            Act::Terminal(TerminalAct::Done { answer: vec![], numbered: false, data: None, cites: vec![] }),
+            Act::Terminal(TerminalAct::GiveUp { status: GiveUp::Refused, reason: "no".into() }),
+        ];
+        for act in cases {
+            let wire = serde_json::to_value(&act).unwrap();
+            assert!(wire.get("tool").is_some(), "{wire}");
+            let back: Act = serde_json::from_value(wire).unwrap();
+            assert_eq!(back, act);
+        }
     }
 
     #[test]
@@ -2833,7 +2933,10 @@ mod tests {
         assert!(SYSTEM.contains("is quoted as one passage you read off it that names what the value belongs to"));
         let value =
             (Actions { record: None }).validate_json(r#"{"next":"","actions":[{"tool":"screenshot"}]}"#).unwrap();
-        assert_eq!(serde_json::from_value::<Turn>(value).unwrap().actions, vec![Act::Screenshot]);
+        assert_eq!(
+            serde_json::from_value::<Turn>(value).unwrap().actions,
+            vec![Act::Action(SessionAction::Screenshot)]
+        );
         let mut messages = [Message::user("one"), Message::user("two"), Message::user("three")];
         for at in 0..3 {
             attach(&mut messages[..=at], vec![at as u8]);
@@ -2890,7 +2993,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_value::<Turn>(value).unwrap().actions,
-            vec![Act::Edit { id: "3".into(), old: "a".into(), new: String::new() }]
+            vec![Act::Action(SessionAction::Edit { id: "3".into(), old: "a".into(), new: String::new() })]
         );
     }
 

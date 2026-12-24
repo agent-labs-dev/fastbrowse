@@ -1,5 +1,6 @@
 //! How a run ends: the driver calls done, and the answer is what it quoted, each quote found in what was read.
 
+use fastbrowse_core::llm::LLMError;
 use fastbrowse_core::models::{Decider, Evidence, Operation, RunResult, Status, StepOutcome, UntilCheck};
 use fastbrowse_core::page::Observation;
 use fastbrowse_core::py::text;
@@ -325,7 +326,13 @@ impl Agent {
             }
         }
         let reading =
-            crate::retrieval::read_image(&*self.llm, &self.model_task(state), png.clone(), Some(&state.ledger)).await?;
+            match crate::retrieval::read_image(&*self.llm, &self.model_task(state), png.clone(), Some(&state.ledger))
+                .await
+            {
+                Ok(reading) => reading,
+                Err(crate::error::AgentError::Llm(LLMError::Unconfigured)) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
         state.ledger.record([reading.cost.clone()])?;
         // A look is never in the text layer, so only a reading of text can merely repeat it.
         let reading_text = reading.data.text.filter(|text| {
@@ -373,7 +380,20 @@ impl Agent {
                 let steps = state.executed_steps();
                 let checked =
                     written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps);
-                self.trace.phase("tally", checked).await?.advice
+                let checked = match self.trace.phase("tally", checked).await {
+                    Ok(checked) => checked,
+                    Err(crate::error::AgentError::Llm(LLMError::Unconfigured)) => {
+                        self.refuse(
+                            state,
+                            Notice::new().rule(
+                                "no LLM is configured to compute tallies for this answer; supply direct cited claims or configure an LLM.",
+                            ),
+                        );
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                checked.advice
             }
             _ => None,
         };
@@ -391,14 +411,40 @@ impl Agent {
             let steps = state.executed_steps();
             let answer =
                 written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps);
-            Some(self.trace.phase("tally", answer).await?)
+            let answer = match self.trace.phase("tally", answer).await {
+                Ok(answer) => answer,
+                Err(crate::error::AgentError::Llm(LLMError::Unconfigured)) => {
+                    self.refuse(
+                        state,
+                        Notice::new().rule(
+                            "no LLM is configured to compute tallies for this answer; supply direct cited claims or configure an LLM.",
+                        ),
+                    );
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            Some(answer)
         } else if state.compose {
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
             let steps = state.executed_steps();
             let screenshot = self.screenshot(intent);
             let composed =
                 compose_answer(&*self.jev, &*self.llm, &task, &notes, Some(&ledger), reports, screenshot, &steps);
-            Some(self.trace.phase("compose", composed).await?)
+            let composed = match self.trace.phase("compose", composed).await {
+                Ok(composed) => composed,
+                Err(crate::error::AgentError::Llm(LLMError::Unconfigured)) => {
+                    self.refuse(
+                        state,
+                        Notice::new().rule(
+                            "no LLM is configured to compose an answer from notes; supply cited claims in `answer` or configure an LLM.",
+                        ),
+                    );
+                    return Ok(None);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            Some(composed)
         } else {
             draft_answer(&state.notes)
         };

@@ -52,6 +52,12 @@ public sealed record Authorization
     public bool? IrreversibleActions { get; init; }
 }
 
+public sealed record BackAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+}
+
 /// <summary>
 /// Sent once, when the browser is open and before the first step.
 /// </summary>
@@ -254,6 +260,21 @@ public sealed record Citation
     public required string DeepLink { get; init; }
 }
 
+public sealed record ClickAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+}
+
+public sealed record CloseAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+}
+
 /// <summary>
 /// The Browser Use Cloud region a cloud browser runs in.
 /// </summary>
@@ -374,6 +395,39 @@ public enum Decider
     Code,
 }
 
+public sealed record DialogAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+}
+
+public sealed record DragAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("to")]
+    public string? To { get; init; }
+}
+
+public sealed record EditAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("old")]
+    public required string Old { get; init; }
+
+    [JsonPropertyName("new")]
+    public required string New { get; init; }
+}
+
 public sealed record Evidence
 {
     [JsonPropertyName("source_id")]
@@ -445,6 +499,24 @@ public enum FactReader
     LlmQuote,
 }
 
+public sealed record GotoAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("url")]
+    public required string Url { get; init; }
+}
+
+public sealed record HoverAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+}
+
 /// <summary>
 /// Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
 /// of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
@@ -506,6 +578,18 @@ public enum JevPurpose
     Verify,
     [JsonStringEnumMemberName("tally_need")]
     TallyNeed,
+}
+
+public sealed record KeyAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("key")]
+    public required string Key { get; init; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<LLMPurpose>))]
@@ -639,6 +723,36 @@ public enum Operation
     Done,
     [JsonStringEnumMemberName("navigate")]
     Navigate,
+}
+
+public sealed record ReadControlsAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("from")]
+    public required long From { get; init; }
+
+    [JsonPropertyName("count")]
+    public required long Count { get; init; }
+}
+
+public sealed record ReadTextAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("page")]
+    public string? Page { get; init; }
+
+    [JsonPropertyName("from")]
+    public required long From { get; init; }
+
+    [JsonPropertyName("lines")]
+    public required long Lines { get; init; }
+
+    [JsonPropertyName("find")]
+    public string? Find { get; init; }
 }
 
 /// <summary>
@@ -968,6 +1082,24 @@ public sealed record RunUntilParams
     public required string Url { get; init; }
 }
 
+public sealed record ScreenshotAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+}
+
+public sealed record ScrollAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public string? Id { get; init; }
+
+    [JsonPropertyName("down")]
+    public required bool Down { get; init; }
+}
+
 public sealed record SecretRef
 {
     [JsonPropertyName("name")]
@@ -993,6 +1125,416 @@ public sealed record SecretsResolveParams
 
     [JsonPropertyName("origin")]
     public required string Origin { get; init; }
+}
+
+public sealed record SelectAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("option")]
+    public required string Option { get; init; }
+}
+
+/// <summary>
+/// Execute one or more browser actions in an open session.
+/// </summary>
+public sealed record SessionActParams
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("actions")]
+    public required IReadOnlyList<JsonElement> Actions { get; init; }
+}
+
+/// <summary>
+/// The reply of <c>session/act</c>: which actions ran, why the batch stopped, and the resulting page.
+/// </summary>
+public sealed record SessionActResult
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("stop_reason")]
+    public required SessionStopReason StopReason { get; init; }
+
+    [JsonPropertyName("stopped_at")]
+    public long? StoppedAt { get; init; }
+
+    [JsonPropertyName("ran")]
+    public required IReadOnlyList<SessionRanAction> Ran { get; init; }
+
+    [JsonPropertyName("page")]
+    public required SessionPage Page { get; init; }
+
+    [JsonPropertyName("terminal_result")]
+    public RunResult? TerminalResult { get; init; }
+}
+
+/// <summary>
+/// What happened to one action in a <c>session/act</c> batch.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SessionActionOutcome>))]
+public enum SessionActionOutcome
+{
+    [JsonStringEnumMemberName("executed")]
+    Executed,
+    [JsonStringEnumMemberName("refused")]
+    Refused,
+    [JsonStringEnumMemberName("failed")]
+    Failed,
+    [JsonStringEnumMemberName("redrawn")]
+    Redrawn,
+    [JsonStringEnumMemberName("read")]
+    Read,
+    [JsonStringEnumMemberName("screenshot")]
+    Screenshot,
+}
+
+/// <summary>
+/// One claim supplied by an external driver at <c>session/done</c>, citing verbatim page quotes.
+/// </summary>
+public sealed record SessionClaim
+{
+    [JsonPropertyName("text")]
+    public required string Text { get; init; }
+
+    [JsonPropertyName("quotes")]
+    public required IReadOnlyList<string> Quotes { get; init; }
+
+    [JsonPropertyName("pages")]
+    public IReadOnlyList<string>? Pages { get; init; }
+
+    [JsonPropertyName("tally")]
+    public JsonElement? Tally { get; init; }
+
+    [JsonPropertyName("within")]
+    public JsonElement? Within { get; init; }
+}
+
+/// <summary>
+/// Close an open session and release its browser and recording.
+/// </summary>
+public sealed record SessionCloseParams
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+}
+
+/// <summary>
+/// The reply of <c>session/close</c>: the final <c>RunResult</c> or a <c>CancellationReceipt</c>.
+/// </summary>
+public sealed record SessionCloseResult
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("result")]
+    public RunResult? Result { get; init; }
+
+    [JsonPropertyName("receipt")]
+    public CancellationReceipt? Receipt { get; init; }
+}
+
+/// <summary>
+/// The passages one top-level field of <c>data</c> came from, quoted verbatim from shown pages.
+/// </summary>
+public sealed record SessionDataCite
+{
+    [JsonPropertyName("field")]
+    public required string Field { get; init; }
+
+    [JsonPropertyName("quotes")]
+    public required IReadOnlyList<string> Quotes { get; init; }
+}
+
+/// <summary>
+/// Propose completion of an open session with cited claims and optional structured data.
+/// </summary>
+public sealed record SessionDoneParams
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("answer")]
+    public IReadOnlyList<SessionClaim>? Answer { get; init; }
+
+    [JsonPropertyName("numbered")]
+    public bool? Numbered { get; init; }
+
+    [JsonPropertyName("data")]
+    public JsonElement? Data { get; init; }
+
+    [JsonPropertyName("cites")]
+    public IReadOnlyList<SessionDataCite>? Cites { get; init; }
+}
+
+/// <summary>
+/// The reply of <c>session/done</c>: either an accepted terminal <c>RunResult</c>, or a refusal with notices.
+/// </summary>
+public sealed record SessionDoneResult
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("accepted")]
+    public required bool Accepted { get; init; }
+
+    [JsonPropertyName("page")]
+    public SessionPage? Page { get; init; }
+
+    [JsonPropertyName("result")]
+    public RunResult? Result { get; init; }
+}
+
+/// <summary>
+/// End an open session with a non-complete status and reason.
+/// </summary>
+public sealed record SessionGiveUpParams
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("status")]
+    public required SessionGiveUpStatus Status { get; init; }
+
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+}
+
+/// <summary>
+/// The reply of <c>session/give_up</c>: the terminal <c>RunResult</c>.
+/// </summary>
+public sealed record SessionGiveUpResult
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("result")]
+    public required RunResult Result { get; init; }
+}
+
+/// <summary>
+/// Why an external driver gives up on a session short of <c>done</c>.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SessionGiveUpStatus>))]
+public enum SessionGiveUpStatus
+{
+    [JsonStringEnumMemberName("needs_login")]
+    NeedsLogin,
+    [JsonStringEnumMemberName("needs_input")]
+    NeedsInput,
+    [JsonStringEnumMemberName("bot_check")]
+    BotCheck,
+    [JsonStringEnumMemberName("refused")]
+    Refused,
+    [JsonStringEnumMemberName("site_failed")]
+    SiteFailed,
+}
+
+/// <summary>
+/// Open an externally driven browser session and return the initial masked page.
+/// </summary>
+public sealed record SessionOpenParams
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("secrets")]
+    public IReadOnlyList<SecretRef>? Secrets { get; init; }
+
+    [JsonPropertyName("frames")]
+    public bool? Frames { get; init; }
+
+    [JsonPropertyName("until")]
+    public bool? Until { get; init; }
+
+    [JsonPropertyName("authorize")]
+    public bool? Authorize { get; init; }
+
+    [JsonPropertyName("task")]
+    public required string Task { get; init; }
+
+    [JsonPropertyName("start")]
+    public string? Start { get; init; }
+
+    [JsonPropertyName("context")]
+    public string? Context { get; init; }
+
+    [JsonPropertyName("inputs")]
+    public IReadOnlyDictionary<string, string>? Inputs { get; init; }
+
+    [JsonPropertyName("attachments")]
+    public IReadOnlyList<RunAttachment>? Attachments { get; init; }
+
+    [JsonPropertyName("limits")]
+    public Limits? Limits { get; init; }
+
+    [JsonPropertyName("authorization")]
+    public Authorization? Authorization { get; init; }
+
+    [JsonPropertyName("output_schema")]
+    public JsonElement? OutputSchema { get; init; }
+
+    [JsonPropertyName("downloads")]
+    public string? Downloads { get; init; }
+
+    [JsonPropertyName("record")]
+    public string? Record { get; init; }
+
+    [JsonPropertyName("cursor")]
+    public bool? Cursor { get; init; }
+
+    [JsonPropertyName("local")]
+    public bool? Local { get; init; }
+
+    [JsonPropertyName("launch")]
+    public bool? Launch { get; init; }
+
+    [JsonPropertyName("chrome")]
+    public LocalChrome? Chrome { get; init; }
+
+    [JsonPropertyName("cloud_profile")]
+    public string? CloudProfile { get; init; }
+
+    [JsonPropertyName("cdp_url")]
+    public string? CdpUrl { get; init; }
+
+    [JsonPropertyName("cdp_port")]
+    public long? CdpPort { get; init; }
+
+    [JsonPropertyName("attach")]
+    public bool? Attach { get; init; }
+
+    [JsonPropertyName("target_match")]
+    public string? TargetMatch { get; init; }
+
+    [JsonPropertyName("foreground")]
+    public bool? Foreground { get; init; }
+
+    [JsonPropertyName("proxy_country")]
+    public string? ProxyCountry { get; init; }
+
+    [JsonPropertyName("viewport")]
+    public IReadOnlyList<long>? Viewport { get; init; }
+
+    [JsonPropertyName("cloud_extensions")]
+    public IReadOnlyList<string>? CloudExtensions { get; init; }
+
+    [JsonPropertyName("cloud_timeout_minutes")]
+    public long? CloudTimeoutMinutes { get; init; }
+
+    [JsonPropertyName("cloud_region")]
+    public CloudRegion? CloudRegion { get; init; }
+
+    [JsonPropertyName("cloud_allow_resizing")]
+    public bool? CloudAllowResizing { get; init; }
+
+    [JsonPropertyName("cloud_network_policy_id")]
+    public string? CloudNetworkPolicyId { get; init; }
+
+    [JsonPropertyName("cloud_solve_captchas")]
+    public bool? CloudSolveCaptchas { get; init; }
+
+    [JsonPropertyName("cloud_pdf_renderer_enabled")]
+    public bool? CloudPdfRendererEnabled { get; init; }
+
+    [JsonPropertyName("cloud_no_proxy")]
+    public bool? CloudNoProxy { get; init; }
+
+    [JsonPropertyName("cloud_metadata")]
+    public IReadOnlyDictionary<string, string>? CloudMetadata { get; init; }
+
+    [JsonPropertyName("allowed_origins")]
+    public IReadOnlyList<string>? AllowedOrigins { get; init; }
+
+    [JsonPropertyName("fetch")]
+    public bool? Fetch { get; init; }
+
+    [JsonPropertyName("browser")]
+    public bool? Browser { get; init; }
+
+    [JsonPropertyName("extension")]
+    public bool? Extension { get; init; }
+
+    [JsonPropertyName("extension_browser")]
+    public string? ExtensionBrowser { get; init; }
+}
+
+/// <summary>
+/// The reply of <c>session/open</c>: the initial masked page and any immediate terminal result.
+/// </summary>
+public sealed record SessionOpenResult
+{
+    [JsonPropertyName("session_id")]
+    public required string SessionId { get; init; }
+
+    [JsonPropertyName("page")]
+    public required SessionPage Page { get; init; }
+
+    [JsonPropertyName("terminal_result")]
+    public RunResult? TerminalResult { get; init; }
+}
+
+/// <summary>
+/// The masked page state returned to an external driver after opening, acting, or a refused <c>done</c>.
+/// </summary>
+public sealed record SessionPage
+{
+    [JsonPropertyName("url")]
+    public required string Url { get; init; }
+
+    [JsonPropertyName("title")]
+    public required string Title { get; init; }
+
+    [JsonPropertyName("rendered")]
+    public required string Rendered { get; init; }
+
+    [JsonPropertyName("notices")]
+    public required IReadOnlyList<string> Notices { get; init; }
+
+    [JsonPropertyName("screenshot")]
+    public string? Screenshot { get; init; }
+
+    [JsonPropertyName("step")]
+    public required long Step { get; init; }
+}
+
+/// <summary>
+/// One action from a <c>session/act</c> request that ran, paired with its input index and outcome.
+/// </summary>
+public sealed record SessionRanAction
+{
+    [JsonPropertyName("index")]
+    public required long Index { get; init; }
+
+    [JsonPropertyName("action")]
+    public required JsonElement Action { get; init; }
+
+    [JsonPropertyName("outcome")]
+    public required SessionActionOutcome Outcome { get; init; }
+}
+
+/// <summary>
+/// Why an externally driven action batch stopped.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SessionStopReason>))]
+public enum SessionStopReason
+{
+    [JsonStringEnumMemberName("completed")]
+    Completed,
+    [JsonStringEnumMemberName("page_changed")]
+    PageChanged,
+    [JsonStringEnumMemberName("refused")]
+    Refused,
+    [JsonStringEnumMemberName("screenshot")]
+    Screenshot,
+    [JsonStringEnumMemberName("terminal")]
+    Terminal,
 }
 
 public sealed record SourceControl
@@ -1198,6 +1740,60 @@ public sealed record StepResult
     public IReadOnlyList<string>? SteerIds { get; init; }
 }
 
+public sealed record SwitchTabAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("tab")]
+    public required string Tab { get; init; }
+}
+
+public sealed record TypeAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("text")]
+    public required string Text { get; init; }
+}
+
+public sealed record TypeSecretAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+}
+
+public sealed record UploadAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("file")]
+    public required string File { get; init; }
+}
+
+public sealed record WaitAction
+{
+    [JsonPropertyName("tool")]
+    public string? Tool { get; init; }
+
+    [JsonPropertyName("seconds")]
+    public required double Seconds { get; init; }
+}
+
 /// <summary>
 /// The wall a <c>needs_login</c> or <c>blocked</c> run stopped at, typed so a caller can route it without parsing <c>error</c>.
 /// </summary>
@@ -1247,12 +1843,17 @@ public enum WallKind
 public static class ProtocolConstants
 {
     /// <summary>The version of the wire format this client speaks.</summary>
-    public const int Version = 11;
+    public const int Version = 12;
 
     public const string MethodInitialize = "initialize";
     public const string MethodRun = "run";
     public const string MethodRunCancel = "run/cancel";
     public const string MethodRunSteer = "run/steer";
+    public const string MethodSessionOpen = "session/open";
+    public const string MethodSessionAct = "session/act";
+    public const string MethodSessionDone = "session/done";
+    public const string MethodSessionGiveUp = "session/give_up";
+    public const string MethodSessionClose = "session/close";
     public const string MethodShutdown = "shutdown";
 
     public const string ServerMethodRunAuthorize = "run/authorize";

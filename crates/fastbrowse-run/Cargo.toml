@@ -26,6 +26,7 @@ indexmap = "2.14.2"
 percent-encoding = "2.3.2"
 # The Public Suffix List, which refuses a cookie a site sets for every site under a suffix.
 psl = "2.1.258"
+serde = "1.0.229"
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "macros", "sync", "fs", "process", "io-util"] }
 url = "2.5.9"

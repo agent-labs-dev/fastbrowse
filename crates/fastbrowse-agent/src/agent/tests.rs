@@ -2546,7 +2546,10 @@ async fn test_a_give_up_after_a_failed_send_keeps_the_status_and_carries_the_sen
     state.site_failure = Some(SiteFailure { sent: true, ..SiteFailure::http("https://example.test/message", 503, 0) });
     let agent =
         Agent::new(Arc::new(FinishPage(page.clone())), Arc::new(ScriptedJev::new(vec![])), Arc::new(ScriptedLLM));
-    let give_up = super::driver::Act::GiveUp { status: super::driver::GiveUp::NeedsLogin, reason: "sign-in".into() };
+    let give_up = super::driver::Act::Terminal(super::driver::TerminalAct::GiveUp {
+        status: super::driver::GiveUp::NeedsLogin,
+        reason: "sign-in".into(),
+    });
 
     let result = agent.dispatch(&mut state, &page, give_up, None, None).await;
     assert!(
@@ -2567,12 +2570,12 @@ async fn test_a_refused_done_leaves_no_data_in_the_chat() {
         &json!({"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}),
     )
     .unwrap();
-    let done = super::driver::Act::Done {
+    let done = super::driver::Act::Terminal(super::driver::TerminalAct::Done {
         answer: Vec::new(),
         numbered: false,
         data: Some(json!({"label": "Date"})),
         cites: vec![super::driver::DataCite { field: "label".into(), quotes: vec!["text no page shows".into()] }],
-    };
+    });
     let result = agent.dispatch(&mut state, &page, done, Some(&model), None).await;
     assert!(matches!(result, Ok(None)), "{result:?}");
     assert!(state.chat.data.is_none(), "{:?}", state.chat.data);
@@ -3852,7 +3855,10 @@ async fn test_a_give_up_on_a_page_that_reports_a_failure_keeps_the_status() {
     let page = observation(&[apply.clone(), button("Next")]);
     state.site_failure =
         Some(SiteFailure { url: page.url.clone(), cause: FailureCause::Reported, since: 0, sent: false });
-    let give_up = super::driver::Act::GiveUp { status: super::driver::GiveUp::NeedsInput, reason: "Apply".into() };
+    let give_up = super::driver::Act::Terminal(super::driver::TerminalAct::GiveUp {
+        status: super::driver::GiveUp::NeedsInput,
+        reason: "Apply".into(),
+    });
     let error = agent.dispatch(&mut state, &page, give_up, None, None).await.err();
     assert!(
         matches!(error, Some(Flow::Stop(ref stop)) if stop.status == Status::NeedsInput && stop.retryable && stop.rule == "SiteFailure/reported"),
@@ -5646,7 +5652,9 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
     let login = Observation { response_status: Some(200), ..at("https://mods.test/login", &[]) };
     let agent =
         Agent::new(Arc::new(Screenshots::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
-    let give_up = |status| super::driver::Act::GiveUp { status, reason: "sign in first".into() };
+    let give_up = |status| {
+        super::driver::Act::Terminal(super::driver::TerminalAct::GiveUp { status, reason: "sign in first".into() })
+    };
     let mut state = run_state();
     agent.note_effect(&mut state, &failed);
     let stop = match agent.dispatch(&mut state, &failed, give_up(super::driver::GiveUp::Refused), None, None).await {
@@ -5683,8 +5691,8 @@ async fn a_give_up_after_leaving_a_failed_page_keeps_the_drivers_status() {
 /// as the agent's own result (#1878).
 #[tokio::test]
 async fn a_site_failed_give_up_names_an_outage_only_when_one_was_seen() {
-    use super::driver::{Act, GiveUp};
-    let give_up = || Act::GiveUp { status: GiveUp::SiteFailed, reason: "no results".into() };
+    use super::driver::{Act, GiveUp, TerminalAct};
+    let give_up = || Act::Terminal(TerminalAct::GiveUp { status: GiveUp::SiteFailed, reason: "no results".into() });
     for (response, pick, expected) in [
         (200, "site_failed", (true, "SiteFailure/reported")),
         (200, "", (true, "Chat/give-up")),
@@ -5709,11 +5717,12 @@ async fn a_site_failed_give_up_names_an_outage_only_when_one_was_seen() {
 /// fetched without scripts still goes to a browser first.
 #[tokio::test]
 async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_check() {
-    use super::driver::{Act, GiveUp};
+    use super::driver::{Act, GiveUp, TerminalAct};
     let page = at("https://shop.test/", &[]);
     let agent =
         Agent::new(Arc::new(Unfetchable::default()), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
-    let give_up = |status| Act::GiveUp { status, reason: "the footer prohibits scraping".into() };
+    let give_up =
+        |status| Act::Terminal(TerminalAct::GiveUp { status, reason: "the footer prohibits scraping".into() });
     // needs_login included: a browser run would resume the same give-up from the conversation it inherits.
     for status in [GiveUp::Refused, GiveUp::NeedsInput, GiveUp::NeedsLogin, GiveUp::SiteFailed] {
         let mut state = run_state();
@@ -5731,12 +5740,13 @@ async fn a_give_up_over_http_escalates_to_a_browser_only_when_it_names_a_bot_che
 /// browser. A challenge page served over HTTP was fetched a second time and then worked around.
 #[tokio::test]
 async fn test_a_goto_to_the_fetched_pages_own_address_opens_it_in_a_browser() {
-    use super::driver::Act;
+    use fastbrowse_core::protocol::SessionAction;
+    let goto = |address: &str| super::driver::Act::Action(SessionAction::Goto { url: address.into() });
     let page = at("https://shop.test/basket", &[]);
     for address in ["https://shop.test/basket", "/basket"] {
         let fetched = Arc::new(Unfetchable { opens: true, ..Default::default() });
         let agent = Agent::new(fetched.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
-        let ended = agent.dispatch(&mut run_state(), &page, Act::Goto { url: address.into() }, None, None).await;
+        let ended = agent.dispatch(&mut run_state(), &page, goto(address), None, None).await;
         assert!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), "{address}: {ended:?}");
         assert_eq!(*fetched.opened.lock().unwrap(), Vec::<String>::new(), "{address}: not fetched again");
     }

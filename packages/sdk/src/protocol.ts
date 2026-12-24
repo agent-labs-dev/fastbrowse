@@ -104,6 +104,38 @@ export type Status = 'complete' | 'needs_login' | 'blocked' | 'needs_input' | 'b
  * What a sign-in or bot wall asks of the person who has to get the run past it.
  */
 export type WallKind = 'password' | 'one_time_code' | 'sign_in' | 'bot_check';
+export type SessionAction =
+  | ClickAction
+  | TypeAction
+  | EditAction
+  | TypeSecretAction
+  | SelectAction
+  | KeyAction
+  | ScrollAction
+  | GotoAction
+  | DragAction
+  | UploadAction
+  | HoverAction
+  | SwitchTabAction
+  | BackAction
+  | ReadTextAction
+  | ReadControlsAction
+  | CloseAction
+  | ScreenshotAction
+  | WaitAction
+  | DialogAction;
+/**
+ * Why an externally driven action batch stopped.
+ */
+export type SessionStopReason = 'completed' | 'page_changed' | 'refused' | 'screenshot' | 'terminal';
+/**
+ * What happened to one action in a `session/act` batch.
+ */
+export type SessionActionOutcome = 'executed' | 'refused' | 'failed' | 'redrawn' | 'read' | 'screenshot';
+/**
+ * Why an external driver gives up on a session short of `done`.
+ */
+export type SessionGiveUpStatus = 'needs_login' | 'needs_input' | 'bot_check' | 'refused' | 'site_failed';
 export interface Artifact {
   kind: ArtifactKind;
   name: string;
@@ -120,6 +152,9 @@ export interface Authorization {
    * Allow submit/pay/delete/send style actions without pausing for confirmation.
    */
   irreversible_actions?: boolean;
+}
+export interface BackAction {
+  tool: 'back';
 }
 /**
  * Sent once, when the browser is open and before the first step.
@@ -292,6 +327,27 @@ export interface Citation {
   quote: string;
   deep_link: string;
 }
+export interface ClickAction {
+  tool: 'click';
+  id: string;
+}
+export interface CloseAction {
+  tool: 'close';
+}
+export interface DialogAction {
+  tool: 'dialog';
+}
+export interface DragAction {
+  tool: 'drag';
+  id: string;
+  to?: string | null;
+}
+export interface EditAction {
+  tool: 'edit';
+  id: string;
+  old: string;
+  new: string;
+}
 export interface Error {
   code: ErrorCode;
   message: string;
@@ -344,6 +400,14 @@ export interface Link {
   end: number;
   href: string;
 }
+export interface GotoAction {
+  tool: 'goto';
+  url: string;
+}
+export interface HoverAction {
+  tool: 'hover';
+  id: string;
+}
 /**
  * Sent when the run starts holding its images back, at most once for each reason: the holds that last to the end
  * of the run (an address credential, a secret typed) and the start's secret, which lasts only until a reading of
@@ -366,6 +430,11 @@ export interface InitializeParams {
 export interface InitializeResult {
   protocol_version: number;
   fastbrowse_version: string;
+}
+export interface KeyAction {
+  tool: 'key';
+  id: string;
+  key: string;
 }
 export interface Limits {
   /**
@@ -416,6 +485,18 @@ export interface Notification {
  * A method's params. An unknown field is refused, so a misspelled option is never dropped in silence.
  */
 export interface Params {}
+export interface ReadControlsAction {
+  tool: 'read_controls';
+  from: number;
+  count: number;
+}
+export interface ReadTextAction {
+  tool: 'read_text';
+  page?: string | null;
+  from: number;
+  lines: number;
+  find?: string | null;
+}
 /**
  * A call in either direction. One without an id is a notification and gets no reply.
  */
@@ -630,6 +711,14 @@ export interface RunUntilParams {
   run_id: string;
   url: string;
 }
+export interface ScreenshotAction {
+  tool: 'screenshot';
+}
+export interface ScrollAction {
+  tool: 'scroll';
+  id?: string | null;
+  down: boolean;
+}
 /**
  * The params of `secrets/resolve`: one value the run is about to type. The reply is the value, or null.
  */
@@ -637,6 +726,11 @@ export interface SecretsResolveParams {
   run_id: string;
   name: string;
   origin: string;
+}
+export interface SelectAction {
+  tool: 'select';
+  id: string;
+  option: string;
 }
 /**
  * A call from the server that the client answers, with a `Response` or an `ErrorResponse` carrying its id.
@@ -649,6 +743,194 @@ export interface ServerRequest {
   id: number;
   method: ServerMethod;
   params: unknown;
+}
+/**
+ * Execute one or more browser actions in an open session.
+ */
+export interface SessionActParams {
+  session_id: string;
+  /**
+   * @minItems 1
+   */
+  actions: [SessionAction, ...SessionAction[]];
+}
+export interface TypeAction {
+  tool: 'type';
+  id: string;
+  text: string;
+}
+export interface TypeSecretAction {
+  tool: 'type_secret';
+  id: string;
+  name: string;
+}
+export interface UploadAction {
+  tool: 'upload';
+  id: string;
+  file: string;
+}
+export interface SwitchTabAction {
+  tool: 'switch_tab';
+  tab: string;
+}
+export interface WaitAction {
+  tool: 'wait';
+  seconds: number;
+}
+/**
+ * The reply of `session/act`: which actions ran, why the batch stopped, and the resulting page.
+ */
+export interface SessionActResult {
+  session_id: string;
+  stop_reason: SessionStopReason;
+  stopped_at: number | null;
+  ran: SessionRanAction[];
+  page: SessionPage;
+  terminal_result: RunResult | null;
+}
+/**
+ * One action from a `session/act` request that ran, paired with its input index and outcome.
+ */
+export interface SessionRanAction {
+  index: number;
+  action: SessionAction;
+  outcome: SessionActionOutcome;
+}
+/**
+ * The masked page state returned to an external driver after opening, acting, or a refused `done`.
+ */
+export interface SessionPage {
+  url: string;
+  title: string;
+  rendered: string;
+  notices: string[];
+  screenshot: string | null;
+  step: number;
+}
+/**
+ * One claim supplied by an external driver at `session/done`, citing verbatim page quotes.
+ */
+export interface SessionClaim {
+  text: string;
+  quotes: string[];
+  pages?: string[];
+  tally?: unknown;
+  within?: unknown;
+}
+/**
+ * Close an open session and release its browser and recording.
+ */
+export interface SessionCloseParams {
+  session_id: string;
+}
+/**
+ * The reply of `session/close`: the final `RunResult` or a `CancellationReceipt`.
+ */
+export interface SessionCloseResult {
+  session_id: string;
+  result: RunResult | null;
+  receipt: CancellationReceipt | null;
+}
+/**
+ * The passages one top-level field of `data` came from, quoted verbatim from shown pages.
+ */
+export interface SessionDataCite {
+  field: string;
+  quotes: string[];
+}
+/**
+ * Propose completion of an open session with cited claims and optional structured data.
+ */
+export interface SessionDoneParams {
+  session_id: string;
+  answer?: SessionClaim[];
+  numbered?: boolean;
+  data?: unknown;
+  cites?: SessionDataCite[];
+}
+/**
+ * The reply of `session/done`: either an accepted terminal `RunResult`, or a refusal with notices.
+ */
+export interface SessionDoneResult {
+  session_id: string;
+  accepted: boolean;
+  page: SessionPage | null;
+  result: RunResult | null;
+}
+/**
+ * End an open session with a non-complete status and reason.
+ */
+export interface SessionGiveUpParams {
+  session_id: string;
+  status: SessionGiveUpStatus;
+  reason: string;
+}
+/**
+ * The reply of `session/give_up`: the terminal `RunResult`.
+ */
+export interface SessionGiveUpResult {
+  session_id: string;
+  result: RunResult;
+}
+/**
+ * Open an externally driven browser session and return the initial masked page.
+ */
+export interface SessionOpenParams {
+  session_id: string;
+  secrets?: SecretRef[];
+  frames?: boolean;
+  until?: boolean;
+  authorize?: boolean;
+  task: string;
+  start?: string | null;
+  context?: string | null;
+  inputs?: {
+    [k: string]: string;
+  } | null;
+  attachments?: RunAttachment[];
+  limits?: Limits | null;
+  authorization?: Authorization | null;
+  output_schema?: {
+    [k: string]: unknown;
+  } | null;
+  downloads?: string | null;
+  record?: string | null;
+  cursor?: boolean | null;
+  local?: boolean;
+  launch?: boolean;
+  chrome?: LocalChrome | null;
+  cloud_profile?: string | null;
+  cdp_url?: string | null;
+  cdp_port?: number | null;
+  attach?: boolean;
+  target_match?: string | null;
+  foreground?: boolean;
+  proxy_country?: string | null;
+  viewport?: [number, number] | null;
+  cloud_extensions?: string[];
+  cloud_timeout_minutes?: number | null;
+  cloud_region?: CloudRegion | null;
+  cloud_allow_resizing?: boolean;
+  cloud_network_policy_id?: string | null;
+  cloud_solve_captchas?: boolean | null;
+  cloud_pdf_renderer_enabled?: boolean | null;
+  cloud_no_proxy?: boolean;
+  cloud_metadata?: {
+    [k: string]: string;
+  } | null;
+  allowed_origins?: string[] | null;
+  fetch?: boolean;
+  browser?: boolean;
+  extension?: boolean;
+  extension_browser?: string | null;
+}
+/**
+ * The reply of `session/open`: the initial masked page and any immediate terminal result.
+ */
+export interface SessionOpenResult {
+  session_id: string;
+  page: SessionPage;
+  terminal_result: RunResult | null;
 }
 export const ErrorCode = {
   PARSE_ERROR: -32700,
@@ -666,9 +948,14 @@ export const Method = {
   RUN: 'run',
   RUN_CANCEL: 'run/cancel',
   RUN_STEER: 'run/steer',
+  SESSION_OPEN: 'session/open',
+  SESSION_ACT: 'session/act',
+  SESSION_DONE: 'session/done',
+  SESSION_GIVE_UP: 'session/give_up',
+  SESSION_CLOSE: 'session/close',
   SHUTDOWN: 'shutdown',
 } as const;
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 export const ServerMethod = {
   RUN_AUTHORIZE: 'run/authorize',
   RUN_EVENT: 'run/event',

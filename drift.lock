@@ -38,7 +38,7 @@ sig = "0609e08ea3bc0704"
 [[bindings]]
 doc = "blog/agent-skills-browser.md"
 target = "skills/fastbrowse/SKILL.md"
-sig = "d0f69b95d34d9ee6"
+sig = "0a55b4ec3d677069"
 
 [[bindings]]
 doc = "blog/ai-agent-click-not-on-page.md"
@@ -63,7 +63,7 @@ sig = "94085317be828ee7"
 [[bindings]]
 doc = "blog/attach-to-running-chrome.md"
 target = "crates/fastbrowse-cli/src/options.rs"
-sig = "ea46c68716ad66ca"
+sig = "cc2c71a05d5c0ba7"
 
 [[bindings]]
 doc = "blog/browser-automation-cost-per-run.md"

@@ -970,6 +970,23 @@ impl Settings {
         }
     }
 
+    /// Resolve the configured LLM, or `Ok(None)` when no LLM provider, base URL, or API key was configured.
+    ///
+    /// A malformed explicit LLM configuration still returns `Err`, so an external session only falls back to
+    /// `ExternalLlm` when LLM settings are genuinely absent.
+    pub fn optional_llm(&self, http: &Http) -> Result<Option<Box<dyn LLMClient>>, ConfigurationError> {
+        self.validate_client_credentials(http)?;
+        let absent = self.llm_provider.is_none()
+            && self.llm_base_url().is_none()
+            && !set(&self.llm_api_key)
+            && !set(&self.openrouter_api_key)
+            && !set(&self.ai_gateway_api_key);
+        if absent {
+            return Ok(None);
+        }
+        self.llm(http).map(Some)
+    }
+
     pub fn llm(&self, http: &Http) -> Result<Box<dyn LLMClient>, ConfigurationError> {
         self.validate_client_credentials(http)?;
         let source = self.llm_source();
