@@ -62,8 +62,8 @@ pub(crate) fn user_item(text: &str) -> Value {
 }
 
 /// The Responses request for one generation. `max_output_tokens` is set by the caller that routes, as `max_tokens` is
-/// on the other wires. A request with a marked message writes the cache at its marks alone: a driver turn's newest page
-/// is cut on the next turn, so the write OpenAI places after it by default is never read.
+/// on the other wires. A request with a marked message writes the cache at its marks alone: a write costs more than
+/// plain input, so text no mark says is sent again is not written.
 pub(crate) fn body(
     extra: &Map<String, Value>,
     model: &str,
