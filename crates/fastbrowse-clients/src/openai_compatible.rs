@@ -10,7 +10,6 @@ use fastbrowse_core::llm::{Fault, FaultClass, Generation, LLMError, Message, Res
 use fastbrowse_core::models::{CostBasis, CostComponent, CostLine, LLMPurpose, combined_basis};
 use fastbrowse_core::py::{self, base64, text};
 use fastbrowse_core::schema::{flat_optional_objects, nest_flat_objects, strict_schema};
-use fastbrowse_core::superseding::superseded;
 use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
@@ -965,21 +964,10 @@ impl OpenAICompatibleLLM {
             in_flight: None,
             armed: true,
         };
-        let started = Instant::now();
-        let mut answered = None;
-        let outcome = self.turns(&mut body, purpose, schema, ledger, &mut billing, &mut answered).await;
+        let outcome = self.turns(&mut body, purpose, schema, ledger, &mut billing).await;
         billing.armed = false;
-        let outcome = match (outcome, answered) {
-            // Asked again over its commentary, the model gave nothing usable: its first answer stands.
-            (Err(_), Some(data)) => Ok(data),
-            (outcome, _) => outcome,
-        };
         match outcome {
-            Ok(data) => {
-                let cost =
-                    CostLine { seconds: Some(started.elapsed().as_secs_f64()), ..total_cost(&billing.costs, purpose) };
-                Ok(Generation { data, cost })
-            }
+            Ok(data) => Ok(Generation { data: data.0, cost: data.1 }),
             Err(error) => {
                 // Record what a failed generation was billed. A success hands its cost to the caller to record instead.
                 if let Some(ledger) = ledger {
@@ -990,7 +978,6 @@ impl OpenAICompatibleLLM {
         }
     }
 
-    /// The answer of the last request sent. One that matched the schema but was asked for again is left in `answered`.
     async fn turns(
         &self,
         body: &mut Map<String, Value>,
@@ -998,8 +985,8 @@ impl OpenAICompatibleLLM {
         schema: &dyn ResponseSchema,
         ledger: Option<&Ledger>,
         billing: &mut Billing<'_>,
-        answered: &mut Option<Value>,
-    ) -> Result<Value, LLMError> {
+    ) -> Result<(Value, CostLine), LLMError> {
+        let started = Instant::now();
         for attempt in 0..2 {
             if let Some(ledger) = ledger {
                 ledger.reserve(CostComponent::Llm, 0.0, 1)?;
@@ -1033,7 +1020,16 @@ impl OpenAICompatibleLLM {
             billing.costs.push(with_discarded(unsettled, &usage));
             let settled = with_discarded(self.settled_cost(&payload, purpose, body).await, &usage);
             *billing.costs.last_mut().expect("pushed above") = settled;
-            match finish_reason(&payload).map_err(|error| LLMError::failed(FaultClass::Envelope, error))? {
+            let answered = |data, costs: &[CostLine]| {
+                Ok((data, CostLine { seconds: Some(started.elapsed().as_secs_f64()), ..total_cost(costs, purpose) }))
+            };
+            let finish = finish_reason(&payload).map_err(|error| LLMError::failed(FaultClass::Envelope, error))?;
+            if finish != Some("content_filter")
+                && let Some(data) = first_answer(&payload, schema)
+            {
+                return answered(data, &billing.costs);
+            }
+            match finish {
                 // The model ran out of output tokens: what it wrote is cut off mid-value and says nothing of its schema.
                 Some("length") if attempt == 0 => continue,
                 Some("length") => return Err(truncation(purpose)),
@@ -1078,16 +1074,7 @@ impl OpenAICompatibleLLM {
                 } else {
                     content.clone()
                 }) {
-                    // The model wrote one answer as commentary and another as final, and may word the second as if the
-                    // first had been carried out: a run claimed a cart item it had only proposed to add. The same
-                    // request is sent again. Told that nothing before its final message was carried out, the driver
-                    // took its own pending step as failed and ended the run in 45 of 88 replays, against 1 of 87
-                    // when only asked again. A decision the page redrew under is discarded, so nothing more is sent.
-                    Ok(data) if attempt == 0 && !superseded() && answered_twice(&payload, schema, &data) => {
-                        *answered = Some(data);
-                        continue;
-                    }
-                    Ok(data) => return Ok(data),
+                    Ok(data) => return answered(data, &billing.costs),
                     Err(detail) => (detail, false),
                 },
             };
@@ -1131,15 +1118,12 @@ impl OpenAICompatibleLLM {
     }
 }
 
-/// Whether a commentary message of the reply holds an answer to the schema other than the final one.
-fn answered_twice(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer: &Value) -> bool {
-    payload
-        .get("choices")
-        .and_then(|choices| choices[0]["message"]["commentary"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|text| schema.validate_json(text.as_str()?).ok())
-        .any(|other| !schema.same_answer(&other, answer))
+/// The first commentary message that is an answer to the schema. A model that writes several answers in one reply plays
+/// on from each as if it had been carried out: a driver proposed adding an item to a cart, then in its final message
+/// opened the cart that "now" held it. Only the first was written from what the request showed.
+fn first_answer(payload: &Map<String, Value>, schema: &dyn ResponseSchema) -> Option<Value> {
+    let commentary = payload.get("choices")?[0]["message"]["commentary"].as_array()?;
+    commentary.iter().find_map(|text| schema.validate_json(text.as_str()?).ok())
 }
 
 enum Receipt {

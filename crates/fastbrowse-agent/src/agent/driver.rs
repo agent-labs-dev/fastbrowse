@@ -806,10 +806,6 @@ impl ResponseSchema for Actions {
         }
         Ok(value)
     }
-
-    fn same_answer(&self, one: &Value, other: &Value) -> bool {
-        one["actions"] == other["actions"]
-    }
 }
 
 /// The text a field holds once the one passage `old` of `shown`, its value as the driver reads it, is replaced with
@@ -2896,14 +2892,6 @@ mod tests {
             serde_json::from_value::<Turn>(value).unwrap().actions,
             vec![Act::Edit { id: "3".into(), old: "a".into(), new: String::new() }]
         );
-    }
-
-    #[test]
-    fn a_turn_reworded_with_the_same_actions_is_the_same_answer() {
-        let turn = |next: &str, id: &str| json!({"next": next, "actions": [{"tool": "click", "id": id}]});
-        let actions = Actions { record: None };
-        assert!(actions.same_answer(&turn("I'll open page 2.", "4"), &turn("Page 2 is next.", "4")));
-        assert!(!actions.same_answer(&turn("I'll open page 2.", "4"), &turn("I'll open page 2.", "5")));
     }
 
     #[test]

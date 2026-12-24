@@ -19,10 +19,11 @@ Every preset but `openai` and `anthropic` speaks the provider's OpenAI-compatibl
 speaks the Messages API ([below](#claude-through-the-messages-api)). `openai`, and a model named `openai/...` through
 `openrouter`, speak the Responses API: a newer OpenAI model writes commentary and its final answer as separate messages,
 only the final answer follows the schema, and chat completions joins their text into one string that is not JSON. The
-Responses reply keeps them apart, so the final answer is what is read. When the commentary of a first reply holds a different answer to
-the same schema (for the driver, other actions), the same request is sent once more, which counts as another call. The
-answers replayed in later turns carry their `final_answer` phase. A preset fixes the address, the variable its key is
-read from, how the schema is asked for and where a reasoning effort goes. The table is [providers.rs](../crates/fastbrowse-clients/src/providers.rs).
+Responses reply keeps them apart, so the final answer is what is read, unless the commentary already holds an answer to
+the schema: a model that writes more than one plays on from each as if it had been carried out, so the first is read. The
+answers replayed in later turns carry their `final_answer` phase. A preset fixes the address, the variable its key is read
+from, how the schema is asked for and where a reasoning effort goes. The table is
+[providers.rs](../crates/fastbrowse-clients/src/providers.rs).
 
 | `FASTBROWSE_LLM_PROVIDER` | Address | Key | Schema | Reasoning effort | Default model |
 |:--|:--|:--|:--|:--|:--|
@@ -114,7 +115,7 @@ Each preset was checked against the provider's own documentation on 2026-10-28.
 - **OpenAI.** [Responses reference](https://developers.openai.com/api/reference/resources/responses/methods/create):
   `https://api.openai.com/v1/responses` with `Authorization: Bearer`, `text.format` of type `json_schema` with
   `strict`, `reasoning.effort`, `store: false`, and `phase` on each assistant input item. The reply's `output` holds
-  one message per phase; the `final_answer` message is the answer. OpenRouter's
+  one message per phase; the `final_answer` message is the answer, or the first message that follows the schema. OpenRouter's
   [Responses API](https://openrouter.ai/docs/api/api-reference/responses/create-a-response) takes the same fields
   plus `provider` and reports `usage.cost`.
 - **Anthropic.** [OpenAI SDK compatibility](https://platform.claude.com/docs/en/api/openai-sdk): base URL

@@ -3,8 +3,8 @@
 //! Newer OpenAI models write several assistant messages in one reply, each with a `phase` of `commentary` or
 //! `final_answer`, and decode only the final answer against the schema. Chat Completions cannot represent several
 //! output items, so a gateway joins their text: the commentary landed before the JSON, or the JSON twice, in 62 of 624
-//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final. A
-//! commentary message holding another answer is not acted on, and the same request is sent once more.
+//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final, unless
+//! a commentary message already is one: the first answer is then the reply's.
 //!
 //! The request and reply are translated at the edge, as [`crate::anthropic`] does for Messages, and the retries, the
 //! one schema repair and the ledger stay [`crate::openai_compatible::OpenAICompatibleLLM`]'s.
@@ -124,7 +124,7 @@ fn answer(payload: &Map<String, Value>) -> Option<String> {
         .and_then(message_text)
 }
 
-/// The commentary messages of a reply. The caller never acts on them, so it asks again when one holds another answer.
+/// The commentary messages of a reply, any of which may be an answer to the schema.
 fn commentary(payload: &Map<String, Value>) -> Vec<String> {
     payload
         .get("output")
