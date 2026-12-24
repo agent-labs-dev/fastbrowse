@@ -40,6 +40,7 @@ jobs:
   plan:
     if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions: {checks: read, actions: read}
     outputs:
       cheap: ${{ steps.plan.outputs.cheap }}
@@ -211,6 +212,7 @@ jobs:
     if: ${{ needs.plan.outputs.cheap == 'true' }}
     permissions: {contents: read, actions: read}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Full history so the publication check can read docs/results as they stand on the base branch.
@@ -259,6 +261,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -282,6 +285,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults: {run: {working-directory: evals}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,6 +310,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions: {contents: read}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults: {run: {working-directory: evals}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,6 +328,7 @@ jobs:
     needs: [plan, carry]
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -353,6 +359,7 @@ jobs:
     needs: [plan, carry]
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {contents: read}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -372,6 +379,7 @@ jobs:
     needs: [plan, carry]
     if: ${{ !cancelled() && needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions: {contents: read}
     env:
       # A CI build starts from a restored cache or from nothing, never from a previous step's incremental
@@ -509,6 +517,7 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.cheap == 'true' || needs.plan.outputs.pack == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions: {contents: read}
     outputs:
       binaries: ${{ steps.built.outputs.binaries }}
@@ -565,6 +574,7 @@ jobs:
   check:
     name: ${{ github.event_name && 'check' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     needs: [plan, carry, lint, quick, gate, evals, sdk, desktop, rust, changes, replay, binaries, aur]
     if: ${{ always() && (needs.plan.outputs.heavy == 'true' && needs.carry.outputs.carried != 'true' || needs.plan.outputs.relabel == 'true') }}
     permissions: {}
