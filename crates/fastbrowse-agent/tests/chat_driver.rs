@@ -376,24 +376,28 @@ async fn test_typed_text_reaches_the_field_as_the_driver_wrote_it() {
 
 #[tokio::test]
 async fn test_text_typed_without_the_tasks_marks_is_held_once_and_then_stands() {
-    let page = Arc::new(DatePage::default());
-    let typed = json!({"next": "", "actions": [
-        {"tool": "type", "id": "1", "text": "Out now\nThanks"},
-        {"tool": "click", "id": "2"},
-    ]});
-    let driver = Driver::new([typed.clone(), typed, give_up()]);
-    Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), driver.clone())
-        .run(
-            "Enter this:\n**Out now**\nThanks",
-            RunOptions { start: Some("https://example.test/".into()), ..Default::default() },
-        )
-        .await
-        .expect("a result");
-    assert!(driver.told(1).contains("leaves out marks the task writes in `**Out now**`"), "{}", driver.told(1));
-    assert!(!driver.told(2).contains("leaves out marks"), "{}", driver.told(2));
-    let acted = page.acted.lock().unwrap();
-    let fills: Vec<_> = acted.iter().filter(|action| action.text.is_some()).map(|action| action.text.clone()).collect();
-    assert_eq!(fills, [Some("Out now\nThanks".into())], "held once, then run as sent");
+    let message = "**Out now**\nThanks";
+    for (task, inputs) in [
+        (format!("Enter this:\n{message}"), IndexMap::new()),
+        ("Enter the TEXT input".to_string(), IndexMap::from([("TEXT".to_string(), message.to_string())])),
+    ] {
+        let page = Arc::new(DatePage::default());
+        let typed = json!({"next": "", "actions": [
+            {"tool": "type", "id": "1", "text": "Out now\nThanks"},
+            {"tool": "click", "id": "2"},
+        ]});
+        let driver = Driver::new([typed.clone(), typed, give_up()]);
+        Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), driver.clone())
+            .run(&task, RunOptions { start: Some("https://example.test/".into()), inputs, ..Default::default() })
+            .await
+            .expect("a result");
+        assert!(driver.told(1).contains("leaves out marks the task writes in `**Out now**`"), "{}", driver.told(1));
+        assert!(!driver.told(2).contains("leaves out marks"), "{}", driver.told(2));
+        let acted = page.acted.lock().unwrap();
+        let fills: Vec<_> =
+            acted.iter().filter(|action| action.text.is_some()).map(|action| action.text.clone()).collect();
+        assert_eq!(fills, [Some("Out now\nThanks".into())], "held once, then run as sent");
+    }
 }
 
 #[tokio::test]

@@ -236,6 +236,8 @@ pub(crate) struct RunState {
     /// writes. A model or an output is shown it through `Agent::model_task` or `Agent::caller_task`, masked: written
     /// out raw, an address in it carried its credentials to every model shown the task (#1381).
     pub raw_task: String,
+    /// Each input's value as the caller gave it, which the task holds quoted, its line breaks escaped.
+    pub raw_inputs: Vec<String>,
     /// The caller's background: shown beside the task, never read as what it asks for. A model is shown it through
     /// `Agent::model_context`, masked, as the task is.
     pub raw_context: Option<String>,
@@ -582,6 +584,7 @@ impl RunState {
     ) -> RunState {
         RunState {
             raw_task: with_inputs(&task, &inputs),
+            raw_inputs: inputs.into_values().collect(),
             raw_context: None,
             attachments,
             authorization,
