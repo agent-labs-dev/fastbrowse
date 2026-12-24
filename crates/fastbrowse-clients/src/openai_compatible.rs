@@ -1,7 +1,7 @@
 //! Structured chat completions with one schema repair and complete usage
 //! accounting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -130,6 +130,47 @@ fn wire_message(message: &Message, mark: Option<&(&str, Value)>) -> Result<Value
 /// hold the reply to it. JSON mode on such endpoints (DeepSeek's) also refuses a prompt that never says "json".
 fn schema_instruction(schema: &Value) -> String {
     format!("Reply with one JSON object, and nothing else, that matches this JSON Schema:\n{schema}")
+}
+
+/// Claude models decode against a grammar compiled from the schema, and Anthropic answers HTTP 400 when the compiled
+/// grammar passes a size it does not publish (https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+/// The driver's actions pass it on Haiku 5.5 and Sonnet 5.5 and fit on Sonnet 5.6, so only the provider can say.
+fn compiles_a_grammar(model: &str) -> bool {
+    model.contains("claude")
+}
+
+/// The schema a Chat Completions or Messages body asks the endpoint to decode against.
+fn enforced_schema(body: &Map<String, Value>) -> Option<&Value> {
+    let chat = body.get("response_format").and_then(|format| format.pointer("/json_schema/schema"));
+    chat.or_else(|| body.get("output_config").and_then(|config| config.pointer("/format/schema")))
+}
+
+/// The same request with its schema stated in the prompt, not enforced. The reply is still validated against the
+/// schema and repaired once.
+fn state_schema(body: &mut Map<String, Value>, schema: &Value) {
+    let instruction = schema_instruction(schema);
+    if body.remove("response_format").is_some() {
+        let stated = json!({"role": "system", "content": instruction});
+        if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut)
+            && !messages.contains(&stated)
+        {
+            messages.push(stated);
+        }
+        return;
+    }
+    if let Some(config) = body.get_mut("output_config").and_then(Value::as_object_mut) {
+        config.remove("format");
+        if config.is_empty() {
+            body.remove("output_config");
+        }
+    }
+    let mut system = match body.remove("system") {
+        Some(Value::Array(blocks)) => blocks,
+        Some(text) => vec![json!({"type": "text", "text": text})],
+        None => Vec::new(),
+    };
+    system.push(json!({"type": "text", "text": instruction}));
+    body.insert("system".into(), system.into());
 }
 
 /// A reply without JSON mode can wrap its object in a Markdown fence; the fence is not the model's answer.
@@ -464,6 +505,8 @@ pub struct OpenAICompatibleLLM {
     provider_routing: Option<Value>,
     cache_breakpoints: bool,
     ceilings: Mutex<HashMap<String, Ceiling>>,
+    /// The model and schema pairs answered only once the schema was stated in the prompt.
+    uncompiled: Mutex<HashSet<(String, String)>>,
     provider: LLMProvider,
     responses_for_openai: bool,
 }
@@ -643,6 +686,7 @@ impl OpenAICompatibleLLM {
             provider_routing: options.provider_routing,
             cache_breakpoints: options.cache_breakpoints,
             ceilings: Mutex::new(HashMap::new()),
+            uncompiled: Mutex::new(HashSet::new()),
             provider: options.provider,
             responses_for_openai: options.responses_for_openai,
         })
@@ -964,7 +1008,7 @@ impl OpenAICompatibleLLM {
             in_flight: None,
             armed: true,
         };
-        let outcome = self.turns(&mut body, purpose, schema, ledger, &mut billing).await;
+        let outcome = self.compiled_or_stated(&mut body, purpose, schema, ledger, &mut billing).await;
         billing.armed = false;
         match outcome {
             Ok(data) => Ok(Generation { data: data.0, cost: data.1 }),
@@ -975,6 +1019,38 @@ impl OpenAICompatibleLLM {
                 }
                 Err(error)
             }
+        }
+    }
+
+    /// Run the turns with the schema enforced, or stated in the prompt when the provider cannot compile it.
+    ///
+    /// A 400 does not say in any stable form that the schema was the cause: the documented message is not the one the
+    /// API sends. So the request is sent once more without the grammar, and that answer decides. A pair that needed it
+    /// is remembered, so only its first request is refused.
+    async fn compiled_or_stated(
+        &self,
+        body: &mut Map<String, Value>,
+        purpose: LLMPurpose,
+        schema: &dyn ResponseSchema,
+        ledger: Option<&Ledger>,
+        billing: &mut Billing<'_>,
+    ) -> Result<(Value, CostLine), LLMError> {
+        let Some(enforced) = enforced_schema(body).filter(|_| compiles_a_grammar(&billing.model)).cloned() else {
+            return self.turns(body, purpose, schema, ledger, billing).await;
+        };
+        let mut stated = body.clone();
+        state_schema(&mut stated, &enforced);
+        let pair = (billing.model.clone(), enforced.to_string());
+        if self.uncompiled.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&pair) {
+            return self.turns(&mut stated, purpose, schema, ledger, billing).await;
+        }
+        match self.turns(body, purpose, schema, ledger, billing).await {
+            Err(LLMError::Refused(fault)) if fault.class == FaultClass::Http(400) => {
+                let answered = self.turns(&mut stated, purpose, schema, ledger, billing).await?;
+                self.uncompiled.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(pair);
+                Ok(answered)
+            }
+            outcome => outcome,
         }
     }
 
@@ -1046,8 +1122,7 @@ impl OpenAICompatibleLLM {
                 _ => {}
             }
             let content = match content(&payload) {
-                Ok(content) if self.output_format == OutputFormat::JsonObject => unfenced(&content).to_string(),
-                Ok(content) => content,
+                Ok(content) => unfenced(&content).to_string(),
                 // An empty completion comes back intermittently (a dropped or refused generation); ask once more.
                 Err(_) if attempt == 0 => continue,
                 Err(error) => {

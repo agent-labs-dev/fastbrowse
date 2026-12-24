@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use common::{Model, Script, Step, answering, reply, result_model, text};
 use fastbrowse_clients::http::{Http, Response, TransportError};
-use fastbrowse_clients::openai_compatible::{LLMOptions, OpenAICompatibleLLM, ROUTED_OUTPUT_TOKENS};
+use fastbrowse_clients::openai_compatible::{
+    LLMOptions, OpenAICompatibleLLM, ROUTED_OUTPUT_TOKENS, gateway_provider_routing,
+};
 use fastbrowse_clients::providers::LLMProvider;
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, Role};
@@ -930,6 +932,49 @@ async fn test_a_provider_moderation_400_is_a_refused_request() {
     let LLMError::Refused(fault) = &error else { panic!("{error:?}") };
     assert_eq!((fault.class, fault.purpose), (FaultClass::Http(400), Some(LLMPurpose::Action)));
     assert_eq!(script.requests().len(), 1);
+}
+
+/// Claude Haiku 5.5 answers the driver's schema with a 400 before it writes anything (#1891). The schema is stated in
+/// the prompt instead, and later requests skip the refusal.
+#[tokio::test]
+async fn test_a_schema_claude_cannot_compile_is_stated_in_the_prompt() {
+    let refused = || {
+        let message = "The compiled grammar is too large, which would cause performance issues.";
+        reply(400, json!({"error": {"message": message, "code": 400}}))
+    };
+    let answered = || completion(json!("```json\n{\"count\": 3}\n```"), json!({"cost": 0.001}));
+    for routing in [LLMOptions::default().provider_routing, Some(gateway_provider_routing())] {
+        let script = Script::new([refused(), answered(), answered()]);
+        let models = HashMap::from([(LLMPurpose::Action, "anthropic/claude-haiku-5.5".to_string())]);
+        let options = LLMOptions { provider_routing: routing, ..LLMOptions::default() };
+        let llm = OpenAICompatibleLLM::new("k", script.http(), "https://llm.test", models, options).unwrap();
+        for _ in 0..2 {
+            let result = generate(&llm, LLMPurpose::Action, &[Message::user("?")], None).await.unwrap();
+            assert_eq!(result.data["count"], 3);
+        }
+        let sent = script.bodies();
+        assert_eq!(sent.len(), 3, "only the first request is refused");
+        let schema = &sent[0]["response_format"]["json_schema"]["schema"];
+        assert_eq!(schema["type"], "object");
+        for body in &sent[1..] {
+            assert!(body.get("response_format").is_none());
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2, "the schema is stated once");
+            assert!(messages[1]["content"].as_str().unwrap().contains(&schema.to_string()));
+        }
+    }
+}
+
+/// A 400 with another cause is refused again without the schema, and reported as the refusal it is.
+#[tokio::test]
+async fn test_a_claude_request_refused_for_another_reason_is_still_refused() {
+    let refused = || reply(400, json!({"error": {"message": "prompt is too long", "code": 400}}));
+    let script = Script::new([refused(), refused()]);
+    let llm = client(script.http(), "https://llm.test", LLMPurpose::Action, "anthropic/claude-haiku-5.5");
+    let error = generate(&llm, LLMPurpose::Action, &[Message::user("?")], None).await.unwrap_err();
+    assert!(matches!(&error, LLMError::Refused(fault) if fault.class == FaultClass::Http(400)), "{error:?}");
+    assert!(error.to_string().contains("prompt is too long"), "{error}");
+    assert_eq!(script.unused(), 0);
 }
 
 #[tokio::test]
