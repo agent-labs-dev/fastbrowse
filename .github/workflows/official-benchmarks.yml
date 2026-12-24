@@ -81,6 +81,7 @@ jobs:
   resolve:
     name: Resolve the pins and credentials
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {contents: read}
     outputs:
       fastbrowse_sha: ${{ steps.pins.outputs.fastbrowse_sha }}
@@ -422,6 +423,7 @@ jobs:
     needs: [resolve, official]
     if: ${{ inputs.campaign_id != '' && !inputs.smoke && inputs.task_ids == '' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {actions: write}
     steps:
       - name: Dispatch the benchmark campaign

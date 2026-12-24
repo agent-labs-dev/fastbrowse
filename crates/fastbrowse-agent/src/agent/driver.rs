@@ -863,14 +863,14 @@ struct KeptReads {
     named: Text,
 }
 
-/// Marks the cache breakpoints after the system prompt's: the two turns before the newest one. The newest turn's page is
-/// cut on the next turn, so nothing from it on is sent again as it is. The turn before it has been cut and stays so,
-/// which this request writes, and the one before that is what the last request wrote, which this one reads. Two marks
-/// keep within the four a provider takes.
+/// Marks the cache breakpoints after the system prompt's: the newest turn, which this request writes, and the one before
+/// it, which the last request wrote and this one reads. A turn stays as it was sent until an old screenshot, a full
+/// context or a typed secret cuts it, so a page is usually paid for once, as it is written: marked a turn later, it was billed as plain
+/// input first and then again as a write. Two marks keep within the four a provider takes.
 fn mark_cache(messages: &mut [Message]) {
     let turns = messages.iter_mut().rev().filter(|message| message.role == Role::User);
     for (back, message) in turns.enumerate() {
-        message.cache_through = back == 1 || back == 2;
+        message.cache_through = back < 2;
     }
 }
 

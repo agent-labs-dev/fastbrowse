@@ -165,6 +165,7 @@ jobs:
   resolve:
     name: Resolve the pins and the credentials
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions: {contents: read, actions: read}
     outputs:
       fastbrowse_sha: ${{ steps.pins.outputs.fastbrowse_sha }}
@@ -634,6 +635,7 @@ jobs:
     needs: [resolve, campaign]
     if: ${{ always() && needs.resolve.result == 'success' && needs.campaign.result != 'skipped' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions: {contents: read, actions: read}
     strategy:
       fail-fast: false
@@ -728,6 +730,7 @@ jobs:
       && (needs.track.result == 'success' || needs.track.result == 'skipped')
       && !(inputs.smoke || github.event.client_payload.smoke == true) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read

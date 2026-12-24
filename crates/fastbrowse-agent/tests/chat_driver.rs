@@ -449,10 +449,10 @@ async fn test_the_first_turn_states_the_task_and_the_system_prompt_is_cached() {
     );
 }
 
-/// A turn's page is cut on the next turn, so a mark on the newest turn caches text the next request never sends: the
-/// marks sit on the two turns before it, the older one where the last request wrote.
+/// A turn stays as it was sent, so the newest one is written to the cache as it is first sent and read from the next
+/// request on: the marks sit on it and on the turn before it, where the last request wrote.
 #[tokio::test]
-async fn test_each_turn_marks_the_two_turns_before_the_newest_for_the_cache() {
+async fn test_each_turn_marks_itself_and_the_turn_before_it_for_the_cache() {
     let click = json!({"next": "", "actions": [{"tool": "click", "id": "2"}]});
     let driver = Driver::new([click.clone(), click.clone(), click, give_up()]);
     run(Arc::new(DatePage::default()), driver.clone()).await;
@@ -461,11 +461,12 @@ async fn test_each_turn_marks_the_two_turns_before_the_newest_for_the_cache() {
         assert!(messages[0].cache_through, "turn {turn}");
         let marked: Vec<usize> = (1..messages.len()).filter(|&at| messages[at].cache_through).collect();
         // Turns and replies alternate after the system prompt, so turn `n` is message `2n + 1`.
-        let want: Vec<usize> = (turn.saturating_sub(2)..turn).map(|earlier| 2 * earlier + 1).collect();
+        let want: Vec<usize> = (turn.saturating_sub(1)..=turn).map(|earlier| 2 * earlier + 1).collect();
         assert_eq!(marked, want, "turn {turn}");
     }
     assert!(sent.len() >= 3, "the run took {} turns", sent.len());
     let written = sent[1].iter().rposition(|message| message.cache_through).unwrap();
+    assert!(sent[2][written].cache_through, "the next request reads where the last one wrote");
     assert_eq!(sent[1][written].content.as_str(), sent[2][written].content.as_str(), "the marked turn stays as sent");
 }
 

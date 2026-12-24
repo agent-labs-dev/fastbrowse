@@ -740,7 +740,7 @@ impl Settings {
                     &model,
                 );
                 // Our pinned default uses OpenRouter's legacy unqualified Jev ID.
-                let listed = if model == OPENROUTER_MODEL { "typesafe/jev-1.14" } else { &model };
+                let listed = if model == OPENROUTER_MODEL { "typesafe/jev-1.16" } else { &model };
                 Box::new(match catalog.and_then(|catalog| catalog.resolve(listed)) {
                     Some((concrete, profile)) => client.openrouter_with_model(profile, concrete),
                     None => client.openrouter(),

@@ -3,8 +3,7 @@
 Jev is fastbrowse's default decision model, not its only one: [other decision models](#other-decision-models) and
 [the run's own LLM](#the-runs-own-llm) can take its place.
 
-The Jev contract used by fastbrowse, checked against Typesafe's documentation for Jev 1.13. Every route asks Jev 1.14, which keeps 1.13's limits and price. Jev 1.16 keeps them too and can be pinned, but it is
-not the default: it answers a count's membership question wrongly more often.
+The Jev contract used by fastbrowse, checked against Typesafe's documentation. Every route but AIMLAPI asks Jev 1.16, which keeps the limits and standard price of 1.13 and 1.14; AIMLAPI lists releases up to 1.14.
 Anything the documentation does not state is marked **ours**: a fastbrowse choice, tuned on the
 evals rather than taken from Typesafe.
 
@@ -135,7 +134,7 @@ For Jev, request and authentication errors, malformed answers, transport failure
 status, and cancellation do not switch providers. Without a configured backup, exhausted retries raise an error.
 `FASTBROWSE_DECISION_BASE_URL` or an explicit `FASTBROWSE_DECISION_MODEL` disables automatic failover: a backup
 must not bypass a proxy or silently replace a pinned model. Default backups use their own public endpoint,
-key and model (`jev-1.14` on OpenRouter, `jev-1.14.0` on direct TypeSafe, `typesafe-ai/jev-1.14.0` through the gateway).
+key and model (`jev-1.16` on OpenRouter, `jev-1.16.0` on direct TypeSafe, `typesafe-ai/jev-1.16.0` through the gateway).
 
 For the LLM, an automatically selected OpenRouter route with `AI_GATEWAY_API_KEY` beside it switches to the
 gateway when OpenRouter refuses its API key, and stays there for the rest of the run. Other errors do not trigger
