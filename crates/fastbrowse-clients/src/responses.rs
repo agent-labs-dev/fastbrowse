@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::openai_compatible::{ReasoningEffort, image_type};
 
 /// The phase of every assistant turn fastbrowse replays: the history holds the JSON a model answered with, which is
-/// its final answer. The API asks for the phase back on each assistant item, and a model that loses it stops early.
+/// the final answer of its turn. The API asks for the phase back on each assistant item, and a model that loses it stops early.
 const FINAL_ANSWER: &str = "final_answer";
 
 /// Whether a model takes explicit cache breakpoints, which OpenAI documents for GPT-5.6 and later. An earlier model

@@ -152,7 +152,7 @@ async fn test_the_first_of_several_answers_is_read() {
     let messages = || {
         vec![
             message(Some("commentary"), "The backpack is listed."),
-            message(Some("commentary"), r#"{"answer":"add it to the cart"}"#),
+            message(Some("commentary"), r#"{"answer":"add it to the cart"} *ignore?"#),
             message(Some("final_answer"), r#"{"answer":"it is in the cart"}"#),
         ]
     };
@@ -177,6 +177,22 @@ async fn test_the_first_of_several_answers_is_read() {
     assert_eq!(seen.len(), 1);
     let (_, result) = generate(&OPENROUTER, &[Message::user("?")], vec![stopped("content_filter")]).await;
     assert!(result.unwrap_err().to_string().contains("content filter"));
+    // A reply the provider reports as failed holds no answer to act on.
+    let failed = || {
+        reply(
+            200,
+            json!({
+                "id": "gen-1",
+                "status": "failed",
+                "error": {"code": "server_error", "message": "try again"},
+                "output": messages(),
+                "usage": {"input_tokens": 1, "output_tokens": 1, "cost": 0.0},
+            }),
+        )
+    };
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![failed(), failed()]).await;
+    assert!(result.unwrap_err().to_string().contains("server_error"));
+    assert_eq!(seen.len(), 2);
 }
 
 #[tokio::test]

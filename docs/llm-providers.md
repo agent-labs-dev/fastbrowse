@@ -18,7 +18,7 @@ The decision model is chosen separately ([other decision hosts](jev.md#other-dec
 Every preset but `openai` and `anthropic` speaks the provider's OpenAI-compatible chat completions API; `anthropic`
 speaks the Messages API ([below](#claude-through-the-messages-api)). `openai`, and a model named `openai/...` through
 `openrouter`, speak the Responses API: a newer OpenAI model writes commentary and its final answer as separate messages,
-only the final answer follows the schema, and chat completions joins their text into one string that is not JSON. The
+the final answer follows the schema, and chat completions joins their text into one string that is not JSON. The
 Responses reply keeps them apart, so the final answer is what is read, unless the commentary already holds an answer to
 the schema: a model that writes more than one plays on from each as if it had been carried out, so the first is read. The
 answers replayed in later turns carry their `final_answer` phase. A preset fixes the address, the variable its key is read
