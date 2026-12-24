@@ -83,7 +83,7 @@ sig = "227d3b2020c47e7f"
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"
 target = "crates/fastbrowse-browser/extension/background.js"
-sig = "1c3a2e8167a45e6c"
+sig = "29fd6af6d66384fc"
 
 [[bindings]]
 doc = "blog/use-your-own-chrome.md"

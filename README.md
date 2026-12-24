@@ -10,6 +10,7 @@
 A browser agent that picks from the controls a page has, cites the page for every claim, and keeps
 credentials, irreversible actions and spending under the control of code.
 
+[![ci](https://img.shields.io/github/actions/workflow/status/agent-labs-dev/fastbrowse/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/agent-labs-dev/fastbrowse/actions/workflows/ci.yml)
 [![pypi](https://img.shields.io/pypi/v/fastbrowse?style=flat-square&color=6366F1)](https://pypi.org/project/fastbrowse/)
 ![python](https://img.shields.io/badge/python-3.13%20%7C%203.14-475569?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-475569?style=flat-square)
@@ -154,7 +155,7 @@ Or keep a separate decision model:
 # Decision model (self-hosted Jev or another System One host)
 export FASTBROWSE_DECISION_SOURCE=custom       # or ollama (defaults to http://localhost:11434)
 export FASTBROWSE_DECISION_BASE_URL=http://localhost:8080
-export FASTBROWSE_DECISION_MODEL=jev-1.14
+export FASTBROWSE_DECISION_MODEL=jev-1.16
 ```
 
 - **No API keys required:** Leave `FASTBROWSE_LLM_API_KEY` and `FASTBROWSE_DECISION_API_KEY` unset if your servers
@@ -724,7 +725,8 @@ Three rules keep a run from doing harm or leaking a credential.
 [Eval commands](docs/evals.md) cover running suites, publishing results and regenerating evidence; the
 [compact results feed](docs/results/summary.json) is generated from published rows. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks, [docs/design.md](docs/design.md) for the browser layer,
-and [docs/jev.md](docs/jev.md) for the Jev assumptions checked against Typesafe's documentation.
+and [docs/jev.md](docs/jev.md) for the Jev assumptions checked against Typesafe's documentation. Report a
+vulnerability privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Changelog
 
