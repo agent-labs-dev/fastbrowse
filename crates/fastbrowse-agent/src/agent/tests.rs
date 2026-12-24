@@ -2488,6 +2488,14 @@ fn test_an_address_the_site_moved_the_browser_to_is_not_built() {
     state.note_opened("https://example.test/guess");
     state.note_offered(&at("https://example.test/guess", &[]));
     assert!(state.built_address("https://example.test/guess"), "landing where the driver sent it gives nothing");
+
+    state.note_opened("https://example.test/other");
+    state.note_offered(&at("https://example.test/other/", &[]));
+    state.note_offered(&at("https://example.test/other/", &[]));
+    assert!(state.built_address("https://example.test/other/"), "nor does a redirect from there");
+    state.note_offered(&at("https://example.test/clicked", &[]));
+    state.note_opened("https://example.test/clicked");
+    assert!(!state.built_address("https://example.test/clicked"), "a click from there does");
 }
 
 /// A task wrote one comments address; a page showed another project's comments there, and the driver built a sibling

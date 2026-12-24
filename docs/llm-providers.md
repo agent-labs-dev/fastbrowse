@@ -19,7 +19,7 @@ Every preset but `openai` and `anthropic` speaks the provider's OpenAI-compatibl
 speaks the Messages API ([below](#claude-through-the-messages-api)). `openai`, and a model named `openai/...` through
 `openrouter`, speak the Responses API: a newer OpenAI model writes commentary and its final answer as separate messages,
 only the final answer follows the schema, and chat completions joins their text into one string that is not JSON. The
-Responses reply keeps them apart, so the final answer is what is read. When the commentary holds a different answer to
+Responses reply keeps them apart, so the final answer is what is read. When the commentary of a first reply holds a different answer to
 the same schema (for the driver, other actions), the same request is sent once more, which counts as another call. The
 answers replayed in later turns carry their `final_answer` phase. A preset fixes the address, the variable its key is
 read from, how the schema is asked for and where a reasoning effort goes. The table is [providers.rs](../crates/fastbrowse-clients/src/providers.rs).
