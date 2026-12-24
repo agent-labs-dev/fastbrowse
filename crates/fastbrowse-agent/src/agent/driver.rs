@@ -2255,8 +2255,9 @@ impl Agent {
             );
             return Ok(None);
         }
-        // Told in the prompt to keep them, the driver still left the `**` out of a message it was given to post in 6 of
-        // 24 runs, and saved it in the same turn. The marks may be the task's own emphasis, so the driver decides.
+        // The driver plans the save in the turn it types, so it sees what it typed only once that is posted. That the text
+        // differs from the task is a fact code has beforehand, and the driver is told it (#1850). Whether the marks belong
+        // in the field is the driver's to decide: they may be the task's own emphasis, and what it sends again is typed.
         if let Act::Action(SessionAction::Type { text, .. } | SessionAction::Edit { new: text, .. }) = &act
             && !state.chat.marks_told.contains(text)
             && let Some(line) =
