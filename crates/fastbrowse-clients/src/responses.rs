@@ -4,7 +4,7 @@
 //! `final_answer`, and decode only the final answer against the schema. Chat Completions cannot represent several
 //! output items, so a gateway joins their text: the commentary landed before the JSON, or the JSON twice, in 62 of 624
 //! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final. A
-//! commentary message holding another answer is not acted on, and the model is told so and asked once more.
+//! commentary message holding another answer is not acted on, and the same request is sent once more.
 //!
 //! The request and reply are translated at the edge, as [`crate::anthropic`] does for Messages, and the retries, the
 //! one schema repair and the ledger stay [`crate::openai_compatible::OpenAICompatibleLLM`]'s.

@@ -158,9 +158,7 @@ async fn test_commentary_holding_another_answer_is_asked_again_and_the_next_repl
     let (seen, result) =
         generate(&OPENROUTER, &[Message::user("?")], vec![split(), answer(r#"{"answer":"add it"}"#)]).await;
     assert_eq!(result.unwrap().data["answer"], "add it");
-    let input = body(&seen[1])["input"].as_array().unwrap().clone();
-    assert_eq!(input[1]["content"][0]["text"], r#"{"answer":"it is in the cart"}"#);
-    assert!(input[2]["content"].as_str().unwrap().starts_with("Only your final message is read"));
+    assert_eq!(body(&seen[1]), body(&seen[0]), "a note on the first reply reads as if its answer had failed");
     let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![split(), split()]).await;
     assert_eq!(result.unwrap().data["answer"], "it is in the cart");
     assert_eq!(seen.len(), 2);

@@ -461,6 +461,12 @@ pub trait ResponseSchema: Send + Sync {
 
     /// `schema.model_validate_json(text)`, as the model's `model_dump(mode="json")`.
     fn validate_json(&self, text: &str) -> Result<Value, String>;
+
+    /// Whether the caller would do the same on either of two validated answers. An answer that also holds words the
+    /// caller does not act on leaves them out, since a model rewords them each time it writes one answer twice.
+    fn same_answer(&self, one: &Value, other: &Value) -> bool {
+        one == other
+    }
 }
 
 /// A Rust type as a response model.

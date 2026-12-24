@@ -1078,14 +1078,11 @@ impl OpenAICompatibleLLM {
                     content.clone()
                 }) {
                     // The model wrote one answer as commentary and another as final, and may word the second as if the
-                    // first had been carried out: a run claimed a cart item it had only proposed to add.
+                    // first had been carried out: a run claimed a cart item it had only proposed to add. The same
+                    // request is sent again. Told that nothing before its final message was carried out, the driver
+                    // took its own pending step as failed and ended the run in 45 of 88 replays, against 1 of 87
+                    // when only asked again.
                     Ok(data) if attempt == 0 && superseded(&payload, schema, &data) => {
-                        ask_again(
-                            body,
-                            &content,
-                            "Only your final message is read: nothing you wrote before it was carried out. Reply with \
-                             one message, for what has actually happened.",
-                        );
                         *answered = Some(data);
                         continue;
                     }
@@ -1109,7 +1106,14 @@ impl OpenAICompatibleLLM {
                     format!("LLM schema validation failed after one retry: {detail}"),
                 ));
             }
-            ask_again(body, &content, &format!("Correct the JSON to match the schema. Validation errors:\n{detail}"));
+            let correction = format!("Correct the JSON to match the schema. Validation errors:\n{detail}");
+            if let Some(Value::Array(input)) = body.get_mut("input") {
+                input.push(responses::assistant_item(&content));
+                input.push(responses::user_item(&correction));
+            } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
+                messages.push(json!({"role": "assistant", "content": content}));
+                messages.push(json!({"role": "user", "content": correction}));
+            }
         }
         Err(LLMError::failed(FaultClass::Schema, "unreachable"))
     }
@@ -1134,18 +1138,7 @@ fn superseded(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer:
         .into_iter()
         .flatten()
         .filter_map(|text| schema.validate_json(text.as_str()?).ok())
-        .any(|other| other != *answer)
-}
-
-/// Append the model's reply and what is wrong with it to the request, for its one other attempt.
-fn ask_again(body: &mut Map<String, Value>, reply: &str, correction: &str) {
-    if let Some(Value::Array(input)) = body.get_mut("input") {
-        input.push(responses::assistant_item(reply));
-        input.push(responses::user_item(correction));
-    } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
-        messages.push(json!({"role": "assistant", "content": reply}));
-        messages.push(json!({"role": "user", "content": correction}));
-    }
+        .any(|other| !schema.same_answer(&other, answer))
 }
 
 enum Receipt {
