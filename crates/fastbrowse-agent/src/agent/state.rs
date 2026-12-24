@@ -308,7 +308,8 @@ pub(crate) struct RunState {
     pub commits: usize,
     /// The addresses of pages read, so Jev can be told which links lead back to one.
     pub read_urls: HashSet<String>,
-    /// The addresses the pages the model was shown offered as links, each as a browser reads it with no fragment.
+    /// The addresses the site gave the run, as links on the pages the model was shown or by moving the browser there,
+    /// each as a browser reads it with no fragment.
     pub offered: HashSet<String>,
     /// The addresses the driver opened with goto that nothing gave it: not written in the task or its context, not
     /// the start, and not a link any page it was shown offered. Such an address is the driver's own construction.
@@ -449,9 +450,14 @@ impl RunState {
         )
     }
 
-    /// Note the links `observation` offers, so a later goto to one is told from an address the driver built itself.
+    /// Note the address the site brought the browser to and the links `observation` offers, so a later goto to one is
+    /// told from an address the driver built itself.
     pub fn note_offered(&mut self, observation: &Observation) {
         let Ok(here) = url::Url::parse(&observation.url) else { return };
+        let address = Self::read_address(here.as_str());
+        if !self.built.contains(&address) {
+            self.offered.insert(address);
+        }
         for href in observation.controls.iter().filter_map(|control| control.href.as_deref()) {
             if let Ok(leads_to) = here.join(href) {
                 // A page that offers an address the driver first built has since confirmed it.
