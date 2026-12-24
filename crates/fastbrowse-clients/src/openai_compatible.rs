@@ -964,10 +964,21 @@ impl OpenAICompatibleLLM {
             in_flight: None,
             armed: true,
         };
-        let outcome = self.turns(&mut body, purpose, schema, ledger, &mut billing).await;
+        let started = Instant::now();
+        let mut answered = None;
+        let outcome = self.turns(&mut body, purpose, schema, ledger, &mut billing, &mut answered).await;
         billing.armed = false;
+        let outcome = match (outcome, answered) {
+            // Asked again over its commentary, the model gave nothing usable: its first answer stands.
+            (Err(error), Some(data)) if !matches!(error, LLMError::Superseded) => Ok(data),
+            (outcome, _) => outcome,
+        };
         match outcome {
-            Ok(data) => Ok(Generation { data: data.0, cost: data.1 }),
+            Ok(data) => {
+                let cost =
+                    CostLine { seconds: Some(started.elapsed().as_secs_f64()), ..total_cost(&billing.costs, purpose) };
+                Ok(Generation { data, cost })
+            }
             Err(error) => {
                 // Record what a failed generation was billed. A success hands its cost to the caller to record instead.
                 if let Some(ledger) = ledger {
@@ -978,6 +989,7 @@ impl OpenAICompatibleLLM {
         }
     }
 
+    /// The answer of the last request sent. One that matched the schema but was asked for again is left in `answered`.
     async fn turns(
         &self,
         body: &mut Map<String, Value>,
@@ -985,8 +997,8 @@ impl OpenAICompatibleLLM {
         schema: &dyn ResponseSchema,
         ledger: Option<&Ledger>,
         billing: &mut Billing<'_>,
-    ) -> Result<(Value, CostLine), LLMError> {
-        let started = Instant::now();
+        answered: &mut Option<Value>,
+    ) -> Result<Value, LLMError> {
         for attempt in 0..2 {
             if let Some(ledger) = ledger {
                 ledger.reserve(CostComponent::Llm, 0.0, 1)?;
@@ -1074,15 +1086,10 @@ impl OpenAICompatibleLLM {
                             "Only your final message is read: nothing you wrote before it was carried out. Reply with \
                              one message, for what has actually happened.",
                         );
+                        *answered = Some(data);
                         continue;
                     }
-                    Ok(data) => {
-                        let cost = CostLine {
-                            seconds: Some(started.elapsed().as_secs_f64()),
-                            ..total_cost(&billing.costs, purpose)
-                        };
-                        return Ok((data, cost));
-                    }
+                    Ok(data) => return Ok(data),
                     Err(detail) => (detail, false),
                 },
             };

@@ -7,7 +7,8 @@ mod common;
 use common::{Script, Step, answer_model, body, reply, settings};
 use fastbrowse_clients::http::Request;
 use fastbrowse_core::llm::{Generation, LLMError, Message, Role};
-use fastbrowse_core::models::{Bytes, CostBasis, LLMPurpose};
+use fastbrowse_core::models::{Bytes, CostBasis, LLMPurpose, Limits};
+use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Value, json};
 
 const OPENROUTER: [(&str, &str); 1] = [("OPENROUTER_API_KEY", "openrouter-secret")];
@@ -163,6 +164,20 @@ async fn test_commentary_holding_another_answer_is_asked_again_and_the_next_repl
     let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![split(), split()]).await;
     assert_eq!(result.unwrap().data["answer"], "it is in the cart");
     assert_eq!(seen.len(), 2);
+    // Asking again never loses the answer already paid for: the other attempt can fail or not fit the call limit.
+    for second in [reply(400, json!({"error": {"message": "refused"}})), answer(r#"{"other":1}"#), response(vec![])] {
+        let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![split(), second]).await;
+        let generation = result.unwrap();
+        assert_eq!(generation.data["answer"], "it is in the cart");
+        assert_eq!((seen.len(), generation.cost.physical_requests), (2, Some(2)));
+    }
+    let script = Script::new(vec![split()]);
+    let llm = settings(&OPENROUTER).llm(&script.http()).unwrap();
+    let ledger = Ledger::new(Limits { max_llm_calls: Some(1), ..Limits::default() });
+    let result =
+        llm.generate_value(LLMPurpose::Action, &[Message::user("?")], &answer_model(), Some(&ledger)).await.unwrap();
+    assert_eq!(result.data["answer"], "it is in the cart");
+    assert_eq!(result.cost.physical_requests, Some(1));
 }
 
 #[tokio::test]
