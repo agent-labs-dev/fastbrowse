@@ -1,4 +1,4 @@
-//! OpenAI models through the Responses API: a reply with commentary and a final answer is read as the final answer, which
+//! OpenAI models through the Responses API: a reply with commentary and a final answer is read as its first answer, which
 //! Chat Completions cannot do because it joins the two, and the request, repair and cost line stay what every other LLM
 //! client's are.
 
@@ -147,33 +147,52 @@ async fn test_the_final_answer_is_read_and_the_commentary_before_it_is_not() {
 }
 
 #[tokio::test]
-async fn test_commentary_holding_another_answer_is_asked_again_and_the_next_reply_stands() {
-    let split = || {
-        response(vec![
-            message(Some("commentary"), r#"{"answer":"add it to the cart"}"#),
+async fn test_the_first_of_several_answers_is_read() {
+    // The final message is written as if the first had been carried out.
+    let messages = || {
+        vec![
+            message(Some("commentary"), "The backpack is listed."),
+            message(Some("commentary"), r#"{"answer":"add it to the cart"} *ignore?"#),
             message(Some("final_answer"), r#"{"answer":"it is in the cart"}"#),
-        ])
+        ]
     };
-    let (seen, result) =
-        generate(&OPENROUTER, &[Message::user("?")], vec![split(), answer(r#"{"answer":"add it"}"#)]).await;
-    assert_eq!(result.unwrap().data["answer"], "add it");
-    let input = body(&seen[1])["input"].as_array().unwrap().clone();
-    assert_eq!(input[1]["content"][0]["text"], r#"{"answer":"it is in the cart"}"#);
-    assert!(input[2]["content"].as_str().unwrap().starts_with("Only your final message is read"));
-    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![split(), split()]).await;
-    assert_eq!(result.unwrap().data["answer"], "it is in the cart");
-    assert_eq!(seen.len(), 2);
-}
-
-#[tokio::test]
-async fn test_commentary_repeating_the_answer_is_not_asked_again() {
-    let reply = response(vec![
-        message(Some("commentary"), r#"{"answer":"travel"}"#),
-        message(Some("final_answer"), r#"{"answer":"travel"}"#),
-    ]);
-    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![reply]).await;
-    assert_eq!(result.unwrap().data["answer"], "travel");
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![response(messages())]).await;
+    assert_eq!(result.unwrap().data["answer"], "add it to the cart");
     assert_eq!(seen.len(), 1);
+    // A reply that ran on to the output cap after its first answer still holds it; one the filter stopped is refused.
+    let stopped = |reason: &str| {
+        reply(
+            200,
+            json!({
+                "id": "gen-1",
+                "status": "incomplete",
+                "incomplete_details": {"reason": reason},
+                "output": messages(),
+                "usage": {"input_tokens": 1, "output_tokens": 1, "cost": 0.0},
+            }),
+        )
+    };
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![stopped("max_output_tokens")]).await;
+    assert_eq!(result.unwrap().data["answer"], "add it to the cart");
+    assert_eq!(seen.len(), 1);
+    let (_, result) = generate(&OPENROUTER, &[Message::user("?")], vec![stopped("content_filter")]).await;
+    assert!(result.unwrap_err().to_string().contains("content filter"));
+    // A reply the provider reports as failed holds no answer to act on.
+    let failed = || {
+        reply(
+            200,
+            json!({
+                "id": "gen-1",
+                "status": "failed",
+                "error": {"code": "server_error", "message": "try again"},
+                "output": messages(),
+                "usage": {"input_tokens": 1, "output_tokens": 1, "cost": 0.0},
+            }),
+        )
+    };
+    let (seen, result) = generate(&OPENROUTER, &[Message::user("?")], vec![failed(), failed()]).await;
+    assert!(result.unwrap_err().to_string().contains("server_error"));
+    assert_eq!(seen.len(), 2);
 }
 
 #[tokio::test]
@@ -202,7 +221,7 @@ async fn test_a_reply_without_phases_is_its_one_message() {
 
 #[tokio::test]
 async fn test_a_reply_with_only_commentary_has_no_answer_and_is_asked_once_more() {
-    let commentary = || response(vec![message(Some("commentary"), r#"{"answer":"not final"}"#)]);
+    let commentary = || response(vec![message(Some("commentary"), "I'll open Travel.")]);
     let (seen, result) =
         generate(&OPENROUTER, &[Message::user("?")], vec![commentary(), answer(r#"{"answer":"ok"}"#)]).await;
     assert_eq!(result.unwrap().data["answer"], "ok");

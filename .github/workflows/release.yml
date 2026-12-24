@@ -32,6 +32,7 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions: {contents: read}
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -78,7 +79,8 @@ jobs:
   # The evals of exactly this tree: they ran before the tag was pushed, and this only finds and checks them.
   gate:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -143,7 +145,8 @@ jobs:
     needs: [binaries, gate, extension-store]
     # A run started by hand is a rehearsal and ends here, and with this job every job after it is skipped.
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -173,7 +176,8 @@ jobs:
 
   pypi:
     needs: github-release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # Trusted publishing: PyPI accepts this job's OIDC identity, so no token is stored anywhere.
     environment: pypi
     permissions:
@@ -197,7 +201,8 @@ jobs:
   # this file and of the environment, which is why the publishing is here and not in a workflow this one calls.
   npm:
     needs: pypi
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     environment: npm
     permissions:
       contents: read
@@ -256,7 +261,8 @@ jobs:
   npm-only:
     needs: [binaries, extension-store]
     if: github.event_name == 'workflow_dispatch' && inputs.publish_npm
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     environment: npm
     permissions:
       contents: read
@@ -301,12 +307,13 @@ jobs:
   # is not the archive pinned here, so the commit is made from the same artifacts the release holds.
   go:
     needs: [build, github-release]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      # The token stays in the checkout because this job pushes the tag, and only the tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: fastbrowse-rust-*
@@ -318,7 +325,10 @@ jobs:
       - run: test -z "$(gofmt -l go)" && go -C go vet ./...
       # A tag already there means a run that stopped partway got this far; the module a tag names never changes.
       - name: Tag the module
-        env: {VERSION: "${{ needs.build.outputs.version }}"}
+        # Only this step gets the token, since it alone pushes, and only the tag.
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          TOKEN: ${{ github.token }}
         run: |
           if git ls-remote --exit-code --tags origin "refs/tags/go/v$VERSION" > /dev/null; then
             echo "go/v$VERSION is already tagged"
@@ -327,7 +337,7 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "go: pin the v$VERSION binaries" go/binaries.go
           git tag "go/v$VERSION"
-          git push origin "go/v$VERSION"
+          git push "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" "go/v$VERSION"
 
   # The Arch package for this release, built from the sources PyPI now holds and run in a clean Arch container,
   # then pushed to the AUR so Arch users get the release without anyone copying two files by hand. Its
@@ -349,6 +359,7 @@ jobs:
   aur-sync:
     needs: [build, pypi]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
