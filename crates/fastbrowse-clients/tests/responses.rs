@@ -4,10 +4,14 @@
 
 mod common;
 
-use common::{Script, Step, answer_model, body, reply, settings};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use common::{Model, Script, Step, answer_model, body, reply, settings};
 use fastbrowse_clients::http::Request;
-use fastbrowse_core::llm::{Generation, LLMError, Message, Role};
+use fastbrowse_core::llm::{Generation, LLMError, Message, ResponseSchema, Role};
 use fastbrowse_core::models::{Bytes, CostBasis, LLMPurpose, Limits};
+use fastbrowse_core::superseding::superseding;
 use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Value, json};
 
@@ -176,6 +180,49 @@ async fn test_commentary_holding_another_answer_is_asked_again_and_the_next_repl
         llm.generate_value(LLMPurpose::Action, &[Message::user("?")], &answer_model(), Some(&ledger)).await.unwrap();
     assert_eq!(result.data["answer"], "it is in the cart");
     assert_eq!(result.cost.physical_requests, Some(1));
+}
+
+/// An answer whose words the caller does not act on.
+struct Unread(Model);
+
+impl ResponseSchema for Unread {
+    fn name(&self) -> String {
+        self.0.name()
+    }
+
+    fn json_schema(&self) -> Value {
+        self.0.json_schema()
+    }
+
+    fn validate_json(&self, text: &str) -> Result<Value, String> {
+        self.0.validate_json(text)
+    }
+
+    fn same_answer(&self, _: &Value, _: &Value) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn test_two_answers_the_caller_takes_as_one_or_no_longer_wants_are_not_asked_again() {
+    let split = || {
+        response(vec![
+            message(Some("commentary"), r#"{"answer":"opening page 2"}"#),
+            message(Some("final_answer"), r#"{"answer":"page 2 is next"}"#),
+        ])
+    };
+    let script = Script::new(vec![split(), split()]);
+    let llm = settings(&OPENROUTER).llm(&script.http()).unwrap();
+    let messages = [Message::user("?")];
+    let same = Unread(answer_model());
+    let result = llm.generate_value(LLMPurpose::Action, &messages, &same, None).await.unwrap();
+    assert_eq!(result.data["answer"], "page 2 is next");
+    assert_eq!(script.requests().len(), 1);
+    // The page redrew while the first reply was on its way.
+    let flag = Arc::new(AtomicBool::new(true));
+    let model = answer_model();
+    superseding(flag, llm.generate_value(LLMPurpose::Action, &messages, &model, None)).await.unwrap();
+    assert_eq!(script.requests().len(), 2);
 }
 
 #[tokio::test]

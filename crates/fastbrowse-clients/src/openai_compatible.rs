@@ -10,6 +10,7 @@ use fastbrowse_core::llm::{Fault, FaultClass, Generation, LLMError, Message, Res
 use fastbrowse_core::models::{CostBasis, CostComponent, CostLine, LLMPurpose, combined_basis};
 use fastbrowse_core::py::{self, base64, text};
 use fastbrowse_core::schema::{flat_optional_objects, nest_flat_objects, strict_schema};
+use fastbrowse_core::superseding::superseded;
 use fastbrowse_core::telemetry::Ledger;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
@@ -970,7 +971,7 @@ impl OpenAICompatibleLLM {
         billing.armed = false;
         let outcome = match (outcome, answered) {
             // Asked again over its commentary, the model gave nothing usable: its first answer stands.
-            (Err(error), Some(data)) if !matches!(error, LLMError::Superseded) => Ok(data),
+            (Err(_), Some(data)) => Ok(data),
             (outcome, _) => outcome,
         };
         match outcome {
@@ -1081,8 +1082,8 @@ impl OpenAICompatibleLLM {
                     // first had been carried out: a run claimed a cart item it had only proposed to add. The same
                     // request is sent again. Told that nothing before its final message was carried out, the driver
                     // took its own pending step as failed and ended the run in 45 of 88 replays, against 1 of 87
-                    // when only asked again.
-                    Ok(data) if attempt == 0 && superseded(&payload, schema, &data) => {
+                    // when only asked again. A decision the page redrew under is discarded, so nothing more is sent.
+                    Ok(data) if attempt == 0 && !superseded() && answered_twice(&payload, schema, &data) => {
                         *answered = Some(data);
                         continue;
                     }
@@ -1131,7 +1132,7 @@ impl OpenAICompatibleLLM {
 }
 
 /// Whether a commentary message of the reply holds an answer to the schema other than the final one.
-fn superseded(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer: &Value) -> bool {
+fn answered_twice(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer: &Value) -> bool {
     payload
         .get("choices")
         .and_then(|choices| choices[0]["message"]["commentary"].as_array())
