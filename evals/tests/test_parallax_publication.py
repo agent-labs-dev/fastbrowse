@@ -30,7 +30,6 @@ from fastbrowse_evals.publication import (
     _measured_identity,
     _required_task_ids,
     _sources,
-    candidate_from_run,
     candidate_from_runs,
     main,
     physical_attempts,
@@ -366,7 +365,7 @@ def test_synthetic_parallax_run_projects_to_a_candidate(tmp_path: Path) -> None:
                 for repeat in range(3)
             )
         )
-        return candidate_from_run(run, campaign_id="synthetic-campaign", catalog_sha=CATALOG_SHA)
+        return candidate_from_runs([run], campaign_id="synthetic-campaign", catalog_sha=CATALOG_SHA)
 
     _support(run, manifest)
     # A run from before the harness reported its release recorded only the harness's name.
@@ -440,7 +439,7 @@ def test_official_run_uses_upstream_score_and_execution_completion(tmp_path: Pat
     )
     _support(run, manifest)
 
-    candidate = candidate_from_run(run, campaign_id="official-campaign", catalog_sha=CATALOG_SHA)
+    candidate = candidate_from_runs([run], campaign_id="official-campaign", catalog_sha=CATALOG_SHA)
 
     assert len(candidate.groups) == 1
     group = candidate.groups[0]
@@ -675,7 +674,7 @@ def _retried_run(tmp_path: Path) -> tuple[Path, str]:
 
 def test_a_candidate_row_sums_every_attempt_of_a_retried_trial(tmp_path: Path) -> None:
     run, first = _retried_run(tmp_path)
-    rows = candidate_from_run(run, campaign_id="retried", catalog_sha=CATALOG_SHA).groups[0].rows
+    rows = candidate_from_runs([run], campaign_id="retried", catalog_sha=CATALOG_SHA).groups[0].rows
     row = next(r for r in rows if r.task == first and r.repeat == 0)
     assert row.physical_runs == 2
     assert row.seconds == 4.0

@@ -28,9 +28,9 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Cancel, Checked, Filming, Host, Owned, Refused, RunError, Scratch, Told, WarningTask, admit, attachments, browser,
-    browser_used, cancelled, captioned, card, check_cloud_metadata, check_cloud_viewport, checked, finish, is_loopback,
-    learn_credentials, noting, on_cloud, redacted, redacted_error, redacted_receipt, redacting, refused, sink,
-    stop_then, unfinished_start,
+    browser_used, cancelled, captioned, card, check_cloud_metadata, check_cloud_viewport, checked, finish,
+    forget_files, is_loopback, learn_credentials, noting, on_cloud, redacted, redacted_error, redacted_receipt,
+    redacting, refused, sink, stop_then, unfinished_start,
 };
 
 #[derive(Clone)]
@@ -389,6 +389,9 @@ impl Session {
         let StoppedResources { browser_used, browser_cost, recordings } = self.stop_resources().await;
         let mut result = finish(result, None, &self.told, Vec::new(), browser_cost, recordings)?;
         result.browser = browser_used;
+        if self.task.downloads.is_none() {
+            forget_files(&mut result);
+        }
         Ok(result)
     }
 
@@ -777,7 +780,7 @@ async fn open_unboxed(
                     // Preserve retryability and failure classification on browser startup outages, matching `run_task`.
                     let mut cost = ledger.breakdown();
                     cost.lines.extend(browser_cost);
-                    let result = RunResult {
+                    let mut result = RunResult {
                         browser: used,
                         retryable: refusal.unavailable,
                         status: Status::Error,
@@ -796,6 +799,9 @@ async fn open_unboxed(
                         recordings,
                         wall: None,
                     };
+                    if task.downloads.is_none() {
+                        forget_files(&mut result);
+                    }
                     let redacted = redact_run_result(result, &redactor)?;
                     let closed = SessionCloseResult {
                         session_id: session_id.clone(),

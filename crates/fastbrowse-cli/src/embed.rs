@@ -67,11 +67,16 @@ impl Embedded {
                     let run = format!("scripted_run:{}", named("FASTBROWSE_TEST_RUN").unwrap_or_default());
                     (crate::scripted::known(&run, requests.clone()), Some(requests))
                 }
-                _ => (default_runner(), None),
+                Some(name) => crate::scripted::unknown_server(name),
+                None => (default_runner(), None),
             }
         };
         #[cfg(not(feature = "scripted"))]
-        let runner = default_runner();
+        let runner = {
+            let stand_in = env.iter().any(|(key, _)| key == "FASTBROWSE_TEST_SERVER");
+            assert!(!stand_in, "FASTBROWSE_TEST_SERVER needs a build with the `scripted` feature");
+            default_runner()
+        };
         let settings: SettingsSource = Arc::new(move || {
             let dotenv = std::fs::read_to_string(".env").ok();
             let mut vars: Vec<(String, String)> = std::env::vars().collect();
@@ -220,6 +225,12 @@ fn callbacks(host: Host, failed: &Failed) -> Callbacks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "no test server named")]
+    fn a_test_server_name_that_names_nothing_stops_rather_than_starting_the_real_runner() {
+        Embedded::new(vec![("FASTBROWSE_TEST_SERVER".into(), "scripted-run".into())]);
+    }
 
     #[tokio::test]
     async fn test_embed_does_not_echo_quoted_credentials_in_a_refusal() {

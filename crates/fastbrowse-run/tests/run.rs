@@ -165,6 +165,40 @@ async fn an_owned_local_run_applies_viewport_before_its_first_decision() {
     }
 }
 
+/// A result names only files that outlive the run: with no downloads directory they are in scratch space the run removes,
+/// and a caller was handed `file:///tmp/fastbrowse-<pid>-0/capture/...` addresses that led nowhere (#1862).
+#[tokio::test]
+async fn a_result_names_no_file_the_run_removed() {
+    if fastbrowse_browser::adapters::local_chrome::find_chrome(None).is_none() {
+        return;
+    }
+    let kept = std::env::temp_dir().join(format!("fastbrowse-kept-files-{}", std::process::id()));
+    for downloads in [None, Some(kept.clone())] {
+        let script = r#"done=[{"text": "The documented value is 34.", "quotes": ["The documented value is 34."], "pages": [], "tally": null, "within": null}]"#;
+        let script = fastbrowse_agent::scripted::steps(script).unwrap();
+        let result = run(task(|o, h| {
+            o.start = Some("data:text/html,<p>The documented value is 34.</p>".into());
+            o.launch = true;
+            o.browser = true;
+            o.downloads = downloads.clone();
+            h.jev = Some(Arc::new(fastbrowse_agent::scripted::ScriptedJev::new(script.clone())));
+            h.llm = Some(Arc::new(fastbrowse_agent::scripted::ScriptedDriver::new(script)));
+        }))
+        .await
+        .expect("run returns a result");
+        assert_eq!(result.status, Status::Complete, "{:?}", result.error);
+        assert!(!result.evidence.is_empty());
+        let named = result.artifacts.iter().map(|artifact| &artifact.uri);
+        let named: Vec<&String> =
+            named.chain(result.evidence.iter().filter_map(|e| e.capture_artifact.as_ref())).collect();
+        assert_eq!(named.is_empty(), downloads.is_none(), "{named:?}");
+        for uri in named {
+            assert!(Path::new(uri.strip_prefix("file://").unwrap()).exists(), "{uri}");
+        }
+    }
+    std::fs::remove_dir_all(kept).unwrap();
+}
+
 /// Records task-only startup calls, answering the rest as the script does.
 struct HandoffDecision {
     startup: Arc<AtomicUsize>,

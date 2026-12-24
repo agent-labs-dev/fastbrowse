@@ -547,10 +547,6 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
     return candidate
 
 
-def candidate_from_run(run_dir: Path, *, campaign_id: str, catalog_sha: str) -> Candidate:
-    return candidate_from_runs([run_dir], campaign_id=campaign_id, catalog_sha=catalog_sha)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path, nargs="+")

@@ -289,8 +289,9 @@ async def run_task(
     its `steer_ids`. A steer whose id appears on no step was not read before the run ended: the run's end is the
     signal.
 
-    Files the run downloads are discarded unless `downloads` names a directory to keep them in. `record` saves
-    an MP4 of the tab, ending on the answer; it needs ffmpeg, and shows whatever the pages showed.
+    Files the run downloads or captures are discarded, and the result lists none, unless `downloads` names a directory
+    to keep them in. `record` saves an MP4 of the tab, ending on the answer; it needs ffmpeg, and shows whatever the
+    pages showed.
     `on_frame` receives JPEG bytes from the active tab. Frames are acknowledged after delivery, with no fixed
     frame rate; only the latest pending frame is kept. Handler failures are logged without interrupting the run.
     A handler still running when the run ends is cancelled, and the run waits at most two seconds for it to stop.

@@ -14,7 +14,8 @@ path = "src/main.rs"
 [features]
 default = []
 # The stand-in runs and test servers the SDK and protocol tests start the binary with, as `--run-task NAME` and
-# FASTBROWSE_TEST_SERVER. Off unless asked for: the Python and Node bindings and the binaries CI publishes turn it on.
+# FASTBROWSE_TEST_SERVER, which `serve` refuses without this. Off unless asked for: the Python and Node bindings and
+# the binaries CI publishes turn it on.
 scripted = ["tokio/signal"]
 
 [dependencies]

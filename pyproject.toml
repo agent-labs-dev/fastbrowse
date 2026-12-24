@@ -67,6 +67,7 @@ dev = [
     "ty==1.4.0",          # preview: pinned, and moved with the pre-commit hook
     "pre-commit>=4.7.0",
     "actionlint-py==1.7.12.25",
+    "playwright>=1.66.1",
 ]
 # snapshot.js benchmarks (`benchmarks/`), which CodSpeed runs when the script changes.
 bench = ["pytest-codspeed>=5.0.4,<6"]

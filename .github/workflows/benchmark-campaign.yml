@@ -267,7 +267,7 @@ jobs:
             *) echo "::error::concurrency must be a positive integer, got '$RUN_CONCURRENCY'"; exit 1 ;;
           esac
           # The site stores the candidate as data/benchmark-<campaign_id>.json.
-          printf '%s' "$CAMPAIGN_ID" | grep -Eq '^[a-zA-Z0-9_.-]+$' \
+          [[ "$CAMPAIGN_ID" =~ ^[a-zA-Z0-9_.-]+$ ]] \
             || { echo "::error::campaign_id may hold only letters, digits, '.', '_' and '-'"; exit 1; }
       - name: Resolve the pins
         id: pins
@@ -276,9 +276,10 @@ jobs:
           HARNESS_SHA: ${{ inputs.harness_sha || github.event.client_payload.harness_sha || github.sha }}
         run: |
           fastbrowse_sha="$(git rev-parse "${FASTBROWSE_REF}^{commit}")"
-          printf '%s' "$fastbrowse_sha" | grep -Eq '^[0-9a-f]{40}$' \
+          [[ "$fastbrowse_sha" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::fastbrowse_ref did not resolve to a commit"; exit 1; }
-          printf '%s' "$HARNESS_SHA" | grep -Eq '^[0-9a-f]{40}$' \
+          # The whole value, which `grep` reads line by line: a pasted second line reaches the outputs file otherwise.
+          [[ "$HARNESS_SHA" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::harness_sha must be a full 40 character lowercase commit SHA"; exit 1; }
           {
             echo "fastbrowse_sha=$fastbrowse_sha"

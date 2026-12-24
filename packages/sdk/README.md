@@ -131,6 +131,8 @@ The result is the `RunResult` the Python library returns. Its fields keep their 
 A safe final screenshot is returned in `result.artifacts` with `kind: "screenshot"`, `mime_type: "image/png"`,
 a SHA-256 digest and a base64 data URI in `uri`. A task can request the screenshot without enabling step frames.
 If a resolved secret is visible, the image is withheld.
+Without `downloads`, page captures and downloaded files are removed when the run ends, so `result.artifacts` lists none
+of them and evidence has no `capture_artifact`.
 
 `output` is `data` after a Zod (4.2 or newer) or ArkType schema's validation and transforms, or a Valibot schema
 wrapped by `@valibot/to-json-schema`, typed as the schema's output. Data the schema refuses rejects with

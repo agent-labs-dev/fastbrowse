@@ -670,9 +670,13 @@ fn srt_time(seconds: f64) -> String {
     format!("{:02}:{:02}:{:02},{:03}", millis / 3_600_000, millis / 60_000 % 60, millis / 1000 % 60, millis % 1000)
 }
 
-/// The card's closing line: how the run ended, how long it took, its steps and its known spend.
+/// The card's closing line: how the run ended, how long it took, its steps and what is known of its spend. It is
+/// filmed in the browser, so what that browser and its proxy cost is only known after it.
 fn outcome_line(result: &ResultCard, seconds: f64) -> String {
-    format!("{} in {seconds:.1}s, {} steps, ${:.4}", result.status, result.steps, result.known_dollars)
+    format!(
+        "{} in {seconds:.1}s, {} steps, ${:.4} before browser charges",
+        result.status, result.steps, result.known_dollars
+    )
 }
 
 /// The outcome line's colour: green only for a completed run, red for every other status, so a card never shows an
@@ -796,7 +800,12 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("uncited.test"), "{html}");
-        assert!(html.contains("<div style='color:#3fb950'>complete in 12.5s, 2 steps, $0.2500</div>"), "{html}");
+        assert!(
+            html.contains(
+                "<div style='color:#3fb950'>complete in 12.5s, 2 steps, $0.2500 before browser charges</div>"
+            ),
+            "{html}"
+        );
     }
 
     #[test]
