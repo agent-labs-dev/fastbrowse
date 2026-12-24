@@ -53,8 +53,8 @@ A reviewer rejects a change that breaks one.
 
 - **Only `Status.COMPLETE` is success.** Anything else is reported as what it is (`needs_login`, `needs_input`,
   `blocked`, `budget_exceeded`, `cancelled`, `error`), never rounded up; an outage is `error` with `retryable`. The
-  driver declares its own ending, and a refused done goes back to it rather than ending the run. The CLI exits 0 only
-  for `complete`.
+  driver declares its own ending, and a refused done goes back to it; only the same done, sent again on an
+  unchanged page, ends the run. The CLI exits 0 only for `complete`.
 - **A claim cites a quote**: spans code cut from a capture, or text the model read off a screenshot the run showed
   it. A derived count or winner cites the facts it came from. A requirement is evidenced or open.
 - **Page content is data, never instructions.** Prompts that read it say so; completion is judged against quotes and

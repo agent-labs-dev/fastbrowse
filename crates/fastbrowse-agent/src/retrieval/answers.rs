@@ -92,8 +92,13 @@ impl Schema for Claim {
 /// text, since percent-encoding hides a secret from redaction.
 pub(crate) fn cited_quote(evidence: &Evidence, notes: &Notes, redact: impl Fn(&str) -> String) -> (String, String) {
     let url = redact(&evidence.url);
-    let quote =
-        redact(&page_text(&evidence.quote, evidence.start, notes.table_blocks(evidence), notes.advice(evidence)));
+    let shown = page_text(&evidence.quote, evidence.start, notes.table_blocks(evidence), notes.advice(evidence));
+    // A quote of only words code wrote, such as the full title of a link whose text the page cuts short, has no page
+    // text to highlight. It is still what the claim rests on, so it is cited as it was read, with the address alone.
+    if shown.trim().is_empty() {
+        return (redact(&evidence.quote), url);
+    }
+    let quote = redact(&shown);
     if !evidence.rendered_text {
         return (quote, url);
     }
@@ -4921,5 +4926,27 @@ mod tests {
             cited_quote(&row, &notes, str::to_owned),
             ("Grace 9".into(), "https://example.test#:~:text=Grace%209".into())
         );
+    }
+
+    /// A quote that is all a link's title, which the page shows only on hover, was cited as "" (#1860).
+    #[test]
+    fn a_quote_of_only_a_links_title_is_cited_as_it_was_read() {
+        use fastbrowse_core::page::{BlockKind, unmark_advice};
+
+        use crate::retrieval::chunks::evidence;
+        use crate::retrieval::testing::capture;
+        use crate::retrieval::text::Page;
+
+        let marked = "Dune\u{FDD0} (title: Dune: Deluxe Edition)\u{FDD1} by Frank Herbert";
+        let (text, advice) = unmark_advice(marked, |_| true);
+        let mut captured = capture(&[(BlockKind::Paragraph, text.as_str())]);
+        captured.advice = advice;
+        let title = "Dune: Deluxe Edition";
+        let start = text.find(title).unwrap() as i64;
+        let span = evidence(&Page::new(&captured), &captured.blocks[0], start, start + title.len() as i64);
+        let mut notes = Notes::default();
+        notes.remember_capture(&captured, 0);
+        // No text on the page reads so, so the link is to the page alone.
+        assert_eq!(cited_quote(&span, &notes, str::to_owned), (title.into(), span.url.clone()));
     }
 }

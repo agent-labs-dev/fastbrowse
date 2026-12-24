@@ -38,8 +38,9 @@ impl Agent {
     /// Refuse a done for `reason` and tell the driver why, in those words. The driver plans again from it: the run
     /// goes on until it finishes, gives up or spends its budget. Actions queued behind the done were planned on the
     /// belief that it would end the run, so they are dropped.
-    fn refuse(&self, state: &mut RunState, reason: Notice) {
+    pub(super) fn refuse(&self, state: &mut RunState, reason: Notice) {
         state.chat.queue.clear();
+        state.chat.refused = Some(reason.clone());
         state.chat.notices.push(Notice::new().rule("done was refused: ").then(reason));
     }
 

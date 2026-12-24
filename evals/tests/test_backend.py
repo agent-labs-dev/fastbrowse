@@ -173,9 +173,10 @@ def test_an_outage_is_an_environment_interruption_whatever_status_carries_it(sta
     assert turn_status(status, retryable=True) == "unavailable"
 
 
+@pytest.mark.parametrize("kind", ["Chat/give-up", "Chat/repeated-done"])
 @pytest.mark.parametrize("retryable", [True, False])
-def test_a_driver_give_up_with_no_reported_outage_is_graded(retryable: bool) -> None:
-    assert turn_status(Status.ERROR, retryable=retryable, failure_kind="Chat/give-up") == "done"
+def test_a_drivers_own_ending_with_no_reported_outage_is_graded(retryable: bool, kind: str) -> None:
+    assert turn_status(Status.ERROR, retryable=retryable, failure_kind=kind) == "done"
 
 
 @pytest.mark.parametrize(

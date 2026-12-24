@@ -58,8 +58,8 @@ When the task tells the agent not to take some action ("do not click Upload"), e
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
 whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about
 a step on a control: whether the task says to leave as it is something the step would change, counting what a site
-changes by itself when an item is opened, and whether the control is a message, email or notification to the user that
-the step would open. Both together refuse it once, since a task to mark nothing as read never names the click that
+changes by itself when an item is opened, and whether the step would open a message, email or notification to the user, as
+its own click, its address opened with `goto` or a control that moves on to the next one all do. Both together refuse it once, since a task to mark nothing as read never names the click that
 marks it; the first alone leans yes on ordinary navigation. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
@@ -480,11 +480,12 @@ a player's clock moved meanwhile. A cancelled wait removes what it installed in 
 An empty observation waits on loading events before action history and progress are recorded.
 The same blank state is waited out once until a readable page appears, so a later navigation gets its own wait.
 Reloading remains restricted to an untouched opening page, since retrying a later page could repeat a submission.
-No rule ends a run for making no progress. Each action's result line tells the driver what it did and whether the
+One rule ends a run for making no progress: a refused `done` sent again unchanged, on a page nothing has changed since, and refused
+for the same reason, ends `error` with `Chat/repeated-done` and what the run read. A reason the driver was not told yet goes back to it. Each action's result line tells the driver what it did and whether the
 page changed. A send whose page did not change adds that it may already have gone through, so the driver checks the
 site before sending it again. A refusal states its rule, so the driver plans another way. The run ends when the driver declares
-its own ending (`done`, or `give_up` as `needs_input`, `needs_login`, `blocked` or `site_failed`, which ends `error` with `retryable` true), or on a budget: the step limit
-(100 by default) counts every action, a read or a refused done included. A driver that gives up on a page the site
+its own ending (`done`, or `give_up` as `needs_input`, `needs_login`, `blocked` or `site_failed`, which ends `error` with `retryable` true), when it repeats a refused `done`, or on a budget: the step limit
+(100 by default) counts every action, a read or a refused done included. A driver that gives up, or repeats a refused `done`, on a page the site
 failed ends with that failure's status. A `site_failed` give-up keeps `failure_kind` `Chat/give-up` unless a failure
 that can clear was seen, by its HTTP status or by Jev reading the page, so a caller can tell an outage from the
 driver's own ending. An HTTP error page goes to the driver like any other, which reloads it when the status can clear, goes back or takes

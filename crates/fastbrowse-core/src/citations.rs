@@ -126,7 +126,7 @@ fn divider_line(line: &str) -> bool {
 /// `advice` (`Capture::advice`).
 ///
 /// Advice is words code wrote beside page text, such as a link's title, so a fragment that keeps it matches nothing on
-/// the page; it is dropped wherever it falls, inside a table or not.
+/// the page; it is dropped wherever it falls, inside a table or not. A quote of nothing but advice leaves no text.
 ///
 /// A capture writes a table row as `| cell | cell |`, escapes a pipe inside a cell as `\|`, and repeats the header
 /// and its `| --- |` divider before every row. None of that is on the page, so a citation showing it, or a text

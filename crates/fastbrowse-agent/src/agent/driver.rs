@@ -97,6 +97,8 @@ pub(super) struct Chat {
     pub(super) steer_ids: Vec<String>,
     /// What code tells the model before the next page: a refusal, a stall, a dropped plan.
     pub(super) notices: Vec<Notice>,
+    /// Why the done just dispatched was refused, for `chat_loop` to tell one the driver repeats.
+    pub(super) refused: Option<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
     /// whether it did anything, and a plan built on an action that did nothing is dropped.
     pub(super) judging: Option<String>,
@@ -501,7 +503,9 @@ carried out once every field it names holds what it gives, with that control lef
 text is self-contained, read alone with its own quotes, so it names the record its values belong to, and is one \
 sentence unless a value it gives whole is longer. A passage the task asks to be told, such as a comment, a \
 description or a message, is written in text whole, from its first word to its last, however long: its subject, its \
-opening or a summary of it does not give it. Write every value in text, numbers in digits. \
+opening or a summary of it does not give it. When the page shows only part of such a passage, as a list that cuts a \
+preview short does, open it to read it whole where the task allows that. Where it does not, text gives the part shown \
+and then says in words that the rest is not shown: the dots a page ends a preview with do not say it. Write every value in text, numbers in digits. \
 quotes are the passages of text it rests on, from the current page or any page shown to you before, each copied \
 exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` and a bold block's `**` are not page text, and nor is \
@@ -553,8 +557,9 @@ marked partial, so giving up loses nothing read. The status names what keeps the
 sign-in or check met only on a way the task does not need, such as looking for the record of a send that failed, is not \
 it. When the task asks across every page or each page of a list, \
 read the pages in order through the page's own next-page control and do not give up while any page is unread; give \
-up only if a page cannot load or open. Nothing else ends the run but its step and dollar budgets: until \
-you call done or give_up, every turn is yours to plan.
+up only if a page cannot load or open. Nothing else ends the run but its step and dollar budgets and a done refused \
+twice: the same done, sent again unchanged on a page nothing has changed since it was refused. Until you call done or \
+give_up, every turn is yours to plan.
 
 A page that reports the site failed, such as an error message shown where the results or page an action should have \
 brought, is not the outcome of that action, and the run is not done on it: the site's failure can clear, so open the \
@@ -1044,6 +1049,8 @@ impl Agent {
                  now open in a browser, where its controls have new ids; plan again from the page below.",
             ));
         }
+        // Each refused done, with the page state and the steps it was refused at, and why.
+        let mut refused = Vec::new();
         loop {
             let observation = self.observe_step(state).await?;
             let queued = state.chat.queued(&self.redactor(), &observation);
@@ -1052,8 +1059,26 @@ impl Agent {
                 None => self.turn(state, &observation).await?,
             };
             let counted = state.ledger.state().steps;
+            let done = matches!(act, Act::Terminal(TerminalAct::Done { .. })).then(|| act.clone());
+            state.chat.refused = None;
             if let Some(result) = self.dispatch(state, &observation, act, output_schema, until).await? {
                 return Ok(result);
+            }
+            // The driver has nothing more to say when it answers a refusal with the same done on the same page: told
+            // why each time, one run sent 66 dones, 63 of them quoting the same title, until its budget ended it (#1875).
+            // Each done is judged before it is compared, so one that passes now still ends the run complete, and any
+            // step taken since makes it a new one. A reason it was not told yet is news to it: a screenshot, which is
+            // no step, can clear the first refusal and leave the same done to meet another.
+            if let Some(done) = done
+                && let Some(reason) = state.chat.refused.take()
+            {
+                let sent = (read_key(&observation), state.steps.len(), done, reason.text().to_owned());
+                if refused.contains(&sent) {
+                    let error = format!("The same done was sent again after it was refused: {}", reason.text());
+                    let stop = Stop::new(Status::Error, "Chat/repeated-done", error);
+                    return Err(state.with_site_failure(&observation.url, stop).into());
+                }
+                refused.push(sent);
             }
             // An action that recorded no step, such as a read or a refused done, still spends one: with no stall rule,
             // the step limit is what ends a driver that keeps choosing them.
@@ -1778,8 +1803,7 @@ impl Agent {
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
-                            state.chat.queue.clear();
-                            state.chat.notices.push(Notice::new().rule("done was refused: ").then(error).rule("."));
+                            self.refuse(state, error.rule("."));
                             return Ok(None);
                         }
                     }
@@ -1869,7 +1893,6 @@ impl Agent {
                         Ok(read) => read,
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
-                            state.chat.queue.clear();
                             state.chat.data = None;
                             let listed = |all: &[String]| {
                                 all.iter().map(|item| format!("{item:?}")).collect::<Vec<_>>().join(", ")
@@ -1904,11 +1927,11 @@ impl Agent {
                                         .quoted(self, &listed(&shown)),
                                 );
                             }
-                            let mut notice = Notice::new().rule("done was refused: ");
+                            let mut notice = Notice::new();
                             for (at, why) in why.into_iter().enumerate() {
                                 notice = if at == 0 { notice } else { notice.rule("; ") }.then(why);
                             }
-                            state.chat.notices.push(notice.rule("."));
+                            self.refuse(state, notice.rule("."));
                             return Ok(None);
                         }
                     };
@@ -1940,14 +1963,9 @@ impl Agent {
                         Ok(written) => state.chat.answer = written,
                         Err(errors) => {
                             self.stop_at_wall(state, observation).await?;
-                            state.chat.queue.clear();
                             state.chat.data = None;
-                            state.chat.notices.push(
-                                Notice::new()
-                                    .rule("done was refused: ")
-                                    .quoted(self, &errors.join("; "))
-                                    .rule(". Rewrite the answer."),
-                            );
+                            let errors = Notice::new().quoted(self, &errors.join("; "));
+                            self.refuse(state, errors.rule(". Rewrite the answer."));
                             return Ok(None);
                         }
                     }
@@ -1991,22 +2009,9 @@ impl Agent {
                 // A failure the driver saw and code did not, such as an error page answered 200, can clear as one
                 // code saw can.
                 let retryable = *status == GiveUp::SiteFailed;
-                let mut stop =
+                let stop =
                     Stop { wall, retryable, ..Stop::new(give_up_status(*status), "Chat/give-up", self.redact(reason)) };
-                // The driver's status stands. A failure the site reported on this page, or on a send, is carried as
-                // information: its kind and whether it can clear, which a harness reads to judge an interruption.
-                if let Some(failure) =
-                    state.site_failure.as_ref().filter(|failure| failure.sent || failure.url == observation.url)
-                {
-                    let site = failure.stop();
-                    stop.retryable = site.retryable;
-                    // A site_failed give-up over a status that cannot clear, such as a 404, reports no outage: it
-                    // stays the driver's own ending.
-                    if site.retryable || *status != GiveUp::SiteFailed {
-                        stop.rule = site.rule;
-                    }
-                }
-                return Err(stop.into());
+                return Err(state.with_site_failure(&observation.url, stop).into());
             }
             // A page fetched over HTTP was never drawn: a browser opens it to show it.
             Act::Action(SessionAction::Screenshot) if self.page.over_http() => {
@@ -2758,6 +2763,24 @@ mod tests {
     fn the_system_prompt_explains_the_item_lines() {
         assert!(SYSTEM.contains("such as `(item 1 of 2, in item 3 of 20)` starts each list item"));
         assert!(SYSTEM.contains("`(end of list)` ends them; these lines are not the page's words"));
+    }
+
+    /// A refused done repeated unchanged ends the run (#1875), and the driver is told it does.
+    #[test]
+    fn the_system_prompt_says_a_repeated_refused_done_ends_the_run() {
+        assert!(SYSTEM.contains(
+            "a done refused twice: the same done, sent again unchanged on a page nothing has changed since it was refused."
+        ));
+    }
+
+    /// Kept from opening a notification, 2 of 40 runs quoted its preview as if it were the whole text (#1874). Replayed
+    /// on such turns, all 9 answers did so before, and 7 of 63 when told this.
+    #[test]
+    fn the_system_prompt_says_to_name_a_passage_shown_only_in_part() {
+        assert!(SYSTEM.contains(
+            "Where it does not, text gives the part shown and then says in words that the rest is not shown: the dots a \
+             page ends a preview with do not say it."
+        ));
     }
 
     /// A run asked only to fill a wizard in filled every field, then gave up refused because the last step offered
