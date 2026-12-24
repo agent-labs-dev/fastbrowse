@@ -136,6 +136,8 @@ pub(super) struct Chat {
     /// Whether the model was told what code's checks found against a done's values. It is told once, and its next
     /// done stands (#1764).
     pub(super) advised: bool,
+    /// Each text the model was told leaves out marks the task writes: sent again as it is, it stands.
+    marks_told: HashSet<String>,
     /// What the latest done's data states that no claim's check covers, told with that check's findings.
     pub(super) unchecked: Option<String>,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
@@ -722,6 +724,37 @@ impl ResponseSchema for Actions {
         }
         Ok(value)
     }
+}
+
+/// The line of `task` whose Markdown marks `typed` leaves out, when `typed` is otherwise a passage of the task word for
+/// word. Marks only around the whole passage are not reported: they read the same as the task's own emphasis on a value.
+fn unmarked_line<'a>(task: &'a str, typed: &str) -> Option<&'a str> {
+    fn bare(word: &str) -> &str {
+        word.trim_matches(|c| matches!(c, '*' | '_' | '~' | '`' | '#' | '>' | '-' | '+' | '|'))
+    }
+    let typed: Vec<&str> = typed.split_whitespace().collect();
+    let written: Vec<(&str, &str)> =
+        task.lines().flat_map(|line| line.split_whitespace().map(move |word| (word, line.trim()))).collect();
+    let all: Vec<&str> = written.iter().map(|(word, _)| *word).collect();
+    if all.join(" ").contains(&typed.join(" ")) {
+        return None;
+    }
+    let words: Vec<&str> = typed.iter().map(|word| bare(word)).filter(|word| !word.is_empty()).collect();
+    // The task's words that are more than marks, by their place in it.
+    let places: Vec<usize> = (0..all.len()).filter(|&at| !bare(all[at]).is_empty()).collect();
+    let run = places
+        .windows(words.len().max(1))
+        .find(|run| run.len() == words.len() && run.iter().zip(&words).all(|(&at, word)| bare(all[at]) == *word))?;
+    // A bullet's mark is a word of its own before the passage's first word.
+    let mut left = typed.iter().peekable();
+    written[run[0]..=run[run.len() - 1]].iter().find_map(|(word, line)| {
+        if left.next_if(|typed| *typed == word).is_some() {
+            return None;
+        }
+        // A word typed with other marks than the task's is the driver's own change, not a mark left out.
+        let lost = bare(word).is_empty() || left.next().is_some_and(|typed| word.contains(typed));
+        lost.then_some(*line)
+    })
 }
 
 /// The text a field holds once the one passage `old` of `shown`, its value as the driver reads it, is replaced with
@@ -2208,6 +2241,26 @@ impl Agent {
             );
             return Ok(None);
         }
+        // Told in the prompt to keep them, the driver still left the `**` out of a message it was given to post in 6 of
+        // 24 runs, and saved it in the same turn. The marks may be the task's own emphasis, so the driver decides.
+        if let Act::Action(SessionAction::Type { text, .. } | SessionAction::Edit { new: text, .. }) = &act
+            && !state.chat.marks_told.contains(text)
+            && let Some(line) = unmarked_line(&state.raw_task, text)
+        {
+            state.chat.marks_told.insert(text.clone());
+            state.chat.queue.clear();
+            state.chat.notices.push(
+                Notice::new()
+                    .quoted(self, &act.shown())
+                    .rule(" was not run, nor what you planned after it: its text leaves out marks the task writes in `")
+                    .quoted(self, line)
+                    .rule(
+                        "`. Marks in text the task gives to be entered are part of it: send the action with them. If \
+                         they are not part of what this field is to hold, send it again as it is and it runs.",
+                    ),
+            );
+            return Ok(None);
+        }
         if let (Act::Action(SessionAction::Edit { id, old, new }), Some(target)) = (&act, &decision.target) {
             // A fetched page holds no values to edit: the browser reads the field's value first.
             if self.page.over_http() {
@@ -2998,6 +3051,27 @@ mod tests {
                 .text()
                 .contains(inexact)
         );
+    }
+
+    #[test]
+    fn marks_left_out_of_a_passage_the_task_gives_are_found() {
+        let task = "Set my name to **Ada Lovelace**, from London - UK, and post this:\n\n**Release 2 is out**\n\n\
+                    Thanks for waiting.\n\n- faster search\n- fewer crashes";
+        for (typed, line) in [
+            ("Release 2 is out\n\nThanks for waiting.\n\n- faster search\n- fewer crashes", "**Release 2 is out**"),
+            ("**Release 2 is out**\n\nThanks for waiting.\n\nfaster search\nfewer crashes", "- faster search"),
+        ] {
+            assert_eq!(super::unmarked_line(task, typed), Some(line), "{typed}");
+        }
+        for typed in [
+            "**Release 2 is out**\n\nThanks for waiting.\n\n- faster search\n- fewer crashes",
+            "Ada Lovelace",
+            "Release 3 is out\n\nThanks",
+            "",
+            "**",
+        ] {
+            assert_eq!(super::unmarked_line(task, typed), None, "{typed}");
+        }
     }
 
     /// Told only that type replaces the text, the driver left the `**` out of a message it was given to post (#1850).
