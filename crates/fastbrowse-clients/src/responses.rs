@@ -3,7 +3,8 @@
 //! Newer OpenAI models write several assistant messages in one reply, each with a `phase` of `commentary` or
 //! `final_answer`, and decode only the final answer against the schema. Chat Completions cannot represent several
 //! output items, so a gateway joins their text: the commentary landed before the JSON, or the JSON twice, in 62 of 624
-//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final.
+//! GPT-6 Luna replies. The Responses reply keeps the items apart, so the answer is the one the model marked final, unless
+//! a commentary message already is one: the first answer is then the reply's.
 //!
 //! The request and reply are translated at the edge, as [`crate::anthropic`] does for Messages, and the retries, the
 //! one schema repair and the ledger stay [`crate::openai_compatible::OpenAICompatibleLLM`]'s.
@@ -15,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::openai_compatible::{ReasoningEffort, image_type};
 
 /// The phase of every assistant turn fastbrowse replays: the history holds the JSON a model answered with, which is
-/// its final answer. The API asks for the phase back on each assistant item, and a model that loses it stops early.
+/// the final answer of its turn. The API asks for the phase back on each assistant item, and a model that loses it stops early.
 const FINAL_ANSWER: &str = "final_answer";
 
 /// Whether a model takes explicit cache breakpoints, which OpenAI documents for GPT-5.6 and later. An earlier model
@@ -61,8 +62,8 @@ pub(crate) fn user_item(text: &str) -> Value {
 }
 
 /// The Responses request for one generation. `max_output_tokens` is set by the caller that routes, as `max_tokens` is
-/// on the other wires. A request with a marked message writes the cache at its marks alone: a driver turn's newest page
-/// is cut on the next turn, so the write OpenAI places after it by default is never read.
+/// on the other wires. A request with a marked message writes the cache at its marks alone: a write costs more than
+/// plain input, so text no mark says is sent again is not written.
 pub(crate) fn body(
     extra: &Map<String, Value>,
     model: &str,
@@ -123,6 +124,18 @@ fn answer(payload: &Map<String, Value>) -> Option<String> {
         .and_then(message_text)
 }
 
+/// The commentary messages of a reply, any of which may be an answer to the schema.
+fn commentary(payload: &Map<String, Value>) -> Vec<String> {
+    payload
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("phase").and_then(Value::as_str) == Some("commentary"))
+        .filter_map(message_text)
+        .collect()
+}
+
 /// Why the reply stopped, in Chat Completions' words.
 fn finish_reason(payload: &Map<String, Value>) -> &'static str {
     let reason = payload.get("incomplete_details").and_then(|details| details.get("reason")).and_then(Value::as_str);
@@ -139,6 +152,10 @@ pub(crate) fn as_chat_completion(payload: Map<String, Value>) -> Map<String, Val
     let mut message = json!({"role": "assistant"});
     if let Some(text) = answer(&payload) {
         message["content"] = text.into();
+    }
+    let commentary = commentary(&payload);
+    if !commentary.is_empty() {
+        message["commentary"] = commentary.into();
     }
     let mut completion = json!({"choices": [{"message": message, "finish_reason": finish_reason(&payload)}]});
     for key in ["id", "model", "error"] {

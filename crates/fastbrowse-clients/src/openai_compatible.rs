@@ -1020,7 +1020,18 @@ impl OpenAICompatibleLLM {
             billing.costs.push(with_discarded(unsettled, &usage));
             let settled = with_discarded(self.settled_cost(&payload, purpose, body).await, &usage);
             *billing.costs.last_mut().expect("pushed above") = settled;
-            match finish_reason(&payload).map_err(|error| LLMError::failed(FaultClass::Envelope, error))? {
+            let answered = |data, costs: &[CostLine]| {
+                Ok((data, CostLine { seconds: Some(started.elapsed().as_secs_f64()), ..total_cost(costs, purpose) }))
+            };
+            let finish = finish_reason(&payload).map_err(|error| LLMError::failed(FaultClass::Envelope, error))?;
+            let failed = payload.get("error").is_some_and(|error| !error.is_null());
+            if !failed
+                && finish != Some("content_filter")
+                && let Some(data) = first_answer(&payload, schema)
+            {
+                return answered(data, &billing.costs);
+            }
+            match finish {
                 // The model ran out of output tokens: what it wrote is cut off mid-value and says nothing of its schema.
                 Some("length") if attempt == 0 => continue,
                 Some("length") => return Err(truncation(purpose)),
@@ -1065,13 +1076,7 @@ impl OpenAICompatibleLLM {
                 } else {
                     content.clone()
                 }) {
-                    Ok(data) => {
-                        let cost = CostLine {
-                            seconds: Some(started.elapsed().as_secs_f64()),
-                            ..total_cost(&billing.costs, purpose)
-                        };
-                        return Ok((data, cost));
-                    }
+                    Ok(data) => return answered(data, &billing.costs),
                     Err(detail) => (detail, false),
                 },
             };
@@ -1113,6 +1118,18 @@ impl OpenAICompatibleLLM {
             }
         }
     }
+}
+
+/// The first commentary message that is an answer to the schema. A model that writes several answers in one reply plays
+/// on from each as if it had been carried out: a driver proposed adding an item to a cart, then in its final message
+/// opened the cart that "now" held it. Only the first was written from what the request showed. Stray text after the JSON
+/// is no part of the answer: skipped for it, the first answer lost its turn to a `done` reporting it as carried out.
+fn first_answer(payload: &Map<String, Value>, schema: &dyn ResponseSchema) -> Option<Value> {
+    let commentary = payload.get("choices")?[0]["message"]["commentary"].as_array()?;
+    commentary.iter().find_map(|text| {
+        let answer = serde_json::Deserializer::from_str(text.as_str()?).into_iter::<Value>().next()?.ok()?;
+        schema.validate_json(&answer.to_string()).ok()
+    })
 }
 
 enum Receipt {

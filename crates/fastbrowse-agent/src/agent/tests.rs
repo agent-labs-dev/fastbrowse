@@ -2476,6 +2476,28 @@ fn test_a_page_linking_to_a_built_address_confirms_it() {
     assert!(!state.built_address("https://example.test/b/comments"));
 }
 
+/// A fare tab clicked on moved the browser to a new address. The driver opened that one again and was told it had built
+/// it itself, so it started the whole search over.
+#[test]
+fn test_an_address_the_site_moved_the_browser_to_is_not_built() {
+    let mut state = run_state();
+    state.note_offered(&at("https://example.test/search?sort=price", &[]));
+    state.note_opened("https://example.test/search?sort=price");
+    assert!(!state.built_address("https://example.test/search?sort=price"));
+
+    state.note_opened("https://example.test/guess");
+    state.note_offered(&at("https://example.test/guess", &[]));
+    assert!(state.built_address("https://example.test/guess"), "landing where the driver sent it gives nothing");
+
+    state.note_opened("https://example.test/other");
+    state.note_offered(&at("https://example.test/other/", &[]));
+    state.note_offered(&at("https://example.test/other/", &[]));
+    assert!(state.built_address("https://example.test/other/"), "nor does a redirect from there");
+    state.note_offered(&at("https://example.test/clicked", &[]));
+    state.note_opened("https://example.test/clicked");
+    assert!(!state.built_address("https://example.test/clicked"), "a click from there does");
+}
+
 /// A task wrote one comments address; a page showed another project's comments there, and the driver built a sibling
 /// address nobody gave it (#1663). It answered 404, and told the site failed the run reloaded the same address three
 /// times. The address is the driver's own construction, which the refusal says; an address the task or a page gave
