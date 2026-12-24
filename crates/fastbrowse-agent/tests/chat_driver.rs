@@ -2007,6 +2007,15 @@ async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
         ),
         "{told}"
     );
+    // Told to send its done again as it is, the driver resent a miscount without looking at the page (a list of 11
+    // books it counted as 12).
+    assert!(
+        told.contains(
+            "Check each claim named here against the page text you saw, then send done, quoting the passages each \
+             claim rests on: as it is where the page bears it out, corrected where it does not."
+        ),
+        "{told}"
+    );
     assert!(!told.contains("done was refused"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
