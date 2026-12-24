@@ -15,7 +15,7 @@ use crate::py::lax;
 use crate::schema::{Field, ModelTy, Schema, Ty};
 use crate::telemetry::{BudgetExceeded, Ledger};
 
-pub const JEV_MODEL: &str = "jev-1.14.0";
+pub const JEV_MODEL: &str = "jev-1.16.0";
 pub const MAX_CHOICE_OPTIONS: usize = 255;
 /// Input price; output is free.
 pub const JEV_DOLLARS_PER_INPUT_TOKEN: f64 = 0.042 / 1_000_000.0;

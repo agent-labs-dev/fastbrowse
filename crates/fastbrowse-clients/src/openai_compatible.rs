@@ -1096,7 +1096,18 @@ impl OpenAICompatibleLLM {
             billing.costs.push(with_discarded(unsettled, &usage));
             let settled = with_discarded(self.settled_cost(&payload, purpose, body).await, &usage);
             *billing.costs.last_mut().expect("pushed above") = settled;
-            match finish_reason(&payload).map_err(|error| LLMError::failed(FaultClass::Envelope, error))? {
+            let answered = |data, costs: &[CostLine]| {
+                Ok((data, CostLine { seconds: Some(started.elapsed().as_secs_f64()), ..total_cost(costs, purpose) }))
+            };
+            let finish = finish_reason(&payload).map_err(|error| LLMError::failed(FaultClass::Envelope, error))?;
+            let failed = payload.get("error").is_some_and(|error| !error.is_null());
+            if !failed
+                && finish != Some("content_filter")
+                && let Some(data) = first_answer(&payload, schema)
+            {
+                return answered(data, &billing.costs);
+            }
+            match finish {
                 // The model ran out of output tokens: what it wrote is cut off mid-value and says nothing of its schema.
                 Some("length") if attempt == 0 => continue,
                 Some("length") => return Err(truncation(purpose)),
@@ -1140,24 +1151,7 @@ impl OpenAICompatibleLLM {
                 } else {
                     content.clone()
                 }) {
-                    // The model wrote one answer as commentary and another as final, and may word the second as if the
-                    // first had been carried out: a run claimed a cart item it had only proposed to add.
-                    Ok(data) if attempt == 0 && superseded(&payload, schema, &data) => {
-                        ask_again(
-                            body,
-                            &content,
-                            "Only your final message is read: nothing you wrote before it was carried out. Reply with \
-                             one message, for what has actually happened.",
-                        );
-                        continue;
-                    }
-                    Ok(data) => {
-                        let cost = CostLine {
-                            seconds: Some(started.elapsed().as_secs_f64()),
-                            ..total_cost(&billing.costs, purpose)
-                        };
-                        return Ok((data, cost));
-                    }
+                    Ok(data) => return answered(data, &billing.costs),
                     Err(detail) => (detail, false),
                 },
             };
@@ -1177,7 +1171,14 @@ impl OpenAICompatibleLLM {
                     format!("LLM schema validation failed after one retry: {detail}"),
                 ));
             }
-            ask_again(body, &content, &format!("Correct the JSON to match the schema. Validation errors:\n{detail}"));
+            let correction = format!("Correct the JSON to match the schema. Validation errors:\n{detail}");
+            if let Some(Value::Array(input)) = body.get_mut("input") {
+                input.push(responses::assistant_item(&content));
+                input.push(responses::user_item(&correction));
+            } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
+                messages.push(json!({"role": "assistant", "content": content}));
+                messages.push(json!({"role": "user", "content": correction}));
+            }
         }
         Err(LLMError::failed(FaultClass::Schema, "unreachable"))
     }
@@ -1194,26 +1195,16 @@ impl OpenAICompatibleLLM {
     }
 }
 
-/// Whether a commentary message of the reply holds an answer to the schema other than the final one.
-fn superseded(payload: &Map<String, Value>, schema: &dyn ResponseSchema, answer: &Value) -> bool {
-    payload
-        .get("choices")
-        .and_then(|choices| choices[0]["message"]["commentary"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|text| schema.validate_json(text.as_str()?).ok())
-        .any(|other| other != *answer)
-}
-
-/// Append the model's reply and what is wrong with it to the request, for its one other attempt.
-fn ask_again(body: &mut Map<String, Value>, reply: &str, correction: &str) {
-    if let Some(Value::Array(input)) = body.get_mut("input") {
-        input.push(responses::assistant_item(reply));
-        input.push(responses::user_item(correction));
-    } else if let Some(Value::Array(messages)) = body.get_mut("messages") {
-        messages.push(json!({"role": "assistant", "content": reply}));
-        messages.push(json!({"role": "user", "content": correction}));
-    }
+/// The first commentary message that is an answer to the schema. A model that writes several answers in one reply plays
+/// on from each as if it had been carried out: a driver proposed adding an item to a cart, then in its final message
+/// opened the cart that "now" held it. Only the first was written from what the request showed. Stray text after the JSON
+/// is no part of the answer: skipped for it, the first answer lost its turn to a `done` reporting it as carried out.
+fn first_answer(payload: &Map<String, Value>, schema: &dyn ResponseSchema) -> Option<Value> {
+    let commentary = payload.get("choices")?[0]["message"]["commentary"].as_array()?;
+    commentary.iter().find_map(|text| {
+        let answer = serde_json::Deserializer::from_str(text.as_str()?).into_iter::<Value>().next()?.ok()?;
+        schema.validate_json(&answer.to_string()).ok()
+    })
 }
 
 enum Receipt {

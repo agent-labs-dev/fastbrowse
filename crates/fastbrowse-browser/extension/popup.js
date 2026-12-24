@@ -32,7 +32,7 @@ function elapsed(since) {
 
 function runItem(run) {
   const item = element('li', 'run');
-  item.title = 'Show this run\'s tabs';
+  item.title = "Show this run's tabs";
   const text = element('div', 'text');
   const where = run.title || run.host;
   const meta = [`${run.tabs} tab${run.tabs === 1 ? '' : 's'}`, elapsed(run.started), where].filter(Boolean);
@@ -61,7 +61,14 @@ async function render() {
   if (!runs.length) {
     const empty = element('li', 'empty');
     if (connected) {
-      empty.append('Ready for a task. Start one in your terminal:', element('code', '', 'fastbrowse "What is the title of the top story?" --start https://news.ycombinator.com/ --extension --browser'));
+      empty.append(
+        'Ready for a task. Start one in your terminal:',
+        element(
+          'code',
+          '',
+          'fastbrowse "What is the title of the top story?" --start https://news.ycombinator.com/ --extension --browser',
+        ),
+      );
     } else {
       empty.append('Connect Chrome to fastbrowse to start a run.');
     }
@@ -74,7 +81,10 @@ async function render() {
   for (const run of recent) {
     const item = element('li');
     const bad = run.ending === 'other_extension' || run.ending === 'host_disconnected';
-    item.append(element('span', 'task', run.task), element('span', `ending${bad ? ' bad' : ''}`, ENDINGS[run.ending] || run.ending));
+    item.append(
+      element('span', 'task', run.task),
+      element('span', `ending${bad ? ' bad' : ''}`, ENDINGS[run.ending] || run.ending),
+    );
     recentList.append(item);
   }
   // The latest run another extension took a tab from, linked to that extension's page when fastbrowse saw which.

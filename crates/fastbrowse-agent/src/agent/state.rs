@@ -324,14 +324,18 @@ pub(crate) struct RunState {
     pub commits: usize,
     /// The addresses of pages read, so Jev can be told which links lead back to one.
     pub read_urls: HashSet<String>,
-    /// The addresses the pages the model was shown offered as links, each as a browser reads it with no fragment.
+    /// The addresses the site gave the run, as links on the pages the model was shown or by moving the browser there,
+    /// each as a browser reads it with no fragment.
     pub offered: HashSet<String>,
     /// What the latest page to link each address called it, by the address in full: an app that keeps its place in the
     /// fragment gives each item its own.
     pub link_labels: HashMap<String, Vec<String>>,
     /// The addresses the driver opened with goto that nothing gave it: not written in the task or its context, not
-    /// the start, and not a link any page it was shown offered. Such an address is the driver's own construction.
+    /// the start, and not a link any page it was shown offered. Such an address, and where it redirects, is the driver's
+    /// own construction.
     pub built: HashSet<String>,
+    /// Whether the driver's last goto was to a built address, until the page it led to is seen.
+    pub opened_built: bool,
     /// The address of the link the last click followed, until the next observation shows where it landed.
     pub followed: Option<String>,
     /// The page a followed link landed on, by `read_key`, with that link's address. A site can redirect a link to
@@ -468,9 +472,18 @@ impl RunState {
         )
     }
 
-    /// Note the links `observation` offers, so a later goto to one is told from an address the driver built itself.
+    /// Note the address the site brought the browser to and the links `observation` offers, so a later goto to one is
+    /// told from an address the driver built itself.
     pub fn note_offered(&mut self, observation: &Observation) {
         let Ok(here) = url::Url::parse(&observation.url) else { return };
+        let address = Self::read_address(here.as_str());
+        // Where a redirect from a built address leads is as much the driver's construction as that address.
+        let from_built = std::mem::take(&mut self.opened_built);
+        if from_built && !self.offered.contains(&address) {
+            self.built.insert(address);
+        } else if !self.built.contains(&address) {
+            self.offered.insert(address);
+        }
         let mut labels: HashMap<String, Vec<String>> = HashMap::new();
         for control in &observation.controls {
             if let Some(Ok(leads_to)) = control.href.as_deref().map(|href| here.join(href)) {
@@ -505,7 +518,8 @@ impl RunState {
             .into_iter()
             .flatten()
             .any(|start| Self::read_address(start) == address);
-        if !written && !start && !self.offered.contains(&address) {
+        self.opened_built = !written && !start && !self.offered.contains(&address);
+        if self.opened_built {
             self.built.insert(address);
         }
     }
@@ -611,6 +625,7 @@ impl RunState {
             offered: HashSet::new(),
             link_labels: HashMap::new(),
             built: HashSet::new(),
+            opened_built: false,
             followed: None,
             arrived_by: None,
             started_url: None,

@@ -119,7 +119,12 @@ const ops = {
     runs.set(conn, run);
     updateBadge();
     // The methods it relays, so a run that needs one this copy predates fails before it starts instead of mid-task.
-    return { protocol: PROTOCOL, extensionVersion: chrome.runtime.getManifest().version, methods: [...(await allowedMethods())], ...(await identity()) };
+    return {
+      protocol: PROTOCOL,
+      extensionVersion: chrome.runtime.getManifest().version,
+      methods: [...(await allowedMethods())],
+      ...(await identity()),
+    };
   },
   async ping() {
     return {};
@@ -349,7 +354,10 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     Promise.all(conns.map(conn => releaseRun(conn, 'popup'))).then(() => reply(true));
     return true;
   } else if (message.type === 'focus') {
-    focusRun(message.conn).then(() => reply(true), () => reply(false));
+    focusRun(message.conn).then(
+      () => reply(true),
+      () => reply(false),
+    );
     return true;
   } else if (message.type === 'label') {
     chrome.storage.local.set({ label: message.label }).then(() => {
