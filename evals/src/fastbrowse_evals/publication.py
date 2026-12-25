@@ -408,7 +408,8 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
         raise ValueError("no Parallax run directories were supplied")
     metadata: dict[Path, tuple[str, str, dict[str, str]]] = {}
     attempts_by_run = {run.path: read_attempts(run) for run in loaded}
-    selected: dict[tuple[GroupId, Arm, str, int], tuple[LoadedRun, TrialResult]] = {}
+    runs = {run.path: run for run in loaded}
+    measured: dict[tuple[GroupId, Arm, str], dict[Path, list[TrialResult]]] = {}
     for run in loaded:
         source = _official_source(run)
         stale = _validate_run(run, source)
@@ -428,10 +429,15 @@ def candidate_from_runs(run_dirs: Iterable[Path], *, campaign_id: str, catalog_s
             arm = public_arm(result)
             if arm is None or result.task_id in stale:
                 continue
-            key = (group_id, arm, result.task_id, result.repeat)
-            previous = selected.get(key)
-            if previous is None or run.manifest.created_at >= previous[0].manifest.created_at:
-                selected[key] = (run, result)
+            measured.setdefault((group_id, arm, result.task_id), {}).setdefault(run.path, []).append(result)
+    selected: dict[tuple[GroupId, Arm, str, int], tuple[LoadedRun, TrialResult]] = {}
+    for (group_id, arm, task_id), by_run in measured.items():
+        # A task's repeats all come from one run, the newest that measured it in full, as the release gate scores it:
+        # filling slots run by run would mix two builds, or keep the surplus repeats of an earlier, longer run.
+        full = COVERAGE[group_id].repeats or 1
+        path = max(by_run, key=lambda path: (len(by_run[path]) >= full, runs[path].manifest.created_at))
+        for result in by_run[path]:
+            selected[group_id, arm, task_id, result.repeat] = (runs[path], result)
     if not selected:
         raise ValueError("the Parallax runs contain no public arms")
     measured_agent, measured_runner = _measured_identity(metadata, selected)
