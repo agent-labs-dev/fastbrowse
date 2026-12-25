@@ -242,16 +242,25 @@ def evidence_citations(citations: Iterable[Citation]) -> list[dict[str, str]]:
 
 
 def read_pages(events: Iterable[object]) -> tuple[list[dict[str, object]], dict[int, int]]:
-    """The pages a run saw, each once and in the order it first saw them, from the `page` and `read` events of its
-    trace, and for each step the index of the last page it saw. Over HTTP the browser never shows these pages, so
-    the trace is the only record of what the run read."""
+    """The pages a run saw, each once and in the order it first saw them, from the `page`, `shown` and `read` events of
+    its trace, and for each step the index of the last page it saw. Over HTTP the browser never shows these pages, so
+    the trace is the only record of what the run read. A page's text is what the driver was sent of it, or its viewport
+    where the trace has no `shown` event: a queued action's page, or a build before that event."""
+    events = [event for event in events if isinstance(event, Mapping)]
+    sent: dict[int, str] = {}
+    latest: int | None = None
+    for position, event in enumerate(events):
+        if event.get("event") == "page":
+            latest = position
+        elif event.get("event") == "shown" and latest is not None and isinstance(event.get("text"), str):
+            sent[latest] = event["text"]
     pages: list[dict[str, object]] = []
     index: dict[tuple[object, ...], int] = {}
     # The latest page shown with each address, title and text, which a read of that text was made from.
     shown: dict[tuple[object, ...], int] = {}
     seen_at: dict[int, int] = {}
-    for event in events:
-        if not isinstance(event, Mapping) or event.get("event") not in ("page", "read"):
+    for position, event in enumerate(events):
+        if event.get("event") not in ("page", "read"):
             continue
         # A read event's text is its capture's, kept typed beside the blocks and sources the notes were built from.
         page = event.get("capture") if event["event"] == "read" else event
@@ -270,7 +279,8 @@ def read_pages(events: Iterable[object]) -> tuple[list[dict[str, object]], dict[
         if event["event"] == "read" and page_key in shown:
             seen_at[event["step"]] = shown[page_key]
             continue
-        key = (*page_key, json.dumps(record.get("controls"), sort_keys=True))
+        record["text"] = sent.get(position, page["text"])
+        key = (*page_key, record["text"], json.dumps(record.get("controls"), sort_keys=True))
         if key not in index:
             index[key] = len(pages)
             pages.append(record)

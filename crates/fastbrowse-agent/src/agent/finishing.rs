@@ -50,8 +50,9 @@ impl Agent {
         state.chat.advised = true;
         let notice = Notice::new().rule("done is not refused, and its answer stands. Code checked it and found: ");
         state.chat.notices.push(notice.quoted(self, findings).rule(
-            " You are told this once: send done again as it is, quoting the passages each claim rests on, unless what \
-             you saw of the page shows it is wrong.",
+            " You are told this once. Check each claim named here against the page text you saw, then send done, \
+             quoting the passages each claim rests on: as it is where the page bears it out, corrected where it does \
+             not.",
         ));
     }
 

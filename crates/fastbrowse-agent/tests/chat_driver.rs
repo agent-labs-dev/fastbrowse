@@ -2033,6 +2033,15 @@ async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
         ),
         "{told}"
     );
+    // Told to send its done again as it is, the driver resent a miscount without looking at the page (a list of 11
+    // books it counted as 12).
+    assert!(
+        told.contains(
+            "Check each claim named here against the page text you saw, then send done, quoting the passages each \
+             claim rests on: as it is where the page bears it out, corrected where it does not."
+        ),
+        "{told}"
+    );
     assert!(!told.contains("done was refused"), "{told}");
     assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
     let answer = result.answer.unwrap_or_default();
@@ -2242,6 +2251,33 @@ async fn test_a_long_page_goes_as_its_window_with_the_rest_named_and_readable() 
     assert!(second.contains("read_text shows lines 40 to 41 of 203 of https://quotes.test/page/1/:\nFiller line 36 of page 1\nFiller line 37"), "{second}");
     let third = driver.told(2);
     assert!(third.contains("read_controls shows controls 1 to 1 of 1") && third.contains("link \"Terms\""), "{third}");
+}
+
+/// The trace is what a run is judged on, so it holds what the driver was sent of each page: the text past the viewport
+/// and what it read, not the viewport alone.
+#[tokio::test]
+async fn test_the_trace_holds_the_page_text_and_reads_the_driver_was_sent() {
+    let driver = Driver::new([
+        json!({"next": "", "actions": [{"tool": "read_text", "page": null, "from": 40, "lines": 2}]}),
+        give_up(),
+    ]);
+    let trace = fastbrowse_core::telemetry::Trace::collecting();
+    let agent =
+        Agent::new(QuotesPage::new(200), Arc::new(Counting(supporting())), driver.clone()).with_trace(trace.clone());
+    let options = RunOptions { start: Some("https://quotes.test/page/1/".into()), ..Default::default() };
+    agent.run("Read the quotes.", options).await.expect("a result");
+    let events = trace.events();
+    let text = |name: &str| -> Vec<String> {
+        let named = events.iter().filter(|event| event["event"] == name);
+        named.map(|event| event["text"].as_str().unwrap().to_string()).collect()
+    };
+    let (viewport, shown) = (text("page"), text("shown"));
+    assert!(!viewport[0].contains("Filler line 2"), "{viewport:?}");
+    assert!(shown[0].contains("Filler line 2") && !shown[0].contains("read_text shows"), "{shown:?}");
+    assert!(shown[1].contains("read_text shows lines 40 to 41") && shown[1].contains("Filler line 37"), "{shown:?}");
+    for (turn, shown) in shown.iter().enumerate() {
+        assert!(driver.told(turn).contains(shown.split("\nread_text shows").next().unwrap()), "{shown}");
+    }
 }
 
 /// What the driver read stays in the turn it was read in, beside that turn's page: cut at the next turn, the driver
