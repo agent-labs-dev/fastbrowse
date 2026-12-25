@@ -293,6 +293,25 @@ def test_a_page_whose_field_values_changed_is_a_new_page() -> None:
     assert seen_at == {0: 0, 1: 1, 2: 2, 3: 2}
 
 
+def test_a_page_is_judged_by_the_text_the_driver_was_sent() -> None:
+    """The checkout's total sat a screen below the viewport: the driver read it, and the judge, shown the viewport
+    alone, failed the right answer."""
+    url, controls = "https://www.saucedemo.com/checkout-step-two.html", [{"label": "Finish", "value": None}]
+    viewport, whole = "Checkout: Overview", "Page text:\nCheckout: Overview\nTotal: $43.18"
+    page = {"event": "page", "url": url, "title": "Swag Labs", "text": viewport, "controls": controls}
+    pages, seen_at = backend.read_pages(
+        [
+            page | {"step": 0},
+            {"event": "shown", "step": 0, "text": whole},
+            {"event": "read", "step": 1, "url": url, "title": "Swag Labs", "capture": {"text": viewport}},
+            page | {"step": 2},
+        ]
+    )
+    assert [page["text"] for page in pages] == [whole, viewport]
+    assert pages[0]["controls"] == controls
+    assert seen_at == {0: 0, 1: 0, 2: 1}
+
+
 def test_campaign_metadata_preserves_model_requests_outside_judge_evidence() -> None:
     harness = backend.FastbrowseHarness(observer="plain-cdp")
     event = {"event": "llm_request", "messages": [{"role": "user", "content": "Captured notes"}]}

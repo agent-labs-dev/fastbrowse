@@ -255,6 +255,7 @@ the task again.
 - For a stalled run, read the trace its result names in `trace` (kept for any CLI or MCP run that ends short of
   `complete`), or write one with `--trace FILE` or `FASTBROWSE_TRACE=FILE`, and keep the last event with the
   result. Each `driver_turn` event holds one driver turn: the model's account of what changed and the actions it named.
+  The `shown` event before it holds the page text and reads the driver was sent for that turn.
 
 ### An attached Chrome that waits for approval
 

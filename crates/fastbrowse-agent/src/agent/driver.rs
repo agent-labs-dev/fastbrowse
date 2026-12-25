@@ -1435,6 +1435,11 @@ impl Agent {
         if whole && window.is_none() {
             state.read_urls.insert(observation.url.clone());
         }
+        let mut sent = if whole { super::render::text_view(&text, window) } else { observation.viewport_text.clone() };
+        if let (Some(message), Some(turn)) = (state.chat.messages.last(), state.chat.pages.last()) {
+            sent.push_str(&message.content.as_str()[turn.reads..turn.end]);
+        }
+        self.record_shown(state, sent);
         if let Some(png) = state.chat.image.take() {
             attach(&mut state.chat.messages, png);
         }
@@ -1558,10 +1563,9 @@ impl Agent {
         let text = page_text(&capture);
         let window = super::render::window_of(&capture);
         let mut rendered = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window));
-        if !reads.is_empty() {
-            let shown_reads: String = reads.iter().map(|read| read.render(read.lines.len())).collect();
-            rendered.push_str(&self.redact(&shown_reads));
-        }
+        let shown_reads: String = reads.iter().map(|read| read.render(read.lines.len())).collect();
+        rendered.push_str(&self.redact(&shown_reads));
+        self.record_shown(state, super::render::text_view(&text, window) + &shown_reads);
         if window.is_none() {
             state.read_urls.insert(observation.url.clone());
         }
