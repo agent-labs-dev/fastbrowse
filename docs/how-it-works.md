@@ -84,7 +84,8 @@ returns a tool error.
   copy. Every claim links to the passage behind it.
 - **Numbers are computed.** For "how many", "the total" or "the cheapest", the decision model says which records on the pages
   qualify. Code then counts, adds or compares them, checks the currencies match, and cites every record used. Where the driver
-  wrote another value, it is told once and its answer then stands, citing what it quoted.
+  wrote another value, it is told, and the value stands if it sends it again, citing what it quoted. A value it changes is
+  checked again.
 - **Structured data cites its source.** With an output schema, data the schema refuses goes back to the driver to
   fix. Each top-level field cites the passages it came from. A required value the pages do not show is never
   invented.

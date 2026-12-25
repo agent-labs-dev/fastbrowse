@@ -2051,6 +2051,20 @@ async fn test_a_count_that_differs_from_codes_is_told_once_and_then_stands() {
     assert_eq!(result.citations[0].quote, "Quote 1b by Bob");
 }
 
+/// Told its count differed, a driver sent back another wrong one, and with one notice a run nothing checked it: three of
+/// 20 runs asked for a site's top three authors shipped a wrong third that way. Changed values are checked again.
+#[tokio::test]
+async fn test_a_count_changed_after_the_advice_is_checked_again() {
+    let page = "https://quotes.test/page/1/";
+    let done = |written| count_as(&[page], written, &["Quote 1b by Bob"]);
+    let driver = Driver::new([done("6"), done("7"), done("6"), give_up()]);
+    let result = run_quotes(QuotesPage::new(0), driver.clone(), "How many quotes are there on the page?").await;
+    assert!(driver.told(1).contains("writes '6'"), "{}", driver.told(1));
+    assert!(driver.told(2).contains("writes '7'"), "{}", driver.told(2));
+    assert_eq!(result.status, Status::Complete, "{:?} {:?}", result.error, result.answer);
+    assert!(result.answer.unwrap_or_default().contains("There are 6 quotes"), "values already told of stand");
+}
+
 /// A tally claim is told to quote none of its records, so when code takes another count than the driver's, the claim
 /// quoting nothing is advised on and not refused (#1764).
 #[tokio::test]

@@ -44,15 +44,14 @@ impl Agent {
         state.chat.notices.push(Notice::new().rule("done was refused: ").then(reason));
     }
 
-    /// Tell the driver, once a run, what code's checks found against a done's values. The done is not refused: sent
-    /// again, its answer stands.
+    /// Tell the driver what code's checks found against a done's values. The done is not refused: sent again with
+    /// those values, its answer stands.
     fn advise(&self, state: &mut RunState, findings: &str) {
-        state.chat.advised = true;
         let notice = Notice::new().rule("done is not refused, and its answer stands. Code checked it and found: ");
         state.chat.notices.push(notice.quoted(self, findings).rule(
-            " You are told this once. Check each claim named here against the page text you saw, then send done, \
-             quoting the passages each claim rests on: as it is where the page bears it out, corrected where it does \
-             not.",
+            " Check each claim named here against the page text you saw, then send done, quoting the passages each \
+             claim rests on: as it is where the page bears it out, corrected where it does not. A value you change is \
+             checked again.",
         ));
     }
 
@@ -462,14 +461,16 @@ impl Agent {
             self.refuse(state, Notice::new().rule(UNANSWERED));
             return Ok(None);
         }
-        // Code's checks of the driver's values are advice, told once: a code gate that refused them had the driver copy
-        // code's count over its own right one (#1764).
+        // Code's checks of the driver's values are advice, told once for the same values: a code gate that refused them
+        // had the driver copy code's count over its own right one (#1764), and with one notice a run, a wrong count
+        // changed to another wrong one shipped unchecked.
         let checked = answered.as_ref().and_then(|answer| answer.advice.clone()).or(data_advice);
         let advice = [checked, state.chat.unchecked.clone()]
             .into_iter()
             .flatten()
             .reduce(|checked, unchecked| format!("{checked} {unchecked}"));
-        let advice = advice.filter(|_| !state.chat.advised);
+        let values = state.chat.answer.as_ref().map(WrittenAnswer::worked_values).unwrap_or_default();
+        let advice = advice.filter(|_| !state.chat.advised.contains(&values));
         let problem = answered.as_ref().and_then(|answer| answer.problem.clone());
         if problem.is_some() || advice.is_some() {
             self.stop_at_wall(state, observation).await?;
@@ -487,6 +488,7 @@ impl Agent {
         }
         if let Some(advice) = advice {
             state.chat.queue.clear();
+            state.chat.advised.insert(values);
             self.advise(state, &advice);
             return Ok(None);
         }

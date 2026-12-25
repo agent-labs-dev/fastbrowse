@@ -1383,6 +1383,14 @@ impl WrittenAnswer {
         Self { fields, ..self }
     }
 
+    /// The values this answer states that code works out, with the place and group each is for, so a done sent again in
+    /// other words is known to state the same ones.
+    pub(crate) fn worked_values(&self) -> String {
+        let tallies = self.claims.iter().filter_map(|claim| claim.tally.as_ref());
+        let tallies: Vec<_> = tallies.map(|tally| (tally.op, tally.place(), &tally.group, &tally.written)).collect();
+        json!([tallies, self.fields]).to_string()
+    }
+
     /// Whether data holds a value code checks against the claims' tallies.
     pub(crate) fn checks_data(&self) -> bool {
         !self.fields.is_empty()
@@ -4420,6 +4428,40 @@ mod tests {
         let unmatched = Tallying::new("star", "");
         let checked = tallied_claims(&unmatched, task, vec![counted("There are 9.")], &notes).await;
         assert_eq!(checked.claims[0].text, "There are 4.", "a record only the screenshot holds counts");
+    }
+
+    /// Finding a package's latest release asked, of every release read from an icon's markup, which of all the others it
+    /// repeats: 69 questions of 23 KB each for one version. Only a record as far as the place can change it.
+    #[tokio::test]
+    async fn an_extreme_asks_only_the_records_at_its_place_which_one_they_repeat() {
+        let page = "https://shop.test/";
+        let read = |index: usize, text: &str| {
+            let mut note = page_fact(index, page, text);
+            let evidence = note.evidence.as_mut().unwrap();
+            evidence.rendered_text = false;
+            evidence.quote = format!("read from the screenshot: {text}");
+            note.reader = FactReader::LlmImage;
+            note
+        };
+        let notes = Notes::new([
+            page_fact(0, page, "Item: Pen £1.50"),
+            page_fact(1, page, "Item: Ink £9.25"),
+            read(2, "Item: Pad, £2.00"),
+            read(3, "Item: Cap, £3.00"),
+            read(4, "Item: Ink bottle, £92.50"),
+        ]);
+        // Every reading repeats the ink, one with its price misread. With each dropped, the next value holds the place.
+        for (rank, worked, asked) in
+            [(None, "£9.25", &["t0/s4c0"][..]), (Some(2), "£1.50", &["t0/s4c0", "t0/s3c0", "t0/s2c0"][..])]
+        {
+            let mut claim = tallied("It costs £1.00.", "£1.00", tally::Op::Max, "item", Some("price"), vec![]);
+            claim.tally.as_mut().unwrap().rank = rank;
+            let jev = Tallying { same: Some("Item: Ink"), ..Tallying::new("Item:", "£") };
+            let checked = tallied_claims(&jev, "What does the item cost?", vec![claim], &notes).await;
+            assert_eq!(checked.claims[0].text, format!("It costs {worked}."), "{:?}", checked.problem);
+            let repeats: Vec<String> = jev.asked().into_keys().filter(|key| key.starts_with("t0/s")).collect();
+            assert_eq!(repeats, asked);
+        }
     }
 
     /// Two tables holding the same row are two records, while the same page read again gives the same records.

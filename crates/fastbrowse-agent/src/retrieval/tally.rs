@@ -204,12 +204,18 @@ fn whole(records: Vec<usize>, found: &[Candidate]) -> Vec<usize> {
 /// 11 one-star books was given as 12 (#984). Jev says which record it repeats, and code counts the rest. Offered are
 /// the records cut from its page's text, and those not cut from text that come before it, so of two such readings the
 /// first stays; a page shows only its own records, so no other page's are offered. The offers are split to fit one
-/// choice, with an option kept for none.
-fn repeat_questions(index: usize, records: &[usize], found: &[Candidate], most: usize) -> IndexMap<String, Question> {
+/// choice, with an option kept for none. Only a record in `deciding` is asked about.
+fn repeat_questions(
+    index: usize,
+    deciding: &[usize],
+    records: &[usize],
+    found: &[Candidate],
+    most: usize,
+) -> IndexMap<String, Question> {
     let mut questions = IndexMap::new();
     for (at, &note) in records.iter().enumerate() {
         let reading = &found[note];
-        if reading.literal {
+        if reading.literal || !deciding.contains(&note) {
             continue;
         }
         let offered: Vec<usize> = records
@@ -227,6 +233,49 @@ fn repeat_questions(index: usize, records: &[usize], found: &[Candidate], most: 
         questions.extend(same_record(&format!("t{index}/s{note}"), &question, &offered, found, most));
     }
     questions
+}
+
+/// How two values rank toward the extreme `op` looks for: the one nearer it comes first.
+fn ranking(op: Op, a: &Amount, b: &Amount) -> std::cmp::Ordering {
+    if op == Op::Min { a.order(b) } else { b.order(a) }
+}
+
+/// The value at each place of an extreme. Places count distinct values, so two records tied at the lowest are both
+/// first, and the next value is second.
+fn places(op: Op, amounts: &[(usize, Amount)]) -> Vec<&Amount> {
+    let mut values: Vec<&Amount> = amounts.iter().map(|(_, amount)| amount).collect();
+    values.sort_by(|a, b| ranking(op, a, b));
+    values.dedup_by(|a, b| a.order(b).is_eq());
+    values
+}
+
+/// Which of `records` decide a tally's value: a repeat among the others leaves it as it is. A count or a total takes
+/// every record, and a minimum or maximum only those as far as its place. Asked about every record, finding a package's
+/// latest release sent Jev 1.1 million tokens on which of its release history's entries repeat another. A record
+/// whose value code cannot compare stops the tally unless it repeats another, so it decides too.
+fn deciding(tally: &Tally, records: &[usize], values: impl Fn(usize) -> Option<Amount>) -> Vec<usize> {
+    if !matches!(tally.op, Op::Min | Op::Max) {
+        return records.to_vec();
+    }
+    let (mut deciding, mut valued) = (Vec::new(), Vec::new());
+    for &note in records {
+        match values(note) {
+            Some(amount) => valued.push((note, amount)),
+            None => deciding.push(note),
+        }
+    }
+    let alike = |(_, amount): &(usize, Amount)| {
+        let (_, first) = &valued[0];
+        !amount.malformed_unit && amount.kind == first.kind && amount.unit == first.unit
+    };
+    if !valued.iter().all(alike) {
+        return records.to_vec();
+    }
+    let places = places(tally.op, &valued);
+    let last = places.get(tally.place() as usize - 1);
+    let reached = |amount: &Amount| last.is_none_or(|last| ranking(tally.op, amount, last).is_le());
+    deciding.extend(valued.iter().filter(|(_, amount)| reached(amount)).map(|(note, _)| *note));
+    deciding
 }
 
 /// For each record Jev judged whole but without the field, the questions asking which record of its page that states
@@ -455,17 +504,17 @@ fn place_phrase(tally: &Tally) -> String {
 /// `records` less each one Jev said repeats another, or None when Jev left one of those questions unanswered.
 fn distinct(
     index: usize,
-    records: Vec<usize>,
+    records: &[usize],
     found: &[Candidate],
     questions: &IndexMap<String, Question>,
-    answered: Option<&IndexMap<String, Answer>>,
+    answered: &IndexMap<String, Answer>,
 ) -> Option<Distinct> {
     let mut kept = Distinct { records: Vec::new(), borrowed: HashMap::new() };
-    for note in records {
+    for &note in records {
         let (reading, unvalued) = (format!("t{index}/s{note}c"), format!("t{index}/v{note}c"));
         let mut repeated = None;
         for key in questions.keys().filter(|key| key.starts_with(&reading) || key.starts_with(&unvalued)) {
-            let Some(Answer::Choice(answer)) = answered.and_then(|answered| answered.get(key)) else {
+            let Some(Answer::Choice(answer)) = answered.get(key) else {
                 return None;
             };
             let picked = answer.choice.strip_prefix('m').and_then(|n| n.parse::<usize>().ok());
@@ -1926,6 +1975,7 @@ pub(super) async fn work_selected_with_slots(
     // Each claim's records Jev judged, whole, before any repeat among them is dropped.
     let mut judged: HashMap<usize, Option<Vec<usize>>> = HashMap::new();
     let mut repeats = IndexMap::new();
+    let most = jev.profile().max_choice_options;
     for (index, tally, _, _) in claims {
         if worked.contains_key(index) {
             continue;
@@ -1934,17 +1984,40 @@ pub(super) async fn work_selected_with_slots(
             .map(|note| member(*index, note).map(|is| is.then_some(note)))
             .collect::<Option<Vec<_>>>()
             .map(|notes| whole(notes.into_iter().flatten().collect(), &found));
-        if let Some(records) = &records {
-            let asking = led.get(index).copied().unwrap_or(*index);
-            let most = jev.profile().max_choice_options;
-            repeats.extend(repeat_questions(asking, records, &found, most));
-            if tally.op != Op::Count {
-                repeats.extend(unvalued_questions(asking, tally, records, &found, &fields, most));
-            }
+        if let Some(records) = &records
+            && tally.op != Op::Count
+        {
+            repeats.extend(unvalued_questions(*index, tally, records, &found, &fields, most));
         }
         judged.insert(*index, records);
     }
-    let repeated = ask(jev, &state, &repeats, tokens, ledger).await?;
+    // A record found to repeat another gives up its place to the next value, whose records are then asked about.
+    let mut repeated = IndexMap::new();
+    let mut asked = 0;
+    loop {
+        for (index, tally, _, _) in claims {
+            let Some(Some(records)) = judged.get(index) else { continue };
+            let asking = led.get(index).copied().unwrap_or(*index);
+            let Some(kept) = distinct(asking, records, &found, &repeats, &repeated) else { continue };
+            let deciding = if selections.contains_key(index) {
+                records.clone()
+            } else {
+                deciding(tally, &kept.records, |note| match fields.get(&(*index, note)) {
+                    Some(FieldAnswer::Value(value)) => amount(value),
+                    _ => None,
+                })
+            };
+            for (key, question) in repeat_questions(asking, &deciding, records, &found, most) {
+                repeats.entry(key).or_insert(question);
+            }
+        }
+        if repeats.len() == asked {
+            break;
+        }
+        let questions = repeats.iter().skip(asked).map(|(key, question)| (key.clone(), question.clone())).collect();
+        asked = repeats.len();
+        repeated.extend(ask(jev, &state, &questions, tokens, ledger).await?.into_iter().flatten());
+    }
     let mut pending = Vec::new();
     for (index, tally, _, _) in claims {
         if worked.contains_key(index) {
@@ -1952,8 +2025,7 @@ pub(super) async fn work_selected_with_slots(
         }
         let asking = led.get(index).copied().unwrap_or(*index);
         let records = judged.remove(index).flatten();
-        let Some(kept) = records.and_then(|records| distinct(asking, records, &found, &repeats, repeated.as_ref()))
-        else {
+        let Some(kept) = records.and_then(|records| distinct(asking, &records, &found, &repeats, &repeated)) else {
             let prefix = format!("t{asking}/");
             let unasked = oversized.iter().any(|key| key.starts_with(&prefix));
             worked.insert(*index, Err(if unasked { Unworked::Oversized } else { Unworked::Unjudged }));
@@ -2103,11 +2175,7 @@ pub(super) async fn work_selected_with_slots(
                 }
             }
             Op::Min | Op::Max => {
-                // Places count distinct values, so two records tied at the lowest are both first, and the next value
-                // is second.
-                let mut values: Vec<&Amount> = amounts.iter().map(|(_, amount)| amount).collect();
-                values.sort_by(|a, b| if tally.op == Op::Min { a.order(b) } else { b.order(a) });
-                values.dedup_by(|a, b| a.order(b).is_eq());
+                let values = places(tally.op, &amounts);
                 let Some(&at) = values.get(tally.place() as usize - 1) else {
                     let reason = format!(
                         "The claim's tally asks for place {} among the {} of every {}, but the notes read give only {} \

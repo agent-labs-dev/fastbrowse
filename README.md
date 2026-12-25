@@ -416,7 +416,7 @@ async def main() -> None:
 
 - Each claim cites the notes it states. A count, total, cheapest or largest value is also worked out in code from
   every note read, and cites each record it rests on when both agree. Code's value only advises the run: when they
-  differ the run is told once, and a value it keeps stands, citing the passages it quotes.
+  differ the run is told, and a value it keeps stands, citing the passages it quotes. A value it changes is checked again.
 - The text a site shows in reply to a step the run sent, such as a save confirmation, is a note too, and a claim
   about it cites it.
 - A `quote` is the page's text, a table row as its cells separated by spaces.
