@@ -1,3 +1,4 @@
+import itertools
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -452,19 +453,21 @@ def test_official_run_uses_upstream_score_and_execution_completion(tmp_path: Pat
     check_catalog(candidate, CATALOG_PATH)
 
 
-def test_official_groups_use_their_own_selected_task_ids(tmp_path: Path) -> None:
-    def write_official_run(source: str, policy: str, count: int) -> Path:
+def test_official_groups_use_their_own_tasks_and_ignore_a_thin_rerun(tmp_path: Path) -> None:
+    def write_official_run(
+        source: str, policy: str, count: int, *, repeats: int = 1, name: str = "run", day: int = 13
+    ) -> Path:
         task_ids = [f"{source}-task-{index:03d}" for index in range(count)]
-        run = tmp_path / source
+        run = tmp_path / f"{source}-{name}"
         run.mkdir()
         manifest = RunManifest(
-            run_id=f"{source}-run",
-            created_at=datetime(2026, 11, 13, tzinfo=UTC),
+            run_id=f"{source}-{name}",
+            created_at=datetime(2026, 11, day, tzinfo=UTC),
             parallax_version="2.0.0.dev23",
             harnesses=(),
             models=("test/model",),
             tasks=tuple((task_id, "c" * 64) for task_id in task_ids),
-            repeats=1,
+            repeats=repeats,
             judge=("test/judge",),
             isolation=Isolation.HOST,
             selection=source,
@@ -472,9 +475,9 @@ def test_official_groups_use_their_own_selected_task_ids(tmp_path: Path) -> None
         )
         (run / "manifest.json").write_text(manifest.model_dump_json() + "\n")
         rows = []
-        for task_id in task_ids:
+        for task_id, repeat in itertools.product(task_ids, range(repeats)):
             rows.append(
-                result(task_id, 0)
+                result(task_id, repeat)
                 .model_copy(
                     update={
                         "task_id": task_id,
@@ -488,13 +491,17 @@ def test_official_groups_use_their_own_selected_task_ids(tmp_path: Path) -> None
         _support(run, manifest)
         return run
 
-    bu_run = write_official_run("bu-bench", "bu-bench-upstream-v1", 200)
+    bu_run = write_official_run("bu-bench", "bu-bench-upstream-v1", 200, repeats=3)
+    thin = write_official_run("bu-bench", "bu-bench-upstream-v1", 1, name="thin", day=14)
     mind2web_run = write_official_run("online-mind2web", "online-mind2web-upstream-v1", 300)
 
-    candidate = candidate_from_runs([bu_run, mind2web_run], campaign_id="official-campaign", catalog_sha=CATALOG_SHA)
+    candidate = candidate_from_runs(
+        [bu_run, thin, mind2web_run], campaign_id="official-campaign", catalog_sha=CATALOG_SHA
+    )
 
     groups = {group.id: group for group in candidate.groups}
     assert len(groups["bu-bench"].task_ids) == 200
+    assert [source.run_id for source in groups["bu-bench"].sources] == ["bu-bench-run"]
     assert len(groups["online-mind2web"].task_ids) == 300
     assert set(groups["bu-bench"].task_ids).isdisjoint(groups["online-mind2web"].task_ids)
 
