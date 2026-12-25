@@ -1,3 +1,4 @@
+import itertools
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -452,19 +453,21 @@ def test_official_run_uses_upstream_score_and_execution_completion(tmp_path: Pat
     check_catalog(candidate, CATALOG_PATH)
 
 
-def test_official_groups_use_their_own_selected_task_ids(tmp_path: Path) -> None:
-    def write_official_run(source: str, policy: str, count: int) -> Path:
+def test_official_groups_use_their_own_tasks_and_ignore_a_thin_rerun(tmp_path: Path) -> None:
+    def write_official_run(
+        source: str, policy: str, count: int, *, repeats: int = 1, name: str = "run", day: int = 13
+    ) -> Path:
         task_ids = [f"{source}-task-{index:03d}" for index in range(count)]
-        run = tmp_path / source
+        run = tmp_path / f"{source}-{name}"
         run.mkdir()
         manifest = RunManifest(
-            run_id=f"{source}-run",
-            created_at=datetime(2026, 11, 13, tzinfo=UTC),
+            run_id=f"{source}-{name}",
+            created_at=datetime(2026, 11, day, tzinfo=UTC),
             parallax_version="2.0.0.dev23",
             harnesses=(),
             models=("test/model",),
             tasks=tuple((task_id, "c" * 64) for task_id in task_ids),
-            repeats=1,
+            repeats=repeats,
             judge=("test/judge",),
             isolation=Isolation.HOST,
             selection=source,
@@ -472,9 +475,9 @@ def test_official_groups_use_their_own_selected_task_ids(tmp_path: Path) -> None
         )
         (run / "manifest.json").write_text(manifest.model_dump_json() + "\n")
         rows = []
-        for task_id in task_ids:
+        for task_id, repeat in itertools.product(task_ids, range(repeats)):
             rows.append(
-                result(task_id, 0)
+                result(task_id, repeat)
                 .model_copy(
                     update={
                         "task_id": task_id,
@@ -488,13 +491,17 @@ def test_official_groups_use_their_own_selected_task_ids(tmp_path: Path) -> None
         _support(run, manifest)
         return run
 
-    bu_run = write_official_run("bu-bench", "bu-bench-upstream-v1", 200)
+    bu_run = write_official_run("bu-bench", "bu-bench-upstream-v1", 200, repeats=3)
+    thin = write_official_run("bu-bench", "bu-bench-upstream-v1", 1, name="thin", day=14)
     mind2web_run = write_official_run("online-mind2web", "online-mind2web-upstream-v1", 300)
 
-    candidate = candidate_from_runs([bu_run, mind2web_run], campaign_id="official-campaign", catalog_sha=CATALOG_SHA)
+    candidate = candidate_from_runs(
+        [bu_run, thin, mind2web_run], campaign_id="official-campaign", catalog_sha=CATALOG_SHA
+    )
 
     groups = {group.id: group for group in candidate.groups}
     assert len(groups["bu-bench"].task_ids) == 200
+    assert [source.run_id for source in groups["bu-bench"].sources] == ["bu-bench-run"]
     assert len(groups["online-mind2web"].task_ids) == 300
     assert set(groups["bu-bench"].task_ids).isdisjoint(groups["online-mind2web"].task_ids)
 
@@ -590,49 +597,65 @@ def test_an_arm_on_a_model_pinning_harness_names_its_model() -> None:
     assert (cloud.model, oss.model) == ("bu-4.0", "bu-4.0")
 
 
+def _fastbrowse_run(
+    tmp_path: Path, name: str, day: int, task_ids: list[str], *, stale: str | None = None, repeats: int = 3
+) -> Path:
+    source_task_map = {task.id: task for task in source_tasks(source_names=("fastbrowse",))}
+    hashes = {t: ("0" * 64 if t == stale else source_task_map[t].hash) for t in task_ids}
+    run = tmp_path / name
+    run.mkdir()
+    manifest = RunManifest(
+        run_id=name,
+        created_at=datetime(2026, 11, day, tzinfo=UTC),
+        parallax_version="2.0.0.dev32",
+        harnesses=(),
+        models=("test/model",),
+        tasks=tuple(hashes.items()),
+        repeats=repeats,
+        judge=("test/judge",),
+        isolation=Isolation.HOST,
+        selection="fastbrowse",
+        grading_policy="browser-evidence-v2",
+    )
+    (run / "manifest.json").write_text(manifest.model_dump_json() + "\n")
+    (run / "results.jsonl").write_text(
+        "".join(
+            result(t, repeat, task_hash=hashes[t], task_version=source_task_map[t].meta.version).model_dump_json()
+            + "\n"
+            for t in task_ids
+            for repeat in range(repeats)
+        )
+    )
+    _support(run, manifest)
+    return run
+
+
 def test_a_changed_task_drops_only_its_own_earlier_rows(tmp_path: Path) -> None:
     tasks = [task for suite in CATALOG.suites.values() for task in suite if task.arms]
-    source_task_map = {task.id: task for task in source_tasks(source_names=("fastbrowse",))}
     changed = tasks[0].id
 
-    def fastbrowse_run(name: str, day: int, task_ids: list[str], *, stale: str | None = None) -> Path:
-        hashes = {t: ("0" * 64 if t == stale else source_task_map[t].hash) for t in task_ids}
-        run = tmp_path / name
-        run.mkdir()
-        manifest = RunManifest(
-            run_id=name,
-            created_at=datetime(2026, 11, day, tzinfo=UTC),
-            parallax_version="2.0.0.dev32",
-            harnesses=(),
-            models=("test/model",),
-            tasks=tuple(hashes.items()),
-            repeats=3,
-            judge=("test/judge",),
-            isolation=Isolation.HOST,
-            selection="fastbrowse",
-            grading_policy="browser-evidence-v2",
-        )
-        (run / "manifest.json").write_text(manifest.model_dump_json() + "\n")
-        (run / "results.jsonl").write_text(
-            "".join(
-                result(t, repeat, task_hash=hashes[t], task_version=source_task_map[t].meta.version).model_dump_json()
-                + "\n"
-                for t in task_ids
-                for repeat in range(3)
-            )
-        )
-        _support(run, manifest)
-        return run
-
-    earlier = fastbrowse_run("earlier", 14, [task.id for task in tasks], stale=changed)
+    earlier = _fastbrowse_run(tmp_path, "earlier", 14, [task.id for task in tasks], stale=changed)
     # The changed task's earlier rows no longer count, so the run alone leaves its slots unmeasured.
     with pytest.raises(ValueError, match=r"slots with no row \(first: "):
         candidate_from_runs([earlier], campaign_id="changed-task", catalog_sha=CATALOG_SHA)
 
-    rerun = fastbrowse_run("rerun", 16, [changed])
+    rerun = _fastbrowse_run(tmp_path, "rerun", 16, [changed])
     candidate = candidate_from_runs([earlier, rerun], campaign_id="changed-task", catalog_sha=CATALOG_SHA)
     assert len(candidate.groups[0].rows) == len(tasks) * 3
     check_catalog(candidate, CATALOG_PATH)
+
+
+def test_a_task_comes_whole_from_the_newest_run_that_measured_it_in_full(tmp_path: Path) -> None:
+    task_ids = [task.id for suite in CATALOG.suites.values() for task in suite if task.arms]
+    task = task_ids[0]
+    longer = _fastbrowse_run(tmp_path, "longer", 14, [task], repeats=10)
+    whole = _fastbrowse_run(tmp_path, "whole", 15, task_ids)
+    thin = _fastbrowse_run(tmp_path, "thin", 16, [task], repeats=1)
+
+    (group,) = candidate_from_runs([longer, whole, thin], campaign_id="mixed", catalog_sha=CATALOG_SHA).groups
+
+    assert [source.run_id for source in group.sources] == ["whole"]
+    assert len(group.rows) == len(task_ids) * 3
 
 
 def _retried_run(tmp_path: Path) -> tuple[Path, str]:
