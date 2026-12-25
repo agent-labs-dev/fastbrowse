@@ -11,7 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
-## [0.14.0] - 2026-12-24
+## [0.14.0] - 2026-12-25
 
 - Text a task gives to be entered keeps its Markdown marks ([#1850](https://github.com/agent-labs-dev/fastbrowse/issues/1850)). Asked to post a message opening with `**Release 2 is out**`, the driver left the `**` out in 6 of 24 runs and saved it in the same turn. Text that is a passage of the task, or of an input, without the marks inside it is now held once before it is typed, and the driver, or a host driving its own session, is told which line lost them. Sent again unchanged it is typed, since marks can be the task's own emphasis. Marks only around the whole passage are not checked. With the check, 48 of 48 runs kept them.
 - A driver told that code's checks disagree with a value is now told to check that value against the page text it saw before it answers. It was told to send its answer again as it is unless the page shows it wrong, and one run resent a count of 12 for a list of 11. Replayed on the seven recorded turns where the two counts differed, the right count was sent in 56 of 56 replies, against 52 of 56 before.
