@@ -136,6 +136,8 @@ pub(super) struct Chat {
     /// Whether the model was told what code's checks found against a done's values. It is told once, and its next
     /// done stands (#1764).
     pub(super) advised: bool,
+    /// Each text the model was told leaves out marks the task writes: sent again as it is, it stands.
+    marks_told: HashSet<String>,
     /// What the latest done's data states that no claim's check covers, told with that check's findings.
     pub(super) unchecked: Option<String>,
     /// The record the caller's schema asks for, which done's `data` fills; None when the caller gave no schema.
@@ -722,6 +724,51 @@ impl ResponseSchema for Actions {
         }
         Ok(value)
     }
+}
+
+/// `text` without its Markdown marks, each run of whitespace one space: every character with whether marks were left out
+/// just before it and its place in `text`. A mark between two letters or digits, as in snake_case, is part of the word.
+fn unmarked(text: &str) -> Vec<(char, bool, usize)> {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let mut kept: Vec<(char, bool, usize)> = Vec::new();
+    let (mut before, mut marked) = (None, false);
+    for (at, c) in text.char_indices() {
+        let joins = word(before) && word(text[at + c.len_utf8()..].chars().next());
+        before = Some(c);
+        if matches!(c, '*' | '_' | '~' | '`' | '#' | '>' | '-' | '+' | '|') && !joins {
+            marked = true;
+        } else if !c.is_whitespace() {
+            kept.push((c, std::mem::take(&mut marked), at));
+        } else if kept.last().is_some_and(|(last, ..)| *last != ' ') {
+            kept.push((' ', std::mem::take(&mut marked), at));
+        }
+    }
+    kept
+}
+
+/// The line of `task` whose Markdown marks `typed` leaves out, when `typed` is otherwise a passage of the task. Marks
+/// only around the whole passage are not reported: they read the same as the task's own emphasis on a value.
+fn unmarked_line<'a>(task: &'a str, typed: &str) -> Option<&'a str> {
+    let written = unmarked(task);
+    let mut typed = unmarked(typed);
+    typed.pop_if(|(last, ..)| *last == ' ');
+    let mut lost = None;
+    for (start, passage) in written.windows(typed.len().max(1)).enumerate() {
+        let whole = |at: Option<usize>| at.and_then(|at| written.get(at)).is_none_or(|(c, ..)| !c.is_alphanumeric());
+        if passage.len() != typed.len()
+            || passage.iter().zip(&typed).any(|(written, typed)| written.0 != typed.0)
+            || !whole(start.checked_sub(1))
+            || !whole(Some(start + passage.len()))
+        {
+            continue;
+        }
+        // Typed as one place in the task writes it, it leaves nothing out.
+        let (.., at) = passage.iter().zip(&typed).skip(1).find(|(written, typed)| written.1 && !typed.1)?.0;
+        lost = lost.or(Some(*at));
+    }
+    let at = lost?;
+    let from = task[..at].rfind('\n').map_or(0, |end| end + 1);
+    task[from..].lines().next().map(str::trim)
 }
 
 /// The text a field holds once the one passage `old` of `shown`, its value as the driver reads it, is replaced with
@@ -2212,6 +2259,28 @@ impl Agent {
             );
             return Ok(None);
         }
+        // The driver plans the save in the turn it types, so it sees what it typed only once that is posted. That the text
+        // differs from the task is a fact code has beforehand, and the driver is told it (#1850). Whether the marks belong
+        // in the field is the driver's to decide: they may be the task's own emphasis, and what it sends again is typed.
+        if let Act::Action(SessionAction::Type { text, .. } | SessionAction::Edit { new: text, .. }) = &act
+            && !state.chat.marks_told.contains(text)
+            && let Some(line) =
+                std::iter::once(&state.raw_task).chain(&state.raw_inputs).find_map(|given| unmarked_line(given, text))
+        {
+            state.chat.marks_told.insert(text.clone());
+            state.chat.queue.clear();
+            state.chat.notices.push(
+                Notice::new()
+                    .quoted(self, &act.shown())
+                    .rule(" was not run, nor what you planned after it: its text leaves out marks the task writes in `")
+                    .quoted(self, line)
+                    .rule(
+                        "`. Marks in text the task gives to be entered are part of it: send the action with them. If \
+                         they are not part of what this field is to hold, send it again as it is and it runs.",
+                    ),
+            );
+            return Ok(None);
+        }
         if let (Act::Action(SessionAction::Edit { id, old, new }), Some(target)) = (&act, &decision.target) {
             // A fetched page holds no values to edit: the browser reads the field's value first.
             if self.page.over_http() {
@@ -3002,6 +3071,39 @@ mod tests {
                 .text()
                 .contains(inexact)
         );
+    }
+
+    #[test]
+    fn marks_left_out_of_a_passage_the_task_gives_are_found() {
+        let task = "Set my name to **Ada Lovelace**, from London - UK, and post this:\n\n**Release 2 is out**\n\n\
+                    Thanks for waiting.\n\n- faster search\n- fewer crashes";
+        for (typed, line) in [
+            ("Release 2 is out\n\nThanks for waiting.\n\n- faster search\n- fewer crashes", "**Release 2 is out**"),
+            ("**Release 2 is out**\n\nThanks for waiting.\n\nfaster search\nfewer crashes", "- faster search"),
+        ] {
+            assert_eq!(super::unmarked_line(task, typed), Some(line), "{typed}");
+        }
+        for (task, typed) in [
+            (r#"Post "**Release 2** is out now""#, "Release 2 is out now"),
+            ("Post this: **Release 2 is out**. Thanks", "Release 2 is out. Thanks"),
+            ("Post a **bb** cc", "- a bb cc"),
+        ] {
+            assert_eq!(super::unmarked_line(task, typed), Some(task), "{typed}");
+        }
+        for (task, typed) in
+            [("- a\n- bb", "* a\n* bb"), ("Say a b or **a** b", "a b"), ("Set snake_case on", "snake_case")]
+        {
+            assert_eq!(super::unmarked_line(task, typed), None, "{typed}");
+        }
+        for typed in [
+            "**Release 2 is out**\n\nThanks for waiting.\n\n- faster search\n- fewer crashes",
+            "Ada Lovelace",
+            "Release 3 is out\n\nThanks",
+            "",
+            "**",
+        ] {
+            assert_eq!(super::unmarked_line(task, typed), None, "{typed}");
+        }
     }
 
     /// Told only that type replaces the text, the driver left the `**` out of a message it was given to post (#1850).
