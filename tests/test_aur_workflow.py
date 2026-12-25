@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,13 +11,36 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 
+# GitHub's side of `createCommitOnBranch`: commits the additions on the branch, and refuses a head it is not at.
+GH = """#!{python}
+import base64, json, subprocess, sys
+
+def git(*args, stdin=None):
+    command = ["{git}", "--git-dir", "{remote}", "-c", "user.name=GitHub", "-c", "user.email=github@example.invalid"]
+    return subprocess.run([*command, *args], input=stdin, capture_output=True, check=True).stdout.decode().strip()
+
+if sys.argv[1:3] == ["pr", "list"]:
+    print(123)
+elif sys.argv[1:3] == ["api", "graphql"]:
+    commit = json.load(sys.stdin)["variables"]["input"]
+    ref, head = "refs/heads/" + commit["branch"]["branchName"], commit["expectedHeadOid"]
+    git("read-tree", head)
+    for file in commit["fileChanges"]["additions"]:
+        blob = git("hash-object", "-w", "--stdin", stdin=base64.b64decode(file["contents"]))
+        git("update-index", "--add", "--cacheinfo", "100644," + blob + "," + file["path"])
+    made = git("commit-tree", git("write-tree"), "-p", head, "-m", commit["message"]["headline"])
+    git("update-ref", ref, made, head)
+else:
+    sys.exit("unexpected gh call: " + " ".join(sys.argv[1:]))
+"""
+
 
 @pytest.mark.parametrize("existing_branch", [False, True], ids=["first-run", "rerun"])
 def test_aur_sync_keeps_the_rendered_package(tmp_path: Path, existing_branch: bool) -> None:
     git = shutil.which("git")
     bash = shutil.which("bash")
-    if git is None or bash is None:
-        pytest.skip("the release shell regression needs Git and Bash")
+    if git is None or bash is None or shutil.which("jq") is None:
+        pytest.skip("the release shell regression needs Git, Bash and jq")
 
     def run_git(*args: str) -> str:
         return subprocess.run(
@@ -60,13 +84,10 @@ def test_aur_sync_keeps_the_rendered_package(tmp_path: Path, existing_branch: bo
 
     tools = tmp_path / "tools"
     tools.mkdir()
-    # The real workflow must exercise branch checkout, commits and pushes, all against the local bare repository.
-    (tools / "git").write_text(
-        f'#!/bin/sh\nif [ "$1" = remote ] && [ "$2" = set-url ]; then exit 0; fi\nexec "{git}" "$@"\n'
-    )
-    (tools / "gh").write_text('#!/bin/sh\nif [ "$2" = list ]; then echo 123; fi\n')
-    for name in ("git", "gh"):
-        (tools / name).chmod(0o755)
+    # The step's own fetches and pushes run, all against the local bare repository.
+    run_git("config", f"url.{remote}.insteadOf", "https://x-access-token:fixture@github.com/fixture/repository.git")
+    (tools / "gh").write_text(GH.format(python=sys.executable, git=git, remote=remote))
+    (tools / "gh").chmod(0o755)
     workflow = yaml.safe_load((REPO / ".github/workflows/release.yml").read_text())
     step = next(
         step for step in workflow["jobs"]["aur-sync"]["steps"] if step.get("name", "").startswith("Open the PR")
@@ -77,23 +98,19 @@ def test_aur_sync_keeps_the_rendered_package(tmp_path: Path, existing_branch: bo
         env=os.environ
         | {
             "PATH": str(tools) + os.pathsep + os.environ["PATH"],
-            "RUNNER_TEMP": str(tmp_path),
             "TOKEN": "fixture",
             "VERSION": "9.9.9",
             "GITHUB_REPOSITORY": "fixture/repository",
-            "GITHUB_SHA": old,
         },
         capture_output=True,
         text=True,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert {name: (package / name).read_text() for name in rendered} == rendered
-    assert run_git("status", "--porcelain", "--", "packaging/aur") == ""
-    assert run_git("merge-base", "--is-ancestor", old, "HEAD") == ""
-    if existing_branch:
-        assert run_git("rev-parse", "HEAD") == expected, "a rerun must not replace the existing package commit"
     remote_head = run_remote("rev-parse", f"refs/heads/{branch}")
-    assert remote_head == run_git("rev-parse", "HEAD"), "the package commit must be pushed to the remote branch"
+    if existing_branch:
+        assert remote_head == expected, "a rerun must not replace the existing package commit"
+    else:
+        assert run_remote("rev-parse", f"{remote_head}^") == old, "the package commit must sit on the released commit"
     assert {
         name: run_remote("show", f"{remote_head}:packaging/aur/{name}", preserve_newline=True) for name in rendered
     } == rendered
