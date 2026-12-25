@@ -133,9 +133,9 @@ pub(super) struct Chat {
     pub(super) answer: Option<WrittenAnswer>,
     /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
     pub(super) rests_on_typing: Option<Drafts>,
-    /// Whether the model was told what code's checks found against a done's values. It is told once, and its next
-    /// done stands (#1764).
-    pub(super) advised: bool,
+    /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
+    /// stands (#1764), and changed ones are checked again.
+    pub(super) advised: HashSet<String>,
     /// Each text the model was told leaves out marks the task writes: sent again as it is, it stands.
     marks_told: HashSet<String>,
     /// What the latest done's data states that no claim's check covers, told with that check's findings.

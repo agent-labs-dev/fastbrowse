@@ -216,7 +216,7 @@ row is a place fastbrowse keeps Jev out:
 
 | Jev's limit | What fastbrowse does instead |
 |:--|:--|
-| It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats. No question asks Jev whether a stated count holds; code's count only advises the driver, which is told once which notes were counted and whose own count then stands |
+| It does not count, and errs more as the list grows | A composed count is one Noul per note read, "does this note hold exactly one record of the kind?", summed in code (`retrieval/tally.rs`). A counted note read from a screenshot or markup is also asked, as a choice, which record on its page it repeats; for a minimum or maximum, only a note as far as its place, or one whose value code cannot compare, is. No question asks Jev whether a stated count holds; code's count only advises the driver, which is told which notes were counted and whose own count stands if it sends it again |
 | It is not a calculator, and numeric representations underperform | A composed total or extreme takes the number Jev picks in each record, and code adds or compares them. No question asks Jev whether the claim around the value holds |
 | It does not generate | Prose, answers and table rows are the LLM's |
 
