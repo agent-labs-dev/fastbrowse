@@ -1387,8 +1387,10 @@ impl WrittenAnswer {
     /// other words is known to state the same ones.
     pub(crate) fn worked_values(&self) -> String {
         let tallies = self.claims.iter().filter_map(|claim| claim.tally.as_ref());
-        let tallies: Vec<_> = tallies.map(|tally| (tally.op, tally.place(), &tally.group, &tally.written)).collect();
-        json!([tallies, self.fields]).to_string()
+        let tallies = tallies.map(|tally| json!([tally.op, tally.place(), tally.group, tally.written]).to_string());
+        let mut values: Vec<String> = tallies.chain(self.fields.iter().map(|field| json!(field).to_string())).collect();
+        values.sort();
+        values.join(" ")
     }
 
     /// Whether data holds a value code checks against the claims' tallies.
@@ -4449,16 +4451,21 @@ mod tests {
             read(2, "Item: Pad, £2.00"),
             read(3, "Item: Cap, £3.00"),
             read(4, "Item: Ink bottle, £92.50"),
+            read(5, "Item: Ink, sold out"),
         ]);
-        // Every reading repeats the ink, one with its price misread. With each dropped, the next value holds the place.
-        for (rank, worked, asked) in
-            [(None, "£9.25", &["t0/s4c0"][..]), (Some(2), "£1.50", &["t0/s4c0", "t0/s3c0", "t0/s2c0"][..])]
-        {
+        let ids: Vec<String> = notes.facts().into_iter().map(fact_id).collect();
+        // Every reading repeats the ink, one with its price misread and one without it, so none is cited. With each
+        // dropped, the next value holds the place.
+        for (rank, worked, cited, asked) in [
+            (None, "£9.25", &ids[1], &["t0/s5c0", "t0/s4c0"][..]),
+            (Some(2), "£1.50", &ids[0], &["t0/s5c0", "t0/s4c0", "t0/s3c0", "t0/s2c0"][..]),
+        ] {
             let mut claim = tallied("It costs £1.00.", "£1.00", tally::Op::Max, "item", Some("price"), vec![]);
             claim.tally.as_mut().unwrap().rank = rank;
             let jev = Tallying { same: Some("Item: Ink"), ..Tallying::new("Item:", "£") };
             let checked = tallied_claims(&jev, "What does the item cost?", vec![claim], &notes).await;
             assert_eq!(checked.claims[0].text, format!("It costs {worked}."), "{:?}", checked.problem);
+            assert_eq!(&checked.claims[0].evidence_ids, std::slice::from_ref(cited));
             let repeats: Vec<String> = jev.asked().into_keys().filter(|key| key.starts_with("t0/s")).collect();
             assert_eq!(repeats, asked);
         }

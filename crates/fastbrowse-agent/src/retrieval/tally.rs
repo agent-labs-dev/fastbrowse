@@ -1987,6 +1987,14 @@ pub(super) async fn work_selected_with_slots(
         if let Some(records) = &records
             && tally.op != Op::Count
         {
+            // One without the field is asked first whether it repeats a record outright: a repeat is dropped, and only
+            // another block of the same record is cited beside it.
+            let unvalued: Vec<usize> = records
+                .iter()
+                .copied()
+                .filter(|&note| matches!(fields.get(&(*index, note)), Some(FieldAnswer::NoValue)))
+                .collect();
+            repeats.extend(repeat_questions(*index, &unvalued, records, &found, most));
             repeats.extend(unvalued_questions(*index, tally, records, &found, &fields, most));
         }
         judged.insert(*index, records);

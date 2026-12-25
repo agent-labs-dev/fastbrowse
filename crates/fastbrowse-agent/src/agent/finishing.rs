@@ -51,7 +51,7 @@ impl Agent {
         state.chat.notices.push(notice.quoted(self, findings).rule(
             " Check each claim named here against the page text you saw, then send done, quoting the passages each \
              claim rests on: as it is where the page bears it out, corrected where it does not. A value you change is \
-             checked again.",
+             checked again when its claim has a tally.",
         ));
     }
 
