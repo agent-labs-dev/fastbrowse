@@ -338,7 +338,7 @@ quote, a read that is not text of that quote leaves the count unstated, and code
 and checks the claim's place among all of them. A record read
 from a screenshot or an element's markup is in the reader's words, so Jev is also asked which record on the same page
 it repeats, if any, and a repeat is not counted again. For a minimum or maximum only the records as far as its place are
-asked about, since a repeat of any other leaves the value as it is. Code counts, adds
+asked about, since a repeat of any other leaves the value as it is, and any record whose value code cannot compare. Code counts, adds
 or compares, writes the value into the claim and cites every record it rests on. A minimum or maximum the claim
 answers with its record's name instead keeps that name once Jev picks the record it names among the records code
 found at that value; a name that identifies none of them is a disagreement, with the record code found quoted to the
