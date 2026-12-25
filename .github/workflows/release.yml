@@ -384,28 +384,31 @@ jobs:
             exit 0
           fi
           branch="chore/aur-$VERSION"
-          # Branch checkout must start clean, while the renderer's release bytes survive the switch.
-          rendered="$RUNNER_TEMP/aur-package"
-          mkdir -p "$rendered"
-          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO "$rendered/"
-          git restore --source=HEAD --staged --worktree -- packaging/aur/PKGBUILD packaging/aur/.SRCINFO
           # A rerun after a failure later in this job finds the branch it already pushed, so it is reused rather
           # than pushed over. Rerunning the failed jobs is the documented way to recover a half-finished release.
-          git remote set-url origin "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
-          git fetch --quiet origin "$branch" || true
-          if git rev-parse --verify --quiet "origin/$branch" > /dev/null; then
-            git checkout --quiet -B "$branch" "origin/$branch"
-          else
-            git checkout --quiet -b "$branch"
+          remote="https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          if [ -z "$(git ls-remote --heads "$remote" "$branch")" ]; then
+            git push "$remote" "HEAD:refs/heads/$branch"
           fi
-          cp "$rendered/PKGBUILD" "$rendered/.SRCINFO" packaging/aur/
-          git add packaging/aur
-          if git diff --cached --quiet; then
+          git fetch --quiet "$remote" "refs/heads/$branch"
+          if git diff --quiet FETCH_HEAD -- packaging/aur; then
             echo "the branch already carries this package"
           else
-            git -c user.name="fastbrowse release" -c user.email="cillian@nebula.gg" \
-              commit -m "chore(aur): package fastbrowse $VERSION from the PyPI release"
-            git push origin "$branch"
+            # main accepts only signed commits, and GitHub signs the ones this mutation makes.
+            jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" --arg head "$(git rev-parse FETCH_HEAD)" \
+              --arg headline "chore(aur): package fastbrowse $VERSION from the PyPI release" \
+              --rawfile pkgbuild packaging/aur/PKGBUILD --rawfile srcinfo packaging/aur/.SRCINFO '{
+                query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                variables: {input: {
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                  expectedHeadOid: $head,
+                  message: {headline: $headline},
+                  fileChanges: {additions: [
+                    {path: "packaging/aur/PKGBUILD", contents: ($pkgbuild | @base64)},
+                    {path: "packaging/aur/.SRCINFO", contents: ($srcinfo | @base64)}
+                  ]}
+                }}
+              }' | GH_TOKEN="$TOKEN" gh api graphql --input -
           fi
           if ! GH_TOKEN="$TOKEN" gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
             GH_TOKEN="$TOKEN" gh pr create --base main --head "$branch" \
