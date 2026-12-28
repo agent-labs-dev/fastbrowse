@@ -32,9 +32,9 @@ ARM_BINDINGS: tuple[ArmBinding, ...] = (
     ArmBinding("fastbrowse-hosted", "fastbrowse-hosted"),
     ArmBinding("browser-use", "browser-use-cloud", "bu-4.0"),
     ArmBinding("browser-use-ultrafast", "browser-use-cloud", "bu-ultrafast"),
-    # Parallax's Browser Use harnesses take the model they run explicitly; bu-4.0 is browser-use 1.0.6's default.
+    # Parallax's Browser Use harnesses take the model they run explicitly; bu-4.0 is browser-use's default.
     ArmBinding("browser-use-oss", "browser-use-oss", "bu-4.0"),
-    # Parallax's browser-use 1.0.8 harness, which fixes fastbrowse's campaign model through OpenRouter.
+    # Parallax's browser-use 1.x harness, which fixes fastbrowse's campaign model through OpenRouter.
     ArmBinding("browser-use-1-luna", "browser-use-1-luna", "openai/gpt-6-luna"),
     # Codex on Luna, price-matched with the Claude Code arm (browser-harness-claude-code on Haiku 5.5, diagnostic).
     ArmBinding("browser-harness", "browser-harness", "openai/gpt-6-luna"),

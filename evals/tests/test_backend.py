@@ -440,7 +440,7 @@ async def test_a_cloud_trial_records_its_browser_id_and_no_live_link(monkeypatch
     harness._task = SimpleNamespace(id="t", secrets={}, meta=SimpleNamespace(authorizes=False))  # ty: ignore[invalid-assignment]
     harness._turn_ends_at = time.monotonic() + 600
     await harness.execute(SimpleNamespace(text="t"))  # ty: ignore[invalid-argument-type]
-    assert harness.trial_details()["browsers"] == [{"browser_id": "browser-1", "live_url": None}]
+    assert harness.trial_details()["browsers"] == [{"browser_id": "browser-1"}]
     assert live_url not in json.dumps([harness.trial_details(), harness.trial_metadata])
 
 
