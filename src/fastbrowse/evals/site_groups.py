@@ -56,6 +56,10 @@ SUITES: dict[SiteGroup, str] = {
 ROWS_NAME = re.compile(r"^[a-zA-Z0-9_.-]+$")
 
 
+class IncompleteCampaign(ValueError):
+    """The campaign has yet to measure a group the site shows, so it cannot be published until a later run does."""
+
+
 class GroupFacts(BaseModel):
     """An official suite's own date and upstream judge, which differ from the campaign's."""
 
@@ -155,7 +159,9 @@ def group_files(content: bytes, facts: RunFacts, current: dict[str, dict]) -> di
         if source is None:
             # The site reads one candidate, so a file still bound to an earlier campaign would stop its build.
             if current.get(site_group, {}).get("measured") is not None:
-                raise ValueError(f"{site_group} is bound to an earlier campaign; this candidate has no figures for it")
+                raise IncompleteCampaign(
+                    f"{site_group} is bound to an earlier campaign; this candidate has no figures for it"
+                )
             continue
         arms = source.measured_arms(group_arms(source.id, candidate.schema_version))
         if unmapped := [arm for arm in arms if arm not in SYSTEMS]:
@@ -206,7 +212,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     paths = {group: args.site / "data" / "benchmarks" / f"{group}.json" for group in SOURCES}
     current: dict[str, dict] = {group: json.loads(path.read_text()) for group, path in paths.items() if path.exists()}
-    files = group_files(args.candidate.read_bytes(), RunFacts.model_validate_json(args.facts.read_bytes()), current)
+    facts = RunFacts.model_validate_json(args.facts.read_bytes())
+    try:
+        files = group_files(args.candidate.read_bytes(), facts, current)
+    except IncompleteCampaign as incomplete:
+        # Writes nothing, which publish-evals.yml reads as nothing to publish: the campaign's next run may measure it.
+        print(f"::warning title=Campaign not published yet::{incomplete}")
+        return
     for path, content in files.items():
         (args.site / path).write_bytes(content)
         print(path)
