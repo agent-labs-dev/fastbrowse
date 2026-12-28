@@ -7,7 +7,7 @@ from fastbrowse_evals import live
 
 
 async def test_pool_close_seconds_is_recorded_after_lease_teardown(monkeypatch) -> None:
-    lease = live.PoolLease("lease", "ws://browser", 1.0, 2.0)
+    lease = live.PoolLease("lease", "ws://browser", 2.0)
 
     @asynccontextmanager
     async def fake_pool_lease(_http, _run_id):

@@ -7,8 +7,8 @@
     "live_tasks.py": "f38f85fb15765c6740f59875c7ccbc3a252a76b3e66e698877830ee6bfa24892",
     "more_tasks.py": "f4fd910a5a939052aa88e7450d0e65f0b6c34c44048805b61010d856fec502fe",
     "sweep_tasks.py": "794208a46b1ed4603869cc94a0a5d98264858b3c5b51f04901cc9f637867f643",
-    "task_specs.py": "7f77ea6c5391ae1b56f9f86ec084d32bcdc8cfe31720ae9133d71de129aabe73",
-    "versions.json": "d378598521bef66a91f611ece0951665611039d9f8ad278d51227a1424c74a25"
+    "task_specs.py": "7dcdd73656fed1b034dd7c4e930f79db5ddc8e3e9a00ee010b9e502783065095",
+    "versions.json": "a851aefe432278ac11b2cbf5f5f07be5caf0e5f2db1b282a312118c330970b1e"
   },
   "suites": {
     "core": [
@@ -1293,12 +1293,12 @@
       "default": true
     },
     "browser-use-oss": {
-      "pin": "browser-use==1.0.6; model bu-4.0, its default",
+      "pin": "browser-use==1.0.12; model bu-4.0, its default",
       "tier": "A",
       "default": false
     },
     "browser-use-1-luna": {
-      "pin": "browser-use==1.0.8 accessibility-tree mode; openai/gpt-6-luna via OpenRouter, low reasoning",
+      "pin": "browser-use==1.0.12 accessibility-tree mode; openai/gpt-6-luna via OpenRouter, low reasoning",
       "tier": "A",
       "default": false
     },
@@ -1308,12 +1308,12 @@
       "default": false
     },
     "browser-harness": {
-      "pin": "browser-harness==0.1.13; codex-cli==0.169.0 on openai/gpt-6-luna; cli+skill",
+      "pin": "browser-harness==0.1.16; codex-cli==0.180.0 on openai/gpt-6-luna; cli+skill",
       "tier": "A",
       "default": false
     },
     "agent-browser": {
-      "pin": "agent-browser==0.43.0; codex-cli==0.169.0 on openai/gpt-6-luna; cli+skill",
+      "pin": "agent-browser==0.45.1; codex-cli==0.180.0 on openai/gpt-6-luna; cli+skill",
       "tier": "A",
       "default": false
     }

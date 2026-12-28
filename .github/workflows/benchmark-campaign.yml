@@ -126,7 +126,7 @@ on:
         type: string
         default: ""
       head_to_head_arms:
-        description: Space separated arms the head-to-head group runs instead of its default ones, from fastbrowse, browser-use, browser-use-ultrafast, browser-harness, agent-browser, browser-use-oss (browser-use 1.0.6 on its defaults), browser-use-1-luna (browser-use 1.0.8 on gpt-6-luna through OpenRouter); none is a default arm; the candidate takes the others from the campaign's earlier runs
+        description: Space separated arms the head-to-head group runs instead of its default ones, from fastbrowse, browser-use, browser-use-ultrafast, browser-harness, agent-browser, browser-use-oss (browser-use on its defaults), browser-use-1-luna (browser-use on gpt-6-luna through OpenRouter); none is a default arm; the candidate takes the others from the campaign's earlier runs
         required: false
         type: string
         default: ""
