@@ -36,7 +36,6 @@ _pool_log = logging.getLogger("fastbrowse_evals.pool")
 class PoolLease:
     lease_id: str
     ws_url: str
-    acquired: float
     full_wait: float
     extend_failures: int = 0
     released: float | None = None
@@ -91,7 +90,6 @@ async def _keep_lease(http: httpx.AsyncClient, lease_url: str, headers: dict[str
 async def pool_lease(http: httpx.AsyncClient, run_id: str) -> AsyncIterator[PoolLease]:
     pool, token = pool_settings()
     headers = {"Authorization": f"Bearer {token}"}
-    began = time.monotonic()
     full_wait = 0.0
     wait, longest = POOL_FULL_WAIT
     while True:
@@ -135,7 +133,7 @@ async def pool_lease(http: httpx.AsyncClient, run_id: str) -> AsyncIterator[Pool
             raise RuntimeError("browser pool handed out a browser with no WebSocket address") from None
         if urlsplit(ws_url).scheme not in {"ws", "wss"}:
             raise RuntimeError("browser pool handed out an address that is not a WebSocket")
-        lease = PoolLease(lease_id, ws_url, time.monotonic() - began - full_wait, full_wait)
+        lease = PoolLease(lease_id, ws_url, full_wait)
         keeper = asyncio.create_task(_keep_lease(http, lease_url, headers, lease))
         try:
             yield lease
@@ -167,7 +165,7 @@ class FastbrowsePoolHarness(FastbrowseHarness):
     @asynccontextmanager
     async def browser(self, http: httpx.AsyncClient) -> AsyncIterator[Browser]:
         async with pool_lease(http, f"{self.trial.task_id}-{uuid.uuid4().hex}") as lease:
-            browser = Browser(cdp_url=lease.ws_url, open_seconds=lease.acquired)
+            browser = Browser(cdp_url=lease.ws_url)
             self._details.update({"pool": pool_host(), "pool_wait_seconds": round(lease.full_wait, 2)})
             try:
                 yield browser

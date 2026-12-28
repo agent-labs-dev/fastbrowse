@@ -140,9 +140,9 @@ class FastbrowseHarness(BrowserHarness):
         async with httpx.AsyncClient() as http, self.browser(http) as browser:
             self._browser = browser
             self._details["browser"] = "cloud" if browser.browser_id else "pool"
-            # The id alone: whoever holds the live link controls the browser, and a trial's row is published.
-            self._browser_opened(browser.browser_id)
-            self._agent_started(browser.open_seconds)
+            # Whoever holds the live link or the endpoint controls the browser: Parallax scrubs both from the trial.
+            self._browser_opened(browser.browser_id, browser.live_url, browser.cdp_url)
+            self._agent_started()
             began = time.perf_counter()
             # The caller opens the browser through this callback, so a run that drove it reports no owned browser on
             # its result: remember that it opened one, or the final page evidence is dropped and a judge can find a
