@@ -154,14 +154,13 @@ def group_files(content: bytes, facts: RunFacts, current: dict[str, dict]) -> di
     measured = solo.get("measured")
     if measured is not None and _release(measured) != _candidate_release(candidate):
         files["data/previous-release.json"] = (json.dumps(solo, indent=2) + "\n").encode()
+    missing: list[str] = []
     for site_group, sources in SOURCES.items():
         source = next((held[g] for g in sources if g in held), None)
         if source is None:
             # The site reads one candidate, so a file still bound to an earlier campaign would stop its build.
             if current.get(site_group, {}).get("measured") is not None:
-                raise IncompleteCampaign(
-                    f"{site_group} is bound to an earlier campaign; this candidate has no figures for it"
-                )
+                missing.append(site_group)
             continue
         arms = source.measured_arms(group_arms(source.id, candidate.schema_version))
         if unmapped := [arm for arm in arms if arm not in SYSTEMS]:
@@ -201,6 +200,11 @@ def group_files(content: bytes, facts: RunFacts, current: dict[str, dict]) -> di
             **({"reference": held_figures["reference"]} if "reference" in held_figures else {}),
         }
         files[f"data/benchmarks/{site_group}.json"] = (json.dumps(group, indent=2) + "\n").encode()
+    # After the loop, so a fault in a group the candidate holds is raised first.
+    if missing:
+        raise IncompleteCampaign(
+            f"no figures yet for {', '.join(missing)}, which the site shows from an earlier campaign"
+        )
     return files
 
 
