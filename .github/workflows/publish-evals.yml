@@ -15,6 +15,9 @@ name: Publish benchmarks
 # this runs, so an absent token skips only the publication: the job logs a warning naming the missing secret, writes
 # it to the run summary, and passes, leaving the candidate artifact to be published later by dispatching this
 # workflow with that run's id once the secret exists.
+#
+# A campaign measured over several runs is published once its runs cover every group the site shows. Until then the
+# job logs a warning naming the missing group and passes without opening a pull request.
 
 on:
   workflow_call:
@@ -88,14 +91,17 @@ jobs:
           token: ${{ secrets.FASTBROWSE_SITE_TOKEN }}
           persist-credentials: false
       - name: Write the group files
+        id: groups
         if: steps.token.outputs.ready == 'true'
         run: |
           cd fastbrowse
           uv sync --locked
           uv run python -m fastbrowse.evals.site_groups "$GITHUB_WORKSPACE/candidate/benchmark-candidate.json" \
             "$GITHUB_WORKSPACE/candidate/run-facts.json" "$GITHUB_WORKSPACE/site"
+          changed="$(git -C "$GITHUB_WORKSPACE/site" status --porcelain data)"
+          test -z "$changed" || echo "changed=true" >> "$GITHUB_OUTPUT"
       - name: Open the site pull request
-        if: steps.token.outputs.ready == 'true'
+        if: steps.groups.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.FASTBROWSE_SITE_TOKEN }}
         run: |

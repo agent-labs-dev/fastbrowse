@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fastbrowse.evals.site_groups import GroupFacts, RunFacts, group_files
+from fastbrowse.evals.site_groups import GroupFacts, RunFacts, group_files, main
 
 STAGED = Path("docs/results/benchmark-candidate.json")
 PUBLISHED = Path("docs/results/benchmarks.json")
@@ -101,8 +101,37 @@ def test_a_fastbrowse_only_campaign_has_its_own_card_and_writes_it_the_first_tim
 
 def test_a_group_bound_to_an_earlier_campaign_is_refused() -> None:
     current = {**CURRENT, "bu-bench": {"measured": {"campaign_id": "earlier"}, "published": []}}
-    with pytest.raises(ValueError, match="bu-bench is bound to an earlier campaign"):
+    with pytest.raises(ValueError, match="no figures yet for bu-bench"):
         group_files(STAGED.read_bytes(), FACTS, current)
+
+
+def test_a_campaign_still_missing_a_group_the_site_shows_writes_nothing_and_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A campaign's first run may measure one group and a later run the other; the first is not a failure."""
+    held = tmp_path / "data" / "benchmarks" / "bu-bench.json"
+    held.parent.mkdir(parents=True)
+    held.write_text('{"measured": {"campaign_id": "earlier"}, "published": []}')
+    facts = tmp_path / "facts.json"
+    facts.write_text(FACTS.model_dump_json())
+    main([str(STAGED), str(facts), str(tmp_path)])
+    assert [p for p in (tmp_path / "data").rglob("*") if p.is_file()] == [held]
+    assert "::warning title=Campaign not published yet::no figures yet for bu-bench" in capsys.readouterr().out
+
+
+def test_a_missing_group_does_not_hide_a_fault_in_one_the_campaign_measured() -> None:
+    candidate = json.loads(STAGED.read_bytes())
+    solo = next(g for g in candidate["groups"] if g["id"] == "internal-fastbrowse")
+    tasks = sorted({r["task"] for r in solo["rows"]})
+    source = {"agent_sha": solo["agent_sha"], "runner_sha": "c" * 40, "measured_on": "2026-11-01", "arm": "fastbrowse"}
+    solo["runner_sha"] = source["runner_sha"]
+    solo["sources"] = [
+        {**source, "run_id": f"r{i}", "version": f"fastbrowse==0.{i}.0", "tasks": part}
+        for i, part in enumerate((tasks[:1], tasks[1:]))
+    ]
+    candidate["groups"] = [solo]
+    with pytest.raises(ValueError, match="pinned to different versions"):
+        group_files(json.dumps(candidate).encode(), FACTS, CURRENT)
 
 
 def test_a_campaign_id_that_cannot_name_a_site_file_is_refused() -> None:
