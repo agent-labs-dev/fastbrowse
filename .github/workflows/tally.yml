@@ -25,4 +25,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: agent-labs-dev/tally@600dc329e0830d9b2857429bee0250753e757787 # tally main after the credential-guard fix (no release exists yet)
+      - uses: agent-labs-dev/tally@99b9a3de0fad00b470d0ef325e20e9c0e3fd7990 # tally main after the credential-guard fix (no release exists yet)
