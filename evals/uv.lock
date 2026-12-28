@@ -418,7 +418,7 @@ requires-dist = [
     { name = "fastbrowse", extras = ["eval-data"], directory = "../" },
     { name = "httpx" },
     { name = "langfuse", specifier = ">=5.0.4,<6" },
-    { name = "parallax-evals", extras = ["browser"], specifier = "==2.0.0.dev77" },
+    { name = "parallax-evals", extras = ["browser"], git = "https://github.com/agent-labs-dev/parallax?rev=753e3ca6fe69dc5733dd7edd21820f7065aac1a9" },
     { name = "pydantic", specifier = ">=2.12" },
 ]
 
@@ -792,8 +792,8 @@ wheels = [
 
 [[package]]
 name = "parallax-evals"
-version = "2.0.0.dev77"
-source = { registry = "https://pypi.org/simple" }
+version = "2.0.0.dev79"
+source = { git = "https://github.com/agent-labs-dev/parallax?rev=753e3ca6fe69dc5733dd7edd21820f7065aac1a9#753e3ca6fe69dc5733dd7edd21820f7065aac1a9" }
 dependencies = [
     { name = "croniter" },
     { name = "genai-prices" },
@@ -807,10 +807,6 @@ dependencies = [
     { name = "starlette" },
     { name = "tzdata" },
     { name = "uvicorn" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/73/d3aebb29db85f8eafdb235a21f232ec5258eb327ca30d88f5d1dcec773d7/parallax_evals-2.0.0.dev77.tar.gz", hash = "sha256:e9f20cca09d73e791a2e9f658bb693109100577a4661f225f84e6de5a554d191", size = 2346193, upload-time = "2026-12-15T20:35:01.103Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/f5/eefea5573c610e62d7dc83d30c6111c827e270889fe742bc831e993115b8/parallax_evals-2.0.0.dev77-py3-none-any.whl", hash = "sha256:d7709fad64ea3a32e37da89393d37544ffa849da23023c3984e7fe6c15b0d701", size = 1234373, upload-time = "2026-12-15T20:34:59.538Z" },
 ]
 
 [package.optional-dependencies]

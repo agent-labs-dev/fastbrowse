@@ -5,7 +5,7 @@ description = "Fastbrowse's browser benchmarks on Parallax: the internal campaig
 requires-python = ">=3.13"
 dependencies = [
     # One Parallax release for every campaign; bump it deliberately, it moves the evaluator.
-    "parallax-evals[browser]==2.0.0.dev77",
+    "parallax-evals[browser]",
     # The measured agent and the eval contracts it shares with this harness. A campaign installs the build it
     # measures over this one (see .github/workflows/benchmark-campaign.yml).
     "fastbrowse[eval-data]",
@@ -32,6 +32,7 @@ fastbrowse = "fastbrowse_evals.provenance:fields"
 fastbrowse = "fastbrowse_evals.live_tasks:task_records"
 
 [tool.uv.sources]
+parallax-evals = { git = "https://github.com/agent-labs-dev/parallax", rev = "753e3ca6fe69dc5733dd7edd21820f7065aac1a9" }
 fastbrowse = { path = "..", editable = false }
 
 [dependency-groups]
