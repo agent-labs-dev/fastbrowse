@@ -53,6 +53,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     keeps_run_tabs: false,
     // The extension drives the person's own Chrome.
     picker_in_persons_browser: true,
+    // The extension relays none of the methods that say where a frame is drawn.
+    hides_frame_geometry: true,
 };
 
 const SERVER_ERROR: i64 = -32000;

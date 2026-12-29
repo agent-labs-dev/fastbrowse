@@ -350,6 +350,11 @@ mod tests {
                 }
             }
         }
+        // Sent only to a host that says where a frame is drawn, which this one does not.
+        const { assert!(super::super::shim::CAPABILITIES.hides_frame_geometry) };
+        for method in ["DOM.getBoxModel", "DOM.getFrameOwner", "DOM.getNodeForLocation", "DOM.scrollIntoViewIfNeeded"] {
+            sent.remove(method);
+        }
         let domains = super::super::shim::ENABLED_DOMAINS.iter().map(|domain| format!("{domain}.enable"));
         sent.extend(domains);
         let missing: Vec<_> = sent

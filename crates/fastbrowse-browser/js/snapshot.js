@@ -1416,8 +1416,9 @@
     if (!(declared || listened(e)) || e.parentElement?.closest(SELECTOR) || [...descendants(e, SELECTOR)].some(hasBox))
       return false;
     // A listener can sit on a container to hear its children's clicks, as React's does on its root, so one holding a
-    // pressable element leaves the click to it.
-    return declared || ![...descendants(e, '*')].some(c => (pressable(c) || draggedByPointer(c)) && hasBox(c));
+    // pressable element, or a frame whose clicks it never hears, leaves the click to it.
+    return declared || ![...descendants(e, '*')]
+      .some(c => (c.matches('iframe,frame') || pressable(c) || draggedByPointer(c)) && hasBox(c));
   });
   // A script can make a focusable label its menu trigger without a role, href or pointer cursor. Its label may
   // be wrapped in a child, and hidden menu links must not hide the trigger that reveals them. A container holding

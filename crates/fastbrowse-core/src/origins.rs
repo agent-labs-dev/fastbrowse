@@ -104,6 +104,7 @@ where
 }
 
 /// Only documents at an approved exact origin are granted.
+#[derive(Clone)]
 pub struct OriginGrant {
     origins: HashSet<String>,
 }

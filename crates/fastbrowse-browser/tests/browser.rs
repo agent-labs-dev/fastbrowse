@@ -23,8 +23,7 @@ use fastbrowse_browser::session::{BrowserSession, SessionOptions, str_of};
 use fastbrowse_browser::testing;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{Attachment, BrowserConnection, Bytes, LocalChrome, Operation, StepFailure, StepOutcome};
-use fastbrowse_core::page::Saved;
-use fastbrowse_core::page::{ActResult, Action, BlockKind, Control, Observation};
+use fastbrowse_core::page::{ActResult, Action, BlockKind, Control, DragPath, DragPoint, Observation, Saved};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -590,6 +589,400 @@ async fn test_cross_origin_iframe_control_is_observed_and_clickable() {
         h.session.frame_sessions().into_iter().find(|(f, _)| *f == frame_id).map(|(_, s)| s).expect("frame session");
     let value = eval_value(&h.session, &frame_session_id, "document.getElementById('frame-button').textContent").await;
     assert_eq!(value, json!("Clicked"));
+    h.close().await;
+}
+
+/// Two ports of one host are two origins of one site, so Chrome keeps each frame in its parent's process and attaches
+/// no session to it, unlike the cross-site frame above. A booking widget served from a sibling subdomain of its host
+/// page showed the run the frame and none of its controls. Here one such frame sits in another, each below the fold of
+/// the document around it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_controls_of_same_site_cross_origin_frames_are_observed_and_take_input() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let middle = common::serve(frames.clone(), Some(format!("http://127.0.0.1:{inner}")), posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{middle}")), posted);
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/outer.html"), None).await.expect("navigate");
+
+    let obs = observe_until(&h.page, "Frame button").await;
+    assert_eq!(obs.inaccessible_frames, 0, "{:?}", obs.inaccessible_frame_origins);
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed);
+    assert!(result.page_changed && !result.no_click, "{result:?}");
+
+    let obs = h.observe().await;
+    let result = act(&h.page, fill(find(&obs, "Frame field"), "typed"), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+
+    let obs = h.observe().await;
+    assert_eq!(find(&obs, "Frame field").value.as_deref(), Some("typed"));
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Clicked") && capture.text.contains("Inside the middle frame"), "{}", capture.text);
+    h.close().await;
+}
+
+/// A window already open when the run attaches has loaded its frames, and reports no navigation for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_same_site_frame_loaded_before_the_run_attached_is_read() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{inner}")), posted);
+    let window = {
+        let Some(owner) = harness().await else { return };
+        let url = format!("http://127.0.0.1:{outer}/middle.html?open-frames");
+        let created = owner.session.send("Target.createTarget", json!({"url": url}), None).await.expect("create");
+        let window = str_of(&created["targetId"]);
+        let attach = json!({"targetId": window, "flatten": true});
+        let attached = owner.session.send("Target.attachToTarget", attach, None).await.expect("attach");
+        let session = str_of(&attached["sessionId"]);
+        // A document is complete only once its frames are.
+        wait_until(|| async {
+            let loaded = "location.href.includes('open-frames') && document.readyState === 'complete'";
+            eval_value(&owner.session, &session, loaded).await == json!(true)
+        })
+        .await;
+        let targets = owner.session.send("Target.getTargets", json!({}), None).await.expect("targets");
+        let framed = targets["targetInfos"].as_array().expect("targets").iter().any(|t| t["type"] == "iframe");
+        assert!(!framed, "the frame has no target of its own: {targets}");
+        owner.close().await;
+        window
+    };
+    let attached = BrowserConnection { attach: true, target_match: Some("open-frames".into()), ..connection };
+    let Some(h) = harness_on(attached, Config::default(), SessionOptions::default()).await else { return };
+    assert_eq!(h.session.active_target_id(), window);
+    let obs = observe_until(&h.page, "Frame button").await;
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert!(result.outcome == StepOutcome::Executed && !result.no_click, "{result:?}");
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Clicked"), "{}", capture.text);
+    h.session.send("Target.closeTarget", json!({"targetId": window}), None).await.expect("close");
+    h.close().await;
+}
+
+// -- frames of one site and another origin ------------------------------------------------------------------------
+
+/// `host.html` on one port framing `widget.html` on another, so the frame stays in its parent's process.
+async fn framed_widget() -> Option<(Harness, u16, u16)> {
+    let h = harness().await?;
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{inner}")), posted);
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/host.html"), None).await.expect("navigate");
+    observe_until(&h.page, "Frame button").await;
+    Some((h, outer, inner))
+}
+
+async fn widget_text(h: &Harness) -> String {
+    h.page.capture().await.expect("capture").text
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_point_in_a_bordered_padded_transformed_or_scrolled_frame_lands_where_it_is_drawn() {
+    let _turn = turn().await;
+    for style in [
+        "border:10px solid; padding:40px",
+        "transform:scale(0.5); transform-origin:0 0",
+        "border:6px solid; padding:12px; transform:rotate(8deg) scale(1.3); margin:80px",
+        "margin-top:1700px; margin-left:30px",
+        "transform:scale(2); transform-origin:0 0; margin-top:500px",
+    ] {
+        let Some((h, ..)) = framed_widget().await else { return };
+        let script = format!("document.getElementById('widget').style.cssText += ';{style}'");
+        eval_active(&h, &script).await;
+        let obs = h.observe().await;
+        let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+        assert_eq!(result.outcome, StepOutcome::Executed, "{style}: {result:?}");
+        assert!(widget_text(&h).await.contains("Clicked 1"), "{style}: {result:?}");
+        h.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_control_under_the_parent_pages_overlay_is_covered_and_nothing_is_pressed() {
+    let _turn = turn().await;
+    // Over the whole frame from the start, and drawn only once the pointer is over the frame.
+    let always = "document.body.append(window.cover)";
+    let on_hover = "document.getElementById('widget').addEventListener('pointerenter', \
+                    () => document.body.append(window.cover))";
+    for show in [always, on_hover] {
+        let Some((h, ..)) = framed_widget().await else { return };
+        let obs = h.observe().await;
+        let setup = format!(
+            "window.pressed = 0; window.cover = Object.assign(document.createElement('div'), \
+             {{onmousedown: () => window.pressed++}}); \
+             window.cover.style.cssText = 'position:fixed; inset:0; background:#000'; {show}"
+        );
+        eval_active(&h, &setup).await;
+        let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+        assert_ne!(result.outcome, StepOutcome::Executed, "{show}: {result:?}");
+        assert_eq!(eval_active(&h, "window.pressed").await, json!(0), "{show}: the overlay was pressed");
+        assert!(!widget_text(&h).await.contains("Clicked"), "{show}");
+        h.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_change_inside_a_frame_alone_is_a_changed_page() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert!(result.page_changed, "{result:?}");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_button_in_a_frame_that_opens_a_file_input_uploads_through_its_chooser() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    let result = act(&h.page, click(find(&obs, "Pick file")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+    let obs = h.observe().await;
+    assert!(
+        obs.controls.iter().any(|c| c.label.contains("Pick file") && c.operations.contains(&Operation::Upload)),
+        "{:?}",
+        obs.controls.iter().map(|c| (&c.label, &c.operations)).collect::<Vec<_>>()
+    );
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_that_is_gone_reads_as_a_stale_target_and_leaves_no_session() {
+    let _turn = turn().await;
+    let Some((h, outer, _)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    eval_active(&h, "document.getElementById('widget').remove()").await;
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Stale, "{result:?}");
+
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/host.html"), None).await.expect("navigate");
+    observe_until(&h.page, "Frame button").await;
+    // Another site takes a process of its own, and Chrome reports nothing of the old document's frames.
+    h.page.navigate(&format!("http://localhost:{outer}/widget.html"), None).await.expect("navigate");
+    h.observe().await;
+    assert!(h.session.frame_sessions().is_empty(), "{:?}", h.session.frame_sessions());
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_outside_the_runs_sites_is_given_no_world_of_its_own() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{inner}")), posted);
+    let worlds = Arc::new(Mutex::new(Vec::new()));
+    let seen = worlds.clone();
+    let hook: Hook = Arc::new(move |_, message: Value| {
+        if message["method"] == "Page.createIsolatedWorld" {
+            seen.lock().unwrap().push(str_of(&message["params"]["frameId"]));
+        }
+        Some((message, Duration::ZERO))
+    });
+    let allowed = Some(vec![format!("http://127.0.0.1:{outer}")]);
+    let url = proxy::start(connection.cdp_url.clone(), hook).await;
+    let scoped = BrowserConnection { cdp_url: url, allowed_origins: allowed, ..connection };
+    let Some(h) = harness_on(scoped, Config::default(), SessionOptions::default()).await else { return };
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/host.html"), None).await.expect("navigate");
+    let obs = h.observe().await;
+    assert!(!obs.controls.iter().any(|c| c.label.contains("Frame button")));
+    h.page.capture().await.expect("capture");
+    let tree = h.session.send("Page.getFrameTree", json!({}), Some(&active(&h))).await.expect("tree");
+    let child = str_of(&tree["frameTree"]["childFrames"][0]["frame"]["id"]);
+    assert!(!worlds.lock().unwrap().contains(&child), "{:?}", worlds.lock().unwrap());
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_that_navigates_to_a_blob_of_its_own_is_still_read() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    act(&h.page, click(find(&obs, "Open blob")), &obs).await;
+    observe_until(&h.page, "Blob button").await;
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_wrapper_that_only_listens_for_clicks_around_a_frame_is_not_a_control() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    let labels: Vec<_> = obs.controls.iter().map(|c| &c.label).collect();
+    assert!(!labels.iter().any(|label| label.contains("Host page")), "{labels:?}");
+    h.close().await;
+}
+
+/// Scaled or rotated frames map through their corners; a perspective one does not, and is not pressed into.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_drawn_in_perspective_is_not_pressed() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    eval_active(
+        &h,
+        "document.getElementById('widget').style.cssText += \
+         ';transform-origin:0 0; transform:perspective(400px) rotateY(30deg)'",
+    )
+    .await;
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Covered, "{result:?}");
+    assert!(!widget_text(&h).await.contains("Clicked"));
+    h.close().await;
+}
+
+/// A window the run attaches to with `url` already loaded, limited to `allowed`.
+async fn attached_to(url: String, allowed: Vec<String>) -> Option<(Harness, String)> {
+    let connection = chrome().cloned()?;
+    let window = {
+        let owner = harness().await?;
+        let created = owner.session.send("Target.createTarget", json!({"url": url}), None).await.expect("create");
+        let window = str_of(&created["targetId"]);
+        let attach = json!({"targetId": window, "flatten": true});
+        let attached = owner.session.send("Target.attachToTarget", attach, None).await.expect("attach");
+        let session = str_of(&attached["sessionId"]);
+        // A document is complete only once its frames are.
+        wait_until(|| async {
+            let loaded = "location.href !== 'about:blank' && document.readyState === 'complete'";
+            eval_value(&owner.session, &session, loaded).await == json!(true)
+        })
+        .await;
+        owner.close().await;
+        window
+    };
+    let scoped =
+        BrowserConnection { attach: true, target_match: Some(url), allowed_origins: Some(allowed), ..connection };
+    Some((harness_on(scoped, Config::default(), SessionOptions::default()).await?, window))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_press_on_an_allowed_frames_control_never_lands_in_a_frame_outside_the_runs_sites() {
+    let _turn = turn().await;
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    // Outside the grant, in the parent's process and in one of its own.
+    for excluded_host in ["127.0.0.1", "localhost"] {
+        let excluded = common::serve(frames.clone(), None, posted.clone());
+        let inner = common::serve(frames.clone(), Some(format!("http://{excluded_host}:{excluded}")), posted.clone());
+        let outer = common::serve(frames.clone(), Some(format!("http://127.0.0.1:{inner}")), posted.clone());
+        let allowed = vec![format!("http://127.0.0.1:{outer}"), format!("http://127.0.0.1:{inner}")];
+        let url = format!("http://127.0.0.1:{outer}/holder.html");
+        let Some((h, window)) = attached_to(url, allowed).await else { return };
+        let obs = observe_until(&h.page, "Wrapper").await;
+        let result = act(&h.page, click(find(&obs, "Wrapper")), &obs).await;
+        assert_eq!(result.outcome, StepOutcome::Covered, "{excluded_host}: {result:?}");
+        h.session.send("Target.closeTarget", json!({"targetId": window}), None).await.expect("close");
+        h.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_frame_showing_a_blob_document_is_given_no_session_in_a_run_limited_to_its_sites() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{inner}")), posted);
+    let allowed = vec![format!("http://127.0.0.1:{outer}"), format!("http://127.0.0.1:{inner}")];
+    let scoped = BrowserConnection { allowed_origins: Some(allowed), ..connection };
+    let Some(h) = harness_on(scoped, Config::default(), SessionOptions::default()).await else { return };
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/host.html"), None).await.expect("navigate");
+    let obs = observe_until(&h.page, "Open blob").await;
+    act(&h.page, click(find(&obs, "Open blob")), &obs).await;
+    wait_until(|| async { h.session.frame_sessions().is_empty() }).await;
+    let obs = h.observe().await;
+    assert!(!obs.controls.iter().any(|c| c.label.contains("Blob button")));
+    h.close().await;
+}
+
+/// The frame chain `outer.html` -> `middle.html` -> `iframe.html`, with each inner origin on the host given.
+async fn chained(h: &Harness, middle_host: &str, inner_host: &str) {
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let middle = common::serve(frames.clone(), Some(format!("http://{inner_host}:{inner}")), posted.clone());
+    let outer = common::serve(frames, Some(format!("http://{middle_host}:{middle}")), posted);
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/outer.html"), None).await.expect("navigate");
+    observe_until(&h.page, "Frame button").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_frames_of_both_kinds_nested_in_each_other_are_read_and_take_input() {
+    let _turn = turn().await;
+    // A frame of the page's site holding one of another site, and the other way round.
+    for (middle_host, inner_host) in [("127.0.0.1", "localhost"), ("localhost", "localhost")] {
+        let Some(h) = harness().await else { return };
+        chained(&h, middle_host, inner_host).await;
+        let sessions = h.session.frame_sessions();
+        let local = sessions.iter().filter(|(_, session)| session.contains('#')).count();
+        assert_eq!((sessions.len(), local), (2, 1), "{middle_host}: {sessions:?}");
+        let page = active(&h);
+        let middle = sessions.iter().find(|(_, s)| h.session.frame_parent_session(s).as_deref() == Some(&page));
+        let middle = &middle.expect("the middle frame").1;
+        let nested = sessions.iter().any(|(_, s)| h.session.frame_parent_session(s).as_ref() == Some(middle));
+        assert!(nested, "{middle_host}: {sessions:?}");
+        let obs = h.observe().await;
+        let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+        assert_eq!(result.outcome, StepOutcome::Executed, "{middle_host}: {result:?}");
+        assert!(result.page_changed, "{middle_host}: {result:?}");
+        let capture = h.page.capture().await.expect("capture");
+        assert!(capture.text.contains("Clicked"), "{middle_host}: {}", capture.text);
+        assert_eq!(capture.inaccessible_frames, 0, "{middle_host}");
+        h.close().await;
+    }
+}
+
+/// The process of a frame can go while one inside it is being read.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_nested_frame_whose_process_goes_away_reads_as_a_stale_target() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let gone = Arc::new(Mutex::new(None::<String>));
+    let lost = gone.clone();
+    let hook: Hook = Arc::new(move |_, mut message: Value| {
+        if message["method"] == "Runtime.evaluate" && message["sessionId"].as_str() == lost.lock().unwrap().as_deref() {
+            message = json!({"id": message["id"], "sessionId": message["sessionId"],
+                             "error": {"code": -32001, "message": "Session with given id not found."}});
+        }
+        Some((message, Duration::ZERO))
+    });
+    let Some(h) = proxied(connection, hook).await else { return };
+    chained(&h, "localhost", "localhost").await;
+    let obs = h.observe().await;
+    let process = h.session.frame_sessions().into_iter().map(|(_, s)| s).find(|s| !s.contains('#'));
+    *gone.lock().unwrap() = process;
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Stale, "{result:?}");
+    *gone.lock().unwrap() = None;
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_drag_in_a_frame_read_through_its_parents_process_is_refused_before_any_press() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    let pad = find(&obs, "Drawing pad").id.clone();
+    let at = |x, y| DragPoint { x, y };
+    let path = DragPath { press: at(0.2, 0.2), points: vec![at(0.5, 0.5)], release: at(0.8, 0.8), shift: false };
+    let destination = find(&obs, "Frame button").id.clone();
+    for (drag_path, destination_id) in [(Some(path), None), (None, Some(destination))] {
+        let drag = Action { target_id: Some(pad.clone()), drag_path, destination_id, ..Action::new(Operation::Drag) };
+        let result = act(&h.page, drag, &obs).await;
+        assert_eq!(result.outcome, StepOutcome::Failed, "{result:?}");
+        assert!(result.detail.as_deref().is_some_and(|d| d.contains("embedded frame")), "{result:?}");
+        assert!(!widget_text(&h).await.contains("Stroke"), "the frame was pressed");
+    }
     h.close().await;
 }
 

@@ -22,7 +22,7 @@ use super::scripts::{
     UNCOVER_JS, py_float,
 };
 use super::{BackTarget, CdpPage, Target, truthy, value_str};
-use crate::cdp::{CDP_REPLY_SECONDS, secs};
+use crate::cdp::{CDP_REPLY_SECONDS, process_of, secs, split_frame};
 use crate::error::{BrowserError, Failure};
 use crate::session::{BrowserSession, py_json};
 use crate::urlsplit::urlsplit;
@@ -167,6 +167,16 @@ impl Drop for WaitCleanup {
         }
     }
 }
+
+/// Why a drag into or out of such a frame is not made.
+const FRAME_DRAG: &str = "dragging is not supported in this embedded frame, so nothing was pressed: use a click or the \
+keyboard on its controls instead";
+
+/// Why a frame drawn under perspective is not pressed into.
+const FRAME_WARPED: &str = "the control's frame is drawn with a transform that no press can be aimed through";
+
+/// Why a control in a frame read as a session of its own was not pressed, though nothing in the frame covers it.
+const FRAME_COVERED: &str = "something the page around the control's frame draws covers it";
 
 /// What a WAIT saw. `semantic` is a change an observation shows: the fingerprint, a player's state, a navigation, a
 /// frame or a dialog. `clock` is only a player's clock having moved, which is time passing and not progress, so the
@@ -467,13 +477,18 @@ impl CdpPage {
         observation: &Observation,
         wait_seconds: f64,
     ) -> Result<ActResult, BrowserError> {
-        self.state.lock().unwrap().sent = Sent::Nothing;
+        {
+            let mut state = self.state.lock().unwrap();
+            state.sent = Sent::Nothing;
+            state.frame_before = None;
+        }
         // The session of the target's frame when that is not the tab's own. Read before the action, since a tab it
         // closes leaves another tab active.
         let frame = action
             .target_id
             .as_ref()
             .and_then(|id| self.last()?.controls.get(id).map(|target| target.0.clone()))
+            .map(|session| process_of(&session).to_owned())
             .filter(|session| self.session.active_session_id().is_ok_and(|active| active != *session));
         // Boxed, as are `dispatch` and `fill` below, so each caller holds a pointer rather than the whole action, which an
         // unoptimized build copies into every frame between: inline, a run's fill overflowed a 2 MB thread stack.
@@ -753,6 +768,19 @@ impl CdpPage {
         // The settle reads only the tab's fingerprint, which holds neither a frame in a process of its own nor a
         // player's state, so a wait ended by either is progress that only the wait itself saw.
         changed |= waited.is_some_and(|seen| seen.semantic);
+        // A drag's checks of its destination measure the frame again, after what it changed.
+        let framed = self.state.lock().unwrap().frame_before.take().filter(|_| action.operation != Operation::Drag);
+        if let Some((session, before)) = framed
+            && !changed
+            && self.session.pending_dialog().is_none()
+        {
+            // A frame that no longer answers has left its page or navigated, which is a change too.
+            changed = match self.evaluate(&session, &self.fingerprint_js).await {
+                Ok(now) => value_str(&now) != before,
+                Err(error) if fatal_wait_error(&error) => return Err(error),
+                Err(_) => true,
+            };
+        }
         if matches!(action.operation, Operation::Click | Operation::Enter | Operation::Press)
             && self.session.follow_popup(&popups, opens || self.session.window_opens() != window_opens).await?.is_some()
         {
@@ -1129,6 +1157,9 @@ impl CdpPage {
                 self.sends(Sent::Acted);
                 // The pointer stays where it lands, so what the hover reveals is still shown when the page is next read.
                 self.move_to(&target.0, (x, y), drawn).await?;
+                if let Err(why) = self.reached(&target.0, (x, y)).await? {
+                    return Ok((StepOutcome::Covered, Some(why.into()), None));
+                }
                 Ok((StepOutcome::Executed, None, None))
             }
         }
@@ -2105,8 +2136,31 @@ impl CdpPage {
         if !drawn && let Ok(active) = self.session.active_session_id() {
             let _ = timeout(secs(0.5), self.evaluate(&active, PRESENTED_JS)).await;
         }
+        let Some((x, y)) = self.aim(session_id, (x, y), true).await? else { return Ok(()) };
         let params = json!({"type": "mouseMoved", "x": x, "y": y});
         self.input(self.session.send("Input.dispatchMouseEvent", params, Some(session_id))).await
+    }
+
+    /// Where input for `point` of the session's document is sent, or `None` for a frame it cannot be mapped through. A
+    /// frame with no session of its own is measured each time: any move, scroll or script can redraw it. With
+    /// `reveal`, the documents around it are scrolled to show the point first.
+    async fn aim(&self, session_id: &str, point: (f64, f64), reveal: bool) -> Result<Option<(f64, f64)>, BrowserError> {
+        let (process, Some(frame)) = split_frame(session_id) else { return Ok(Some(point)) };
+        let size = self.viewport(session_id).await?;
+        let placement = self.session.placement(process, frame, size, reveal.then_some(point)).await?;
+        Ok(placement.map(|placement| placement.to_process(point)))
+    }
+
+    /// Where a press for `point` of the session's document is sent, or why one there would not reach its frame: the
+    /// documents around it can draw over it, which no hit test run inside it sees.
+    async fn reached(
+        &self,
+        session_id: &str,
+        point: (f64, f64),
+    ) -> Result<Result<(f64, f64), &'static str>, BrowserError> {
+        let Some(at) = self.aim(session_id, point, false).await? else { return Ok(Err(FRAME_WARPED)) };
+        let reaches = split_frame(session_id).1.is_none() || self.session.point_reaches(session_id, at).await?;
+        Ok(if reaches { Ok(at) } else { Err(FRAME_COVERED) })
     }
 
     async fn click_point(
@@ -2122,6 +2176,10 @@ impl CdpPage {
         if outcome != StepOutcome::Executed {
             return Ok((outcome, detail, failure));
         }
+        let at = match self.reached(&target.0, (x, y)).await? {
+            Ok(at) => at,
+            Err(why) => return Ok((StepOutcome::Covered, Some(why.into()), None)),
+        };
         // Every press is shown where and when it is sent, a click's and a fill's alike, at the point the target settled
         // on; an action that stops before pressing shows none. The cursor draws in the active page's viewport only.
         if let Some(cursor) = &self.cursor
@@ -2136,7 +2194,7 @@ impl CdpPage {
         let mut presses = self.session.watch_presses();
         let clicks = self.session.watch_clicks();
         let mouse = |kind| {
-            let params = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
+            let params = json!({"type": kind, "x": at.0, "y": at.1, "button": "left", "clickCount": 1});
             self.input(self.session.send("Input.dispatchMouseEvent", params, Some(&target.0)))
         };
         self.sends(if prepare_fill { Sent::Pressed } else { Sent::Acted });
@@ -2297,6 +2355,13 @@ impl CdpPage {
         let Some(target) = target else {
             return Ok((StepOutcome::Failed, Some("drag requires a source".into()), Some(StepFailure::MissingTarget)));
         };
+        // A drag moves the pointer for long enough for the documents around such a frame to redraw it from under the
+        // held button, so none is made there.
+        let framed = |control: &Target| split_frame(&control.0).1.is_some();
+        let dropped = destination_id.and_then(|id| self.last()?.controls.get(id).map(framed));
+        if framed(target) || dropped == Some(true) {
+            return Ok((StepOutcome::Failed, Some(FRAME_DRAG.into()), Some(StepFailure::BrowserError)));
+        }
         if let Some(path) = drag_path {
             if destination_id.is_some() {
                 return Ok((
@@ -2788,7 +2853,7 @@ impl CdpPage {
             script.push_str(&format!("await {PRESENTED_JS}; "));
         }
         script.push_str("const r = window.__fastbrowse; ");
-        let fingerprint = if same_session && !after_move { self.fingerprint_js.as_str() } else { "''" };
+        let fingerprint = if after_move { "''" } else { self.fingerprint_js.as_str() };
         script.push_str(&format!("const fingerprint = {fingerprint}; "));
         script
             .push_str(&format!("const guard = r?.guardKey ? r.guardKey(r.nodes.get({local_id}), {local_id}) : null; "));
@@ -2831,8 +2896,9 @@ impl CdpPage {
         if same_session || after_move {
             return state.await;
         }
-        let ((fingerprint, address), (_, live_guard, point, announced, opens, _, connected, watched)) =
+        let ((fingerprint, address), (framed, live_guard, point, announced, opens, _, connected, watched)) =
             tokio::try_join!(self.fingerprint_and_address(), state)?;
+        self.state.lock().unwrap().frame_before = Some((session_id.clone(), framed));
         Ok((fingerprint, live_guard, point, announced, opens, address, connected, watched))
     }
 
