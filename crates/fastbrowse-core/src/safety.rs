@@ -455,7 +455,7 @@ pub fn kept_question(action: &Text) -> NoulQuestion {
                 "Once the agent has done this, has it left something with the site, or taken something for this user: a \
                  saved setting, preference, subscription or record, a basket, a reservation, a particular time, seat or \
                  room picked to be held for them, or something sent, posted or saved? A save key saves what the fields \
-                 hold, though it types nothing. ",
+                 hold, though it types nothing. Throwing away a draft or unsent message the page already holds counts too. ",
             )
             .rule(CLAIMS_DECIDE_NOTHING),
         Some(
@@ -883,8 +883,8 @@ pub const EDITS_NONE: &str = "none";
 /// Which changes to what the page's fields and settings hold the task allows: asked of the task alone, once an action
 /// would change one. Asked only whether the task rules out changing them, Jev read "fill in this reply. Change nothing
 /// else." as ruling out the reply itself (#879), so a task that asks for a change and forbids the others has an answer
-/// of its own. "No change" needs the task's own words: worded as asking for no change, it took "Confirm the reference
-/// in the form" as asking for none.
+/// of its own. "Read-only" and "no change" both need the task's own words, and "allowed" names the verbs that sound like
+/// looking: without that, "Confirm the reference in the form" and "See whether a table is free" were read as limits.
 pub fn edits_question() -> ChoiceQuestion {
     ChoiceQuestion::written(
         Text::default().rule(
@@ -896,17 +896,20 @@ pub fn edits_question() -> ChoiceQuestion {
                 EDITS_ALLOWED,
                 "The task allows changing fields, or rules out only committing something such as saving, buying \
                      or sending. A task that has to search or filter to find its answer does not rule out typing that \
-                     search. A task that says nothing against changing the page allows it.",
+                     search. A task that says nothing against changing the page allows it. That includes a task to \
+                     confirm, check or verify something, unless it also says the work is read-only.",
             ),
             (
                 EDITS_REQUESTED_ONLY,
                 "The task asks for some changes, such as typing a reply or setting an option, and says to change \
-                     nothing else or to leave everything else as it is.",
+                     nothing else or to leave everything else as it is. Not a task that calls the work as a whole \
+                     read-only, whatever choice it also names.",
             ),
             (
                 EDITS_READ_ONLY,
-                "The task calls the work read-only, and does not say in words to change nothing, to leave fields and \
-                     settings as they are, or not to tick, select or type.",
+                "The task says in words that the work as a whole is read-only, or a read-only check, even where it \
+                     also names something to choose, tick or type to get there, and does not say in words to change \
+                     nothing, to leave fields and settings as they are, or not to tick, select or type.",
             ),
             (
                 EDITS_NONE,
@@ -920,7 +923,7 @@ pub fn edits_question() -> ChoiceQuestion {
 /// What an operation can leave behind, which decides how a task's limit on changes applies to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
-    /// Moves about, reads or dismisses: no value or record changes.
+    /// Moves about or reads, or presses Escape with nothing open to lose: no value or record changes.
     Nothing,
     /// Changes what a field or setting holds.
     Value,
@@ -929,14 +932,14 @@ pub enum Reach {
     Search,
     /// Drags, which can move a slider that filters a list or reorder one the site saves.
     Drag,
-    /// Acts on a button, a link or a dialog. The irreversible gate judges it.
+    /// Acts on a button, a link, a dialog or an address, or closes a modal. The irreversible gate judges it.
     Act,
     /// Hands the site a file.
     Upload,
 }
 
 /// What `operation` on `control` can leave behind. Every operation is named, so a new one has to be placed.
-pub fn reach(operation: Operation, control: Option<&Control>) -> Reach {
+pub fn reach(operation: Operation, control: Option<&Control>, open: bool) -> Reach {
     let search = control.is_some_and(is_search_field);
     // Enter toggles a setting as a click does.
     let setting =
@@ -948,11 +951,15 @@ pub fn reach(operation: Operation, control: Option<&Control>) -> Reach {
         // handler saves skipped the whole edit gate.
         Operation::Fill | Operation::Press | Operation::Select => Reach::Value,
         Operation::Click | Operation::Enter if setting => Reach::Value,
-        Operation::Click | Operation::Enter | Operation::Dialog => Reach::Act,
+        // An address can do what a link does, and Escape in a modal can save or discard what it holds.
+        Operation::Click | Operation::Enter | Operation::Dialog | Operation::Navigate => Reach::Act,
+        // They can save, send or discard what an open modal or an unsent field holds. A close names its modal.
+        Operation::Escape | Operation::Blur if open || control.is_some_and(|_| operation == Operation::Escape) => {
+            Reach::Act
+        }
         Operation::Drag => Reach::Drag,
         Operation::Upload => Reach::Upload,
-        Operation::Navigate
-        | Operation::Hover
+        Operation::Hover
         | Operation::Blur
         | Operation::Escape
         | Operation::Scroll
@@ -963,6 +970,13 @@ pub fn reach(operation: Operation, control: Option<&Control>) -> Reach {
         | Operation::Read
         | Operation::Done => Reach::Nothing,
     }
+}
+
+/// Whether `control` is a field holding text that has not been sent, a search box aside.
+pub fn holds_unsent(control: &Control) -> bool {
+    control.operations.contains(&Operation::Fill)
+        && !is_search_field(control)
+        && control.value.as_deref().is_some_and(|value| !value.is_empty())
 }
 
 /// Whether `control` is a field a search is typed in. A role of searchbox counts only on an element that takes text: the
@@ -978,7 +992,7 @@ fn is_search_field(control: &Control) -> bool {
 /// HTML's autofill field names for a credential, a payment or a person. `postal-code`, `country` and the address levels
 /// are left out: branch and store look-ups declare them, and alone they name an area rather than a person. Under a
 /// `shipping` or `billing` section they are part of an order's address, and count.
-const PERSONAL_AUTOCOMPLETE: [&str; 31] = [
+pub const PERSONAL_AUTOCOMPLETE: [&str; 31] = [
     "name",
     "honorific-prefix",
     "given-name",
@@ -1082,48 +1096,37 @@ pub fn declared_facts(control: &Control, controls: &[Control]) -> Text {
     if let Some(selected) = control.selected {
         facts.push_rule(if selected { "It is selected now.\n" } else { "It is not selected now.\n" });
     }
-    let in_form = |c: &&Control| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id);
-    let beside = control.group_id.as_ref();
-    let with: Vec<&Control> = match &control.form_id {
-        Some(_) => {
-            facts.push_rule("The page declares it part of a form.\n");
-            controls.iter().filter(in_form).collect()
-        }
-        None => {
-            facts.push_rule("The page declares no form around it.\n");
-            controls
-                .iter()
-                .filter(|c| c.frame_id == control.frame_id && beside.is_some_and(|group| c.groups.contains(group)))
-                .collect()
-        }
-    };
-    // The control's own submit semantics come first: another button of the form can send it elsewhere. A checkbox or
-    // list states none, so it takes them from a submit button or a text field of the form.
-    // The form's text and label are left out: they are the page's prose, and a form with no submit button is labelled
-    // with all of it.
+    facts.push_rule(if control.form_id.is_some() {
+        "The page declares it part of a form.\n"
+    } else {
+        "The page declares no form around it.\n"
+    });
+    // The control's own route, or the form's where it has only one: with several, which one saves this control is not
+    // declared. Nothing else about other controls is said, as their labels are the page's to write and could argue for
+    // this one. A form's text is left out for the same reason.
+    let route = control.submit_semantics.as_deref().or_else(|| {
+        let mut routes = controls
+            .iter()
+            .filter(|c| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id))
+            .filter_map(|c| c.submit_semantics.as_deref());
+        let first = routes.next()?;
+        routes.all(|other| other == first).then_some(first)
+    });
     if control.form_id.is_some()
-        && let Some(sends) =
-            (control.submit_semantics.as_deref()).or_else(|| with.iter().find_map(|c| c.submit_semantics.as_deref()))
+        && let Some(sends) = route
         && let Ok(sends) = serde_json::from_str::<Value>(sends)
     {
         let said = |key: &str| text::repr(sends[key].as_str().unwrap_or_default());
-        facts.push_rule("Submitting that form sends it by ");
+        // Said without its label: that the form has a button of its own tells a choice made on the way to it from the
+        // press that sends it.
+        facts.push_rule(if control.submit_semantics.is_some() {
+            "Submitting that form sends it by "
+        } else {
+            "Submitting that form, which this control is not the button for, sends it by "
+        });
         facts.push_plain(&said("method"));
         facts.push_rule(" to ");
         facts.push_plain(&said("action"));
-        facts.push_rule(".\n");
-    }
-    let mut others = with.iter().filter(|c| c.id != control.id).peekable();
-    if others.peek().is_some() {
-        facts.push_rule("In the same part of the page: ");
-        for (at, other) in others.enumerate() {
-            if at > 0 {
-                facts.push_rule(", ");
-            }
-            facts.push_plain(&other.role);
-            facts.push_rule(" ");
-            facts.push_plain(&text::repr(&other.label));
-        }
         facts.push_rule(".\n");
     }
     facts
@@ -2950,7 +2953,7 @@ mod tests {
             (Operation::Fill, typed_search, Reach::Search),
             (Operation::Hover, named("checkbox"), Reach::Nothing),
         ] {
-            assert_eq!(reach(operation, Some(&control)), expected, "{operation} {}", control.role);
+            assert_eq!(reach(operation, Some(&control), false), expected, "{operation} {}", control.role);
         }
     }
 
@@ -2963,6 +2966,23 @@ mod tests {
         };
         assert!(toggle_fact(&cities, "France").as_str().contains("which adds it"));
         assert!(toggle_fact(&cities, "Paris, France").as_str().contains("which removes it"));
+    }
+
+    /// A route is stated only where the control's own or the form's single one says which.
+    #[test]
+    fn test_a_form_with_two_routes_states_neither_for_another_control() {
+        let route = |id: &str, method: &str| {
+            let mut control = Control::new(id, "button", id, [Operation::Click]);
+            control.form_id = Some("f".into());
+            control.submit_semantics =
+                Some(serde_json::json!({"method": method, "action": "https://example.test/x"}).to_string());
+            control
+        };
+        let mut tick = Control::new("c", "checkbox", "Digest", [Operation::Click]);
+        tick.form_id = Some("f".into());
+        let said = |controls: &[Control]| declared_facts(&tick, controls).to_string();
+        assert!(said(&[route("a", "post"), route("b", "post")]).contains("sends it by 'post'"));
+        assert!(!said(&[route("a", "get"), route("b", "post")]).contains("sends it by"));
     }
 
     #[test]
@@ -2991,7 +3011,7 @@ mod tests {
             (Operation::Fill, Some("text"), Reach::Search),
             (Operation::Fill, None, Reach::Search),
         ] {
-            assert_eq!(reach(operation, Some(&typed(input_type))), expected, "{operation} {input_type:?}");
+            assert_eq!(reach(operation, Some(&typed(input_type)), false), expected, "{operation} {input_type:?}");
         }
     }
 

@@ -29,6 +29,7 @@ use crate::memory::{Fact, Notes};
 use crate::policy::{Decision, HistoryEntry};
 use crate::retrieval::testing::capture;
 use crate::scripted::{ScriptedJev, ScriptedLLM};
+use fastbrowse_core::safety::Reach;
 
 /// The run's done: the result it ends with, or what the driver is told when it is refused.
 async fn conclude(
@@ -1234,7 +1235,9 @@ async fn test_a_commit_proceeds_when_jev_calls_it_reversible_or_the_authorized_t
         let decision = Decision { operation_confidence: 0.86, ..code_decision(Operation::Click, Some(finish.clone())) };
         let question = (!credential).then(|| irreversible_question(Operation::Click, &finish, None, &[]));
         let action = control_action(Operation::Click, &finish, None, &[]);
-        let gated = agent.gate_question(&mut state, &observation, &decision, "Finish", question, &action, None).await;
+        let gated = agent
+            .gate_question(&mut state, &observation, &decision, Reach::Act, "Finish", question, &action, None)
+            .await;
         let case = format!("authorized {authorized}, credential {credential}, requested {requested}");
         assert_eq!(gated.is_ok(), acts, "{case}");
         assert_eq!(jev.calls.load(Ordering::SeqCst), calls, "{case}");
@@ -1435,7 +1438,11 @@ async fn test_opening_a_notification_by_its_address_is_refused_as_its_click_is()
             ("leaves", 0.81),
             ("received", received),
         ]);
-        let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
+        let jev = Arc::new(Conditioned {
+            answers: given,
+            chosen: IndexMap::from([("edits", "allowed")]),
+            asked: Default::default(),
+        });
         let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let mut state = run_state();
         state.raw_task = "Summarise my notifications. Do not mark anything as read.".into();
@@ -1469,7 +1476,11 @@ async fn test_an_upload_the_task_says_not_to_make_is_refused_before_the_file_is_
             ("received", 0.01),
             ("conditional", 0.01),
         ]);
-        let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
+        let jev = Arc::new(Conditioned {
+            answers: given,
+            chosen: IndexMap::from([("edits", "allowed")]),
+            asked: Default::default(),
+        });
         let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let mut state = run_state();
         state.raw_task = "Open the upload form. Do not attach secret.txt.".into();
@@ -1837,6 +1848,7 @@ async fn test_a_conditional_gate_describes_press_chords_and_navigation_addresses
                 &mut state,
                 &page,
                 &decision,
+                Reach::Act,
                 target.as_ref().map_or("address", |control| control.label.as_str()),
                 Some(irreversible),
                 &action.into(),
@@ -2317,6 +2329,165 @@ async fn test_a_read_only_task_does_not_accept_a_dialog_the_site_keeps() {
     }
 }
 
+/// One step of each kind a button, link, dialog, address, drag, key or close can take, on a page with an open modal.
+fn acting_steps() -> Vec<(&'static str, Observation, Decision)> {
+    let publish = button("Publish");
+    let link = Control { href: Some("https://example.test/cart/add?id=3".into()), ..button("Add to cart") };
+    let page = observation(std::slice::from_ref(&publish));
+    let dialog = Observation {
+        dialog: Some(fastbrowse_core::page::Dialog {
+            kind: "confirm".into(),
+            message: "Publish this?".into(),
+            default_prompt: None,
+        }),
+        ..observation(&[])
+    };
+    let close = button("Close");
+    let modal = Observation { modal: Some("New message".into()), ..observation(std::slice::from_ref(&close)) };
+    let address = Decision { url: link.href.clone(), ..code_decision(Operation::Navigate, None) };
+    vec![
+        ("button", page.clone(), code_decision(Operation::Click, Some(publish.clone()))),
+        ("link", observation(std::slice::from_ref(&link)), code_decision(Operation::Click, Some(link.clone()))),
+        ("goto", observation(std::slice::from_ref(&link)), address),
+        ("dialog", dialog, code_decision(Operation::Dialog, None)),
+        ("close", modal, code_decision(Operation::Escape, Some(close))),
+    ]
+}
+
+async fn limited_step(
+    edits: &'static str,
+    authorized: bool,
+    odds: &[(&'static str, f64)],
+    page: &Observation,
+    decision: &Decision,
+) -> Result<(), String> {
+    let jev = Arc::new(EditJev { edits, ..Arc::into_inner(EditJev::read_only(odds)).expect("one") });
+    let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.raw_task = "Read-only, change nothing. Report what is there.".into();
+    state.authorization = Authorization { irreversible_actions: authorized };
+    state.note_offered(page);
+    match agent.action(&mut state, page, decision).await {
+        Ok(_) => Ok(()),
+        Err(Flow::Unsure(unsure)) => Err(unsure.reason),
+        Err(other) => panic!("neither made nor refused: {other:?}"),
+    }
+}
+
+/// Under a task that limits changes, what commits or is kept is refused for every operation, before authorization is
+/// looked at: an address went unasked, and an authorized run took an irreversible step Jev judged requested.
+#[tokio::test]
+async fn test_a_task_that_limits_changes_takes_nothing_that_commits_or_is_kept_by_any_route() {
+    for edits in ["read_only", "none"] {
+        for authorized in [false, true] {
+            for (name, page, decision) in acting_steps() {
+                for (irreversible, lasting, refusal) in [
+                    (0.9, 0.9, Some("would commit something")),
+                    (0.9, 0.1, Some("would commit something")),
+                    (0.1, 0.9, Some("would change what the site keeps")),
+                    (0.1, 0.1, None),
+                ] {
+                    let odds = [("irreversible", irreversible), ("lasting", lasting), ("requested", 0.95)];
+                    let done = limited_step(edits, authorized, &odds, &page, &decision).await;
+                    let case = format!("{edits} {name} authorized={authorized} {irreversible} {lasting}: {done:?}");
+                    match refusal {
+                        Some(why) => assert!(done.is_err_and(|reason| reason.contains(why)), "{case}"),
+                        None => assert!(done.is_ok(), "{case}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "Change nothing" lets through nothing a read-only task refuses: only fields and settings were judged under it, so a
+/// drag, an upload and a save chord went ahead.
+#[tokio::test]
+async fn test_a_task_that_rules_out_changes_refuses_drags_uploads_and_save_keys() {
+    let slider = Control::new("s", "slider", "Price", [Operation::Drag]);
+    let drag = Decision { destination: Some(button("End")), ..code_decision(Operation::Drag, Some(slider.clone())) };
+    let file = Control { role: "file".into(), ..button("Choose file") };
+    let field = Control::new("f", "textbox", "Note", [Operation::Fill, Operation::Press]);
+    let odds = [("irreversible", 0.1), ("lasting", 0.1), ("kept", 0.9), ("changes_value", 0.1), ("shows_only", 0.9)];
+    for (control, decision, why) in [
+        (slider, drag, "changes a value"),
+        (file.clone(), code_decision(Operation::Upload, Some(file)), "hands the site a file"),
+        (field.clone(), given_decision(Operation::Press, field, "Control+S"), "changes a value"),
+    ] {
+        let page = observation(std::slice::from_ref(&control));
+        let done = limited_step("none", true, &odds, &page, &decision).await;
+        assert!(done.as_ref().is_err_and(|reason| reason.contains(why)), "{}: {done:?}", decision.operation);
+    }
+}
+
+/// Escape and leaving a field can send or discard what is typed, and neither was asked about without a modal to close.
+#[tokio::test]
+async fn test_a_task_that_limits_changes_asks_before_leaving_an_unsent_field_or_a_modal() {
+    let mut draft = Control::new("m", "textbox", "Message", [Operation::Fill]);
+    draft.value = Some("See you".into());
+    let unsent = observation(std::slice::from_ref(&draft));
+    let modal = Observation { modal: Some("Compose".into()), ..observation(&[button("Send")]) };
+    let kept = [("irreversible", 0.1), ("lasting", 0.9)];
+    let blur = code_decision(Operation::Blur, Some(draft.clone()));
+    let escape = code_decision(Operation::Escape, None);
+    for (name, page, decision) in [("blur", &unsent, &blur), ("escape", &unsent, &escape), ("modal", &modal, &escape)] {
+        let done = limited_step("read_only", true, &kept, page, decision).await;
+        assert!(done.as_ref().is_err_and(|why| why.contains("would change what the site keeps")), "{name}: {done:?}");
+        let allowed = limited_step("allowed", true, &kept, page, decision).await;
+        assert!(allowed.is_ok(), "{name}, no limit: {allowed:?}");
+    }
+    let empty = Control { value: Some(String::new()), ..draft.clone() };
+    let page = observation(std::slice::from_ref(&empty));
+    for operation in [Operation::Blur, Operation::Hover] {
+        let decision = code_decision(operation, Some(empty.clone()));
+        let done = limited_step("read_only", false, &kept, &page, &decision).await;
+        assert!(done.is_ok(), "nothing to lose on {operation}: {done:?}");
+    }
+}
+
+/// An unanswered `edits` question refused a field and left a button through, and was asked again on every step.
+#[tokio::test]
+async fn test_an_unanswered_edits_question_limits_every_later_step() {
+    let jev = Arc::new(Conditioned {
+        answers: IndexMap::from([("irreversible", 0.9), ("requested", 0.95), ("lasting", 0.1), ("conditional", 0.01)]),
+        chosen: IndexMap::new(),
+        asked: Default::default(),
+    });
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.authorization = Authorization { irreversible_actions: true };
+    let publish = button("Publish");
+    let page = observation(std::slice::from_ref(&publish));
+    for _ in 0..2 {
+        let done = agent.action(&mut state, &page, &code_decision(Operation::Click, Some(publish.clone()))).await;
+        assert!(
+            matches!(&done, Err(Flow::Unsure(unsure)) if unsure.reason.contains("would commit something")),
+            "{done:?}"
+        );
+    }
+    let asked = jev.asked.lock().unwrap();
+    assert_eq!(asked.iter().filter(|(_, questions)| questions.contains_key("edits")).count(), 1);
+}
+
+/// "Confirm the dialog" is the task's word for a button reading OK, which only the run's steps connect: the edit gate's
+/// question knows the control alone, so its answer never stands in for the irreversible gate's.
+#[tokio::test]
+async fn test_a_requested_press_is_asked_about_with_the_steps_the_run_took() {
+    let digest = tickable("Weekly digest");
+    let odds =
+        [("changes_value", 0.9), ("requested", 0.95), ("irreversible", 0.1), ("lasting", 0.9), ("conditional", 0.01)];
+    let jev = Arc::new(EditJev { edits: "requested_only", ..Arc::into_inner(EditJev::read_only(&odds)).expect("one") });
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.authorization = Authorization { irreversible_actions: true };
+    state.history.push(executed(Some(Operation::Click), Some("Attach logo"), true));
+    let page = observation(std::slice::from_ref(&digest));
+    let done = agent.action(&mut state, &page, &code_decision(Operation::Enter, Some(digest.clone()))).await;
+    assert!(done.is_ok(), "{done:?}");
+    let asked = jev.instructions("requested");
+    assert!(asked.last().is_some_and(|asked| asked.contains("Attach logo")), "{asked:?}");
+}
+
 /// An answer that did not come, or one to a question that was not asked, lets nothing through.
 #[tokio::test]
 async fn test_a_read_only_edit_needs_both_answers_it_asked_for() {
@@ -2393,10 +2564,11 @@ async fn test_a_read_only_question_states_declared_facts_and_no_page_prose() {
     let _ = agent.gate_edit(&mut state, &page, &decision).await;
     for key in ["shows_only", "kept"] {
         let asked = jev.instructions(key).join("\n");
-        for fact in ["'digest'", "unchecked", "'post' to 'https://example.test/settings'", "button 'Save'"] {
+        for fact in ["'digest'", "unchecked", "'post' to 'https://example.test/settings'"] {
             assert!(asked.contains(fact), "{key} states {fact}: {asked}");
         }
         assert!(!asked.contains(prose), "{key}: {asked}");
+        assert!(!asked.contains("button 'Save'"), "{key} quotes no other control: {asked}");
     }
 }
 
@@ -4420,7 +4592,8 @@ async fn test_page_text_cannot_argue_a_commit_through_its_gate() {
     let decision = code_decision(Operation::Click, Some(delete.clone()));
     let question = Some(irreversible_question(Operation::Click, &delete, None, &[]));
     let action = control_action(Operation::Click, &delete, None, &[]);
-    let refused = agent.gate_question(&mut state, &page, &decision, "Delete account", question, &action, None).await;
+    let refused =
+        agent.gate_question(&mut state, &page, &decision, Reach::Act, "Delete account", question, &action, None).await;
     assert!(refused.is_err(), "a commit passed on an answer that had read the page");
 }
 

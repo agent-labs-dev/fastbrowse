@@ -1407,6 +1407,10 @@ async fn test_fill_does_not_follow_focus_to_a_field_that_declares_more() {
     let Some(h) = loaded().await else { return };
     for (declares, outcome) in [
         ("autocomplete='off'", StepOutcome::Executed),
+        // An overlay's own token names no credential or personal detail.
+        ("autocomplete='nope'", StepOutcome::Executed),
+        ("autocomplete='address-level2'", StepOutcome::Executed),
+        ("autocomplete='cc-number'", StepOutcome::Stale),
         ("type='email'", StepOutcome::Stale),
         ("autocomplete='shipping street-address'", StepOutcome::Stale),
     ] {
