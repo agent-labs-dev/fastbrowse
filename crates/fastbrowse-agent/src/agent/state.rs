@@ -249,6 +249,9 @@ pub(crate) struct RunState {
     /// What Jev was offered for the latest decision, for the next step recorded, which is the one that decision led to.
     pub choices: Vec<StepChoice>,
     pub history: Vec<HistoryEntry>,
+    /// Each file the run saved or refused, as it was told of them. Kept apart from the steps: a file can land before the
+    /// first one, or during a wait, which the steps that could change the site leave out.
+    pub downloads: Vec<String>,
     /// The run's own opening of its first page, made before any step and kept out of `history`, which counts the
     /// steps. Asked to open example.com, follow its link and report the heading there, a run that had read the heading
     /// was judged never to have opened example.com, shown only the click and the read, and ended stuck (#1373). It
@@ -362,9 +365,16 @@ impl RunState {
         self.site_failure.as_ref().filter(|failure| failure.url == url && failure.transient()).map(|f| f.url.clone())
     }
 
-    /// The steps this run carried out that act on a page, as the models deciding steps are shown them.
+    /// The steps this run carried out that act on a page, as the models deciding steps are shown them, then the files
+    /// it was told of.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
-        self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown).collect()
+        let steps = self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown);
+        steps.chain(self.download_records()).collect()
+    }
+
+    /// The files the run was told of, as records beside its steps.
+    pub fn download_records(&self) -> impl Iterator<Item = serde_json::Value> {
+        self.downloads.iter().map(|line| serde_json::json!({"operation": "download", "effect": line}))
     }
 
     /// Counts the step just sent as a commit the run made when it sent one and was executed: only a commit opens the
@@ -593,6 +603,7 @@ impl RunState {
             steps: Vec::new(),
             choices: Vec::new(),
             history: Vec::new(),
+            downloads: Vec::new(),
             opened: None,
             site_failure: None,
             chat: Default::default(),

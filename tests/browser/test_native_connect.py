@@ -14,7 +14,7 @@ from urllib.request import urlopen
 import pytest
 
 from fastbrowse.models import Operation, StepOutcome
-from fastbrowse.page import Action, BrowserError, OriginNotAllowed
+from fastbrowse.page import Action, BrowserError, DownloadOutcome, OriginNotAllowed
 from fastbrowse.run import connect_cdp
 from tests.browser.conftest import RecordingArtifactSink
 
@@ -85,6 +85,8 @@ async def test_a_download_goes_to_the_callers_artifact_sink(cdp_url: str, main_s
                 break
             await asyncio.sleep(0.05)
         assert [artifact.uri for artifact in page.artifacts] == [artifact.uri for artifact in sink.artifacts]
+        saved = [(download.name, download.outcome) for download in page.downloads]
+        assert saved == [(sink.artifacts[0].name, DownloadOutcome.KEPT)]
     assert len(sink.artifacts) == 1
 
 
@@ -165,12 +167,14 @@ async def test_a_cancelled_open_closes_the_tab_it_opened(cdp_url: str, after_set
 
 
 async def viewport_text(page: Any, url: str) -> str:
-    """The page's text once a PDF it shows has been read or said unread: the read finishes after the navigation."""
+    """The page's text once a PDF it shows has been read, or why it was not: the read finishes after the navigation."""
     await page.navigate(url)
     for _ in range(100):
         text = (await page.observe()).viewport_text
         if "[Downloaded file: map.pdf" in text:
             return text
+        if unread := [download.unread for download in page.downloads if download.unread]:
+            return f"{text}{unread}"
         await asyncio.sleep(0.1)
     return text
 
@@ -227,5 +231,5 @@ def test_an_application_that_embeds_python_is_never_run_as_its_helper(
     host.chmod(0o755)
     prelude = f"sys.orig_argv = list(sys.argv); sys.executable = sys._base_executable = {str(host)!r}"
     text = read_elsewhere(cdp_url, f"{main_site}/map.pdf", prelude)
-    assert "its text was not read: this program has no document reader set up" in text, text
+    assert "this program has no document reader set up" in text, text
     assert not ran.exists()

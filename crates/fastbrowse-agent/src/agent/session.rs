@@ -69,6 +69,7 @@ impl AgentSession {
         {
             let mut seen = agent.seen();
             seen.artifact_start = agent.page.artifacts().len();
+            seen.download_start = agent.page.downloads().len();
             seen.screenshot_artifacts.clear();
             seen.screenshot_attempts.clear();
         }
@@ -467,12 +468,19 @@ impl AgentSession {
         let Some(observation) = self.current_observation.clone() else {
             return Err(AgentError::Invalid("session has no active page".into()));
         };
-        let act = Act::Terminal(TerminalAct::GiveUp { status, reason });
         let outcome = run_scoped(self.known.clone(), self.ledger.clone(), self.deadline, async {
             let Some(state) = self.state.as_mut() else {
                 return Err(Flow::Agent(AgentError::Invalid("session has no active state".into())));
             };
-            self.agent.dispatch(state, &observation, act, self.output_schema.as_deref(), self.until.as_ref()).await
+            // A give-up held for a file the run had not told of is sent again at once: this reply has no page to tell
+            // it on, and the file is in the result.
+            loop {
+                let act = Act::Terminal(TerminalAct::GiveUp { status, reason: reason.clone() });
+                let (schema, until) = (self.output_schema.as_deref(), self.until.as_ref());
+                if let Some(result) = self.agent.dispatch(state, &observation, act, schema, until).await? {
+                    return Ok(Some(result));
+                }
+            }
         })
         .await;
         let result = match outcome {
