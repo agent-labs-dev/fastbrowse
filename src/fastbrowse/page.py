@@ -103,6 +103,25 @@ class Tab(Frozen):
     opener_id: str | None
 
 
+class DownloadOutcome(StrEnum):
+    KEPT = "kept"
+    AGAIN = "again"
+    """Kept, and the same file as one kept earlier."""
+    REFUSED = "refused"
+
+
+class Download(Frozen):
+    """A file the page offered to save."""
+
+    name: str
+    """The name the page chose."""
+    outcome: DownloadOutcome
+    reason: str | None = None
+    """Why a refused file was not kept."""
+    unread: str | None = None
+    """Why the text of a kept file was not read, when reading it was tried and failed."""
+
+
 class Dialog(Frozen):
     kind: str
     message: str

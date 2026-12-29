@@ -982,17 +982,19 @@ pub struct FillReceiver {
 pub type PageResult<T> = Result<T, BrowserError>;
 
 /// One file a page offered to save.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Download {
     /// The name the page chose: data, never words of the run's.
     pub name: String,
+    #[serde(flatten)]
     pub outcome: Saved,
     /// Why the text of a kept file was not read, when reading it was tried and failed.
     pub unread: Option<String>,
 }
 
 /// What became of a [`Download`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", content = "reason", rename_all = "snake_case")]
 pub enum Saved {
     Kept,
     /// Kept, and the same file as one kept earlier.

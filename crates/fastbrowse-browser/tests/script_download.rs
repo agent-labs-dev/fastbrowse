@@ -65,6 +65,25 @@ async fn test_every_file_one_click_saves_is_recorded() {
     assert_eq!(names, ["one.png", "two.png"]);
 }
 
+/// A slow file from one click lands while a second click is saving a copy of a file already kept: the first click's
+/// file is not the second's progress.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_earlier_clicks_slow_file_is_not_a_later_clicks_progress() {
+    let body = "<a download href='/files/slow.zip?after=2700'>Slow export</a> \
+                <a download href='/files/again.zip?after=1100'>Copy</a>";
+    let Some(h) = page(body).await else { return };
+    click(&h, "Copy").await;
+    settled(&h, 1).await;
+    click(&h, "Slow export").await;
+    assert_eq!(h.session.downloads_settled(), 1, "the slow file is still on its way");
+    let second = click(&h, "Copy").await;
+    settled(&h, 3).await;
+    let downloads = told(&h);
+    h.close().await;
+    assert_eq!(downloads.len(), 3, "{downloads:?}");
+    assert!(!second.page_changed, "the copy saved nothing new: {downloads:?}");
+}
+
 /// The page saves on its own while the run clicks something else: the file is recorded, and the click did nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_file_the_page_saves_by_itself_is_not_the_clicks_progress() {

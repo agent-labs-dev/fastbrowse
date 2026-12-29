@@ -582,3 +582,88 @@ async fn external_session_is_told_of_each_saved_file_once() {
     let acted = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
     assert_eq!(told(&acted.page.notices), ["Note: the run saved a file to its downloads: 'second.png'"]);
 }
+
+fn saved(name: &str) -> Download {
+    Download { name: name.into(), outcome: Saved::Kept, unread: None }
+}
+
+/// The page an external driver reads "Draft saved." on, with one button.
+fn editor() -> Arc<MockPage> {
+    let button = Control::new("main:1", "button", "Zoom", [Operation::Click]);
+    Arc::new(MockPage::new(vec![obs("https://edit.test/", "doc1", "Draft saved.", vec![button])]))
+}
+
+async fn open_on(mock: &Arc<MockPage>, options: RunOptions) -> AgentSession {
+    let jev = Arc::new(ScriptedDecision::new(0.0).with("reports", 0.9));
+    let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm));
+    AgentSession::open(agent, "sess-saves".into(), "Say what the editor shows.", options).await.unwrap().0
+}
+
+async fn done(session: &mut AgentSession) -> (bool, Vec<String>) {
+    let claim = SessionClaim {
+        text: "The editor shows that the draft is saved.".into(),
+        quotes: vec!["Draft saved.".into()],
+        pages: vec![],
+        tally: None,
+        within: None,
+    };
+    let reply = session.done(vec![claim], false, None, vec![]).await.unwrap();
+    let notices = reply.page.map(|page| page.notices).unwrap_or_default();
+    (reply.accepted, notices.into_iter().filter(|notice| notice.starts_with("Note: the run ")).collect())
+}
+
+/// `until` is asked after every other wait of a done, so a file pushed there is one that lands during them.
+fn saving_on_until(mock: &Arc<MockPage>, times: usize) -> RunOptions {
+    let (mock, left) = (mock.clone(), Arc::new(Mutex::new(times)));
+    RunOptions {
+        until: Some(Arc::new(move |_| {
+            let mut left = left.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                mock.downloads.lock().unwrap().push(saved("export.png"));
+            }
+            Box::pin(async { true })
+        })),
+        ..RunOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn external_session_holds_a_done_for_a_file_that_lands_while_it_is_checked() {
+    let mock = editor();
+    let mut session = open_on(&mock, saving_on_until(&mock, 1)).await;
+    let (accepted, told) = done(&mut session).await;
+    assert!(!accepted);
+    assert_eq!(told, ["Note: the run saved a file to its downloads: 'export.png'"]);
+    assert!(done(&mut session).await.0);
+}
+
+#[tokio::test]
+async fn external_session_is_not_held_open_by_a_page_that_keeps_saving() {
+    let mock = editor();
+    let mut session = open_on(&mock, saving_on_until(&mock, usize::MAX)).await;
+    assert!(!done(&mut session).await.0);
+    assert!(done(&mut session).await.0, "no step was taken since the last hold");
+}
+
+#[tokio::test]
+async fn external_session_holds_a_done_again_after_another_step() {
+    let mock = editor();
+    let mut session = open_on(&mock, saving_on_until(&mock, usize::MAX)).await;
+    assert!(!done(&mut session).await.0);
+    session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
+    assert!(!done(&mut session).await.0, "a file from the new step is told before the run ends");
+}
+
+/// A page kept from an earlier run still lists that run's files.
+#[tokio::test]
+async fn external_session_is_not_told_of_an_earlier_runs_files() {
+    let mock = editor();
+    mock.downloads.lock().unwrap().push(saved("earlier.png"));
+    let agent = Agent::new(mock.clone(), Arc::new(ScriptedDecision::new(0.0)), Arc::new(ExternalLlm));
+    let (_, opened) =
+        AgentSession::open(agent, "sess-again".into(), "Say what the editor shows.", RunOptions::default())
+            .await
+            .unwrap();
+    assert!(!opened.page.notices.iter().any(|notice| notice.contains("earlier.png")), "{:?}", opened.page.notices);
+}

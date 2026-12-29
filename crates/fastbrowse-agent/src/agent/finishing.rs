@@ -98,21 +98,6 @@ impl Agent {
         observation: &Observation,
         until: Option<&UntilCheck>,
     ) -> Step<Option<RunResult>> {
-        // A file can land after the page the driver answered from, and an answer written without it says the run
-        // cannot tell whether anything was saved.
-        let (downloads, downloads_told) = self.untold_downloads(state);
-        if !downloads.is_empty() && !std::mem::replace(&mut state.chat.download_held, true) {
-            self.refuse(
-                state,
-                Notice::new().rule(
-                    "done was not taken: the run saved or refused a file after the page you answered from, named below. \
-                     Answer again knowing it.",
-                ),
-            );
-            state.chat.notices.extend(downloads.iter().map(|(notice, _)| notice.clone()));
-            self.told_downloads(state, downloads, downloads_told);
-            return Ok(None);
-        }
         // A form filled and left unsent is an ending of its own when that is where the task said to stop and ask.
         if let Some(unsent) = unsent_fact(&unsent_fields(&state.history, observation))
             && self.stops_to_confirm(state, observation).await?
@@ -230,7 +215,8 @@ impl Agent {
             None => true,
         };
         if reached {
-            return Ok(Some(result));
+            // Asked last, after every wait above: a file can land during any of them.
+            return Ok((!self.hold_for_downloads(state, "done")).then_some(result));
         }
         let reason = "The caller's until condition failed on this page.";
         state.history.push(crate::policy::HistoryEntry {

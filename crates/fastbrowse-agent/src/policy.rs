@@ -30,9 +30,6 @@ pub struct HistoryEntry {
     /// What the action visibly did: the address, controls shown or removed, and values before and after.
     #[serde(default)]
     pub effect: Option<String>,
-    /// Each file the run saved or refused, as the driver was told after this step.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub downloads: Vec<String>,
     /// True for a click that chose an option or ticked a box, a value set and kept in the record as a typed one is;
     /// unset otherwise, so the actions a model is shown do not each carry it.
     #[serde(default, deserialize_with = "lax::opt_boolean")]
@@ -250,7 +247,6 @@ impl HistoryEntry {
             note: None,
             text: None,
             effect: None,
-            downloads: Vec::new(),
             setting: None,
             added: false,
             set: Vec::new(),

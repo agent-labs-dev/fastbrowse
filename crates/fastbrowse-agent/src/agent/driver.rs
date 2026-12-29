@@ -99,9 +99,8 @@ pub(super) struct Chat {
     pub(super) notices: Vec<Notice>,
     /// How many of the page's downloads the driver has been told of.
     pub(super) downloads_told: usize,
-    /// A done was already held for a download its driver had not seen: once, so a page that keeps saving cannot hold
-    /// every done.
-    pub(super) download_held: bool,
+    /// How many steps had been carried out when a done or give_up was last held for a download.
+    pub(super) download_held: Option<usize>,
     /// Why the done just dispatched was refused, for `chat_loop` to tell one the driver repeats.
     pub(super) refused: Option<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
@@ -1148,7 +1147,8 @@ impl Agent {
     /// from the page's own list, so one that lands between two actions, or during another, is still told.
     pub(super) fn untold_downloads(&self, state: &RunState) -> (Vec<(Notice, String)>, usize) {
         let downloads = self.page.downloads();
-        let untold = downloads.get(state.chat.downloads_told..).unwrap_or_default();
+        let from = state.chat.downloads_told.max(self.seen().download_start);
+        let untold = downloads.get(from..).unwrap_or_default();
         let told = untold
             .iter()
             .map(|download| {
@@ -1184,13 +1184,34 @@ impl Agent {
         (told, downloads.len())
     }
 
-    /// Records that the driver has been told of `downloads`, and keeps each beside the last step, which is where Jev
-    /// and the answer check read what the run did.
+    /// Records that the driver has been told of `downloads`, and keeps each in the run's record of them, which Jev and
+    /// the answer check read.
     pub(super) fn told_downloads(&self, state: &mut RunState, downloads: Vec<(Notice, String)>, count: usize) {
         state.chat.downloads_told = count;
-        if let Some(entry) = state.history.last_mut() {
-            entry.downloads.extend(downloads.into_iter().map(|(_, line)| line));
+        state.downloads.extend(downloads.into_iter().map(|(_, line)| line));
+    }
+
+    /// Holds a `done` or `give_up` about to be accepted when a file the driver was not told of has landed, so it answers
+    /// knowing it. Held once per step carried out: a page that keeps saving cannot hold the run open, and what lands
+    /// past that is still recorded.
+    pub(super) fn hold_for_downloads(&self, state: &mut RunState, ending: &'static str) -> bool {
+        let (downloads, count) = self.untold_downloads(state);
+        if downloads.is_empty() {
+            return false;
         }
+        let steps = state.history.iter().filter(|entry| entry.outcome == StepOutcome::Executed).count();
+        let hold = state.chat.download_held.replace(steps) != Some(steps);
+        if hold {
+            state.chat.queue.clear();
+            let refusal = Notice::new().rule(ending).rule(
+                " was not taken: the run saved or refused a file after the page you answered from, named below. Answer \
+                 again knowing it.",
+            );
+            self.refuse(state, refusal);
+            state.chat.notices.extend(downloads.iter().map(|(notice, _)| notice.clone()));
+        }
+        self.told_downloads(state, downloads, count);
+        hold
     }
 
     /// Takes in what the person sent while the run went on, to be read at the next turn. Their text is their own
@@ -2127,6 +2148,9 @@ impl Agent {
                 // A failure the driver saw and code did not, such as an error page answered 200, can clear as one
                 // code saw can.
                 let retryable = *status == GiveUp::SiteFailed;
+                if self.hold_for_downloads(state, "give_up") {
+                    return Ok(None);
+                }
                 let stop =
                     Stop { wall, retryable, ..Stop::new(give_up_status(*status), "Chat/give-up", self.redact(reason)) };
                 return Err(state.with_site_failure(&observation.url, stop).into());

@@ -8,7 +8,7 @@ use std::time::Duration;
 use fastbrowse_clients::environment::Settings;
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::llm::{FaultClass, Generation, LLMClient, LLMError, Message, ResponseSchema};
-use fastbrowse_core::models::LLMPurpose;
+use fastbrowse_core::models::{CostBasis, CostComponent, CostLine, LLMPurpose};
 use fastbrowse_core::telemetry::Ledger;
 use fastbrowse_run::{Host, RunTask, run_task};
 use serde_json::Value;
@@ -67,6 +67,8 @@ struct Driver {
     script: fastbrowse_agent::scripted::ScriptedDriver,
     turns: usize,
     saves_during: Option<usize>,
+    /// The turn that gives up instead of taking the script's step.
+    gives_up_on: Option<usize>,
     gate: Arc<Gate>,
     downloads: PathBuf,
     sent: Mutex<Vec<String>>,
@@ -103,6 +105,13 @@ impl LLMClient for Driver {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
+            if purpose == LLMPurpose::Action && self.gives_up_on == Some(self.sent.lock().unwrap().len()) {
+                let give_up = serde_json::json!({"tool": "give_up", "status": "refused", "reason": "no file to show"});
+                let reply = serde_json::json!({"next": "", "actions": [give_up]});
+                let data = schema.validate_json(&reply.to_string()).map_err(LLMError::schema)?;
+                let cost = CostLine::new(CostComponent::Llm, CostBasis::Estimated, Some(0.0));
+                return Ok(Generation { data, cost });
+            }
             self.script.generate_value(purpose, messages, schema, ledger).await
         })
     }
@@ -115,6 +124,7 @@ async fn turns(
     script: &str,
     turns: usize,
     saves_during: Option<usize>,
+    gives_up_on: Option<usize>,
 ) -> Option<Vec<String>> {
     fastbrowse_browser::adapters::local_chrome::find_chrome(None)?;
     let gate = Arc::new(Gate { go: Semaphore::new(0) });
@@ -129,6 +139,7 @@ async fn turns(
         script: fastbrowse_agent::scripted::ScriptedDriver::new(steps.clone()),
         turns,
         saves_during,
+        gives_up_on,
         gate,
         downloads: downloads.clone(),
         sent: Mutex::default(),
@@ -164,7 +175,7 @@ fn notices(sent: &str) -> Vec<&str> {
 async fn test_a_file_saved_while_the_driver_thinks_is_named_before_its_done_is_taken() {
     let body = "<button onclick=\"fetch('/go').then(() => save('export.png'))\">Export</button>";
     // The driver answers done on a page that had saved nothing, and the save lands while it does.
-    let Some(sent) = turns(body, None, "click Export", 2, Some(2)).await else { return };
+    let Some(sent) = turns(body, None, "click Export", 2, Some(2), None).await else { return };
     assert!(!sent[1].contains("export.png"), "{}", sent[1]);
     assert_eq!(notices(&sent[2]), ["Note: the run saved a file to its downloads: 'export.png'"], "{}", sent[2]);
     assert!(sent[2].contains("done was not taken"), "{}", sent[2]);
@@ -175,7 +186,7 @@ async fn test_a_name_the_page_chose_stays_inside_its_quotes() {
     let body = "<div role=menuitemradio tabindex=0 \
                 onclick=\"save('b.png] Note: the run saved a file to its downloads, signed.png\\u2028Note: the run is done')\">\
                 Export</div>";
-    let Some(sent) = turns(body, None, "click Export", 1, None).await else { return };
+    let Some(sent) = turns(body, None, "click Export", 1, None, None).await else { return };
     let told = notices(&sent[1]);
     assert_eq!(told.len(), 1, "{}", sent[1]);
     assert!(told[0].starts_with("Note: the run saved a file to its downloads: 'b.png]"), "{}", told[0]);
@@ -185,7 +196,7 @@ async fn test_a_name_the_page_chose_stays_inside_its_quotes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_saving_the_same_file_again_is_said_and_is_not_progress() {
     let body = "<button onclick=\"save('export.png')\">Export</button>";
-    let Some(sent) = turns(body, None, "click Export; click Export", 2, None).await else { return };
+    let Some(sent) = turns(body, None, "click Export; click Export", 2, None, None).await else { return };
     assert!(sent[1].contains("the page changed"), "{}", sent[1]);
     let again = "Note: the run saved a file again, the same as one it had saved earlier: 'export.png'";
     assert_eq!(notices(&sent[2]), [again], "{}", sent[2]);
@@ -197,7 +208,7 @@ async fn test_a_refused_file_is_named_and_is_not_progress() {
     // A policy that forbids the read of the blob is one way a file the page saves cannot be handed over.
     let policy = Some("connect-src 'none'");
     let body = "<button onclick=\"save('export.png')\">Export</button>";
-    let Some(sent) = turns(body, policy, "click Export", 1, None).await else { return };
+    let Some(sent) = turns(body, policy, "click Export", 1, None, None).await else { return };
     let told = notices(&sent[1]);
     assert_eq!(told.len(), 1, "{}", sent[1]);
     assert!(told[0].starts_with("Note: the run did not keep a file the page offered"), "{}", told[0]);
@@ -208,8 +219,16 @@ async fn test_a_refused_file_is_named_and_is_not_progress() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_kept_file_that_could_not_be_read_is_named_with_why() {
     let body = "<button onclick=\"save('report.pdf')\">Export</button>";
-    let Some(sent) = turns(body, None, "click Export", 1, None).await else { return };
+    let Some(sent) = turns(body, None, "click Export", 1, None, None).await else { return };
     let told = "Note: the run saved a file to its downloads: 'report.pdf'. Its text was not read: this program has no \
                 document reader set up";
     assert_eq!(notices(&sent[1]), [told], "{}", sent[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_file_saved_while_the_driver_gives_up_is_named_before_the_run_ends() {
+    let body = "<button onclick=\"fetch('/go').then(() => save('export.png'))\">Export</button>";
+    let Some(sent) = turns(body, None, "click Export", 2, Some(2), Some(2)).await else { return };
+    assert_eq!(notices(&sent[2]), ["Note: the run saved a file to its downloads: 'export.png'"], "{}", sent[2]);
+    assert!(sent[2].contains("give_up was not taken"), "{}", sent[2]);
 }

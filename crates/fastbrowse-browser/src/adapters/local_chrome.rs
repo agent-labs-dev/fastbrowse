@@ -504,7 +504,8 @@ async fn terminate(child: &mut Child) {
 /// - Network prediction is off (`2` is "never"). Chrome preconnects to an address it expects to load before the
 ///   request reaches Fetch, so a host outside a run's scope saw TCP connections from a request the scope gate failed.
 /// - A page may save more than one file (`1` is "allow"). Chrome otherwise drops the second file a page saves without
-///   asking, and sends nothing over DevTools for it, so the run could not say it was lost.
+///   asking, and sends nothing over DevTools for it, so the run could not say it was lost. A kept profile that holds a
+///   value of its own keeps it: somebody chose that restriction.
 fn set_preferences(profile: &Path) -> Result<(), LocalChromeError> {
     let preferences = profile.join("Default").join("Preferences");
     let held: Option<Value> = match std::fs::read(&preferences) {
@@ -527,7 +528,7 @@ fn set_preferences(profile: &Path) -> Result<(), LocalChromeError> {
         Some(Value::Object(content)) => content,
         _ => Map::new(),
     };
-    content.insert("automatic_downloads".into(), Value::from(1));
+    content.entry("automatic_downloads").or_insert(Value::from(1));
     owned.insert("default_content_setting_values".into(), Value::Object(content));
     held.insert("profile".into(), Value::Object(owned));
     let mut net = match held.remove("net") {
@@ -861,6 +862,10 @@ mod tests {
                 },
             })
         );
+        std::fs::write(&preferences, r#"{"profile": {"default_content_setting_values": {"automatic_downloads": 2}}}"#)
+            .unwrap();
+        set_preferences(&profile).unwrap();
+        assert_eq!(read()["profile"]["default_content_setting_values"]["automatic_downloads"], 2);
         for garbage in [&b"[1, 2]"[..], b"not json", b"\xff\xfe"] {
             std::fs::write(&preferences, garbage).unwrap();
             let error = set_preferences(&profile).unwrap_err();
