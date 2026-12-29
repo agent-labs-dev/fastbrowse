@@ -2156,6 +2156,24 @@ async fn test_a_read_only_task_makes_the_choice_that_shows_what_it_asks_for() {
     assert!(matches!(kept, Err(Flow::Unsure(_))), "a setting is left as it is: {kept:?}");
 }
 
+/// A multiple select's judgment named no option, so a yes for one a look-up needs would have covered every other.
+#[tokio::test]
+async fn test_a_read_only_judgment_names_the_option_a_multiple_select_toggles() {
+    let extras = Control {
+        input_type: Some("select-multiple".into()),
+        ..Control::new("x", "listbox", "Extras", [Operation::Select])
+    };
+    let page = observation(std::slice::from_ref(&extras));
+    let jev = Arc::new(FirstChoice { noul: Some(0.0), ..Default::default() });
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.edits = Some(Edits::ReadOnly);
+    let decision = given_decision(Operation::Select, extras.clone(), "Insurance");
+    let gated = agent.gate_edit(&mut state, &page, &decision, &extras).await;
+    assert!(matches!(gated, Err(Flow::Unsure(_))), "{gated:?}");
+    assert!(jev.asked.lock().unwrap().iter().any(|q| q.contains("toggles the option 'Insurance'")));
+}
+
 /// A reply task ending "Change nothing else." had its reply refused as ruling out every change (#879). A task that
 /// asks for some changes and rules out the rest lets an edit through only when Jev says the task asks for it,
 /// authorized or not, and Jev is asked about the task once.

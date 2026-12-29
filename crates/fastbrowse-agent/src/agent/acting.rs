@@ -706,6 +706,13 @@ impl Agent {
                 (Operation::Fill, Some(Given::Text(next))) => edit_fact(holds, next, false),
                 (Operation::Select, Some(Given::Text(next))) if !multiple => edit_fact(holds, next, false),
                 (Operation::Fill, Some(Given::Secret(name))) => edit_fact(holds, name, true),
+                // Unstated, every option of the list read the same, so a yes for a look-up's choice covered them all.
+                (Operation::Select, Some(Given::Text(option))) if edits == Edits::ReadOnly => {
+                    let mut fact = Text::default().rule("It toggles the option ");
+                    fact.push_plain(&text::repr(option));
+                    fact.push_rule(" and keeps the others.\n");
+                    fact
+                }
                 _ => Text::default(),
             };
             action.push(&fact.map_plain(|plain| self.redact(plain)));
