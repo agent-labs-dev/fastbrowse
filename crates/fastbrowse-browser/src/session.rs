@@ -108,6 +108,38 @@ impl SnapshotScript {
         }
     }
 }
+
+/// Chrome gives a site a process, not an origin: a frame of its parent's site and another origin, as a booking widget on
+/// a sibling subdomain is, stays in the parent's process, so no session attaches to it and no script of the parent's can
+/// read it. It is read and acted on as a session of its own all the same, named by the session of the process it is in
+/// and its frame id. CDP never sees that name: `split_frame` takes it apart where a command is sent.
+const LOCAL_FRAME: char = '#';
+
+/// The CDP session a command for `session_id` goes to, and the frame it names when that frame has no session of its own.
+fn split_frame(session_id: &str) -> (&str, Option<&str>) {
+    match session_id.split_once(LOCAL_FRAME) {
+        Some((process, frame)) => (process, Some(frame)),
+        None => (session_id, None),
+    }
+}
+
+/// The document a frame of a process shows, as Chrome last reported it.
+pub(crate) struct FrameDocument {
+    process: String,
+    frame: String,
+    parent: Option<String>,
+    url: String,
+}
+
+fn frame_document(process: &str, frame: &Value) -> FrameDocument {
+    FrameDocument {
+        process: process.to_owned(),
+        frame: str_of(&frame["id"]),
+        parent: frame["parentId"].as_str().map(str::to_owned),
+        url: str_of(&frame["url"]),
+    }
+}
+
 /// A document's `READ_WORLD`, as Chrome reported it.
 #[derive(Debug, Clone)]
 pub struct ReadWorld {
@@ -438,6 +470,10 @@ pub(crate) struct State {
     /// OOPIF frame_id -> session_id, in attach order, keyed by target id.
     pub(crate) frame_sessions: Vec<(String, String)>,
     pub(crate) frame_parents: HashMap<String, String>,
+    /// Every frame of every attached process, in the order Chrome reported them.
+    pub(crate) frame_documents: Vec<FrameDocument>,
+    /// Where the viewport of each frame with no session of its own started at the last move into it.
+    pub(crate) frame_offsets: HashMap<String, (f64, f64)>,
     pub(crate) artifacts: Vec<Artifact>,
     /// Captured downloads by count: a navigation that aborts on one is not a navigation that failed.
     pub(crate) downloads_captured: u32,
@@ -921,8 +957,44 @@ impl BrowserSession {
     }
 
     /// A command through the client's deadlines.
-    pub async fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
-        self.client()?.send(method, params, session).await
+    pub async fn send(&self, method: &str, mut params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
+        let client = self.client()?;
+        let Some((process, frame)) = session.map(split_frame) else { return client.send(method, params, None).await };
+        // Points are measured in the frame's own viewport, and Chrome takes them in that of the process's top document.
+        if let Some(frame) = frame
+            && matches!(method, "Input.dispatchMouseEvent" | "Input.dispatchDragEvent")
+        {
+            // A press and its release are sent together, so only a move may ask where the frame is: asked by each,
+            // the release overtook its press and Chrome sent no click.
+            let moved = params["type"] == "mouseMoved";
+            let known = self.0.state.lock().unwrap().frame_offsets.get(frame).copied();
+            let (x, y) = match known.filter(|_| !moved) {
+                Some(offset) => offset,
+                None => self.frame_offset(process, frame, &params).await?,
+            };
+            params["x"] = (params["x"].as_f64().unwrap_or_default() + x).into();
+            params["y"] = (params["y"].as_f64().unwrap_or_default() + y).into();
+        }
+        client.send(method, params, Some(process)).await
+    }
+
+    /// Where `frame`'s viewport starts in that of `process`'s top document, bringing the point of `event` into view
+    /// first: the frame's scripts cannot scroll a document of another origin. A move with a button held is a drag,
+    /// which a scroll would break.
+    async fn frame_offset(&self, process: &str, frame: &str, event: &Value) -> Result<(f64, f64), BrowserError> {
+        let client = self.client()?;
+        let owner = client.send("DOM.getFrameOwner", json!({"frameId": frame}), Some(process)).await?;
+        let node = json!({"backendNodeId": owner["backendNodeId"]});
+        if event["type"] == "mouseMoved" && event["buttons"].as_i64().unwrap_or_default() == 0 {
+            let mut scroll = node.clone();
+            scroll["rect"] = json!({"x": event["x"], "y": event["y"], "width": 1, "height": 1});
+            client.send("DOM.scrollIntoViewIfNeeded", scroll, Some(process)).await?;
+        }
+        let quads = client.send("DOM.getContentQuads", node, Some(process)).await?;
+        let corner = |at: usize| quads["quads"][0][at].as_f64().unwrap_or_default();
+        let offset = (corner(0), corner(1));
+        self.0.state.lock().unwrap().frame_offsets.insert(frame.to_owned(), offset);
+        Ok(offset)
     }
 
     /// Leave the active tab open when the run ends. A payment or other commit sent from it can still be redirecting
@@ -1014,6 +1086,7 @@ impl BrowserSession {
 
     /// Whether the element showing `frame` in `parent`'s page covers anything. Unknown counts as covering.
     async fn frame_has_area(&self, frame: &str, parent: &str) -> bool {
+        let parent = split_frame(parent).0;
         let ask = |method, params| timeout(secs(FRAME_READ_SECONDS), self.send(method, params, Some(parent)));
         let Ok(Ok(owner)) = ask("DOM.getFrameOwner", json!({"frameId": frame})).await else { return true };
         let Ok(client) = self.client() else { return true };
@@ -1334,7 +1407,7 @@ impl BrowserSession {
             .lock()
             .unwrap()
             .main_worlds
-            .get(session_id)
+            .get(split_frame(session_id).0)
             .map(|w| w.values().cloned().collect())
             .unwrap_or_default()
     }
@@ -1556,7 +1629,11 @@ impl BrowserSession {
     /// The read world of the document `session_id` shows: the one Chrome last reported in its top frame, else one made
     /// now, which Chrome makes in the frame's current document.
     pub async fn read_world(&self, session_id: &str) -> Result<ReadWorld, BrowserError> {
-        let known = self.0.state.lock().unwrap().root_frames.get(session_id).cloned();
+        let (session_id, local) = split_frame(session_id);
+        let known = match local {
+            Some(frame) => Some(frame.to_owned()),
+            None => self.0.state.lock().unwrap().root_frames.get(session_id).cloned(),
+        };
         let frame = match known {
             Some(frame) => frame,
             None => {
@@ -1590,10 +1667,11 @@ impl BrowserSession {
             let world = self.read_world(session_id).await?;
             let mut call = params.clone();
             world.address(&mut call);
-            match self.client()?.answer("Runtime.evaluate", call, Some(session_id)).await? {
+            let process = split_frame(session_id).0;
+            match self.client()?.answer("Runtime.evaluate", call, Some(process)).await? {
                 Err(CdpError::Protocol { failure: Some(ProtocolFailure::ContextNotFound), .. }) if !retried => {
                     retried = true;
-                    if let Some(worlds) = self.0.state.lock().unwrap().read_worlds.get_mut(session_id) {
+                    if let Some(worlds) = self.0.state.lock().unwrap().read_worlds.get_mut(process) {
                         worlds.retain(|_, known| known.id != world.id);
                     }
                 }
@@ -1630,13 +1708,15 @@ impl BrowserSession {
 
     /// The input watch's isolated world in the session's main frame; asking by name returns the same world.
     async fn input_context(&self, session_id: &str) -> Result<i64, BrowserError> {
-        let tree = self.send("Page.getFrameTree", json!({}), Some(session_id)).await?;
+        let frame = match split_frame(session_id).1 {
+            Some(frame) => frame.into(),
+            None => {
+                let tree = self.send("Page.getFrameTree", json!({}), Some(session_id)).await?;
+                tree["frameTree"]["frame"]["id"].clone()
+            }
+        };
         let world = self
-            .send(
-                "Page.createIsolatedWorld",
-                json!({"frameId": tree["frameTree"]["frame"]["id"], "worldName": INPUT_WORLD}),
-                Some(session_id),
-            )
+            .send("Page.createIsolatedWorld", json!({"frameId": frame, "worldName": INPUT_WORLD}), Some(session_id))
             .await?;
         Ok(world["executionContextId"].as_i64().unwrap_or_default())
     }
@@ -1789,6 +1869,16 @@ impl BrowserSession {
                 self.send("Page.addScriptToEvaluateOnNewDocument", json!({"source": source}), s).await.map(drop)
             }));
         }
+        // Frames already in the document have their navigations behind them, so Chrome is asked for them once.
+        commands.push(Box::pin(async move {
+            // A tree Chrome does not give leaves the frames to the navigations it reports from here on.
+            if let Ok(tree) = self.send("Page.getFrameTree", json!({}), s).await {
+                let added = self.0.record_frame_tree(session_id, &tree["frameTree"]);
+                // Their documents may have loaded before the watch's new-document script was registered.
+                futures_util::future::join_all(added.iter().map(|key| self.watch_input_now(key))).await;
+            }
+            Ok(())
+        }));
         together(commands).await?;
         Ok(())
     }
@@ -1893,6 +1983,68 @@ impl State {
         }
         let recent = self.activated.iter().rev().find(|t| self.has_tab(t));
         recent.or_else(|| self.tabs.first().map(|t| &t.target_id)).cloned().unwrap_or_default()
+    }
+
+    fn record_frame(&mut self, document: FrameDocument) {
+        let process = document.process.clone();
+        match self.frame_documents.iter_mut().find(|d| d.process == process && d.frame == document.frame) {
+            Some(known) => *known = document,
+            None => self.frame_documents.push(document),
+        }
+        self.place_local_frames(&process);
+    }
+
+    fn forget_frame(&mut self, process: &str, frame: &str) {
+        self.frame_documents.retain(|d| d.process != process || d.frame != frame);
+        self.place_local_frames(process);
+    }
+
+    /// Give each frame of `process` that its parent document's scripts cannot read a session of its own, and take back
+    /// those of frames that are gone. Only an http(s) address has an origin of its own here: a blank or `srcdoc`
+    /// document keeps its parent's. The sessions are returned as added.
+    fn place_local_frames(&mut self, process: &str) -> Vec<String> {
+        let documents: Vec<&FrameDocument> = self.frame_documents.iter().filter(|d| d.process == process).collect();
+        let is_root = |d: &&&FrameDocument| !documents.iter().any(|p| Some(&p.frame) == d.parent.as_ref());
+        // Each frame with its document's origin and the session that reads it.
+        let mut walk: Vec<(&FrameDocument, Option<String>, String)> =
+            documents.iter().filter(is_root).map(|d| (*d, origin_of(&d.url), process.to_owned())).collect();
+        let mut local = Vec::new();
+        while let Some((parent, origin, session)) = walk.pop() {
+            for child in documents.iter().filter(|d| d.parent.as_ref() == Some(&parent.frame)) {
+                let own = origin_of(&child.url);
+                if own.is_some() && own != origin {
+                    let key = format!("{process}{LOCAL_FRAME}{}", child.frame);
+                    local.push((child.frame.clone(), key.clone(), session.clone(), own.clone()));
+                    walk.push((child, own, key));
+                } else {
+                    walk.push((child, origin.clone(), session.clone()));
+                }
+            }
+        }
+        let gone: Vec<String> = self
+            .frame_sessions
+            .iter()
+            .map(|(_, sid)| sid)
+            .filter(|sid| matches!(split_frame(sid), (of, Some(_)) if of == process))
+            .filter(|sid| !local.iter().any(|(_, key, ..)| key == *sid))
+            .cloned()
+            .collect();
+        self.frame_parents.retain(|session, _| !gone.contains(session));
+        self.frame_sessions.retain(|(_, sid)| !gone.contains(sid));
+        let mut added = Vec::new();
+        for (frame, key, parent, origin) in local {
+            // A frame that has left for a process of its own is read in the session that reports it.
+            if self.frame_sessions.iter().any(|(known, sid)| *known == frame && split_frame(sid).1.is_none()) {
+                continue;
+            }
+            self.frame_origins.extend(origin.map(|origin| (frame.clone(), origin)));
+            self.frame_parents.insert(key.clone(), parent);
+            if !self.frame_sessions.iter().any(|(_, sid)| *sid == key) {
+                self.frame_sessions.push((frame, key.clone()));
+                added.push(key);
+            }
+        }
+        added
     }
 
     fn root_session(&self, session_id: &str) -> String {
@@ -2087,7 +2239,18 @@ impl Shared {
             }
             "Page.windowOpen" => self.state.lock().unwrap().window_opens += 1,
             "Page.frameAttached" => {
-                self.state.lock().unwrap().subframes.insert(str_of(&params["frameId"]));
+                let frame = str_of(&params["frameId"]);
+                let mut state = self.state.lock().unwrap();
+                // A frame that never navigates, a blank one holding others, is still the parent of those.
+                if let Some(session) = session {
+                    state.record_frame(FrameDocument {
+                        process: session.to_owned(),
+                        frame: frame.clone(),
+                        parent: params["parentFrameId"].as_str().map(str::to_owned),
+                        url: String::new(),
+                    });
+                }
+                state.subframes.insert(frame);
             }
             "Page.frameNavigated" => {
                 // A tab's new document is not the one its solver worked on, so a solve given up on there never
@@ -2103,6 +2266,9 @@ impl Shared {
                     }
                 }
                 self.tag_ad_frame(&params["frame"]);
+                if let Some(session) = session {
+                    self.state.lock().unwrap().record_frame(frame_document(session, &params["frame"]));
+                }
                 // Only a top frame's commit replaces the document a tab's observation reads; a frame inside it does not.
                 if let Some(session) = session
                     && params["frame"]["parentId"].is_null()
@@ -2150,7 +2316,9 @@ impl Shared {
                 // A frame that is gone has nothing left to read; what its removal did to its parent is the parent's.
                 if let Some(session) = session {
                     let key = (session.to_owned(), str_of(&params["frameId"]));
-                    self.state.lock().unwrap().changes.remove(&key);
+                    let mut state = self.state.lock().unwrap();
+                    state.forget_frame(session, &key.1);
+                    state.changes.remove(&key);
                 }
             }
             // A frame reported a lifecycle transition (init, DOMContentLoaded, load, networkIdle...).
@@ -2251,6 +2419,9 @@ impl Shared {
                 let child = str_of(&params["sessionId"]);
                 let mut state = self.state.lock().unwrap();
                 state.prepared_sessions.remove(&child);
+                // The frames its process held go with it.
+                state.frame_documents.retain(|d| d.process != child);
+                state.place_local_frames(&child);
                 state.frame_parents.remove(&child);
                 state.frame_sessions.retain(|(_, sid)| *sid != child);
                 // A target that went away answers nothing more.
@@ -2354,6 +2525,29 @@ impl Shared {
         }
     }
 
+    /// Record the frames of a `Page.getFrameTree`, keeping what an event has said of one since it was asked, and return
+    /// the sessions given to frames by this.
+    fn record_frame_tree(&self, process: &str, tree: &Value) -> Vec<String> {
+        let mut nodes = vec![tree];
+        let mut frames = Vec::new();
+        while let Some(node) = nodes.pop() {
+            frames.push(&node["frame"]);
+            nodes.extend(node["childFrames"].as_array().into_iter().flatten().rev());
+        }
+        // Chrome tagged a frame an ad when it was created: its navigation can come before this session reports events.
+        for frame in &frames {
+            self.tag_ad_frame(frame);
+        }
+        let mut state = self.state.lock().unwrap();
+        for frame in frames {
+            let document = frame_document(process, frame);
+            if !state.frame_documents.iter().any(|d| d.process == process && d.frame == document.frame) {
+                state.frame_documents.push(document);
+            }
+        }
+        state.place_local_frames(process)
+    }
+
     /// Record whether Chrome's ad tagging marks `frame` (a CDP `Page.Frame`) as an ad or as a frame inside one.
     fn tag_ad_frame(&self, frame: &Value) {
         let id = str_of(&frame["id"]);
@@ -2397,11 +2591,6 @@ impl Shared {
                     // its session, and a press in it is reported only by that watch.
                     if prepared {
                         let _ = session.watch_input_now(&child).await;
-                    }
-                    // The frame's own tree says whether Chrome tagged it an ad when it was created: its navigation
-                    // can come before this session reports events, so `Page.frameNavigated` alone can miss it.
-                    if prepared && let Ok(tree) = session.send("Page.getFrameTree", json!({}), Some(&child)).await {
-                        session.0.tag_ad_frame(&tree["frameTree"]["frame"]);
                     }
                     let loading = prepared
                         && session

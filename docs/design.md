@@ -678,7 +678,8 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 | Own tab rendered behind a visible window | `Target.createTarget(background)` + `Emulation.setFocusEmulationEnabled` + a 16px `Page.startScreencast` on a second session | pass | not used |
 | Upload caller bytes | in-page `DataTransfer` + `File` on the input, `input`/`change` events (no host path needed) | pass | pass |
 | Download bytes | `Fetch.enable` at Response stage for Document responses (download-attribute anchors included), `Fetch.getResponseBody` on a `Content-Disposition` whose type is not `inline` | pass | pass |
-| Cross-origin iframe | `Target.setAutoAttach(flatten)` on the page session, evaluate in the iframe session | pass | pass |
+| Cross-site iframe | `Target.setAutoAttach(flatten)` on the page session, evaluate in the iframe session | pass | pass |
+| Same-site, cross-origin iframe | no session of its own: an isolated world by frame id in the parent's process, pointer input offset by `DOM.getContentQuads` of the frame element | pass | pass |
 | Popup ownership | `Target.targetCreated.openerId` equals our target | pass | pass |
 | Dialogs | `Page.javascriptDialogOpening` + `Page.handleJavaScriptDialog` | pass | pass |
 

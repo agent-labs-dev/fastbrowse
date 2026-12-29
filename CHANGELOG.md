@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- Controls inside a frame of the same site and another origin, as a booking form served from a sibling subdomain is, are now read and can be used. Chrome keeps such a frame in its parent's process, so fastbrowse had no session for it and its parent's scripts could not read it: the run saw the frame's address as unreadable and none of its controls or text.
+
 ## [0.14.0] - 2026-12-25
 
 - Text a task gives to be entered keeps its Markdown marks ([#1850](https://github.com/agent-labs-dev/fastbrowse/issues/1850)). Asked to post a message opening with `**Release 2 is out**`, the driver left the `**` out in 6 of 24 runs and saved it in the same turn. Text that is a passage of the task, or of an input, without the marks inside it is now held once before it is typed, and the driver, or a host driving its own session, is told which line lost them. Sent again unchanged it is typed, since marks can be the task's own emphasis. Marks only around the whole passage are not checked. With the check, 48 of 48 runs kept them.

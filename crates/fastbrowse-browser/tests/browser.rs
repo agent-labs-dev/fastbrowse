@@ -590,6 +590,66 @@ async fn test_cross_origin_iframe_control_is_observed_and_clickable() {
     h.close().await;
 }
 
+/// Two ports of one host are two origins of one site, so Chrome keeps each frame in its parent's process and attaches
+/// no session to it, unlike the cross-site frame above. A booking widget served from a sibling subdomain of its host
+/// page showed the run the frame and none of its controls. Here one such frame sits in another, each below the fold of
+/// the document around it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_controls_of_same_site_cross_origin_frames_are_observed_and_take_input() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let middle = common::serve(frames.clone(), Some(format!("http://127.0.0.1:{inner}")), posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{middle}")), posted);
+    h.page.navigate(&format!("http://127.0.0.1:{outer}/outer.html"), None).await.expect("navigate");
+
+    let obs = observe_until(&h.page, "Frame button").await;
+    assert_eq!(obs.inaccessible_frames, 0, "{:?}", obs.inaccessible_frame_origins);
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed);
+    assert!(result.page_changed && !result.no_click, "{result:?}");
+
+    let obs = h.observe().await;
+    let result = act(&h.page, fill(find(&obs, "Frame field"), "typed"), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+
+    let obs = h.observe().await;
+    assert_eq!(find(&obs, "Frame field").value.as_deref(), Some("typed"));
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Clicked") && capture.text.contains("Inside the middle frame"), "{}", capture.text);
+    h.close().await;
+}
+
+/// A window already open when the run attaches has loaded its frames, and reports no navigation for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_same_site_frame_loaded_before_the_run_attached_is_read() {
+    let _turn = turn().await;
+    let Some(connection) = chrome().cloned() else { return };
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let frames = common::sites_dir().join("iframe");
+    let inner = common::serve(frames.clone(), None, posted.clone());
+    let outer = common::serve(frames, Some(format!("http://127.0.0.1:{inner}")), posted);
+    let window = {
+        let Some(owner) = harness().await else { return };
+        let url = format!("http://127.0.0.1:{outer}/middle.html?open-frames");
+        let created = owner.session.send("Target.createTarget", json!({"url": url}), None).await.expect("create");
+        owner.close().await;
+        str_of(&created["targetId"])
+    };
+    let attached = BrowserConnection { attach: true, target_match: Some("open-frames".into()), ..connection };
+    let Some(h) = harness_on(attached, Config::default(), SessionOptions::default()).await else { return };
+    assert_eq!(h.session.active_target_id(), window);
+    let obs = observe_until(&h.page, "Frame button").await;
+    let result = act(&h.page, click(find(&obs, "Frame button")), &obs).await;
+    assert!(result.outcome == StepOutcome::Executed && !result.no_click, "{result:?}");
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("Clicked"), "{}", capture.text);
+    h.session.send("Target.closeTarget", json!({"targetId": window}), None).await.expect("close");
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_click_that_opens_a_tab_continues_there() {
     let _turn = turn().await;
