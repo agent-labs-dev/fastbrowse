@@ -13,7 +13,7 @@ use fastbrowse_cli::embed::HostCall;
 use fastbrowse_core::BoxFuture;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{Artifact, ArtifactKind, ArtifactSink};
-use fastbrowse_core::page::{Action, Observation};
+use fastbrowse_core::page::{Action, Observation, Page as _};
 use fastbrowse_run::{ConnectCdp, Connected};
 use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
@@ -206,6 +206,12 @@ impl Page {
     /// The artifacts kept so far, as JSON.
     fn artifacts(&self) -> PyResult<String> {
         serde_json::to_string(&self.connected.page.artifacts())
+            .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
+
+    /// Every file the page offered to save, kept or not, as JSON.
+    fn downloads(&self) -> PyResult<String> {
+        serde_json::to_string(&self.connected.page.downloads())
             .map_err(|error| PyValueError::new_err(error.to_string()))
     }
 

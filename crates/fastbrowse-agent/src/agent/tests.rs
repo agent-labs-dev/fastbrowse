@@ -2592,6 +2592,18 @@ async fn test_a_give_up_after_a_failed_send_keeps_the_status_and_carries_the_sen
     );
 }
 
+/// A file told before the first step, or after a wait, is still in the record the answer is checked against.
+#[tokio::test]
+async fn test_a_file_told_with_no_acting_step_is_still_in_the_runs_record() {
+    let agent = agent();
+    let mut state = run_state();
+    agent.told_downloads(&mut state, vec![(super::notice::Notice::new(), "saved 'first.png'".into())], 1);
+    state.history.push(crate::policy::HistoryEntry::new(Some(Operation::Wait), None, StepOutcome::Executed, false));
+    agent.told_downloads(&mut state, vec![(super::notice::Notice::new(), "saved 'late.png'".into())], 2);
+    let record = serde_json::to_string(&state.executed_steps()).unwrap();
+    assert!(record.contains("first.png") && record.contains("late.png"), "{record}");
+}
+
 /// A refused done leaves no record behind: its data passed the schema, but a quote it cited is on no page, and the
 /// next step must not see accepted-looking data.
 #[tokio::test]

@@ -101,6 +101,8 @@ struct Seen {
     /// The last observation `observe` returned, which the finish judges again only if the page changed since.
     observed: Option<Observation>,
     artifact_start: usize,
+    /// How many downloads the page had listed when the run began: a page kept across runs still lists an earlier one's.
+    download_start: usize,
     /// The masked text of each capture a read took facts from, by digest, for the captures a result cites.
     read_captures: HashMap<String, String>,
     screenshot_artifacts: Vec<Artifact>,
@@ -325,6 +327,7 @@ impl Agent {
         {
             let mut seen = self.seen();
             seen.artifact_start = self.page.artifacts().len();
+            seen.download_start = self.page.downloads().len();
             seen.screenshot_artifacts.clear();
             seen.screenshot_attempts.clear();
         }
