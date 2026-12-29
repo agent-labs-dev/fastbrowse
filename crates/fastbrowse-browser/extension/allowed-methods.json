@@ -1,11 +1,7 @@
 [
   "DOM.describeNode",
   "DOM.enable",
-  "DOM.getBoxModel",
-  "DOM.getFrameOwner",
-  "DOM.getNodeForLocation",
   "DOM.resolveNode",
-  "DOM.scrollIntoViewIfNeeded",
   "Emulation.setDeviceMetricsOverride",
   "Emulation.setFocusEmulationEnabled",
   "Fetch.continueRequest",

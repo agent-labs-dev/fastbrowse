@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use super::protocol::{EXTENSION_IDS, FRAME_GEOMETRY, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
+use super::protocol::{EXTENSION_IDS, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
 use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure};
 use crate::error::BrowserError;
 
@@ -53,8 +53,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     keeps_run_tabs: false,
     // The extension drives the person's own Chrome.
     picker_in_persons_browser: true,
-    // Read from the hello, as a copy older than these methods relays none of them.
-    hides_frame_geometry: false,
+    // The extension relays none of the methods that say where a frame is drawn.
+    hides_frame_geometry: true,
 };
 
 const SERVER_ERROR: i64 = -32000;
@@ -649,12 +649,7 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Co
             });
         }
     });
-    let relayed = |method: &str| hello["methods"].as_array().is_some_and(|all| all.iter().any(|m| m == method));
-    let capabilities = Capabilities {
-        keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true),
-        hides_frame_geometry: !FRAME_GEOMETRY.iter().all(|method| relayed(method)),
-        ..CAPABILITIES
-    };
+    let capabilities = Capabilities { keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true), ..CAPABILITIES };
     Ok(Connection { endpoint: Endpoint { commands, frames, capabilities }, hello })
 }
 

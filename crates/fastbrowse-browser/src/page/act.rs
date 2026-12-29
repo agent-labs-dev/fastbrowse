@@ -24,7 +24,7 @@ use super::scripts::{
 use super::{BackTarget, CdpPage, Target, truthy, value_str};
 use crate::cdp::{CDP_REPLY_SECONDS, process_of, secs, split_frame};
 use crate::error::{BrowserError, Failure};
-use crate::session::{BrowserSession, Placement, py_json};
+use crate::session::{BrowserSession, py_json};
 use crate::urlsplit::urlsplit;
 use crate::warn;
 
@@ -168,13 +168,15 @@ impl Drop for WaitCleanup {
     }
 }
 
+/// Why a drag into or out of such a frame is not made.
+const FRAME_DRAG: &str = "dragging is not supported in this embedded frame, so nothing was pressed: use a click or the \
+keyboard on its controls instead";
+
+/// Why a frame drawn under perspective is not pressed into.
+const FRAME_WARPED: &str = "the control's frame is drawn with a transform that no press can be aimed through";
+
 /// Why a control in a frame read as a session of its own was not pressed, though nothing in the frame covers it.
 const FRAME_COVERED: &str = "something the page around the control's frame draws covers it";
-
-/// The point of a process's top viewport where `point` of a frame in it is drawn.
-fn drawn_at(placement: Option<Placement>, point: (f64, f64)) -> (f64, f64) {
-    placement.map_or(point, |placement| placement.to_process(point))
-}
 
 /// What a WAIT saw. `semantic` is a change an observation shows: the fingerprint, a player's state, a navigation, a
 /// frame or a dialog. `clock` is only a player's clock having moved, which is time passing and not progress, so the
@@ -767,7 +769,8 @@ impl CdpPage {
         // The settle reads only the tab's fingerprint, which holds neither a frame in a process of its own nor a
         // player's state, so a wait ended by either is progress that only the wait itself saw.
         changed |= waited.is_some_and(|seen| seen.semantic);
-        let framed = self.state.lock().unwrap().frame_before.take();
+        // A drag's checks of its destination measure the frame again, after what it changed.
+        let framed = self.state.lock().unwrap().frame_before.take().filter(|_| action.operation != Operation::Drag);
         if let Some((session, before)) = framed
             && !changed
             && self.session.pending_dialog().is_none()
@@ -1170,8 +1173,8 @@ impl CdpPage {
                 self.sends(Sent::Acted);
                 // The pointer stays where it lands, so what the hover reveals is still shown when the page is next read.
                 self.move_to(&target.0, (x, y), drawn).await?;
-                if self.reached(&target.0, (x, y)).await?.is_none() {
-                    return Ok((StepOutcome::Covered, Some(FRAME_COVERED.into()), None));
+                if let Err(why) = self.reached(&target.0, (x, y)).await? {
+                    return Ok((StepOutcome::Covered, Some(why.into()), None));
                 }
                 Ok((StepOutcome::Executed, None, None))
             }
@@ -2153,27 +2156,31 @@ impl CdpPage {
         if !drawn && let Ok(active) = self.session.active_session_id() {
             let _ = timeout(secs(0.5), self.evaluate(&active, PRESENTED_JS)).await;
         }
-        let placement = self.placement(session_id, Some((x, y))).await?;
-        let (x, y) = drawn_at(placement, (x, y));
+        let Some((x, y)) = self.aim(session_id, (x, y), true).await? else { return Ok(()) };
         let params = json!({"type": "mouseMoved", "x": x, "y": y});
         self.input(self.session.send("Input.dispatchMouseEvent", params, Some(session_id))).await
     }
 
-    /// Where the frame `session_id` names is drawn in its process, for a session that has none of its own. Measured for
-    /// the one gesture that uses it: any move, scroll or script can redraw the frame before the next.
-    async fn placement(&self, session_id: &str, reveal: Option<(f64, f64)>) -> Result<Option<Placement>, BrowserError> {
-        if split_frame(session_id).1.is_none() {
-            return Ok(None);
-        }
-        self.session.placement(session_id, self.viewport(session_id).await?, reveal).await
+    /// Where input for `point` of the session's document is sent, or `None` for a frame it cannot be mapped through. A
+    /// frame with no session of its own is measured each time: any move, scroll or script can redraw it. With
+    /// `reveal`, the documents around it are scrolled to show the point first.
+    async fn aim(&self, session_id: &str, point: (f64, f64), reveal: bool) -> Result<Option<(f64, f64)>, BrowserError> {
+        let (process, Some(frame)) = split_frame(session_id) else { return Ok(Some(point)) };
+        let size = self.viewport(session_id).await?;
+        let placement = self.session.placement(process, frame, size, reveal.then_some(point)).await?;
+        Ok(placement.map(|placement| placement.to_process(point)))
     }
 
-    /// Where input for `point` of the session's document is sent, or `None` when a press there would not reach its
-    /// frame: the documents around it can draw over it, which no hit test run inside it sees.
-    async fn reached(&self, session_id: &str, point: (f64, f64)) -> Result<Option<(f64, f64)>, BrowserError> {
-        let Some(placement) = self.placement(session_id, None).await? else { return Ok(Some(point)) };
-        let at = placement.to_process(point);
-        Ok(self.session.point_reaches(session_id, at).await?.then_some(at))
+    /// Where a press for `point` of the session's document is sent, or why one there would not reach its frame: the
+    /// documents around it can draw over it, which no hit test run inside it sees.
+    async fn reached(
+        &self,
+        session_id: &str,
+        point: (f64, f64),
+    ) -> Result<Result<(f64, f64), &'static str>, BrowserError> {
+        let Some(at) = self.aim(session_id, point, false).await? else { return Ok(Err(FRAME_WARPED)) };
+        let reaches = split_frame(session_id).1.is_none() || self.session.point_reaches(session_id, at).await?;
+        Ok(if reaches { Ok(at) } else { Err(FRAME_COVERED) })
     }
 
     async fn click_point(
@@ -2189,8 +2196,9 @@ impl CdpPage {
         if outcome != StepOutcome::Executed {
             return Ok((outcome, detail, failure));
         }
-        let Some(at) = self.reached(&target.0, (x, y)).await? else {
-            return Ok((StepOutcome::Covered, Some(FRAME_COVERED.into()), None));
+        let at = match self.reached(&target.0, (x, y)).await? {
+            Ok(at) => at,
+            Err(why) => return Ok((StepOutcome::Covered, Some(why.into()), None)),
         };
         // Every press is shown where and when it is sent, a click's and a fill's alike, at the point the target settled
         // on; an action that stops before pressing shows none. The cursor draws in the active page's viewport only.
@@ -2367,6 +2375,13 @@ impl CdpPage {
         let Some(target) = target else {
             return Ok((StepOutcome::Failed, Some("drag requires a source".into()), Some(StepFailure::MissingTarget)));
         };
+        // A drag moves the pointer for long enough for the documents around such a frame to redraw it from under the
+        // held button, so none is made there.
+        let framed = |control: &Target| split_frame(&control.0).1.is_some();
+        let dropped = destination_id.and_then(|id| self.last()?.controls.get(id).map(framed));
+        if framed(target) || dropped == Some(true) {
+            return Ok((StepOutcome::Failed, Some(FRAME_DRAG.into()), Some(StepFailure::BrowserError)));
+        }
         if let Some(path) = drag_path {
             if destination_id.is_some() {
                 return Ok((
@@ -2438,36 +2453,33 @@ impl CdpPage {
         self.trace_action_cursor(&points, duration).await;
         // A native drag's dragstart handler can repurpose or cover the destination before the pointer arrives, so a
         // native drag checks it again after the first move; a page's own pointer drag is checked when it is released.
-        // One gesture, one placement: the frame's own handlers cannot move it from under a held button unnoticed, as
-        // the release is checked again below.
-        let placement = self.placement(session_id, None).await?;
-        let start = drawn_at(placement, (start_x, start_y));
-        if self.reached(session_id, (start_x, start_y)).await?.is_none() {
-            return Ok((StepOutcome::Covered, Some(FRAME_COVERED.into()), None));
-        }
         let native = self
             .evaluate(session_id, &format!("window.__fastbrowse?.nodes.get({})?.draggable === true", target.2))
             .await
             .ok()
             .is_some_and(|value| value == Value::Bool(true));
-        let press = json!({"type": "mousePressed", "x": start.0, "y": start.1, "button": "left", "clickCount": 1, "buttons": 1});
+        let press = json!({"type": "mousePressed", "x": start_x, "y": start_y, "button": "left", "clickCount": 1, "buttons": 1});
         self.sends(Sent::Acted);
         self.input(self.session.send("Input.dispatchMouseEvent", press, Some(session_id))).await?;
-        let mut held = self.held(session_id, start, 0);
+        let mut held = self.held(session_id, (start_x, start_y), 0);
         // A press with no travel is a click; the drag starts on the first move that clears Chrome's threshold.
         sleep(secs(DRAG_STEP_SECONDS)).await;
         // A drag handler can repurpose or cover the destination once the gesture starts, and again as the pointer
         // arrives, so the drop is made only on the control that was checked; any other change cancels the drag.
         for step in 1..=DRAG_STEPS {
             let fraction = f64::from(step) / f64::from(DRAG_STEPS);
-            let along = (start_x + (end_x - start_x) * fraction, start_y + (end_y - start_y) * fraction);
-            let (x, y) = drawn_at(placement, along);
-            self.drag_move(session_id, x, y, 0).await?;
+            self.drag_move(
+                session_id,
+                start_x + (end_x - start_x) * fraction,
+                start_y + (end_y - start_y) * fraction,
+                0,
+            )
+            .await?;
             sleep(secs(DRAG_STEP_SECONDS)).await;
             if step == 1 && native {
                 let ((_, _, landed, _, _, _, _, _), _) = self.drop_point(&drop, false).await?;
                 if !matches!(landed, Point::At(..)) {
-                    self.cancel_drag(session_id, start, 0).await?;
+                    self.cancel_drag(session_id, (start_x, start_y), 0).await?;
                     held.done();
                     return Ok((StepOutcome::Stale, Some("drop target changed during the drag".into()), None));
                 }
@@ -2485,8 +2497,7 @@ impl CdpPage {
             // up to date before the hit test, or a control that slid back under the pointer since the last move would
             // pass the check while the drop went to the one hovered before it.
             for _ in 0..2 {
-                let (x, y) = drawn_at(placement, at);
-                self.drag_move(session_id, x, y, 0).await?;
+                self.drag_move(session_id, at.0, at.1, 0).await?;
                 sleep(secs(DRAG_STEP_SECONDS)).await;
             }
             let ((_, live, landed, _, _, _, connected, _), no_hits) = self.drop_point(&drop, false).await?;
@@ -2502,8 +2513,8 @@ impl CdpPage {
             } else {
                 self.release_point_holds(session_id, drop.2, target.2, at).await
             };
-            if receives && let Some((x, y)) = self.reached(session_id, at).await? {
-                self.release(session_id, x, y, 0).await?;
+            if receives {
+                self.release(session_id, at.0, at.1, 0).await?;
                 held.done();
                 return Ok((StepOutcome::Executed, None, None));
             }
@@ -2512,7 +2523,7 @@ impl CdpPage {
                 _ => break,
             }
         }
-        self.cancel_drag(session_id, start, 0).await?;
+        self.cancel_drag(session_id, (start_x, start_y), 0).await?;
         held.done();
         Ok((StepOutcome::Stale, Some("drop target changed during the drag".into()), None))
     }
@@ -2627,10 +2638,6 @@ impl CdpPage {
         if !self.drag_destination(target, target_box, press, true).await? {
             return Ok((StepOutcome::Covered, Some("the drag press point is no longer on the target".into()), None));
         }
-        let placement = self.placement(session_id, None).await?;
-        let Some(press) = self.reached(session_id, press).await? else {
-            return Ok((StepOutcome::Covered, Some(FRAME_COVERED.into()), None));
-        };
         let press_event = json!({
             "type": "mousePressed",
             "x": press.0,
@@ -2653,16 +2660,12 @@ impl CdpPage {
             if !self.drag_destination(target, target_box, at, false).await? {
                 return self.abort_drawn_drag(&mut held).await;
             }
-            let (x, y) = drawn_at(placement, at);
-            self.drag_move(session_id, x, y, modifiers).await?;
+            self.drag_move(session_id, at.0, at.1, modifiers).await?;
         }
         if !self.drag_destination(target, target_box, release, false).await? {
             return self.abort_drawn_drag(&mut held).await;
         }
-        let Some((x, y)) = self.reached(session_id, release).await? else {
-            return self.abort_drawn_drag(&mut held).await;
-        };
-        self.release(session_id, x, y, modifiers).await?;
+        self.release(session_id, release.0, release.1, modifiers).await?;
         held.done();
         Ok((StepOutcome::Executed, None, None))
     }

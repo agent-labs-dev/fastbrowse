@@ -120,6 +120,8 @@ pub(crate) struct FrameDocument {
     /// The origin Chrome gives its document, when that is an http(s) one of its own: a blank or `srcdoc` document
     /// keeps its parent's, and a blob one has that of the page that made it.
     origin: Option<String>,
+    /// The address its document was committed from.
+    url: String,
 }
 
 /// Where the viewport of a frame with no CDP session lies in that of its process's top document, as the frame's
@@ -131,7 +133,24 @@ pub(crate) struct Placement {
     down: (f64, f64),
 }
 
+/// How far Chrome's rounding can put a corner of a parallelogram from where the other three place it, in CSS pixels.
+const CORNER_ERROR: f64 = 0.5;
+
 impl Placement {
+    /// From the content quad of a frame element, its corners from the top left clockwise, and the size of the frame's
+    /// viewport. `None` where no affine map draws one on the other, as under perspective: three corners would place a
+    /// point somewhere it is not drawn.
+    fn of(quad: &Value, (width, height): (f64, f64)) -> Option<Self> {
+        let [x0, y0, x1, y1, x2, y2, x3, y3] = serde_json::from_value::<[f64; 8]>(quad.clone()).ok()?;
+        let affine = (x1 + x3 - x0 - x2).abs() <= CORNER_ERROR && (y1 + y3 - y0 - y2).abs() <= CORNER_ERROR;
+        let area = (x1 - x0) * (y3 - y0) - (x3 - x0) * (y1 - y0);
+        (affine && area != 0.0).then(|| Self {
+            origin: (x0, y0),
+            across: ((x1 - x0) / width, (y1 - y0) / width),
+            down: ((x3 - x0) / height, (y3 - y0) / height),
+        })
+    }
+
     pub(crate) fn to_process(self, (x, y): (f64, f64)) -> (f64, f64) {
         (self.origin.0 + x * self.across.0 + y * self.down.0, self.origin.1 + x * self.across.1 + y * self.down.1)
     }
@@ -147,6 +166,7 @@ fn frame_document(process: &str, frame: &Value) -> FrameDocument {
         frame: str_of(&frame["id"]),
         parent: frame["parentId"].as_str().map(str::to_owned),
         origin: document_origin(str_of(&frame["url"]).as_str(), frame["securityOrigin"].as_str()),
+        url: str_of(&frame["url"]),
     }
 }
 
@@ -486,6 +506,8 @@ pub(crate) struct State {
     pub(crate) frame_owners: HashMap<String, (String, String)>,
     /// The origins a run is limited to: a frame outside them gets no session, so nothing reads it.
     pub(crate) grant: Option<OriginGrant>,
+    /// The frames outside them that are in a process with a frame inside, as (process session, frame id).
+    pub(crate) sealed_frames: HashSet<(String, String)>,
     pub(crate) artifacts: Vec<Artifact>,
     /// Captured downloads by count: a navigation that aborts on one is not a navigation that failed.
     pub(crate) downloads_captured: u32,
@@ -977,35 +999,32 @@ impl BrowserSession {
         self.0.state.lock().unwrap().frame_origins.get(frame_id).cloned()
     }
 
-    /// Where the frame `session_id` names is drawn in its process, given the size of its viewport; `None` for a session
-    /// Chrome attached, whose points need no mapping. With `reveal`, a point of the frame, the documents around it are
-    /// scrolled first where that point is out of view: no script of the frame's can scroll them.
+    /// Where `frame`, one with no session of its own, is drawn in `process`, given the size of its viewport; `None`
+    /// where it cannot be mapped. With `reveal`, a point of the frame, the documents around it are scrolled first where
+    /// that point is out of view: no script of the frame's can scroll them.
     pub(crate) async fn placement(
         &self,
-        session_id: &str,
-        (width, height): (f64, f64),
+        process: &str,
+        frame: &str,
+        size: (f64, f64),
         reveal: Option<(f64, f64)>,
     ) -> Result<Option<Placement>, BrowserError> {
-        let (process, Some(frame)) = split_frame(session_id) else { return Ok(None) };
         let owner = self.send("DOM.getFrameOwner", json!({"frameId": frame}), Some(process)).await?;
         let mut node = json!({"backendNodeId": owner["backendNodeId"]});
-        let mut model = self.send("DOM.getBoxModel", node.clone(), Some(process)).await?;
-        if let Some((x, y)) = reveal {
-            // The point's place in the element's own box, whose content starts past its border and padding.
-            let at = |quad: &str, at: usize| model["model"][quad][at].as_f64().unwrap_or_default();
-            let (left, top) = (at("content", 0) - at("border", 0), at("content", 1) - at("border", 1));
-            node["rect"] = json!({"x": left + x, "y": top + y, "width": 1, "height": 1});
-            self.send("DOM.scrollIntoViewIfNeeded", node.clone(), Some(process)).await?;
-            node.as_object_mut().and_then(|node| node.remove("rect"));
-            model = self.send("DOM.getBoxModel", node, Some(process)).await?;
-        }
-        let corner = |at: usize| model["model"]["content"][at].as_f64().unwrap_or_default();
-        let origin = (corner(0), corner(1));
-        Ok(Some(Placement {
-            origin,
-            across: ((corner(2) - origin.0) / width, (corner(3) - origin.1) / width),
-            down: ((corner(6) - origin.0) / height, (corner(7) - origin.1) / height),
-        }))
+        let model = self.send("DOM.getBoxModel", node.clone(), Some(process)).await?;
+        let Some(placement) = Placement::of(&model["model"]["content"], size) else { return Ok(None) };
+        let Some(point) = reveal else { return Ok(Some(placement)) };
+        // Chrome adds the rectangle's offset to the box around the element as it is drawn, so the point is mapped
+        // first and measured from that box's corner.
+        let (x, y) = placement.to_process(point);
+        let border = &model["model"]["border"];
+        let least =
+            |first: usize| (first..8).step_by(2).filter_map(|at| border[at].as_f64()).fold(f64::INFINITY, f64::min);
+        node["rect"] = json!({"x": x - least(0), "y": y - least(1), "width": 1, "height": 1});
+        self.send("DOM.scrollIntoViewIfNeeded", node.clone(), Some(process)).await?;
+        node.as_object_mut().and_then(|node| node.remove("rect"));
+        let model = self.send("DOM.getBoxModel", node, Some(process)).await?;
+        Ok(Placement::of(&model["model"]["content"], size))
     }
 
     /// Whether a press at `point` of the process's top viewport reaches the frame `session_id` names. Asked of Chrome's
@@ -1022,7 +1041,14 @@ impl BrowserSession {
         });
         // Chrome finds no node outside the viewport, where a press reaches nothing.
         let Ok(hit) = self.send("DOM.getNodeForLocation", at, Some(process)).await else { return Ok(false) };
-        Ok(self.0.state.lock().unwrap().unit_of(process, &str_of(&hit["frameId"])) == session_id)
+        // Chrome's hit test goes into every frame of the process, so one that stops at a frame element is on its border
+        // or on a frame of another process, which takes the press.
+        let node = json!({"backendNodeId": hit["backendNodeId"]});
+        if self.send("DOM.describeNode", node, Some(process)).await?["node"]["frameId"].is_string() {
+            return Ok(false);
+        }
+        let unit = self.0.state.lock().unwrap().unit_of(process, &str_of(&hit["frameId"]));
+        Ok(unit.as_deref() == Some(session_id))
     }
 
     /// Leave the active tab open when the run ends. A payment or other commit sent from it can still be redirecting
@@ -1440,7 +1466,7 @@ impl BrowserSession {
             .get(process)
             .into_iter()
             .flat_map(HashMap::values)
-            .filter(|(_, frame)| state.unit_of(process, frame) == session_id)
+            .filter(|(_, frame)| state.unit_of(process, frame).as_deref() == Some(session_id))
             .map(|(unique, _)| unique.clone())
             .collect()
     }
@@ -1715,7 +1741,7 @@ impl BrowserSession {
                         worlds.retain(|_, known| known.id != world.id);
                     }
                 }
-                out => return out.map_err(|error| browser_error("Runtime.evaluate", &error, Some(session_id), true)),
+                out => return out.map_err(|error| browser_error("Runtime.evaluate", &error, Some(process), true)),
             }
         }
     }
@@ -2040,18 +2066,22 @@ impl State {
     }
 
     /// The session that reads the document of `frame` in `process`: its own, its nearest ancestor's, or the process's.
-    pub(crate) fn unit_of(&self, process: &str, frame: &str) -> String {
+    /// `None` inside a frame outside the run's sites, which no session reads or presses into.
+    pub(crate) fn unit_of(&self, process: &str, frame: &str) -> Option<String> {
         let mut frame = Some(frame);
         let mut seen = HashSet::new();
         while let Some(at) = frame.filter(|at| seen.insert(*at)) {
             if let Some((_, sid)) = self.frame_sessions.iter().find(|(id, sid)| id == at && process_of(sid) == process)
             {
-                return sid.clone();
+                return Some(sid.clone());
+            }
+            if self.sealed_frames.contains(&(process.to_owned(), at.to_owned())) {
+                return None;
             }
             let document = self.frame_documents.iter().find(|d| d.process == process && d.frame == at);
             frame = document.and_then(|d| d.parent.as_deref());
         }
-        process.to_owned()
+        Some(process.to_owned())
     }
 
     /// Forget the frames inside `frame`: its new document has its own, and Chrome reports nothing of the old ones when
@@ -2084,18 +2114,22 @@ impl State {
         }
         // Each frame with its document's origin and the session that reads it.
         let mut local = Vec::new();
+        let mut sealed = Vec::new();
         while let Some((parent, origin, session)) = walk.pop() {
             for &child in children.get(parent.frame.as_str()).into_iter().flatten() {
                 match child.origin.as_deref().filter(|own| Some(*own) != origin) {
-                    Some(own)
-                        if self.grant.as_ref().is_none_or(|grant| grant.allows(own))
-                            && !self.capabilities.hides_frame_geometry =>
-                    {
+                    Some(own) if !self.capabilities.hides_frame_geometry => {
+                        // Both the address and the origin: a blob document keeps the origin of the page that made it.
+                        let granted = |grant: &OriginGrant| grant.allows(own) && grant.allows(&child.url);
+                        if !self.grant.as_ref().is_none_or(granted) {
+                            sealed.push((process.to_owned(), child.frame.clone()));
+                            walk.push((child, Some(own), session.clone()));
+                            continue;
+                        }
                         let key = format!("{process}{LOCAL_FRAME}{}", child.frame);
                         local.push((child.frame.clone(), key.clone(), session.clone(), own.to_owned()));
                         walk.push((child, Some(own), key));
                     }
-                    // A frame outside the run's sites is left unread, with what it holds read by its own origin.
                     Some(own) => walk.push((child, Some(own), session.clone())),
                     None => walk.push((child, origin, session.clone())),
                 }
@@ -2105,6 +2139,8 @@ impl State {
         let gone = |sid: &str| {
             matches!(split_frame(sid), (of, Some(_)) if of == process) && !local.iter().any(|(_, key, ..)| key == sid)
         };
+        self.sealed_frames.retain(|(of, _)| of != process);
+        self.sealed_frames.extend(sealed);
         self.frame_parents.retain(|session, _| !gone(session));
         self.frame_sessions.retain(|(_, sid)| !gone(sid));
         let mut added = Vec::new();
@@ -2125,7 +2161,9 @@ impl State {
             .frame_owners
             .iter()
             .filter(|(_, (of, _))| of == process)
-            .map(|(child, (_, frame))| (child.clone(), self.unit_of(process, frame)))
+            .map(|(child, (_, frame))| {
+                (child.clone(), self.unit_of(process, frame).unwrap_or_else(|| process.to_owned()))
+            })
             .collect();
         self.frame_parents.extend(owned);
         added
@@ -2332,6 +2370,7 @@ impl Shared {
                         frame: frame.clone(),
                         parent: params["parentFrameId"].as_str().map(str::to_owned),
                         origin: None,
+                        url: String::new(),
                     });
                 }
                 state.subframes.insert(frame);
@@ -2581,7 +2620,7 @@ impl Shared {
                 let (Some(session), Some(input)) = (session, params["backendNodeId"].as_i64()) else { return };
                 let mut state = self.state.lock().unwrap();
                 // The click was noted under the session that reads the input's frame.
-                let session = state.unit_of(session, &str_of(&params["frameId"]));
+                let Some(session) = state.unit_of(session, &str_of(&params["frameId"])) else { return };
                 let Some(&opener) = state.clicked.get(&session) else { return };
                 let shared = self.clone();
                 let pin = ChooserPin::new(self);
@@ -2686,7 +2725,7 @@ impl Shared {
                 let unit = match info["parentFrameId"].as_str() {
                     Some(frame) => {
                         state.frame_owners.insert(child.clone(), (parent.to_owned(), frame.to_owned()));
-                        state.unit_of(parent, frame)
+                        state.unit_of(parent, frame).unwrap_or_else(|| parent.to_owned())
                     }
                     None => parent.to_owned(),
                 };
