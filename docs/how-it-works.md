@@ -28,6 +28,9 @@ the page text it came from, or a status saying exactly why it stopped.
    when the provider returns no receipt. The retry can finish a long answer as long as the provider keeps responding.
 4. **Gate.** Before each input, code checks the control is still there and not covered. It asks whether the
    action is irreversible and whether you allowed it. Then it acts and waits for the page to settle.
+   The next turn includes the step duration. After a wait the model also sees the time since the previous
+   action began. A scroll reports the axis and offsets before and after the page settles. The page can stay
+   still when a panel catches the wheel. A selected area reports its own offsets.
 5. **Finish.** The LLM calls `done` with the passages that answer the task. Code finds each one in a page the run
    read. A quote no page holds goes back to the LLM to fix.
 

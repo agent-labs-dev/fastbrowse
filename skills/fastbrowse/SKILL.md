@@ -91,6 +91,9 @@ For sign-in, an existing browser or downloads, read [references/browser-access.m
 
 ## Read the result
 
+For timing questions, use recorded step durations. A wait also tells the driver the time since the previous action
+began. Check the scroll note for the measured area, offsets and range boundary before concluding a scroll failed.
+
 Only `status: complete` means fastbrowse verified the whole task. Check the status before presenting the answer.
 Keep citations from the returned answer and evidence. Describe partial findings as partial and distinguish
 verified facts from your own inference. A plausible answer with any other status is not verified success.
