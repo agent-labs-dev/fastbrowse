@@ -186,6 +186,8 @@ struct SnapshotControl {
     href: Option<String>,
     #[serde(default)]
     options: Vec<String>,
+    #[serde(default)]
+    chosen: Vec<String>,
     input_type: Option<String>,
     input_name: Option<String>,
     #[serde(default)]
@@ -663,6 +665,7 @@ fn control_from_raw(
         value: c.value.clone(),
         href: c.href.clone(),
         options: c.options.clone(),
+        chosen: c.chosen.clone(),
         input_type: c.input_type.clone(),
         input_name: c.input_name.clone(),
         max_length: c.max_length,

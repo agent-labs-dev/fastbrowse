@@ -51,9 +51,36 @@ so the driver can read the page or finish.
 Repeated refusals each count a step, so they end on the step limit, never by committing.
 
 Rules also come from the task itself, judged once per run by Jev from the task text and kept for the run.
-When the task rules out downloading, a control the page says downloads a file is refused. When the task
-rules out changing anything, a fill, a select or a click on a setting control (a checkbox, radio, switch,
-option, or any control that reports a checked state) is refused. Typing into a search box is exempt, since searching is how a read-only task finds things.
+When the task rules out downloading, a control the page says downloads a file is refused.
+
+The task also limits what a run may change: nothing, only what it asks for, anything, or it calls itself read-only
+without saying to change nothing, as a check of free appointment times does. That is asked once, before the first step
+that can reach the site, and no answer counts as nothing. Every operation is placed once by what it can leave behind:
+nothing (moving about, reading, hovering), a value (a fill, a select, a click or Enter on a setting, a key in a field),
+a search box, a drag, an act (a button, link, dialog or address, and Escape or leaving a field while a modal is open or
+a field holds text) or an upload.
+
+Under "change nothing" and under read-only, one rule holds for every operation, before authorization or a person's
+approval is looked at: what Jev judges irreversible, or something the site stores, is refused. An upload is refused. A
+value, search or drag that types or picks a secret the run knows, or touches a field the page declares takes a
+credential, a payment or a personal detail (a password, email or telephone input, or an HTML autofill token for one),
+is refused in code, on the text as written rather than as masked. A postal code is not one of these unless the page
+declares it part of a shipping or billing address, since branch look-ups ask for it. Typing into a search box is no
+change, so only whether the site stores it is asked. Under "change nothing", any other edit is refused unless a key
+changes no value. Under read-only, an edit also has to be judged only to pick what kind of thing the page shows next,
+such as the service whose free times were asked for. A key that changes no value, as a save chord does not, is still
+refused when the site stores it. An unanswered question refuses.
+
+Jev is told what the page declares about the control (role, input type, name, autofill token, state, new value and
+where its form sends it, when the control's own or the form's single route says) and, for an edit, not its
+description, the form's text or what other controls say. Labels, headings, names and values are still the page's own
+words, and a page that saves by script declares nothing a question could read, so this rests on Jev's judgment. A fill
+or a select has no irreversible-action gate: when the task forbids something only in some state of the page, the edit
+gate checks that state itself. Where a task asks for some changes and no others, each edit has to be one it asks for.
+
+A fill follows focus from the field it clicked to a successor, but not to one that declares a password, email,
+telephone, personal or payment detail the first did not: that fill is stale, and the successor is judged as its own
+target.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
 whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about

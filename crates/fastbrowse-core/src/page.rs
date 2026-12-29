@@ -101,6 +101,9 @@ pub struct Control {
     pub href: Option<String>,
     #[serde(default)]
     pub options: Vec<String>,
+    /// The labels chosen in a list that allows several, one each: `value` joins them into one line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<String>,
     #[serde(default)]
     pub input_type: Option<String>,
     #[serde(default)]
@@ -211,6 +214,7 @@ impl Control {
             focused: None,
             href: None,
             options: Vec::new(),
+            chosen: Vec::new(),
             input_type: None,
             input_name: None,
             max_length: None,

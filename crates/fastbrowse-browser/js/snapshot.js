@@ -1828,7 +1828,9 @@
     if (e.tagName === 'SELECT') {
       base.operations = ['select'];
       base.options = [...e.options].filter(o => !nativeProperty(o, 'disabled') && !o.closest('optgroup[disabled]')).map(o => nativeProperty(o, 'label'));
-      base.value = [...renderFact('selected', e)].map(o => nativeProperty(o, 'label')).join(', ');
+      const labels = [...renderFact('selected', e)].map(o => nativeProperty(o, 'label'));
+      base.value = labels.join(', ');
+      if (nativeProperty(e, 'multiple')) base.chosen = labels;
     } else if (nativeProperty(source, 'type') === 'file') {
       base.operations = ['upload'];
       base.value = null;
