@@ -860,6 +860,16 @@ async fn test_a_drawn_drag_lands_where_the_frame_is_drawn_now() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_wrapper_that_only_listens_for_clicks_around_a_frame_is_not_a_control() {
+    let _turn = turn().await;
+    let Some((h, ..)) = framed_widget().await else { return };
+    let obs = h.observe().await;
+    let labels: Vec<_> = obs.controls.iter().map(|c| &c.label).collect();
+    assert!(!labels.iter().any(|label| label.contains("Host page")), "{labels:?}");
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_a_click_that_opens_a_tab_continues_there() {
     let _turn = turn().await;
     let Some(h) = loaded().await else { return };

@@ -12,6 +12,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 ## [Unreleased]
 
 - Controls inside a frame of the same site and another origin, as a booking form served from a sibling subdomain is, are now read and can be used. Chrome keeps such a frame in its parent's process, so fastbrowse had no session for it and its parent's scripts could not read it: the run saw the frame's address as unreadable and none of its controls or text. A press in such a frame is refused when something the page around it draws covers the point. Over the extension, this needs a copy that relays `DOM.getBoxModel`, `DOM.getFrameOwner`, `DOM.getNodeForLocation` and `DOM.scrollIntoViewIfNeeded`, as the one `fastbrowse extension path` writes does; an older copy leaves the frame unread.
+- An element that only listens for clicks and wraps a frame, as an application's root around an embedded booking form, is no longer offered as a button.
 
 ## [0.14.0] - 2026-12-25
 
