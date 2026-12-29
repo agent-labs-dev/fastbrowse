@@ -339,6 +339,7 @@ pub(crate) type BeforeRetry<'a> = Option<&'a (dyn Fn() -> Result<(), BudgetExcee
 pub(crate) struct Attempts<'a> {
     pub call: String,
     pub attempt_seconds: f64,
+    pub elapsed_seconds: Option<f64>,
     pub before_retry: BeforeRetry<'a>,
     pub start_attempt: usize,
     pub split_batch: bool,
@@ -373,7 +374,11 @@ pub(crate) async fn post_with_retry(
             before_retry().map_err(RetryStop::Budget)?;
         }
         let attempted = monotonic();
-        response = send(http, url, body, headers, attempts.attempt_seconds, usage).await.map_err(RetryStop::Fatal)?;
+        // A driver turn can carry the entire answer. Retry a slow first attempt once on elapsed time,
+        // then let the ordinary silence timeout protect long generations.
+        let elapsed = attempts.elapsed_seconds.filter(|_| attempt == 0);
+        response =
+            send(http, url, body, headers, attempts.attempt_seconds, elapsed, usage).await.map_err(RetryStop::Fatal)?;
         if let Some(answered) = &response
             && !retryable(answered)
         {
@@ -480,23 +485,30 @@ async fn send(
     body: &Value,
     headers: &[(String, String)],
     attempt_seconds: f64,
+    elapsed_seconds: Option<f64>,
     usage: &Usage,
 ) -> Result<Option<Response>, &'static str> {
     usage.lock().requests += 1;
     let handoff = Handoff::default();
     let mut flight = InFlight { usage, handoff: handoff.clone(), finished: false };
-    let sent = http.post_json_handed(url, body, headers, attempt_seconds, handoff.clone()).await;
+    let request = http.post_json_handed(url, body, headers, attempt_seconds, handoff.clone());
+    let sent = if let Some(seconds) = elapsed_seconds {
+        tokio::time::timeout(Duration::from_secs_f64(seconds), request).await.map_err(|_| seconds)
+    } else {
+        Ok(request.await)
+    };
     flight.finished = true;
     let (response, failure) = match sent {
-        Ok(response) if !retryable(&response) => return Ok(Some(response)),
-        Ok(response) => {
+        Err(seconds) => (None, format!("attempt exceeded {seconds:.0}s")),
+        Ok(Ok(response)) if !retryable(&response) => return Ok(Some(response)),
+        Ok(Ok(response)) => {
             let failure = describe(&response);
             (Some(response), failure)
         }
-        Err(TransportError::Timeout(name)) => (None, format!("silent for {attempt_seconds:.0}s ({name})")),
+        Ok(Err(TransportError::Timeout(name))) => (None, format!("silent for {attempt_seconds:.0}s ({name})")),
         // The type names the failure; its text can quote the request, credential included.
-        Err(TransportError::Transient(name)) => (None, format!("no response ({name})")),
-        Err(TransportError::Fatal(name)) => {
+        Ok(Err(TransportError::Transient(name))) => (None, format!("no response ({name})")),
+        Ok(Err(TransportError::Fatal(name))) => {
             settle_unanswered(usage, &handoff);
             return Err(name);
         }
@@ -607,6 +619,7 @@ pub(crate) async fn post(
     let attempts = Attempts {
         call: "jev".into(),
         attempt_seconds: JEV_ATTEMPT_SECONDS,
+        elapsed_seconds: None,
         before_retry: Some(&check),
         start_attempt,
         split_batch,
