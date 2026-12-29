@@ -682,6 +682,8 @@ pub enum Edits {
     Allowed,
     /// The task asks for some changes and rules out the rest, so each edit goes ahead only if the task asks for it.
     RequestedOnly,
+    /// The task is read-only, so an edit goes ahead only as a choice that shows what it asks for.
+    ReadOnly,
     /// The task rules out every change, authorized or not (#838).
     Forbidden,
 }

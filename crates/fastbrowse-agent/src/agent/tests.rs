@@ -2087,6 +2087,75 @@ async fn test_a_task_that_rules_out_changes_refuses_edits_and_asks_once() {
     assert_eq!(jev.calls.load(Ordering::SeqCst), 2, "the irreversible question is still asked");
 }
 
+/// Answers the edits question `read_only` where it offers that, else `none`, and judges a change a choice that only
+/// shows information when it is about a control labelled "Service".
+struct LookupJev;
+
+impl fastbrowse_core::decision::DecisionClient for LookupJev {
+    fn evaluate<'a>(
+        &'a self,
+        _: &'a serde_json::Value,
+        questions: &'a IndexMap<String, fastbrowse_core::decision::Question>,
+    ) -> BoxFuture<'a, Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>> {
+        use fastbrowse_core::decision::{Answer, ChoiceAnswer, NoulAnswer, Question};
+        let answers = questions
+            .iter()
+            .map(|(key, question)| {
+                let answer = match question {
+                    Question::Choice(choice) if key == "edits" => {
+                        let picked = if choice.criteria.contains_key("read_only") { "read_only" } else { "none" };
+                        Answer::Choice(ChoiceAnswer {
+                            kind: Default::default(),
+                            choice: picked.into(),
+                            probabilities: IndexMap::from([(picked.to_string(), 1.0)]),
+                            confidence: 1.0,
+                        })
+                    }
+                    Question::Noul(noul) => {
+                        let shows = key == "shows_only" && noul.instructions.contains("labelled 'Service'");
+                        let probability = if shows { 0.9 } else { 0.1 };
+                        Answer::Noul(NoulAnswer { kind: Default::default(), probability })
+                    }
+                    _ => unreachable!("the gate asks no other question"),
+                };
+                (key.clone(), answer)
+            })
+            .collect();
+        Box::pin(async move {
+            Ok(fastbrowse_core::decision::Evaluation {
+                model: "jev".into(),
+                answers,
+                input_tokens: 0,
+                cost: free(),
+                requests: 1,
+            })
+        })
+    }
+
+    fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+        ScriptedJev::new(Vec::new()).profile()
+    }
+}
+
+/// A booking page showed its calendar only once a service was ticked, and a read-only task asking for the free slots
+/// had the tick refused as ruling out every change. A choice the page needs before it shows what the task asks for
+/// goes ahead, while a change the site keeps is still refused.
+#[tokio::test]
+async fn test_a_read_only_task_makes_the_choice_that_shows_what_it_asks_for() {
+    let service = Control::new("c", "checkbox", "Service", [Operation::Click]);
+    let setting = Control::new("s", "checkbox", "Email me", [Operation::Click]);
+    let page = observation(&[service.clone(), setting.clone()]);
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(LookupJev), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.raw_task = "Read-only, do not book anything. Report the free slots.".into();
+    let tick = code_decision(Operation::Click, Some(service.clone()));
+    let chosen = agent.gate_edit(&mut state, &page, &tick, &service).await;
+    assert!(chosen.is_ok(), "the choice that shows the slots is made: {chosen:?}");
+    let tick = code_decision(Operation::Click, Some(setting.clone()));
+    let kept = agent.gate_edit(&mut state, &page, &tick, &setting).await;
+    assert!(matches!(kept, Err(Flow::Unsure(_))), "a setting is left as it is: {kept:?}");
+}
+
 /// A reply task ending "Change nothing else." had its reply refused as ruling out every change (#879). A task that
 /// asks for some changes and rules out the rest lets an edit through only when Jev says the task asks for it,
 /// authorized or not, and Jev is asked about the task once.

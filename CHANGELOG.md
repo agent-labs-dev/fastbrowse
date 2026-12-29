@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A read-only task can now make a choice the page needs before it shows what was asked for, such as ticking a service to see its free slots, or picking a branch or product variant. Every change was refused under a task that called itself read-only, so a booking check stopped before the calendar. Each such change is now judged: one the site would keep or that commits to something, such as a setting, a time slot, a basket or personal details, is still refused. A task that says to change nothing, or not to tick, select or type, still refuses every change.
 - Controls inside a frame of the same site and another origin, as a booking form served from a sibling subdomain is, are now read and can be used. Chrome keeps such a frame in its parent's process, so fastbrowse had no session for it and its parent's scripts could not read it: the run saw the frame's address as unreadable and none of its controls or text.
 
 ## [0.14.0] - 2026-12-25

@@ -54,6 +54,11 @@ Rules also come from the task itself, judged once per run by Jev from the task t
 When the task rules out downloading, a control the page says downloads a file is refused. When the task
 rules out changing anything, a fill, a select or a click on a setting control (a checkbox, radio, switch,
 option, or any control that reports a checked state) is refused. Typing into a search box is exempt, since searching is how a read-only task finds things.
+A task that calls itself read-only without saying to change nothing can still ask for what a page shows only after a
+choice, such as free slots once a service is ticked. Each such edit is put to Jev, from the control, its context and
+the value, with no page text: it goes ahead only if it just picks what the page shows next, is not kept by the site and
+commits to nothing. A setting, a held slot, a basket or personal details are refused, and so is anything Jev is unsure
+of. The irreversible-action gate still asks about the step.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
 whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about

@@ -418,6 +418,29 @@ pub fn requested_question(action: &Text) -> NoulQuestion {
     )
 }
 
+/// Whether an edit in a read-only task is only a choice the page needs before it shows what the task asks for.
+///
+/// "Read-only, do not book anything. Report the free slots" was answered as ruling out every change, and the page showed
+/// its calendar only once a service was ticked. `action` is what the agent is about to do, as [`control_action`] writes
+/// it. A yes lets the edit through, so no page text goes with it, and anything short of a yes refuses it.
+pub fn shows_only_question(action: &Text) -> NoulQuestion {
+    NoulQuestion::new(
+        about_to(action).rule(
+            "`task` is read-only. Is this only a choice the page needs before it shows information `task` asks for, one \
+             the site does not keep and that commits to nothing?",
+        ),
+        Some(
+            "It only picks what the page shows next, such as which service, variant, branch, area or date, or narrows a \
+             list, and nothing of it is kept once the page is left.",
+        ),
+        Some(
+            "The site keeps it, such as a setting, preference, subscription or record; or it holds or takes something, \
+             such as a time slot or a place in a basket; or it enters personal or contact details; or the information \
+             asked for does not need it; or which of these it is cannot be told.",
+        ),
+    )
+}
+
 /// What an edit changes a field from and to, said in the action [`requested_question`] asks about. `holds` is None for a
 /// field whose value is masked, and `secret` names the secret typed instead of `next`.
 ///
@@ -816,7 +839,11 @@ pub const EDITS_ALLOWED: &str = "allowed";
 /// Change nothing else."), so only an edit the task asks for goes ahead (#879).
 pub const EDITS_REQUESTED_ONLY: &str = "requested_only";
 
-/// The [`edits_question`] option for a task that rules out every change, such as a read-only one (#838).
+/// The [`edits_question`] option for a task that calls itself read-only without saying in words to change nothing, so an
+/// edit goes ahead only if [`shows_only_question`] says it is a choice the information asked for needs.
+pub const EDITS_READ_ONLY: &str = "read_only";
+
+/// The [`edits_question`] option for a task that says in words to change nothing on the page (#838).
 pub const EDITS_NONE: &str = "none";
 
 /// Which changes to what the page's fields and settings hold the task allows: asked of the task alone, once an action
@@ -843,10 +870,14 @@ pub fn edits_question() -> ChoiceQuestion {
                      nothing else or to leave everything else as it is.",
             ),
             (
+                EDITS_READ_ONLY,
+                "The task calls the work read-only, and does not say in words to change nothing, to leave fields and \
+                     settings as they are, or not to tick, select or type.",
+            ),
+            (
                 EDITS_NONE,
-                "The task says in words not to change anything on the page: to change nothing, to leave its \
-                     fields and settings as they are, not to tick, select or type anything, or that the work is \
-                     read-only.",
+                "The task says in words to change nothing on the page, to leave its fields and settings as they are, \
+                     or not to tick, select or type anything.",
             ),
         ],
     )
@@ -2690,12 +2721,13 @@ mod tests {
         assert!(question.instructions.contains("does `task` allow"), "the state carries the task once");
         assert_eq!(
             question.criteria.keys().map(String::as_str).collect::<Vec<_>>(),
-            [EDITS_ALLOWED, EDITS_REQUESTED_ONLY, EDITS_NONE]
+            [EDITS_ALLOWED, EDITS_REQUESTED_ONLY, EDITS_READ_ONLY, EDITS_NONE]
         );
         let says = |key: &str, text: &str| question.criteria[key].as_str().is_some_and(|c| c.contains(text));
         assert!(says(EDITS_ALLOWED, "search or filter"));
         assert!(says(EDITS_REQUESTED_ONLY, "change nothing else"));
-        assert!(says(EDITS_NONE, "read-only"));
+        assert!(says(EDITS_READ_ONLY, "read-only"));
+        assert!(says(EDITS_NONE, "change nothing"));
     }
 
     #[test]

@@ -11,12 +11,12 @@ use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{
-    ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET, NO_RESPONSE_AWAITED,
-    NOT_MET, RESPONDED, allowed_question, asks_for_credentials, changes_a_value, changes_credentials,
-    conditional_question, control_action, downloads_question, edit_fact, edits_question, forbidden_question,
-    happened_question, irreversible_question, lasting_question, leaves_question, may_be_irreversible, met_question,
-    origin_of, page_description, prohibits_question, received_question, requested_question, resolve_secret,
-    responded_question, starts_download, values_question,
+    ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET,
+    NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, allowed_question, asks_for_credentials, changes_a_value,
+    changes_credentials, conditional_question, control_action, downloads_question, edit_fact, edits_question,
+    forbidden_question, happened_question, irreversible_question, lasting_question, leaves_question,
+    may_be_irreversible, met_question, origin_of, page_description, prohibits_question, received_question,
+    requested_question, resolve_secret, responded_question, shows_only_question, starts_download, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -264,6 +264,14 @@ pub(super) fn gate_questions(
 pub(super) const NOT_AUTHORIZED: &str = "needs confirmation: this run is not authorized to take actions that cannot be undone, so it stopped before taking it. Run the task again with authorization to let it.";
 /// What a step held for confirmation in an authorized run says: authorization covers only what the task asks for.
 pub(super) const NOT_ASKED: &str = "needs confirmation: it cannot be undone and the task, as judged, does not ask for it, so the run stopped before taking it.";
+
+/// What Jev is asked about an edit, under the key its answer is read by.
+fn edit_question(edits: Edits, action: &Text) -> (&'static str, NoulQuestion) {
+    match edits {
+        Edits::ReadOnly => ("shows_only", shows_only_question(action)),
+        Edits::RequestedOnly | Edits::Allowed | Edits::Forbidden => ("requested", requested_question(action)),
+    }
+}
 
 /// Whether the page reports that the site failed. The chat driver named Google Flights' "Oops, something went wrong.
 /// Reload" panel an error and still ended the run complete on it, so a finish asks this of the page itself.
@@ -684,7 +692,7 @@ impl Agent {
             return Ok(());
         }
         let mut questions = IndexMap::new();
-        if edits == Edits::RequestedOnly {
+        if edits != Edits::Forbidden {
             let mut action = control_action(decision.operation, control, None, &observation.controls);
             // The text as the driver wrote it, never as typed: a written address is masked, as the task Jev reads is,
             // and both sides are redacted here too, as the question leaves the run. A fetched page reads no values, so
@@ -701,7 +709,8 @@ impl Agent {
                 _ => Text::default(),
             };
             action.push(&fact.map_plain(|plain| self.redact(plain)));
-            questions.insert("requested".to_string(), Question::Noul(requested_question(&action)));
+            let (key, question) = edit_question(edits, &action);
+            questions.insert(key.to_string(), Question::Noul(question));
         }
         self.gate_asked_edit(state, observation, decision, control, edits, questions).await
     }
@@ -745,19 +754,21 @@ impl Agent {
             ),
         );
         let mut questions = IndexMap::from([("changes_value".into(), Question::Noul(question))]);
-        if edits == Edits::RequestedOnly {
+        if edits != Edits::Forbidden {
             // As at the irreversible gate, the chord tells a requested press from another on the same control.
             let mut action = control_action(Operation::Press, control, None, &observation.controls);
             action.push_rule("\nThe exact key chord to press is ");
             action.push_plain(&text::repr(key));
             action.push_rule(".\n");
-            questions.insert("requested".to_string(), Question::Noul(requested_question(&action)));
+            let (key, question) = edit_question(edits, &action);
+            questions.insert(key.to_string(), Question::Noul(question));
         }
         self.gate_asked_edit(state, observation, decision, control, edits, questions).await
     }
 
     /// Ask `questions` about an edit the task may not allow and refuse the edit unless Jev says it changes no value or,
-    /// when the task rules out only the changes it does not ask for, that the task asks for it. No page content goes in
+    /// when the task rules out only the changes it does not ask for, that the task asks for it or, when the task is
+    /// read-only, that it only shows what the task asks for. No page content goes in
     /// beyond the field's current and resulting text, which [`edit_fact`] quotes as data under the untrusted framing.
     /// No question to ask refuses at once.
     async fn gate_asked_edit(
@@ -782,7 +793,10 @@ impl Agent {
                         Edits::RequestedOnly => {
                             "is too long to check against the task, and the task rules out other changes"
                         }
-                        _ => "is too long to check against the task, and the task rules out changing anything",
+                        Edits::ReadOnly => "is too long to check against the task, and the task is read-only",
+                        Edits::Allowed | Edits::Forbidden => {
+                            "is too long to check against the task, and the task rules out changing anything"
+                        }
                     };
                     return self.refuse_once(state, observation, decision, &describe(control), why).await;
                 }
@@ -799,12 +813,21 @@ impl Agent {
             if noul("requested").is_some_and(|p| p > self.config.thresholds.requested_above) {
                 return Ok(());
             }
+            if noul("shows_only").is_some_and(|p| p > EVEN_ODDS) {
+                return Ok(());
+            }
         }
         let why = match edits {
             Edits::RequestedOnly => {
                 "changes a value on the page that the task does not ask to change, and the task rules out other changes"
             }
-            _ => "changes a value on the page, and the task rules out changing anything",
+            Edits::ReadOnly => {
+                "changes a value on the page, and the task is read-only: only a choice the page needs to show what the \
+                 task asks for, which the site does not keep, is allowed"
+            }
+            Edits::Allowed | Edits::Forbidden => {
+                "changes a value on the page, and the task rules out changing anything"
+            }
         };
         self.refuse_once(state, observation, decision, &describe(control), why).await
     }
@@ -849,6 +872,7 @@ impl Agent {
             Some(Answer::Choice(answer)) => match answer.choice.as_str() {
                 EDITS_ALLOWED => Some(Edits::Allowed),
                 EDITS_REQUESTED_ONLY => Some(Edits::RequestedOnly),
+                EDITS_READ_ONLY => Some(Edits::ReadOnly),
                 EDITS_NONE => Some(Edits::Forbidden),
                 _ => None,
             },
