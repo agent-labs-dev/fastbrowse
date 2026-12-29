@@ -200,6 +200,10 @@ fn serve_one(mut stream: TcpStream, directory: &Path, iframe_origin: Option<&str
         respond(&mut stream, 200, &headers, body);
         return;
     }
+    if path == "/moved-download" {
+        respond(&mut stream, 302, &[("Location", "/files/moved.zip".to_owned())], b"");
+        return;
+    }
     if path.starts_with("/files/") {
         // A file whose server is slow to answer, as a loaded machine or a far host is: `?after=` holds the headers.
         if let Some((_, after)) = path.split_once("?after=") {

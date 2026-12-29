@@ -54,6 +54,7 @@ use fastbrowse_browser::session::{BrowserSession, SessionOptions};
 use fastbrowse_browser::testing;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{BrowserConnection, StepOutcome};
+use fastbrowse_core::page::Saved;
 use lifecycle_support::{FakeChrome, Reply, SECRET};
 use serde_json::{Value, json};
 
@@ -633,7 +634,7 @@ fn blob_read(fake: &FakeChrome, size: u64, chunks: &[Value]) {
 async fn settled_refusals(session: &BrowserSession, before: u32) -> usize {
     assert!(session.download_settled(before, 3.0).await);
     testing::settle_background(session).await;
-    session.pending_download_refusals().len()
+    session.downloads().iter().filter(|download| matches!(download.outcome, Saved::Refused(_))).count()
 }
 
 #[tokio::test(flavor = "multi_thread")]

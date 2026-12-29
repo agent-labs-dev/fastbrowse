@@ -24,7 +24,7 @@ use fastbrowse_core::models::{Artifact, ArtifactKind, Held, Link, Operation, Sou
 use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::json as json_document;
 use fastbrowse_core::page::{
-    ActResult, Action, Between, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog,
+    ActResult, Action, Between, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog, Download,
     FillReceiver, ItemPlace, Media, Observation, Page, PageResult, PathItem,
 };
 use fastbrowse_core::py::datetime::DateTime;
@@ -36,11 +36,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
-use crate::PdfUnread;
 use crate::cdp::{secs, split_frame};
 use crate::error::{BrowserError, Failure};
-use crate::pdf::PARSE_SECONDS;
-use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, py_json};
+use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, SNAPSHOT_UNINSTALLED, py_json};
 use crate::urlsplit::urlsplit;
 use scripts::py_float;
 
@@ -699,19 +697,6 @@ fn control_from_raw(
     }
 }
 
-/// A byte count in the unit a person reads it in.
-fn bytes_of(count: u64) -> String {
-    let units = ["B", "KiB", "MiB", "GiB"];
-    let mut size = count as f64;
-    for (index, unit) in units.iter().enumerate() {
-        if size < 1024.0 || index == units.len() - 1 {
-            return if index == 0 { format!("{size:.0} {unit}") } else { format!("{size:.1} {unit}") };
-        }
-        size /= 1024.0;
-    }
-    format!("{size:.1} GiB")
-}
-
 fn combine_page_keys(mut keys: Vec<String>) -> String {
     keys.sort();
     sha256_hex(&keys.join("|"))
@@ -951,37 +936,6 @@ impl CdpPage {
                     notices.push_str(&format!(
                         "\n\n[Downloaded file: {} from {}]\n{}",
                         download.name, download.url, download.text
-                    ));
-                }
-                for refused in self.session.pending_download_refusals() {
-                    let why = match refused.reason {
-                        Refusal::TooLarge { size_bytes, limit_bytes } => format!(
-                            "The file is {} and this run keeps downloads up to {}",
-                            bytes_of(size_bytes),
-                            bytes_of(limit_bytes)
-                        ),
-                        Refusal::Failed => "The browser could not hand over or store the file".to_owned(),
-                    };
-                    notices.push_str(&format!(
-                        "\n\n[Download not kept: {} from {}] {why}; nothing was saved.",
-                        refused.name, refused.url,
-                    ));
-                }
-                for unread in self.session.pending_download_unread() {
-                    let why = match unread.reason {
-                        PdfUnread::NoReader => "this program has no document reader set up".to_owned(),
-                        PdfUnread::TooLarge => "its decompressed contents or complete text exceed max_download_bytes".to_owned(),
-                        PdfUnread::TimedOut => format!("reading it took longer than {PARSE_SECONDS} seconds"),
-                        PdfUnread::Unparsable => "it could not be parsed as its declared document format".to_owned(),
-                        // Not the file's fault, so not said to be: the run should not judge the document by it.
-                        PdfUnread::ReaderFailed => {
-                            "the document reader did not start or ended without an answer, which says nothing about the file"
-                                .to_owned()
-                        }
-                    };
-                    notices.push_str(&format!(
-                        "\n\n[Downloaded file: {} from {}] The file was kept, but its text was not read: {why}.",
-                        unread.name, unread.url,
                     ));
                 }
             }
@@ -2375,6 +2329,10 @@ fn seam<T>(result: Result<T, BrowserError>) -> PageResult<T> {
 impl Page for CdpPage {
     fn artifacts(&self) -> Vec<Artifact> {
         CdpPage::artifacts(self)
+    }
+
+    fn downloads(&self) -> Vec<Download> {
+        self.session.downloads()
     }
 
     fn keep_capture<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, PageResult<Option<Artifact>>> {

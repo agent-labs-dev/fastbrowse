@@ -4,6 +4,7 @@ mod common;
 mod lifecycle_support;
 
 use fastbrowse_browser::testing;
+use fastbrowse_core::page::Saved;
 use lifecycle_support::{FakeChrome, Reply};
 use serde_json::json;
 
@@ -37,8 +38,9 @@ async fn test_exporting_the_same_blob_through_a_new_url_is_not_new_progress() {
         testing::settle_background(&session).await;
         assert_eq!(session.artifacts().len(), index + 1);
         if index == 1 {
-            assert!(
-                session.repeated_download(before),
+            assert_eq!(
+                session.downloads()[index].outcome,
+                Saved::Again,
                 "the same export saved twice is repeated evidence even though its object URL changed"
             );
         }
