@@ -1258,6 +1258,10 @@ impl CdpPage {
                     if id.as_str() == Some("elsewhere") {
                         return Ok(focus_moved());
                     }
+                    if id.as_str() == Some("widened") {
+                        let detail = "focus moved to a field that declares more than the one the fill was approved for";
+                        return Ok((StepOutcome::Stale, Some(detail.into()), None));
+                    }
                     let focused = match focused {
                         Value::Null => None,
                         v => Some(v.as_bool().ok_or_else(|| bad(shape))?),

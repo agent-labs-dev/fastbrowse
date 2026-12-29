@@ -1487,8 +1487,8 @@ async fn test_an_upload_the_task_says_not_to_make_is_refused_before_the_file_is_
             assert!(matches!(flow, Flow::Unsure(_)), "refused for another step, not stopped");
         }
         let requests = jev.asked.lock().unwrap();
-        let gate = &requests[1].1;
-        assert!(gate.contains_key("irreversible") && gate.contains_key("forbidden"));
+        let gate = &requests.iter().find(|(_, asked)| asked.contains_key("irreversible")).expect("the gate is asked").1;
+        assert!(gate.contains_key("forbidden"));
         assert!(gate["forbidden"].contains("'secret.txt'"), "the gate is told which file is attached");
     }
 }
@@ -2303,7 +2303,7 @@ async fn test_a_read_only_question_states_declared_facts_and_no_page_prose() {
     let mut state = run_state();
     state.edits = Some(Edits::ReadOnly);
     let decision = given_decision(Operation::Press, digest.clone(), "Space");
-    let _ = agent.gate_key_edit(&mut state, &page, &decision, &digest, "Space").await;
+    let _ = agent.gate_edit(&mut state, &page, &decision).await;
     for key in ["shows_only", "kept"] {
         let asked = jev.instructions(key).join("\n");
         for fact in ["'digest'", "unchecked", "'post' to 'https://example.test/settings'", "button 'Save'"] {
@@ -2321,6 +2321,7 @@ async fn test_a_multiple_select_judgment_says_which_option_is_added_or_removed()
         input_type: Some("select-multiple".into()),
         value: Some("Insurance".into()),
         options: vec!["Insurance".into(), "Meals".into()],
+        chosen: vec!["Insurance".into()],
         ..Control::new("x", "listbox", "Extras", [Operation::Select])
     };
     let page = observation(std::slice::from_ref(&extras));
@@ -2331,7 +2332,7 @@ async fn test_a_multiple_select_judgment_says_which_option_is_added_or_removed()
             let mut state = run_state();
             state.edits = Some(edits);
             let decision = given_decision(Operation::Select, extras.clone(), option);
-            let _ = agent.gate_edit(&mut state, &page, &decision, &extras).await;
+            let _ = agent.gate_edit(&mut state, &page, &decision).await;
             let asked = jev.instructions(key).join("\n");
             assert!(asked.contains(&format!("'{option}', {effect}")), "{edits:?}: {asked}");
         }
@@ -2351,7 +2352,7 @@ async fn test_a_read_only_select_is_checked_against_a_state_the_task_forbids_it_
         let mut state = run_state();
         state.prohibits = Some(true);
         let decision = given_decision(Operation::Select, size.clone(), "S");
-        let done = agent.gate_edit(&mut state, &page, &decision, &size).await;
+        let done = agent.gate_edit(&mut state, &page, &decision).await;
         assert_eq!(done.is_ok(), made, "{conditional}: {done:?}");
     }
 }
@@ -2385,7 +2386,7 @@ async fn test_a_task_that_rules_out_only_other_changes_makes_the_requested_one()
                 [(Operation::Click, &checkbox), (Operation::Fill, &reply), (Operation::Select, &size)]
             {
                 let decision = code_decision(operation, Some(control.clone()));
-                let gated = agent.gate_edit(&mut state, &page, &decision, control).await;
+                let gated = agent.gate_edit(&mut state, &page, &decision).await;
                 let case = format!("authorized {authorized}, requested {requested}: {operation} {}", control.role);
                 assert_eq!(gated.is_ok(), allowed, "{case}: {gated:?}");
                 if let Err(Flow::Unsure(unsure)) = gated {
@@ -2485,13 +2486,13 @@ async fn test_a_requested_edit_states_what_the_field_holds_and_would_hold() {
         given: Some(Given::Text(option.into())),
         ..code_decision(Operation::Select, Some(control.clone()))
     };
-    for (decision, control) in [
-        (fill(&notes, Given::Text("Intro.".into())), &notes),
-        (fill(&secret, Given::Secret("api_key".into())), &secret),
-        (select(&size, "M"), &size),
-        (select(&topics, "Quests"), &topics),
+    for decision in [
+        fill(&notes, Given::Text("Intro.".into())),
+        fill(&secret, Given::Secret("api_key".into())),
+        select(&size, "M"),
+        select(&topics, "Quests"),
     ] {
-        let gated = agent.gate_edit(&mut state, &page, &decision, control).await;
+        let gated = agent.gate_edit(&mut state, &page, &decision).await;
         assert!(gated.is_ok(), "{gated:?}");
     }
     let asked: Vec<String> = jev.0.lock().unwrap().iter().map(|(_, question)| question.clone()).collect();
@@ -2516,8 +2517,8 @@ async fn test_a_requested_press_is_asked_about_its_chord() {
     let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.raw_task = "Select the next tab after Billing. Change nothing else.".into();
-    let decision = code_decision(Operation::Press, Some(tab.clone()));
-    let gated = agent.gate_key_edit(&mut state, &page, &decision, &tab, "ArrowRight").await;
+    let decision = given_decision(Operation::Press, tab.clone(), "ArrowRight");
+    let gated = agent.gate_edit(&mut state, &page, &decision).await;
     assert!(gated.is_ok(), "{gated:?}");
     let asked: Vec<_> = jev.0.lock().unwrap().iter().filter(|(key, _)| key == "requested").cloned().collect();
     assert_eq!(asked.len(), 1);
@@ -2535,8 +2536,8 @@ async fn test_a_press_is_asked_whether_it_changes_a_value_not_whether_it_commits
     let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.raw_task = "Add the result under \"Settle up:\" and save it with Ctrl+S.".into();
-    let decision = code_decision(Operation::Press, Some(editor.clone()));
-    let _ = agent.gate_key_edit(&mut state, &page, &decision, &editor, "Control+s").await;
+    let decision = given_decision(Operation::Press, editor.clone(), "Control+s");
+    let _ = agent.gate_edit(&mut state, &page, &decision).await;
     let asked = jev.0.lock().unwrap();
     let (_, question) = asked.iter().find(|(key, _)| key == "changes_value").expect("changes_value is asked");
     assert!(question.contains("change what a field holds or a selected setting?"), "{question}");
@@ -2554,8 +2555,8 @@ async fn test_a_requested_press_states_what_the_page_calls_the_control() {
     let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.raw_task = "Reorder the cards. Change nothing else.".into();
-    let decision = code_decision(Operation::Press, Some(card.clone()));
-    let gated = agent.gate_key_edit(&mut state, &page, &decision, &card, "Space").await;
+    let decision = given_decision(Operation::Press, card.clone(), "Space");
+    let gated = agent.gate_edit(&mut state, &page, &decision).await;
     assert!(gated.is_ok(), "{gated:?}");
     let asked = jev.0.lock().unwrap();
     assert!(

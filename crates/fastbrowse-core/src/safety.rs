@@ -906,19 +906,51 @@ pub fn edits_question() -> ChoiceQuestion {
     )
 }
 
-/// Whether `operation` on `control` changes a value the page holds: typing into or choosing in a field, or clicking a
-/// setting. A search box is how a read-only task finds things, so typing into one changes nothing it keeps.
-///
-/// Drag is asked about as a commit, Enter is left to the irreversible gate, and an upload needs the caller's files. A key
-/// chord pressed in a field can type into it or delete from it, so it changes a value as a fill does.
-pub fn changes_a_value(operation: Operation, control: &Control) -> bool {
+/// What an operation can leave behind, which decides how a task's limit on changes applies to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Moves about, reads or dismisses: no value or record changes.
+    Nothing,
+    /// Changes what a field or setting holds.
+    Value,
+    /// Types or presses a key in a search box, which is how a task finds things. It is no edit, though a read-only
+    /// task still asks whether the site keeps it.
+    Search,
+    /// Drags, which can move a slider that filters a list or reorder one the site saves.
+    Drag,
+    /// Acts on a button, a link or a dialog. The irreversible gate judges it.
+    Act,
+    /// Hands the site a file.
+    Upload,
+}
+
+/// What `operation` on `control` can leave behind. Every operation is named, so a new one has to be placed.
+pub fn reach(operation: Operation, control: Option<&Control>) -> Reach {
+    let search = control.is_some_and(is_search_field);
+    // Enter toggles a setting as a click does.
+    let setting =
+        control.is_some_and(|control| SETTING_ROLES.contains(&control.role.as_str()) || control.checked.is_some());
     match operation {
-        Operation::Fill | Operation::Press => !is_search_field(control),
+        // A key chord pressed in a field can type into it or delete from it, as a fill does.
+        Operation::Fill | Operation::Press if search => Reach::Search,
         // Choosing in a list is no search, whatever role the page gives it: a `<select role="searchbox">` whose change
         // handler saves skipped the whole edit gate.
-        Operation::Select => true,
-        Operation::Click => SETTING_ROLES.contains(&control.role.as_str()) || control.checked.is_some(),
-        _ => false,
+        Operation::Fill | Operation::Press | Operation::Select => Reach::Value,
+        Operation::Click | Operation::Enter if setting => Reach::Value,
+        Operation::Click | Operation::Enter | Operation::Dialog => Reach::Act,
+        Operation::Drag => Reach::Drag,
+        Operation::Upload => Reach::Upload,
+        Operation::Navigate
+        | Operation::Hover
+        | Operation::Blur
+        | Operation::Escape
+        | Operation::Scroll
+        | Operation::ScrollUp
+        | Operation::Back
+        | Operation::SwitchTab
+        | Operation::Wait
+        | Operation::Read
+        | Operation::Done => Reach::Nothing,
     }
 }
 
@@ -993,15 +1025,20 @@ pub fn declares_personal(control: &Control) -> bool {
 /// Which option a multiple select's choice toggles and whether that adds or removes it. Unstated, every option of the
 /// list read the same, and so did adding one and removing it.
 pub fn toggle_fact(control: &Control, option: &str) -> Text {
-    let selected = control.value.as_deref().unwrap_or_default();
-    let held = format!(", {selected}, ").contains(&format!(", {option}, "));
+    // The labels as the page's own list of them: one label can hold the comma the shown value joins them with.
+    let held = control.chosen.iter().any(|chosen| chosen == option);
     let mut fact = Text::default();
     if !control.sensitive {
-        if selected.is_empty() {
+        if control.chosen.is_empty() {
             fact.push_rule("Nothing is selected in it now.\n");
         } else {
             fact.push_rule("Selected in it now: ");
-            fact.push_plain(&text::repr(selected));
+            for (at, chosen) in control.chosen.iter().enumerate() {
+                if at > 0 {
+                    fact.push_rule(", ");
+                }
+                fact.push_plain(&text::repr(chosen));
+            }
             fact.push_rule(".\n");
         }
     }
@@ -1049,11 +1086,13 @@ pub fn declared_facts(control: &Control, controls: &[Control]) -> Text {
                 .collect()
         }
     };
-    // Only a submit button or a text field states what a form sends, so a checkbox or list takes it from one of those.
+    // The control's own submit semantics come first: another button of the form can send it elsewhere. A checkbox or
+    // list states none, so it takes them from a submit button or a text field of the form.
     // The form's text and label are left out: they are the page's prose, and a form with no submit button is labelled
     // with all of it.
     if control.form_id.is_some()
-        && let Some(sends) = with.iter().find_map(|c| c.submit_semantics.as_deref())
+        && let Some(sends) =
+            (control.submit_semantics.as_deref()).or_else(|| with.iter().find_map(|c| c.submit_semantics.as_deref()))
         && let Ok(sends) = serde_json::from_str::<Value>(sends)
     {
         let said = |key: &str| text::repr(sends[key].as_str().unwrap_or_default());
@@ -2872,27 +2911,35 @@ mod tests {
     }
 
     #[test]
-    fn test_changes_a_value_covers_fields_and_settings_but_not_search_boxes() {
+    fn test_every_operation_on_a_field_setting_or_button_has_its_reach() {
         let pressed = Control { checked: Some(true), ..Control::new("b", "button", "Bold", [Operation::Click]) };
         let typed_search =
             Control { input_type: Some("search".into()), ..Control::new("q", "textbox", "Find", [Operation::Fill]) };
+        let named = |role: &str| Control::new("c", role, "Weekly", [Operation::Click]);
         for (operation, control, expected) in [
-            (Operation::Click, Control::new("c", "checkbox", "Email me", [Operation::Click]), true),
-            (Operation::Click, Control::new("r", "radio", "Weekly", [Operation::Click]), true),
-            (Operation::Click, Control::new("s", "switch", "Dark mode", [Operation::Click]), true),
-            (Operation::Click, Control::new("o", "option", "Red", [Operation::Click]), true),
-            (Operation::Click, Control::new("m", "menuitemcheckbox", "Wrap", [Operation::Click]), true),
-            (Operation::Click, pressed, true),
-            (Operation::Click, button("Next"), false),
-            (Operation::Fill, Control::new("t", "textbox", "Name", [Operation::Fill]), true),
+            (Operation::Click, named("checkbox"), Reach::Value),
+            (Operation::Enter, named("checkbox"), Reach::Value),
+            (Operation::Click, named("radio"), Reach::Value),
+            (Operation::Click, named("switch"), Reach::Value),
+            (Operation::Click, named("option"), Reach::Value),
+            (Operation::Click, named("menuitemcheckbox"), Reach::Value),
+            (Operation::Click, pressed.clone(), Reach::Value),
+            (Operation::Enter, pressed, Reach::Value),
+            (Operation::Click, button("Next"), Reach::Act),
+            (Operation::Enter, button("Next"), Reach::Act),
+            (Operation::Dialog, button("Next"), Reach::Act),
+            (Operation::Drag, button("Card"), Reach::Drag),
+            (Operation::Upload, button("Attach"), Reach::Upload),
+            (Operation::Fill, named("textbox"), Reach::Value),
             // A key pressed in a field can type into it or delete from it (#937).
-            (Operation::Press, Control::new("t", "textbox", "Name", [Operation::Fill]), true),
-            (Operation::Select, Control::new("x", "combobox", "Size", [Operation::Select]), true),
-            (Operation::Fill, Control::new("q", "searchbox", "Search", [Operation::Fill]), false),
-            (Operation::Fill, typed_search, false),
-            (Operation::Hover, Control::new("c", "checkbox", "Email me", [Operation::Hover]), false),
+            (Operation::Press, named("textbox"), Reach::Value),
+            (Operation::Select, named("combobox"), Reach::Value),
+            (Operation::Fill, named("searchbox"), Reach::Search),
+            (Operation::Press, named("searchbox"), Reach::Search),
+            (Operation::Fill, typed_search, Reach::Search),
+            (Operation::Hover, named("checkbox"), Reach::Nothing),
         ] {
-            assert_eq!(changes_a_value(operation, &control), expected, "{operation} {}", control.role);
+            assert_eq!(reach(operation, Some(&control)), expected, "{operation} {}", control.role);
         }
     }
 
@@ -2902,11 +2949,15 @@ mod tests {
             input_type: input_type.map(str::to_string),
             ..Control::new("q", "searchbox", "Find", [Operation::Fill])
         };
-        assert!(changes_a_value(Operation::Select, &typed(Some("select-one"))));
-        assert!(changes_a_value(Operation::Press, &typed(Some("select-one"))));
-        assert!(changes_a_value(Operation::Fill, &typed(Some("email"))));
-        assert!(!changes_a_value(Operation::Fill, &typed(Some("text"))));
-        assert!(!changes_a_value(Operation::Fill, &typed(None)));
+        for (operation, input_type, expected) in [
+            (Operation::Select, Some("select-one"), Reach::Value),
+            (Operation::Press, Some("select-one"), Reach::Value),
+            (Operation::Fill, Some("email"), Reach::Value),
+            (Operation::Fill, Some("text"), Reach::Search),
+            (Operation::Fill, None, Reach::Search),
+        ] {
+            assert_eq!(reach(operation, Some(&typed(input_type))), expected, "{operation} {input_type:?}");
+        }
     }
 
     #[test]

@@ -301,6 +301,12 @@ pub static HANDED_FOCUS_JS: LazyLock<String> = LazyLock::new(|| {
     "!a.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return e.isConnected ? id : null; ",
     "const now = a.getBoundingClientRect(); ",
     "if (was.x < now.left || was.x > now.right || was.y < now.top || was.y > now.bottom) return 'elsewhere'; ",
+    // The fill was approved on what the field clicked declares. A successor declaring a password, email, telephone or
+    // autofill detail that one did not is another target, to be judged on its own.
+    "const kind = n => ['password', 'email', 'tel'].includes(n.type) ? n.type : ''; ",
+    "const fills = n => (n.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/)",
+    ".filter(t => t && t !== 'on' && t !== 'off'); ",
+    "if ((kind(a) && kind(a) !== kind(e)) || fills(a).some(t => !fills(e).includes(t))) return 'widened'; ",
     "if (!r.ids.has(a)) r.ids.set(a, r.next++); const n = r.ids.get(a); r.nodes.set(n, a); return n; }; ",
     // A field that was replaced is waited for by the focus that names its successor.
     "const finish = () => resolve(decide()); ",
