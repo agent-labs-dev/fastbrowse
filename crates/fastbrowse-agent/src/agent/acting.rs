@@ -14,10 +14,10 @@ use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET,
     NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, Reach, allowed_question, asks_for_credentials, changes_credentials,
     conditional_question, control_action, declared_facts, declares_personal, downloads_question, edit_fact,
-    edits_question, forbidden_question, happened_question, irreversible_question, kept_question, lasting_question,
-    leaves_question, may_be_irreversible, met_question, origin_of, page_description, prohibits_question, reach,
-    received_question, requested_question, resolve_secret, responded_question, shows_only_question, starts_download,
-    toggle_fact, values_question,
+    edits_question, forbidden_question, happened_question, holds_unsent, irreversible_question, kept_question,
+    lasting_question, leaves_question, may_be_irreversible, met_question, origin_of, page_description,
+    prohibits_question, reach, received_question, requested_question, resolve_secret, responded_question,
+    shows_only_question, starts_download, toggle_fact, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -201,6 +201,20 @@ fn page_question(task: &str, question: &str, criteria: IndexMap<String, JsonValu
     Question::Choice(ChoiceQuestion::new(content, criteria))
 }
 
+/// What one step can leave behind, decided once and read by both gates, with what the first of them already asked.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Judged {
+    pub(super) reach: Reach,
+    /// Whether the task asks for the step, where the edit gate asked it.
+    pub(super) requested: Option<f64>,
+}
+
+/// [`reach`] of the step `decision` takes on `observation`.
+fn step_reach(observation: &Observation, decision: &Decision) -> Reach {
+    let open = observation.modal.is_some() || observation.controls.iter().any(holds_unsent);
+    reach(decision.operation, decision.target.as_ref(), open)
+}
+
 /// What is asked before a control is pressed: whether that commits anything, and when the run is authorized, whether
 /// the task asked for it. A credential change is irreversible on the page's own structure, so Jev is not asked whether
 /// it is.
@@ -357,8 +371,9 @@ impl Agent {
         observation: &Observation,
         decision: &Decision,
     ) -> Step<Action> {
-        // Every operation passes the task's limit on changes before any of it is built or sent.
-        self.gate_edit(state, observation, decision).await?;
+        // What the step can leave behind is decided here, once, and both gates read it. Every operation passes the
+        // task's limit on changes before any of it is built or sent.
+        let judged = self.limit_changes(state, observation, decision).await?;
         let target = decision.target.as_ref();
         match decision.operation {
             Operation::Navigate => {
@@ -404,11 +419,12 @@ impl Agent {
                 }
                 self.gate_download(state, observation, decision, &caller_link(&shown)).await?;
                 let irreversible = navigation_question(&shown);
-                self.gate_question(state, observation, decision, &shown, Some(irreversible), &action, None).await?;
+                self.gate_question(state, observation, decision, judged, &shown, Some(irreversible), &action, None)
+                    .await?;
                 Ok(Action { url: Some(url), ..Action::new(Operation::Navigate) })
             }
             Operation::Click | Operation::Enter => {
-                self.gate_irreversible(state, observation, decision).await?;
+                self.gate_irreversible_with_fact(state, observation, decision, judged, None).await?;
                 Ok(Action { target_id: target.map(|t| t.id.clone()), ..Action::new(decision.operation) })
             }
             Operation::Press => {
@@ -430,7 +446,7 @@ impl Agent {
                 };
                 let fact =
                     Text::default().rule("\nThe exact key chord to press is ").quoting(&text::repr(&chord)).rule(".\n");
-                self.gate_irreversible_with_fact(state, observation, decision, Some(&fact)).await?;
+                self.gate_irreversible_with_fact(state, observation, decision, judged, Some(&fact)).await?;
                 Ok(Action { target_id: Some(target.id.clone()), text: Some(chord), ..Action::new(Operation::Press) })
             }
             Operation::Drag => {
@@ -459,7 +475,7 @@ impl Agent {
                 } else {
                     decision
                 };
-                self.gate_irreversible(state, observation, decision).await?;
+                self.gate_irreversible_with_fact(state, observation, decision, judged, None).await?;
                 if let Some(destination) = destination {
                     Ok(Action {
                         target_id: Some(target.id.clone()),
@@ -554,7 +570,7 @@ impl Agent {
                     .into());
                 }
                 let fact = Text::default().rule("\nThe file to attach is ").quoting(&text::repr(&name)).rule(".\n");
-                self.gate_irreversible_with_fact(state, observation, decision, Some(&fact)).await?;
+                self.gate_irreversible_with_fact(state, observation, decision, judged, Some(&fact)).await?;
                 Ok(Action { target_id: Some(require(target)?.id.clone()), files, ..Action::new(Operation::Upload) })
             }
             Operation::Dialog => {
@@ -569,16 +585,15 @@ impl Agent {
                         .rule(" dialog: ")
                         .quoting(&text::repr(&dialog.message))
                         .rule(".\n");
-                    // Accepting is how a dialog saves or deletes, which a read-only task's run is asked about.
-                    let stored = (state.edits == Some(Edits::ReadOnly)).then(|| kept_question(&action));
                     self.gate_question(
                         state,
                         observation,
                         decision,
+                        judged,
                         &dialog.message,
                         Some(irreversible),
                         &action,
-                        stored,
+                        None,
                     )
                     .await?;
                 }
@@ -586,6 +601,7 @@ impl Agent {
             }
             Operation::SwitchTab => Ok(Action { tab_id: decision.tab_id.clone(), ..Action::new(Operation::SwitchTab) }),
             Operation::Hover | Operation::Blur => {
+                self.gate_dismissal(state, observation, decision, judged).await?;
                 Ok(Action { target_id: Some(require(target)?.id.clone()), ..Action::new(decision.operation) })
             }
             Operation::Scroll | Operation::ScrollUp => {
@@ -594,11 +610,7 @@ impl Agent {
             // Escape goes to the focused element; a close names the modal it is pressed in, and is asked about as that
             // key press would be: a widget that discards a draft on Escape loses it.
             Operation::Escape => {
-                if target.is_some() {
-                    let pressed = Decision { operation: Operation::Press, ..decision.clone() };
-                    let fact = Text::default().rule("\nThe exact key chord to press is 'Escape'.\n");
-                    self.gate_irreversible_with_fact(state, observation, &pressed, Some(&fact)).await?;
-                }
+                self.gate_dismissal(state, observation, decision, judged).await?;
                 Ok(Action::new(Operation::Escape))
             }
             Operation::Back | Operation::Wait => Ok(Action::new(decision.operation)),
@@ -609,13 +621,45 @@ impl Agent {
         }
     }
 
+    /// Escape, a close and leaving a field, asked about as a press of what they act on: a widget that discards a draft
+    /// on Escape loses it, and one that saves on leaving a field sends it. A close is asked about under any task; the
+    /// others only under a task that limits changes, while a modal or an unsent field is there to lose.
+    async fn gate_dismissal(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        decision: &Decision,
+        judged: Judged,
+    ) -> Step {
+        let restricted = matches!(state.edits, Some(Edits::ReadOnly | Edits::Forbidden));
+        let close = decision.operation == Operation::Escape && decision.target.is_some();
+        if judged.reach != Reach::Act || !(restricted || close) {
+            return Ok(());
+        }
+        let controls = &observation.controls;
+        let target = (decision.target.as_ref())
+            .or_else(|| controls.iter().find(|control| control.focused == Some(true)))
+            .or_else(|| controls.iter().find(|control| holds_unsent(control)))
+            .cloned()
+            .unwrap_or_else(|| Control::new("", "dialog", observation.modal.as_deref().unwrap_or_default(), []));
+        let (operation, fact) = if decision.operation == Operation::Escape {
+            (Operation::Press, "\nThe exact key chord to press is 'Escape'.\n")
+        } else {
+            (Operation::Blur, "\nLeaving the field runs what the page does on leaving it.\n")
+        };
+        let pressed = Decision { operation, target: Some(target), ..decision.clone() };
+        self.gate_irreversible_with_fact(state, observation, &pressed, judged, Some(&Text::default().rule(fact))).await
+    }
+
+    #[cfg(test)]
     pub(super) async fn gate_irreversible(
         &self,
         state: &mut RunState,
         observation: &Observation,
         decision: &Decision,
     ) -> Step {
-        self.gate_irreversible_with_fact(state, observation, decision, None).await
+        let judged = Judged { reach: step_reach(observation, decision), requested: None };
+        self.gate_irreversible_with_fact(state, observation, decision, judged, None).await
     }
 
     /// The irreversible gate, with `fact` added to every question about the action: what the operation's target alone
@@ -625,9 +669,12 @@ impl Agent {
         state: &mut RunState,
         observation: &Observation,
         decision: &Decision,
+        judged: Judged,
         fact: Option<&Text>,
     ) -> Step {
-        let Some(target) = decision.target.as_ref().filter(|_| may_be_irreversible(decision.operation)) else {
+        // A blur runs only the page's own handlers, so it reaches here only under a task that limits changes.
+        let asked = may_be_irreversible(decision.operation) || decision.operation == Operation::Blur;
+        let Some(target) = decision.target.as_ref().filter(|_| asked) else {
             return Ok(());
         };
         self.gate_download(state, observation, decision, target).await?;
@@ -654,7 +701,7 @@ impl Agent {
             lasting.instructions.push(fact);
             action.push(fact);
         }
-        self.gate_question(state, observation, decision, &label, irreversible, &action, Some(lasting)).await
+        self.gate_question(state, observation, decision, judged, &label, irreversible, &action, Some(lasting)).await
     }
 
     /// The card of a pictured target, cut from the viewport, as one image keyed by its reference. Empty for any other
@@ -686,33 +733,48 @@ impl Agent {
         self.refuse_once(state, observation, decision, &describe(control), why).await
     }
 
+    #[cfg(test)]
+    pub(super) async fn gate_edit(&self, state: &mut RunState, observation: &Observation, decision: &Decision) -> Step {
+        self.limit_changes(state, observation, decision).await.map(|_| ())
+    }
+
     /// Refuse an action that changes a value on the page when the task does not allow it: every edit when the task rules
     /// out changing anything (#838), an edit the task does not ask for when it asks for some and rules out the rest
     /// (#879), and, when the task is read-only, everything but a choice the page needs to show what was asked for.
     ///
     /// An unsaved toggle is reversible, so the irreversible gate lets it through. Authorization does not lift this
-    /// either, for the reason it does not lift the download rule. A read-only task's button, link and dialog are judged
-    /// by that gate, which asks of each whether the site keeps what it does.
-    pub(super) async fn gate_edit(&self, state: &mut RunState, observation: &Observation, decision: &Decision) -> Step {
+    /// either, for the reason it does not lift the download rule. A button, link, dialog or address is judged by that
+    /// gate, which under a task that is read-only or rules out changes refuses what commits or what the site keeps.
+    async fn limit_changes(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        decision: &Decision,
+    ) -> Step<Judged> {
         let operation = decision.operation;
-        let reach = reach(operation, decision.target.as_ref());
+        let reach = step_reach(observation, decision);
+        let mut outcome = Judged { reach, requested: None };
         if reach == Reach::Nothing {
-            return Ok(());
+            return Ok(outcome);
         }
-        // Asked for a button too: the irreversible gate reads the answer.
+        // Asked for a button or an address too: the irreversible gate reads the answer.
         let edits = self.edits(state).await?;
+        let restricted = matches!(edits, Edits::ReadOnly | Edits::Forbidden);
         let judged = match edits {
             Edits::Allowed => false,
-            Edits::RequestedOnly | Edits::Forbidden => reach == Reach::Value,
-            Edits::ReadOnly => reach != Reach::Act,
+            Edits::RequestedOnly => reach == Reach::Value,
+            Edits::ReadOnly | Edits::Forbidden => reach != Reach::Act,
         };
         let Some(control) = decision.target.as_ref().filter(|_| judged) else {
-            return Ok(());
+            return Ok(outcome);
         };
-        if edits == Edits::ReadOnly {
+        if restricted {
+            let limit =
+                if edits == Edits::ReadOnly { "the task is read-only" } else { "the task rules out changing anything" };
             if reach == Reach::Upload {
-                let why = "hands the site a file, and the task is read-only";
-                return self.refuse_once(state, observation, decision, &describe(control), why).await;
+                let why = format!("hands the site a file, and {limit}");
+                self.refuse_once(state, observation, decision, &describe(control), &why).await?;
+                return Ok(outcome);
             }
             // A secret, or a field the page declares takes one or a personal detail, is nothing a look-up needs. Text
             // is read as the driver wrote it: what Jev is shown has any secret in it masked.
@@ -724,8 +786,9 @@ impl Agent {
                 Some(Given::Seconds(_)) | None => false,
             };
             if secret || declares_personal(&self.raw_target(control)) {
-                let why = "enters a secret, credential, payment or personal detail, and the task is read-only";
-                return self.refuse_once(state, observation, decision, &describe(control), why).await;
+                let why = format!("enters a secret, credential, payment or personal detail, and {limit}");
+                self.refuse_once(state, observation, decision, &describe(control), &why).await?;
+                return Ok(outcome);
             }
         }
         // A role's arrow can move focus or change a stored setting. The selected chord supplies the distinction that
@@ -741,7 +804,8 @@ impl Agent {
             questions.insert("changes_value".into(), Question::Noul(changes_value_question(control, key)));
         }
         let mut prohibited = None;
-        if edits != Edits::Forbidden {
+        // When every change is ruled out, only a search box or a chord that may change no value is left to ask about.
+        if edits != Edits::Forbidden || reach == Reach::Search || chord.is_some() {
             // The text as the driver wrote it, never as typed: a written address is masked, as the task Jev reads is,
             // and both sides are redacted here too, as the question leaves the run. A fetched page reads no values, so
             // it states no current value rather than an empty one.
@@ -761,30 +825,31 @@ impl Agent {
                 }
                 _ => Text::default(),
             };
-            self.ask_about_edit(edits, decision, control, &observation.controls, &fact, &mut questions);
+            self.ask_about_edit(edits, reach, decision, control, &observation.controls, &fact, &mut questions);
             // No irreversible gate follows a fill or a select, so a step the task forbids only in some state of the page
             // is checked here. A click and a key press are checked there. What the task forbids outright is part of the
             // read-only question: asked apart, "read-only" alone read as forbidding a look-up's postcode and filter.
-            if edits == Edits::ReadOnly
-                && matches!(operation, Operation::Fill | Operation::Select)
-                && self.prohibits(state).await?
-            {
+            if restricted && matches!(operation, Operation::Fill | Operation::Select) && self.prohibits(state).await? {
                 let mut action = control_action(operation, control, None, &observation.controls);
                 action.push(&fact.map_plain(|plain| self.redact(plain)));
                 questions.insert("conditional".to_string(), Question::Noul(conditional_question(&action)));
                 prohibited = Some(action);
             }
         }
-        self.gate_asked_edit(state, observation, decision, control, edits, questions, prohibited).await
+        outcome.requested =
+            self.gate_asked_edit(state, observation, decision, control, edits, reach, questions, prohibited).await?;
+        Ok(outcome)
     }
 
     /// What Jev is asked about an edit, `fact` being what the edit would do. A read-only task's is asked whether the
     /// site keeps it, told what the page declares about the control, and, but for a search box, whether it only shows
     /// what the task asks for: that alone let a yes rest on a label, and a choice or a fill has no irreversible gate
     /// behind it.
+    #[allow(clippy::too_many_arguments)]
     fn ask_about_edit(
         &self,
         edits: Edits,
+        reach: Reach,
         decision: &Decision,
         control: &Control,
         controls: &[Control],
@@ -792,7 +857,7 @@ impl Agent {
         questions: &mut IndexMap<String, Question>,
     ) {
         match edits {
-            Edits::ReadOnly => {
+            Edits::ReadOnly | Edits::Forbidden => {
                 let mut told = declared_facts(control, controls);
                 told.push(fact);
                 let told = told.map_plain(|plain| self.redact(plain));
@@ -803,7 +868,7 @@ impl Agent {
                 let mut action = control_action(decision.operation, &bare, decision.destination.as_ref(), &[]);
                 action.push(&told);
                 questions.insert("kept".to_string(), Question::Noul(kept_question(&action)));
-                if reach(decision.operation, Some(control)) != Reach::Search {
+                if edits == Edits::ReadOnly && reach != Reach::Search {
                     questions.insert("shows_only".to_string(), Question::Noul(shows_only_question(&action)));
                 }
             }
@@ -812,7 +877,7 @@ impl Agent {
                 action.push(&fact.map_plain(|plain| self.redact(plain)));
                 questions.insert("requested".to_string(), Question::Noul(requested_question(&action)));
             }
-            Edits::Allowed | Edits::Forbidden => {}
+            Edits::Allowed => {}
         }
     }
 
@@ -828,9 +893,11 @@ impl Agent {
         decision: &Decision,
         control: &Control,
         edits: Edits,
+        reach: Reach,
         questions: IndexMap<String, Question>,
         prohibited: Option<Text>,
-    ) -> Step {
+    ) -> Step<Option<f64>> {
+        let mut requested = None;
         if !questions.is_empty() {
             fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
             let context = json!({"task": self.caller_task(state), "page": {"origin": origin_of(&observation.url)}});
@@ -849,7 +916,8 @@ impl Agent {
                             "is too long to check against the task, and the task rules out changing anything"
                         }
                     };
-                    return self.refuse_once(state, observation, decision, &describe(control), why).await;
+                    self.refuse_once(state, observation, decision, &describe(control), why).await?;
+                    return Ok(None);
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -858,31 +926,30 @@ impl Agent {
                 Some(Answer::Noul(answer)) => Some(answer.probability),
                 _ => None,
             };
+            // The irreversible gate does not ask it a second time.
+            requested = noul("requested").filter(|_| questions.contains_key("requested"));
             // Only the answers to what was asked count: a client may answer more than it was asked.
             let yes = |key: &str, above: f64| questions.contains_key(key) && noul(key).is_some_and(|p| p > above);
             let no = |key: &str| questions.contains_key(key) && noul(key).is_some_and(|p| p <= EVEN_ODDS);
             let allowed = match edits {
                 Edits::RequestedOnly => no("changes_value") || yes("requested", self.config.thresholds.requested_above),
-                // Kept is asked first of all: a chord that changes no value can still save what the fields hold. An
-                // unanswered question refuses.
-                Edits::ReadOnly => {
-                    no("kept")
-                        && (no("changes_value")
-                            || !questions.contains_key("shows_only")
-                            || yes("shows_only", EVEN_ODDS))
+                // Kept is asked first of all: a chord that changes no value can still save what the fields hold. A search
+                // box holds no value the task could have ruled out changing. Only a read-only task asks whether a change
+                // shows what it asks for. An unanswered question refuses.
+                Edits::ReadOnly | Edits::Forbidden => {
+                    no("kept") && (reach == Reach::Search || no("changes_value") || yes("shows_only", EVEN_ODDS))
                 }
-                Edits::Forbidden => no("changes_value"),
                 Edits::Allowed => false,
             };
             if allowed {
-                let Some(action) = prohibited else { return Ok(()) };
+                let Some(action) = prohibited else { return Ok(requested) };
                 let label = describe(control);
                 if !noul("conditional").is_some_and(|p| p <= EVEN_ODDS)
                     && let Some(why) = self.prohibition_refusal(state, observation, &action).await?
                 {
-                    return self.refuse_once(state, observation, decision, &label, why).await;
+                    self.refuse_once(state, observation, decision, &label, why).await?;
                 }
-                return Ok(());
+                return Ok(requested);
             }
         }
         let why = match edits {
@@ -897,7 +964,8 @@ impl Agent {
                 "changes a value on the page, and the task rules out changing anything"
             }
         };
-        self.refuse_once(state, observation, decision, &describe(control), why).await
+        self.refuse_once(state, observation, decision, &describe(control), why).await?;
+        Ok(requested)
     }
 
     /// Whether the task rules out downloading, asked of Jev about the task alone and kept for the run.
@@ -922,8 +990,8 @@ impl Agent {
     }
 
     /// Which changes to what the page's fields and settings hold the task allows, asked of Jev about the task alone and
-    /// kept for the run. No answer rules out every change for this action and keeps nothing, as an unanswered download
-    /// question does.
+    /// kept for the run. No answer rules out every change, and is kept too: the irreversible gate reads what was settled
+    /// here, so left unset a button went ahead on the answer that refused a field.
     pub(super) async fn edits(&self, state: &mut RunState) -> Step<Edits> {
         if let Some(edits) = state.edits {
             return Ok(edits);
@@ -946,8 +1014,9 @@ impl Agent {
             },
             _ => None,
         };
-        state.edits = edits;
-        Ok(edits.unwrap_or(Edits::Forbidden))
+        let edits = edits.unwrap_or(Edits::Forbidden);
+        state.edits = Some(edits);
+        Ok(edits)
     }
 
     /// Jev's word, from the task alone, that it rules out what `question` asks about. No answer is None: the caller
@@ -984,6 +1053,7 @@ impl Agent {
         state: &mut RunState,
         observation: &Observation,
         decision: &Decision,
+        judged: Judged,
         label: &str,
         irreversible: Option<NoulQuestion>,
         action: &Text,
@@ -995,10 +1065,6 @@ impl Agent {
             unclicked_commit(&state.history, observation, decision.operation, decision.target.as_ref(), label);
         let unclicked = earlier.is_some();
         let unclicked_request = earlier.is_some_and(|entry| !entry.approved);
-        // A read-only task's button, key, link or dialog is asked what its edits are asked: `lasting` counts any form
-        // sent, a search's included.
-        let lasting =
-            if state.edits == Some(Edits::ReadOnly) { lasting.map(|_| kept_question(action)) } else { lasting };
         // The run's own steps go to every question about the action, not only the condition check: the page's text
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
@@ -1020,22 +1086,23 @@ impl Agent {
             }
         }
         // A person who can be asked is told whether the task asked for the step, which an unauthorized run never learns.
-        if authorized || self.approve.is_some() {
+        if (authorized || self.approve.is_some()) && judged.requested.is_none() {
             questions.insert("requested".to_string(), Question::Noul(requested_question(action)));
         }
         // A task can forbid an action only in some state of the page, which `forbidden` leaves to this question.
         if authorized || prohibiting {
             questions.insert("conditional".to_string(), Question::Noul(conditional_question(action)));
         }
-        // Whether a read-only task's edit is kept was settled by the edit gate, with a question made for it. Of anything
-        // else it does, the site keeping it is asked whether or not the run is authorized.
-        let read_only = state.edits == Some(Edits::ReadOnly);
-        let read_only_edit = read_only
-            && decision.target.as_ref().is_some_and(|target| reach(decision.operation, Some(target)) != Reach::Act);
-        if (authorized || read_only)
-            && !read_only_edit
-            && let Some(lasting) = lasting
-        {
+        // Under a task that is read-only or rules out changes, whether the site keeps the step is asked authorized or not:
+        // by the edit gate of what it judged, and here of everything else. `lasting` counts any form sent, a search's
+        // included, so it is not the question put to those.
+        let restricted = matches!(state.edits, Some(Edits::ReadOnly | Edits::Forbidden));
+        let lasting = match (restricted, judged.reach) {
+            (true, Reach::Act) => Some(kept_question(action)),
+            (true, _) => None,
+            (false, _) => lasting.filter(|_| authorized),
+        };
+        if let Some(lasting) = lasting {
             questions.insert("lasting".to_string(), Question::Noul(lasting));
         }
         let mut odds: (Option<f64>, Option<f64>) = (None, None);
@@ -1067,7 +1134,8 @@ impl Agent {
                 Some(Answer::Noul(answer)) => Some(answer.probability),
                 _ => None,
             };
-            let (probability, requested, lasting) = (noul("irreversible"), noul("requested"), noul("lasting"));
+            let (probability, lasting) = (noul("irreversible"), noul("lasting"));
+            let requested = judged.requested.or_else(|| noul("requested"));
             odds = (probability, requested);
             let (conditional, forbidden) = (noul("conditional"), noul("forbidden"));
             let (leaves, received) = (noul("leaves"), noul("received"));
@@ -1108,19 +1176,20 @@ impl Agent {
             let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked_request);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
-            // A read-only task commits nothing by an edit, so neither authorization nor a person's yes lifts this.
-            if read_only_edit && !reversible {
+            // Before authorization or a person is looked at: neither lifts what the task itself rules out.
+            if restricted && (!reversible || keeps) {
                 self.trace_authorization(state, decision, GateReason::UnrequestedChange);
-                let why = "would commit something, and the task is read-only";
+                let why = match (reversible, state.edits) {
+                    (false, Some(Edits::ReadOnly)) => "would commit something, and the task is read-only",
+                    (false, _) => "would commit something, and the task rules out changing anything",
+                    (true, Some(Edits::ReadOnly)) => "would change what the site keeps, and the task is read-only",
+                    (true, _) => "would change what the site keeps, and the task rules out changing anything",
+                };
                 return self.refuse_once(state, observation, decision, label, why).await;
             }
-            if reversible && keeps && (read_only || !wanted) {
+            if reversible && keeps && !wanted {
                 self.trace_authorization(state, decision, GateReason::UnrequestedChange);
-                let why = if read_only {
-                    "would change what the site keeps, and the task is read-only"
-                } else {
-                    "would change what the site keeps, and the task does not ask for it"
-                };
+                let why = "would change what the site keeps, and the task does not ask for it";
                 return self.refuse_once(state, observation, decision, label, why).await;
             }
             // Asked unanswered, the condition is checked as if the task set one: the check costs a call, a missed
