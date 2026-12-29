@@ -1282,6 +1282,36 @@ async fn test_fill_succeeds_when_the_field_is_replaced_while_typing() {
     h.close().await;
 }
 
+/// The fill was approved on what the field clicked declares, so a successor declaring more is another target. A page
+/// swapped a search field for an email one under the click, and the text went into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_fill_does_not_follow_focus_to_a_field_that_declares_more() {
+    let _turn = turn().await;
+    let Some(h) = loaded().await else { return };
+    for (declares, outcome) in [
+        ("autocomplete='off'", StepOutcome::Executed),
+        ("type='email'", StepOutcome::Stale),
+        ("autocomplete='shipping street-address'", StepOutcome::Stale),
+    ] {
+        eval_active(
+            &h,
+            &format!(
+                "document.body.innerHTML = '<input id=\"was\" aria-label=\"Find\">'; document.getElementById('was')\
+                 .addEventListener('click', e => {{ e.target.outerHTML = \"<input id='now' aria-label='Find' \
+                 {declares}>\"; document.getElementById('now').focus(); }});",
+                declares = declares.replace('\'', "\\'"),
+            ),
+        )
+        .await;
+        let obs = h.observe().await;
+        let result = act(&h.page, fill(find(&obs, "Find"), "godel"), &obs).await;
+        assert_eq!(result.outcome, outcome, "{declares}: {:?}", result.detail);
+        let typed = eval_active(&h, "document.getElementById('now')?.value ?? ''").await;
+        assert_eq!(typed == json!("godel"), outcome == StepOutcome::Executed, "{declares}: {typed}");
+    }
+    h.close().await;
+}
+
 /// The replacement must be the target's own: a decoy holding the same text does not vouch for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_fill_fails_when_another_field_holds_the_text_we_could_not_insert() {

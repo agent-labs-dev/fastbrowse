@@ -1327,7 +1327,7 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             ("prohibits", prohibits),
             ("requested", 0.99),
             ("conditional", conditional),
-            ("kept", 0.01),
+            ("lasting", 0.01),
             ("leaves", 0.98),
             ("received", 0.01),
         ]);
@@ -1575,7 +1575,7 @@ async fn gate_post_after_commits(
     answers: &[(&'static str, f64)],
     chosen: &[(&'static str, &'static str)],
 ) -> (Result<(), Flow>, Arc<Conditioned>, RunState) {
-    let mut given = IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("kept", 0.95)]);
+    let mut given = IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("lasting", 0.95)]);
     given.extend(answers.iter().copied());
     let chosen = chosen.iter().copied().collect();
     let jev = Arc::new(Conditioned { answers: given, chosen, asked: Default::default() });
@@ -1690,7 +1690,7 @@ async fn test_a_held_step_is_put_to_the_person_and_their_answer_decides_it() {
             Box::pin(async move { answer })
         });
         let answers: IndexMap<&'static str, f64> =
-            IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("kept", 0.95)]);
+            IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("lasting", 0.95)]);
         let jev = Arc::new(Conditioned { answers, chosen: IndexMap::new(), asked: Default::default() });
         let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM)).with_person(Some(approve), None);
         let mut state = run_state();
@@ -1738,7 +1738,7 @@ async fn test_a_decline_is_remembered_for_that_control_only() {
         Box::pin(async { Approval::Declined })
     });
     let answers: IndexMap<&'static str, f64> =
-        IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("kept", 0.95)]);
+        IndexMap::from([("irreversible", 0.95), ("requested", 0.1), ("lasting", 0.95)]);
     let jev = Arc::new(Conditioned { answers, chosen: IndexMap::new(), asked: Default::default() });
     let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM)).with_person(Some(approve), None);
     let mut state = run_state();
@@ -1818,7 +1818,7 @@ async fn test_a_conditional_gate_describes_press_chords_and_navigation_addresses
             answers: IndexMap::from([
                 ("irreversible", 0.95),
                 ("requested", 0.97),
-                ("kept", 0.95),
+                ("lasting", 0.95),
                 ("conditional", 0.9),
             ]),
             chosen: IndexMap::from([("values", "first"), ("met", "asked")]),
@@ -1831,7 +1831,7 @@ async fn test_a_conditional_gate_describes_press_chords_and_navigation_addresses
         let decision = Decision { operation_confidence: 0.86, ..code_decision(operation, target.clone()) };
         let page = observation(target.as_slice());
         let irreversible = NoulQuestion::new("irreversible", Some("yes"), Some("no"));
-        let lasting = NoulQuestion::new("kept", Some("yes"), Some("no"));
+        let lasting = NoulQuestion::new("lasting", Some("yes"), Some("no"));
         agent
             .gate_question(
                 &mut state,
@@ -1884,7 +1884,7 @@ fn accepting_a_dialog_that_signs_out_is_asked_as_ending_the_session() {
 #[tokio::test]
 async fn test_the_condition_check_is_told_the_steps_the_run_took() {
     let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("kept", 0.95), ("conditional", 0.9)]),
+        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("lasting", 0.95), ("conditional", 0.9)]),
         chosen: IndexMap::from([("values", "first"), ("met", "asked")]),
         asked: Default::default(),
     });
@@ -1958,7 +1958,7 @@ async fn test_the_condition_check_reads_the_masked_page_and_the_request_check_ne
 #[tokio::test]
 async fn test_the_condition_check_is_told_which_form_an_earlier_submission_sent() {
     let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("kept", 0.95), ("conditional", 0.1)]),
+        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("lasting", 0.95), ("conditional", 0.1)]),
         chosen: IndexMap::from([("values", "first"), ("met", "asked")]),
         asked: Default::default(),
     });
@@ -2118,8 +2118,9 @@ impl fastbrowse_core::decision::DecisionClient for EditJev {
         let mut answers: IndexMap<String, Answer> = IndexMap::new();
         for (key, question) in questions {
             match question {
-                Question::Choice(choice) if key == "edits" => {
-                    let picked = if choice.criteria.contains_key(self.edits) { self.edits } else { "none" };
+                Question::Choice(choice) if key == "edits" || choice.criteria.contains_key("accept") => {
+                    let wanted = if key == "edits" { self.edits } else { "accept" };
+                    let picked = if choice.criteria.contains_key(wanted) { wanted } else { "none" };
                     let answer = ChoiceAnswer {
                         kind: Default::default(),
                         choice: picked.into(),
@@ -2186,15 +2187,16 @@ fn tickable(label: &str) -> Control {
 async fn test_a_read_only_task_makes_a_choice_it_needs_and_never_one_the_site_keeps() {
     let choice = tickable("Service");
     for authorized in [false, true] {
-        for (shows_only, lasting, made) in [(0.9, 0.1, true), (0.9, 0.9, false), (0.1, 0.1, false)] {
-            let odds = [("shows_only", shows_only), ("kept", lasting), ("requested", 0.95), ("irreversible", 0.1)];
+        for (shows_only, kept, made) in [(0.9, 0.1, true), (0.9, 0.9, false), (0.1, 0.1, false)] {
+            let odds = [("shows_only", shows_only), ("kept", kept), ("requested", 0.95), ("irreversible", 0.1)];
             let click = code_decision(Operation::Click, Some(choice.clone()));
             let press = given_decision(Operation::Press, choice.clone(), "Space");
             for decision in [click, press] {
                 let mut odds = odds.to_vec();
                 odds.push(("changes_value", 0.9));
                 let done = read_only_step(EditJev::read_only(&odds), authorized, &choice, decision).await;
-                assert_eq!(done.is_ok(), made, "authorized {authorized}, {shows_only}/{lasting}: {done:?}");
+                assert_eq!(done.is_ok(), made, "authorized {authorized}, {shows_only}/{kept}: {done:?}");
+                assert!(done.err().is_none_or(|why| why.contains("only a choice the page needs")));
             }
         }
     }
@@ -2234,23 +2236,108 @@ async fn test_authorization_does_not_let_a_read_only_task_keep_a_change() {
     assert!(matches!(&done, Err(Flow::Unsure(unsure)) if unsure.reason.contains("read-only")), "{done:?}");
 }
 
+/// Each of these went round a rule that hung off whether the operation changed a value: a search role exempted a
+/// one-time code, a chord that changes no value saved, Enter flipped a toggle, and an upload, a drag, a button and a
+/// dialog were never asked whether the site keeps them.
+#[tokio::test]
+async fn test_no_operation_of_a_read_only_task_goes_round_what_the_site_keeps() {
+    let field = Control::new("f", "textbox", "Notes", [Operation::Fill, Operation::Press]);
+    let search = Control::new("q", "searchbox", "Find", [Operation::Fill, Operation::Press]);
+    let toggle = Control { checked: Some(false), ..button("Alerts") };
+    let code = Control { autocomplete: Some("one-time-code".into()), ..search.clone() };
+    let kept = [("kept", 0.9), ("lasting", 0.9), ("shows_only", 0.9), ("changes_value", 0.1), ("irreversible", 0.1)];
+    let gone = [("kept", 0.1), ("lasting", 0.1), ("shows_only", 0.1), ("changes_value", 0.1), ("irreversible", 0.1)];
+    let steps = [
+        (&field, given_decision(Operation::Press, field.clone(), "Control+s"), "only a choice"),
+        (&search, given_decision(Operation::Press, search.clone(), "Control+s"), "only a choice"),
+        (&search, given_decision(Operation::Fill, search.clone(), "roof"), "only a choice"),
+        (&toggle, code_decision(Operation::Enter, Some(toggle.clone())), "only a choice"),
+        (&toggle, code_decision(Operation::Drag, Some(button("Card"))), "only a choice"),
+        (&toggle, code_decision(Operation::Click, Some(button("Follow"))), "the site keeps"),
+        (&search, code_decision(Operation::Enter, Some(search.clone())), "the site keeps"),
+    ];
+    for authorized in [false, true] {
+        for (control, decision, why) in &steps {
+            let done = read_only_step(EditJev::read_only(&kept), authorized, control, decision.clone()).await;
+            let case = format!("authorized {authorized}: {} {}", decision.operation, control.label);
+            assert!(done.as_ref().is_err_and(|said| said.contains(why)), "{case}: {done:?}");
+            // A chord that changes no value, a search and a button keeping nothing still go ahead.
+            if matches!(decision.operation, Operation::Press | Operation::Fill | Operation::Click)
+                || decision.target.as_ref() == Some(&search)
+            {
+                let done = read_only_step(EditJev::read_only(&gone), authorized, control, decision.clone()).await;
+                assert!(done.is_ok(), "{case}: {done:?}");
+            }
+        }
+        for (control, decision, why) in [
+            (&code, given_decision(Operation::Fill, code.clone(), "123456"), "personal detail"),
+            (&code, given_decision(Operation::Press, code.clone(), "1"), "personal detail"),
+            (&toggle, code_decision(Operation::Upload, Some(button("Attach"))), "hands the site a file"),
+        ] {
+            let jev = EditJev::read_only(&gone);
+            let done = read_only_step(jev.clone(), authorized, control, decision).await;
+            assert!(done.as_ref().is_err_and(|said| said.contains(why)), "{done:?}");
+            assert!(jev.asked.lock().unwrap().is_empty(), "nothing is asked");
+        }
+    }
+}
+
+/// What Jev is shown of a written credential is masked, and what the browser types is not.
+#[tokio::test]
+async fn test_a_read_only_task_types_no_credential_it_was_given() {
+    let search = Control::new("q", "searchbox", "Find", [Operation::Fill]);
+    let page = observation(std::slice::from_ref(&search));
+    let jev = EditJev::read_only(&[("kept", 0.0), ("shows_only", 0.99)]);
+    let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+    let address = "https://user:hunter2@example.test/";
+    agent.learn_credentials([address]);
+    let mut state = run_state();
+    let done = agent.gate_edit(&mut state, &page, &given_decision(Operation::Fill, search, address)).await;
+    assert!(matches!(&done, Err(Flow::Unsure(unsure)) if unsure.reason.contains("secret")), "{done:?}");
+    assert!(jev.asked.lock().unwrap().is_empty(), "nothing is asked");
+}
+
+#[tokio::test]
+async fn test_a_read_only_task_does_not_accept_a_dialog_the_site_keeps() {
+    let decision = code_decision(Operation::Dialog, None);
+    for (lasting, made) in [(0.9, false), (0.1, true)] {
+        let jev = EditJev::read_only(&[("irreversible", 0.1), ("lasting", lasting)]);
+        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        let page = Observation {
+            dialog: Some(fastbrowse_core::page::Dialog {
+                kind: "confirm".into(),
+                message: "Save these settings?".into(),
+                default_prompt: None,
+            }),
+            ..observation(&[])
+        };
+        let done = agent.action(&mut state, &page, &decision).await;
+        assert_eq!(done.is_ok(), made, "{lasting}: {done:?}");
+    }
+}
+
 /// An answer that did not come, or one to a question that was not asked, lets nothing through.
 #[tokio::test]
 async fn test_a_read_only_edit_needs_both_answers_it_asked_for() {
     let choice = tickable("Service");
     let click = || code_decision(Operation::Click, Some(choice.clone()));
-    for odds in [vec![("shows_only", 0.9)], vec![("kept", 0.1)], Vec::new()] {
+    // Every answer of the irreversible gate lets the click through, so only the edit gate can refuse it.
+    let past = [("irreversible", 0.1), ("lasting", 0.1)];
+    let refused = |why: &str| why.contains("only a choice the page needs");
+    for asked in [vec![("shows_only", 0.9)], vec![("kept", 0.1)], Vec::new()] {
+        let odds: Vec<_> = asked.into_iter().chain(past).collect();
         let done = read_only_step(EditJev::read_only(&odds), false, &choice, click()).await;
-        assert!(done.is_err(), "{odds:?}: {done:?}");
+        assert!(done.as_ref().is_err_and(|why| refused(why)), "{odds:?}: {done:?}");
     }
     let unasked = Arc::new(EditJev {
         edits: "read_only",
-        odds: vec![("shows_only", 0.1), ("kept", 0.9)],
+        odds: [("shows_only", 0.1), ("kept", 0.9)].into_iter().chain(past).collect(),
         unasked: vec![("requested", 0.95), ("changes_value", 0.0)],
         asked: Default::default(),
     });
     let done = read_only_step(unasked, false, &choice, click()).await;
-    assert!(done.is_err(), "an unasked answer: {done:?}");
+    assert!(done.as_ref().is_err_and(|why| refused(why)), "an unasked answer: {done:?}");
 }
 
 /// A field the page declares for a secret, a credential, a payment or a person is filled by no read-only task, and Jev
@@ -4200,7 +4287,7 @@ impl DecisionClient for Seeing {
         self.asked.lock().unwrap().push((state.clone(), questions.clone(), images.clone()));
         let noul = |probability| Answer::Noul(NoulAnswer { kind: Default::default(), probability });
         // The gate's questions, answered for a click the task asks for and that commits nothing.
-        let gate = [("irreversible", 0.01), ("kept", 0.01), ("requested", 0.99), ("conditional", 0.01)];
+        let gate = [("irreversible", 0.01), ("lasting", 0.01), ("requested", 0.99), ("conditional", 0.01)];
         let mut answers =
             IndexMap::from([("shown".to_string(), noul(self.shown)), ("changed".to_string(), noul(self.shown))]);
         answers.extend(gate.map(|(key, probability)| (key.to_string(), noul(probability))));
@@ -8514,7 +8601,7 @@ fn test_masked_addresses_that_look_alike_map_back_to_neither() {
 #[tokio::test]
 async fn test_the_requested_question_is_told_the_steps_the_run_took() {
     let jev = Arc::new(Conditioned {
-        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("kept", 0.95), ("conditional", 0.1)]),
+        answers: IndexMap::from([("irreversible", 0.95), ("requested", 0.97), ("lasting", 0.95), ("conditional", 0.1)]),
         chosen: IndexMap::new(),
         asked: Default::default(),
     });

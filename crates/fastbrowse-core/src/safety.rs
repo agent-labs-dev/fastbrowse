@@ -2944,6 +2944,30 @@ mod tests {
     }
 
     #[test]
+    fn test_a_toggled_option_is_read_by_the_list_of_chosen_labels_not_the_joined_line() {
+        let cities = Control {
+            value: Some("Paris, France".into()),
+            chosen: vec!["Paris, France".into()],
+            ..Control::new("c", "listbox", "Cities", [Operation::Select])
+        };
+        assert!(toggle_fact(&cities, "France").as_str().contains("which adds it"));
+        assert!(toggle_fact(&cities, "Paris, France").as_str().contains("which removes it"));
+    }
+
+    #[test]
+    fn test_a_control_states_where_its_own_submission_goes() {
+        let sends = |label: &str, method: &str, action: &str| Control {
+            form_id: Some("f".into()),
+            submit_semantics: Some(format!(r#"{{"method":"{method}","action":"{action}"}}"#)),
+            ..button(label)
+        };
+        let search = sends("Search", "get", "https://example.test/find");
+        let save = sends("Save", "post", "https://example.test/settings");
+        let facts = declared_facts(&save, &[search, save.clone()]);
+        assert!(facts.as_str().contains("by 'post' to 'https://example.test/settings'"), "{}", facts.as_str());
+    }
+
+    #[test]
     fn test_no_role_exempts_a_list_or_a_non_text_input_from_being_an_edit() {
         let typed = |input_type: Option<&str>| Control {
             input_type: input_type.map(str::to_string),
