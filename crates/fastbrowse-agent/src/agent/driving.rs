@@ -311,7 +311,6 @@ impl Agent {
         };
         state.drew = None;
         let raw = self.raw().unwrap_or_else(|| observation.clone());
-        let dispatched_at = Instant::now();
         let acted = {
             let dispatched = async {
                 if action.operation == Operation::Wait {
@@ -347,7 +346,6 @@ impl Agent {
         {
             result = retried;
         }
-        let responded_at = Instant::now();
         let executed = result.outcome == StepOutcome::Executed;
         if action.operation == Operation::Navigate
             && result.outcome == StepOutcome::Failed
@@ -485,12 +483,13 @@ impl Agent {
             let held = observation.controls.iter().find(|c| c.id == target.id).filter(|c| !c.sensitive)?;
             Some(self.mask(held.value.as_deref().unwrap_or_default()))
         });
+        let finished = Instant::now();
         state.history.push(HistoryEntry {
             destination,
             text: typed,
             before,
             effect: effect_now,
-            timing: executed.then_some((dispatched_at, responded_at)),
+            timing: executed.then_some((started, finished)),
             put: put_now,
             pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),
@@ -550,7 +549,7 @@ impl Agent {
             note: (!note.is_empty()).then_some(note),
             facts,
             page_changed: Some(changed),
-            duration_ms: started.elapsed().as_millis() as i64,
+            duration_ms: (finished - started).as_millis() as i64,
             choices: Vec::new(),
             refused_by: None,
             steer_ids: Vec::new(),

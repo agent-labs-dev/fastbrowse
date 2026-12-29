@@ -697,3 +697,11 @@ def test_a_note_citing_request_hits_on_a_port_other_than_the_recorded_one() -> N
         response = _post(proxy_url, JEV, note(requested))
     assert response.status_code == 200 and proxy.misses == []
     assert response.json() == note(requested)
+
+
+def test_replay_keys_ignore_step_clocks_but_keep_the_action_and_distance() -> None:
+    first = "executed, the page changed; step took 100 ms, 500 ms since the click step began"
+    second = first.replace("100", "225").replace("500", "900")
+    assert request_key(LLM, {"content": first}) == request_key(LLM, {"content": second})
+    assert request_key(LLM, {"content": first}) != request_key(LLM, {"content": second.replace("click", "type")})
+    assert request_key(LLM, {"content": "0 -> 50 px"}) != request_key(LLM, {"content": "0 -> 100 px"})

@@ -101,7 +101,7 @@ pub struct HistoryEntry {
     /// theirs to decide too.
     #[serde(skip)]
     pub approved: bool,
-    /// Dispatch through browser response, so a wait can also report time since the preceding action across turns.
+    /// The interval reported in the trace, so a wait can also report time since the preceding action across turns.
     #[serde(skip)]
     pub timing: Option<(std::time::Instant, std::time::Instant)>,
 }
