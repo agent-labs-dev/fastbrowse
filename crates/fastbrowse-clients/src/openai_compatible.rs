@@ -729,8 +729,8 @@ impl OpenAICompatibleLLM {
             call: format!("llm {}", body["model"].as_str().unwrap_or_default()),
             attempt_seconds: LLM_ATTEMPT_SECONDS,
             // A provider kept a single action alive for 141s. The longest of 475 successful actions took
-            // 14.33s, so allow the full silence budget even when the provider sends keep-alives.
-            elapsed_seconds: (purpose == LLMPurpose::Action).then_some(LLM_ATTEMPT_SECONDS),
+            // 14.33s. Allow over three times that and let the 30s silence timer fire first on silent providers.
+            elapsed_seconds: (purpose == LLMPurpose::Action).then_some(45.0),
             before_retry: reserve.as_ref().map(|reserve| reserve as _),
             start_attempt: 0,
             split_batch: false,
