@@ -41,6 +41,8 @@ class Control(Frozen):
     """Whether this control owns keyboard focus in its document, when the browser reports it."""
     href: str | None = None
     options: tuple[str, ...] = ()
+    chosen: tuple[str, ...] = Field(default=(), exclude_if=lambda chosen: not chosen)
+    """The labels chosen in a list that allows several, one each: `value` joins them into one line."""
     input_type: str | None = None
     input_name: str | None = None
     autocomplete: str | None = None

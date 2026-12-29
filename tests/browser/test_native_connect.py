@@ -114,6 +114,14 @@ async def test_frame_origins_and_an_elements_place_cross_from_the_core(
     assert placed("Last") == ("After", None)
 
 
+async def test_the_options_chosen_in_a_multiple_choice_list_cross_from_the_core(cdp_url: str, main_site: str) -> None:
+    async with connect_cdp(cdp_url=cdp_url, attach=False) as page:
+        await page.navigate(f"{main_site}/multi-select.html")
+        observation = await page.observe()
+    toppings = next(control for control in observation.controls if control.label == "Toppings")
+    assert toppings.chosen == ("Ham, smoked", "Basil")
+
+
 def pages(cdp_url: str) -> set[str]:
     """The ids of the pages Chrome has open, read from its HTTP endpoint without a session of our own."""
     address = urlsplit(cdp_url)

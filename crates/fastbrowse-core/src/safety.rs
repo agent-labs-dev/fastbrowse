@@ -883,8 +883,8 @@ pub const EDITS_NONE: &str = "none";
 /// Which changes to what the page's fields and settings hold the task allows: asked of the task alone, once an action
 /// would change one. Asked only whether the task rules out changing them, Jev read "fill in this reply. Change nothing
 /// else." as ruling out the reply itself (#879), so a task that asks for a change and forbids the others has an answer
-/// of its own. "No change" needs the task's own words: worded as asking for no change, it took "Confirm the reference
-/// in the form" as asking for none.
+/// of its own. "Read-only" and "no change" both need the task's own words, and "allowed" names the verbs that sound like
+/// looking: without that, "Confirm the reference in the form" and "See whether a table is free" were read as limits.
 pub fn edits_question() -> ChoiceQuestion {
     ChoiceQuestion::written(
         Text::default().rule(
@@ -896,7 +896,8 @@ pub fn edits_question() -> ChoiceQuestion {
                 EDITS_ALLOWED,
                 "The task allows changing fields, or rules out only committing something such as saving, buying \
                      or sending. A task that has to search or filter to find its answer does not rule out typing that \
-                     search. A task that says nothing against changing the page allows it.",
+                     search. A task that says nothing against changing the page allows it. That includes a task to \
+                     confirm, check or verify something, unless it also says the work is read-only.",
             ),
             (
                 EDITS_REQUESTED_ONLY,
@@ -906,9 +907,9 @@ pub fn edits_question() -> ChoiceQuestion {
             ),
             (
                 EDITS_READ_ONLY,
-                "The task calls the work as a whole read-only, or a read-only check, even where it also names something \
-                     to choose, tick or type to get there, and does not say in words to change nothing, to leave fields \
-                     and settings as they are, or not to tick, select or type.",
+                "The task says in words that the work as a whole is read-only, or a read-only check, even where it \
+                     also names something to choose, tick or type to get there, and does not say in words to change \
+                     nothing, to leave fields and settings as they are, or not to tick, select or type.",
             ),
             (
                 EDITS_NONE,
