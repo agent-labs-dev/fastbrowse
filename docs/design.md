@@ -689,8 +689,20 @@ which `Fetch` lets through as a page; for either, `Page.downloadWillBegin` trigg
 it (a network address is requested again with the frame's cookies; Chrome follows the attribute only on the frame's own origin), in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
 the same ceiling; its name is the event's `suggestedFilename`, and a page that will not hand the blob over is a refusal.
 A repeated download is the same name or address and the same bytes; a blob's fresh address on every export does not make it new.
-A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run
-that clicked an export it could not hold says the file was not saved instead of reporting success. The
+The session lists every download it resolves (`Page::downloads`), and the driver is told each once, as a notice in its
+next turn, whichever action it landed during or between: an image has no text to show and a page script's export changes
+nothing on screen. The name is the page's, so it is quoted and escaped. A run is told only of files listed after it
+began. Each told file is kept in the run's own record, apart from its steps, which Jev and the answer check read. A
+`done` or `give_up` about to be accepted while a file is untold is held so the driver answers knowing it, once per
+step carried out, so a page that keeps saving cannot hold a run open. An external session's `give_up` is not held, as
+its reply has no page to tell the file on. A save counts as an action's progress only when it is new and came from an
+address that action's input moved to, so an earlier click's slow file, a file the page saves by itself, a refusal and a
+second copy do not. A canvas export that finishes after the click's task is told but not counted.
+A refusal is one of those notices, with why, so a run that clicked an export it could not hold says the file was not
+saved instead of reporting success; so is a kept file whose text could not be read. A launched Chrome lets a page save
+more than one file: left to itself it drops the second without a DevTools event. A kept profile holding its own value
+for this keeps it. In a browser the run did not launch
+that setting is its owner's, and a file Chrome blocks this way goes unreported. The
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced
 to one safe path segment.
 A download the run kept or refused is aborted at the response, so Chrome saves no second copy in its own profile; a
@@ -706,8 +718,8 @@ itself. The `fastbrowse` binary runs itself. The Python package runs its interpr
 does so when Python parsed the process arguments, detected by `sys.argv` differing from `sys.orig_argv`;
 a frozen application or an embedding host that keeps its own arguments registers nothing. The Node addon runs the binary
 selected by `binaryPath`, `FASTBROWSE_BINARY` or its platform package, and a Rust program calls `fastbrowse::helper::run_if_requested()`
-first in `main`. A program that registers no helper still keeps the PDF, and the observation says its text was not
-read (`[Downloaded file: ...] The file was kept, but its text was not read: ...`), naming why: no reader, a read
+first in `main`. A program that registers no helper still keeps the PDF, and the driver's notice of the file says its text was not
+read, naming why: no reader, a read
 past 10 seconds, a file that is no PDF, or a reader that did not start or ended without an answer.
 
 Downloaded XLSX workbooks, DOCX documents and ZIP archives use the same killable helper. Workbooks retain each

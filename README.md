@@ -398,6 +398,9 @@ async def main() -> None:
         print(await page.observe())
 ```
 
+`page.artifacts` holds the files the page kept. `page.downloads` lists every file it offered to save, with
+why one was not kept or its text not read.
+
 ### Access controls
 
 - `allowed_origins=["https://app.example.com"]` limits the documents a run may read and control to those exact

@@ -215,7 +215,8 @@ impl Agent {
             None => true,
         };
         if reached {
-            return Ok(Some(result));
+            // Asked last, after every wait above: a file can land during any of them.
+            return Ok((!self.hold_for_downloads(state, "done")).then_some(result));
         }
         let reason = "The caller's until condition failed on this page.";
         state.history.push(crate::policy::HistoryEntry {

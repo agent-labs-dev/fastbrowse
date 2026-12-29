@@ -76,6 +76,7 @@ from fastbrowse.page import (
     BrowserUnresponsive,
     Capture,
     ContextLost,
+    Download,
     NavigationTimeout,
     Observation,
     OriginNotAllowed,
@@ -743,6 +744,11 @@ class NativePage:
     @property
     def artifacts(self) -> tuple[Artifact, ...]:
         return tuple(Artifact.model_validate(artifact) for artifact in json.loads(self._page.artifacts()))
+
+    @property
+    def downloads(self) -> tuple[Download, ...]:
+        """Every file the page offered to save, kept or not, oldest first."""
+        return tuple(Download.model_validate(download) for download in json.loads(self._page.downloads()))
 
     def withhold_frames(self, withheld: bool) -> None:
         self._page.withhold_frames(withheld)

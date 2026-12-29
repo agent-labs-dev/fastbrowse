@@ -23,6 +23,7 @@ use fastbrowse_browser::session::{BrowserSession, SessionOptions, str_of};
 use fastbrowse_browser::testing;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{Attachment, BrowserConnection, Bytes, LocalChrome, Operation, StepFailure, StepOutcome};
+use fastbrowse_core::page::Saved;
 use fastbrowse_core::page::{ActResult, Action, BlockKind, Control, Observation};
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
@@ -564,12 +565,14 @@ async fn test_saving_the_same_download_again_is_not_new_progress() {
     let first = act(&h.page, click(find(&before, "Orders report")), &before).await;
     let after = h.observe().await;
     let second = act(&h.page, click(find(&after, "Orders report")), &after).await;
+    assert!(h.session.download_settled(1, 10.0).await);
+    let saved: Vec<Saved> = h.session.downloads().into_iter().map(|download| download.outcome).collect();
     h.close().await;
+    assert_eq!(saved, [Saved::Kept, Saved::Again]);
     assert_eq!(first.outcome, StepOutcome::Executed);
     assert!(first.page_changed, "the first file supplies new evidence");
     assert_eq!(second.outcome, StepOutcome::Executed);
     assert!(!second.page_changed, "saving an identical file again must not renew progress");
-    assert_eq!(second.detail.as_deref(), Some("downloaded the same file an earlier step already saved"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

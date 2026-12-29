@@ -17,7 +17,7 @@ use fastbrowse_core::models::{
     BrowserWarningOperation, BrowserWarningReason, BrowserWarningTag, FrameHandler,
 };
 use fastbrowse_core::origins::{OriginGrant, origin_of};
-use fastbrowse_core::page::{CaptchaSolve, Dialog, Tab};
+use fastbrowse_core::page::{CaptchaSolve, Dialog, Download, Saved, Tab};
 use fastbrowse_core::telemetry::Trace;
 use futures_util::future::{BoxFuture as FBoxFuture, join_all, try_join_all};
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ use tokio::time::{Instant, timeout};
 use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, CdpError, Event, ProtocolFailure, browser_error, secs};
 use crate::error::BrowserError;
 use crate::page::{FRAME_READ_SECONDS, LOAD_AWAITED_SECONDS};
+use crate::pdf::PARSE_SECONDS;
 use crate::urlsplit::urlsplit;
 use crate::warn;
 
@@ -161,7 +162,7 @@ static REFUSE_COOKIES_JS: LazyLock<String> = LazyLock::new(|| {
 /// there, and a binding or listener in the page's world is a fingerprint any site can read.
 pub const INPUT_WORLD: &str = "fastbrowse-input";
 /// The binding the input watch calls, from its isolated world only, when the run's own input moved the page. Its
-/// argument is the address without its fragment when the move is a download, else empty.
+/// argument is `D` for a move the page saves as a file, else `N`, then the address without its fragment.
 pub const INPUT_NAVIGATION_BINDING: &str = "__fastbrowseInputNavigation";
 /// The binding the input watch calls, from its isolated world only, for each trusted mouse release a page's
 /// document receives, and with `click` for each trusted click.
@@ -171,9 +172,10 @@ pub const INPUT_PRESS_BINDING: &str = "__fastbrowseInputPress";
 /// timer. A navigation the Navigation API reports in that window, or one the user agent began for a link or form
 /// itself, to another document or on the same one, is reported through the binding, which outlives the document. A
 /// page that moves later, on a timer or after a fetch, is not: a script that set its location after a delay was once
-/// read as the move of whatever click came before it. A move the page saves as a file (`downloadRequest`) reports its
-/// address, since Chrome starts that request only after the click returns and nothing else tells the session a
-/// download is on its way until its response pauses. DOM events and the navigate event reach an isolated world's
+/// read as the move of whatever click came before it. The report names the address, which is how a saved file
+/// is known to be the input's doing. A move the page saves as a file (`downloadRequest`) says so, since Chrome
+/// starts that request only after the click returns and nothing else tells the session a download is on its way
+/// until its response pauses. DOM events and the navigate event reach an isolated world's
 /// listeners too. Code's own events are not trusted, so code opens the window around them, from this world only: a
 /// page that could open it could pass its own move off as the run's. A window left open closes itself.
 /// A click first dispatches a cancelable ping on the control's own window, and the watch cancels it only when it was
@@ -206,8 +208,8 @@ pub const INPUT_HISTORY_JS: &str = concat!(
     "if (globalThis.navigation) navigation.addEventListener('navigate', ev => { ",
     "if (!(ev.userInitiated || input > 0)) return; ",
     "const report = globalThis['__fastbrowseInputNavigation']; if (typeof report !== 'function') return; ",
-    "let saved = ''; if (ev.downloadRequest !== null) { const address = new URL(ev.destination.url); ",
-    "address.hash = ''; saved = address.href; } report(saved); }); ",
+    "const address = new URL(ev.destination.url); address.hash = ''; ",
+    "report((ev.downloadRequest !== null ? 'D' : 'N') + address.href); }); ",
     "})()"
 );
 
@@ -321,15 +323,6 @@ pub(crate) struct TabState {
     pub(crate) opener_id: Option<String>,
 }
 
-/// A PDF the run kept and could not read. Said rather than left out: a PDF that shows no text looks like one that
-/// holds none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadUnread {
-    pub name: String,
-    pub url: String,
-    pub reason: crate::PdfUnread,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadText {
     pub mime: String,
@@ -339,23 +332,28 @@ pub struct DownloadText {
     pub complete: bool,
 }
 
-/// A file the site offered and the run did not keep. Recorded rather than dropped: a download that silently never
-/// arrives looks exactly like a click that never started one, so a migration would report success while holding no
-/// archive.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadRefused {
-    pub name: String,
-    pub url: String,
-    pub reason: Refusal,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
+enum Refusal {
     /// The body is over the ceiling. `size_bytes` is what the response stated, or what arrived when it stated
     /// nothing usable.
     TooLarge { size_bytes: u64, limit_bytes: u64 },
     /// The browser did not hand the body over, or it could not be stored.
     Failed,
+}
+
+/// Why the file was not kept, as a sentence's start: the observation and the driver's notice say the same.
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Refusal::TooLarge { size_bytes, limit_bytes } => write!(
+                f,
+                "The file is {} and this run keeps downloads up to {}",
+                bytes_of(size_bytes),
+                bytes_of(limit_bytes)
+            ),
+            Refusal::Failed => f.write_str("The browser could not hand over or store the file"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -440,23 +438,19 @@ pub(crate) struct State {
     pub(crate) frame_parents: HashMap<String, String>,
     pub(crate) artifacts: Vec<Artifact>,
     /// Captured downloads by count: a navigation that aborts on one is not a navigation that failed.
-    pub(crate) downloads_captured: u32,
     /// A captured download's readable text, oldest first: kept as evidence for a capture, not consumed.
     pub(crate) download_texts: Vec<DownloadText>,
     /// How many of them an observation has already shown, so each is shown to the run once.
     pub(crate) download_texts_shown: usize,
-    /// Every settled download's identity (address, body digest), oldest first, indexed as `downloads_settled` counts.
-    /// A refused one has no identity: nothing was saved. A link that only downloads never changes the page, so the
-    /// same click taken again looks productive every time; identity is what tells the second save from the first.
-    pub(crate) download_keys: Vec<Option<(String, String)>>,
-    /// Downloads not kept, oldest first: evidence the file was offered.
-    pub(crate) download_refusals: Vec<DownloadRefused>,
-    /// How many refusals an observation has already reported, so each is reported once.
-    pub(crate) download_refusals_shown: usize,
-    /// Kept downloads whose PDF text could not be read.
-    pub(crate) download_unread: Vec<DownloadUnread>,
-    /// How many of `download_unread` an observation has already shown.
-    pub(crate) download_unread_shown: usize,
+    /// Every kept download's identity (address, body digest). A link that only downloads never changes the page, so
+    /// the same click taken again looks productive every time; identity is what tells the second save from the first.
+    pub(crate) download_keys: HashSet<(String, String)>,
+    /// Every settled download, kept or refused, oldest first, with the input navigation it came from. A navigation that
+    /// aborts on one is not a navigation that failed.
+    pub(crate) download_log: Vec<(Download, Option<u32>)>,
+    /// (session, address without fragment) of each move the run's input made that has not settled as a download or been
+    /// left by its tab's next document: a download from one is the input's doing, one from anywhere else is not known to be.
+    pub(crate) input_addresses: HashMap<(String, String), u32>,
     /// Pending JS dialog per tab session id; cleared once handled.
     pub(crate) dialogs: HashMap<String, Dialog>,
     /// The address of the document each pending dialog came from, which `Dialog` does not carry.
@@ -1106,16 +1100,12 @@ impl BrowserSession {
     /// navigation doing its job whether the file was kept or refused. Counting only the kept ones made a refused
     /// direct download retry and fail the navigation, so the run never observed the refusal it had recorded.
     pub fn downloads_settled(&self) -> u32 {
-        let state = self.0.state.lock().unwrap();
-        state.downloads_captured + state.download_refusals.len() as u32
+        self.0.state.lock().unwrap().download_log.len() as u32
     }
 
-    /// Whether every download settled since `since` saves a file an earlier action already saved.
-    ///
-    /// `since` is a `downloads_settled` count.
-    pub fn repeated_download(&self, since: u32) -> bool {
-        let state = self.0.state.lock().unwrap();
-        repeated(&state.download_keys, since as usize)
+    /// Every download resolved since the session opened, oldest first.
+    pub fn downloads(&self) -> Vec<Download> {
+        self.0.state.lock().unwrap().download_log.iter().map(|(download, _)| download.clone()).collect()
     }
 
     pub fn denials(&self) -> u32 {
@@ -1172,18 +1162,36 @@ impl BrowserSession {
     /// navigation it belongs to aborts. A download the run's input began is waited for from the click, before Chrome
     /// pauses its response. With neither, no capture is coming: that is not this kind of abort.
     pub async fn download_settled(&self, since: u32, timeout_seconds: f64) -> bool {
+        self.downloads_until(timeout_seconds, |log| log.len() > since as usize).await
+    }
+
+    /// Whether an input made after `input_navigations` was `since` saved a file not kept before, waiting for it as
+    /// [`Self::download_settled`] does. An earlier input's slow download, a file the page saves by itself, a refused
+    /// one and a second copy are not this input's progress.
+    pub async fn input_saved(&self, since: u32, timeout_seconds: f64) -> bool {
+        self.downloads_until(timeout_seconds, |log| {
+            log.iter().any(|(download, by)| by.is_some_and(|by| by > since) && download.outcome == Saved::Kept)
+        })
+        .await
+    }
+
+    async fn downloads_until(&self, timeout_seconds: f64, landed: impl Fn(&[(Download, Option<u32>)]) -> bool) -> bool {
         let deadline = Instant::now() + secs(timeout_seconds);
-        while self.downloads_settled() <= since {
+        loop {
+            // Marked before looking, or a download settling between the look and the wait sleeps the whole timeout.
+            let mark = self.lifecycle_mark();
             let remaining = deadline.saturating_duration_since(Instant::now());
             {
                 let state = self.0.state.lock().unwrap();
+                if landed(&state.download_log) {
+                    return true;
+                }
                 if remaining.is_zero() || (state.paused.is_empty() && state.downloads_begun.is_empty()) {
                     return false;
                 }
             }
-            self.wait_for_lifecycle(self.lifecycle_mark(), remaining.as_secs_f64()).await;
+            self.wait_for_lifecycle(mark, remaining.as_secs_f64()).await;
         }
-        true
     }
 
     /// Every readable download captured so far, oldest first. Kept rather than consumed: an observation shows each
@@ -1197,24 +1205,6 @@ impl BrowserSession {
         let mut state = self.0.state.lock().unwrap();
         let pending = state.download_texts[state.download_texts_shown.min(state.download_texts.len())..].to_vec();
         state.download_texts_shown = state.download_texts.len();
-        pending
-    }
-
-    /// Refusals the run has not been told about yet, and now marked as told.
-    pub fn pending_download_refusals(&self) -> Vec<DownloadRefused> {
-        let mut state = self.0.state.lock().unwrap();
-        let shown = state.download_refusals_shown.min(state.download_refusals.len());
-        let pending = state.download_refusals[shown..].to_vec();
-        state.download_refusals_shown = state.download_refusals.len();
-        pending
-    }
-
-    /// PDFs kept and not read that the run has not been shown yet, and now marked as shown.
-    pub fn pending_download_unread(&self) -> Vec<DownloadUnread> {
-        let mut state = self.0.state.lock().unwrap();
-        let shown = state.download_unread_shown.min(state.download_unread.len());
-        let pending = state.download_unread[shown..].to_vec();
-        state.download_unread_shown = state.download_unread.len();
         pending
     }
 
@@ -2112,6 +2102,7 @@ impl Shared {
                     // A download saves no document, so a commit means one begun here and never started (a sandboxed
                     // frame without `allow-downloads`) is not coming, and later waits must not count on it.
                     state.downloads_begun.retain(|(sid, _)| sid != session);
+                    state.input_addresses.retain(|(sid, _), _| sid != session);
                     // Chrome commits its own error page, at an address of its own, for a response it will not show,
                     // such as an error status with no body; the frame names the address that answered.
                     match params["frame"]["unreachableUrl"].as_str().filter(|url| !url.is_empty()) {
@@ -2266,6 +2257,7 @@ impl Shared {
                 state.changes.retain(|(sid, _), _| *sid != child);
                 state.clicked.remove(&child);
                 state.downloads_begun.retain(|(sid, _)| *sid != child);
+                state.input_addresses.retain(|(sid, _), _| *sid != child);
             }
             "Target.targetInfoChanged" => {
                 let info = &params["targetInfo"];
@@ -2328,9 +2320,16 @@ impl Shared {
             "Runtime.bindingCalled" if params["name"] == INPUT_NAVIGATION_BINDING => {
                 let mut state = self.state.lock().unwrap();
                 state.input_navigations += 1;
-                let saved = str_of(&params["payload"]);
-                if let Some(session) = session.filter(|_| !saved.is_empty()) {
-                    state.downloads_begun.insert((session.to_owned(), saved));
+                let payload = str_of(&params["payload"]);
+                let saves = payload.strip_prefix('D');
+                if let Some(session) = session
+                    && let Some(address) = saves.or_else(|| payload.strip_prefix('N'))
+                {
+                    let by = state.input_navigations;
+                    state.input_addresses.insert((session.to_owned(), address.to_owned()), by);
+                    if saves.is_some() {
+                        state.downloads_begun.insert((session.to_owned(), address.to_owned()));
+                    }
                 }
             }
             "Runtime.bindingCalled" if params["name"] == INPUT_PRESS_BINDING && params["payload"] == "click" => {
@@ -2550,18 +2549,20 @@ impl Shared {
         let url = str_of(&params["url"]);
         let frame = str_of(&params["frameId"]);
         let mut state = self.state.lock().unwrap();
-        state.downloads_begun.remove(&(session.to_owned(), url.clone()));
+        let address = (session.to_owned(), without_fragment(&url));
+        state.downloads_begun.remove(&address);
         if state.fetched_files.remove(&(session.to_owned(), frame.clone(), url.clone())) {
             return;
         }
         let key = (str_of(&params["guid"]), session.to_owned());
         let suggested = str_of(&params["suggestedFilename"]);
         let name = if suggested.is_empty() { "download".to_owned() } else { safe_filename(&suggested) };
+        let by = state.input_addresses.remove(&address);
         let shared = self.clone();
         state.paused.insert(key.clone());
         let marker = key.clone();
         let spawned = self.spawn(&mut state, async move {
-            if capture_local_download(&shared, &key.1, &frame, &url, &name).await.is_err() {
+            if capture_local_download(&shared, &key.1, &frame, &url, &name, by).await.is_err() {
                 browser_warning(
                     &shared,
                     BrowserWarningOperation::DownloadCapture,
@@ -2569,7 +2570,7 @@ impl Shared {
                     None,
                     || warn("Download capture failed"),
                 );
-                refuse_download(&shared, name, &url, Refusal::Failed);
+                refuse_download(&shared, name, Refusal::Failed, by);
             }
             shared.state.lock().unwrap().paused.remove(&key);
             // Wakes `download_settled`.
@@ -2599,7 +2600,7 @@ impl Shared {
                 // block page, which would commit a document that names the address it refused. A download it refuses
                 // never starts.
                 state.denials += 1;
-                state.downloads_begun.remove(&(session.clone(), url));
+                state.downloads_begun.remove(&(session.clone(), without_fragment(&url)));
                 self.spawn(&mut state, async move {
                     let params = json!({"requestId": request_id, "errorReason": "Aborted"});
                     let _ = shared.session().send("Fetch.failRequest", params, Some(&session)).await;
@@ -2995,14 +2996,27 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     let mut handled = false;
     let url = str_of(&event["request"]["url"]);
     let read_as_file = is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf";
+    let address = (session_id.clone(), without_fragment(&url));
+    let moved_to = redirect_target(&event, &headers, &url);
+    let by = shared.state.lock().unwrap().input_addresses.get(&address).copied();
     if read_as_file {
         let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
         // Recorded before Chrome is answered, so the download it may announce after the answer finds it.
         let file = (session_id.clone(), str_of(&event["frameId"]), url.clone());
         shared.state.lock().unwrap().fetched_files.insert(file);
         let content_length = headers.get("content-length").and_then(|value| content_length(value));
-        match capture_download(shared, &request_id, &session_id, &url, &disposition, &mime, complete, content_length)
-            .await
+        match capture_download(
+            shared,
+            &request_id,
+            &session_id,
+            &url,
+            &disposition,
+            &mime,
+            complete,
+            content_length,
+            by,
+        )
+        .await
         {
             // A download the run kept or refused is the run's: the browser saves no copy of it. A PDF the viewer shows
             // is no download and stays in the viewer.
@@ -3015,8 +3029,20 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
                     None,
                     || warn("Download capture failed"),
                 );
-                refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed);
+                refuse_download(shared, download_filename(&disposition, &url), Refusal::Failed, by);
             }
+        }
+    }
+    // A redirected link is saved from where it was sent, so what the input began follows it there. Left at the first
+    // address, a download the input began was never settled and later waits counted on it.
+    if let Some(moved_to) = moved_to {
+        let mut state = shared.state.lock().unwrap();
+        let moved = (session_id.clone(), moved_to);
+        if let Some(by) = state.input_addresses.remove(&address) {
+            state.input_addresses.insert(moved.clone(), by);
+        }
+        if state.downloads_begun.remove(&address) {
+            state.downloads_begun.insert(moved);
         }
     }
     // Never leave a request paused, even if capture above failed. The request or session may already be gone
@@ -3035,7 +3061,8 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
         // A download the input began is settled by the read above, and one whose request failed never starts. One
         // whose response is a page stays begun until Chrome announces it and `on_download_begin` reads it back.
         if read_as_file || event.get("responseErrorReason").is_some() {
-            state.downloads_begun.remove(&(session_id.clone(), url));
+            state.downloads_begun.remove(&address);
+            state.input_addresses.remove(&address);
         }
         state.paused.remove(&(request_id, session_id));
     }
@@ -3053,6 +3080,7 @@ async fn capture_download(
     mime: &str,
     complete: bool,
     content_length: Option<u64>,
+    by: Option<u32>,
 ) -> Result<(), BoxError> {
     let name = download_filename(disposition, url);
     // A response that states its size over the ceiling is refused without being read: pulling gigabytes through the
@@ -3060,7 +3088,7 @@ async fn capture_download(
     if let Some(stated) = content_length
         && stated > shared.max_download_bytes as u64
     {
-        refuse_download(shared, name, url, too_large(shared, stated));
+        refuse_download(shared, name, too_large(shared, stated), by);
         return Ok(());
     }
     let body =
@@ -3069,10 +3097,10 @@ async fn capture_download(
     let raw = if body["base64Encoded"] == true { BASE64.decode(text.as_bytes())? } else { text.as_bytes().to_vec() };
     if raw.len() > shared.max_download_bytes {
         // Bounded size: refuse to hold an oversized body in memory as an artifact, and say that it was refused.
-        refuse_download(shared, name, url, too_large(shared, raw.len() as u64));
+        refuse_download(shared, name, too_large(shared, raw.len() as u64), by);
         return Ok(());
     }
-    keep_download(shared, name, url, url, mime, &raw, complete).await
+    keep_download(shared, name, url, url, mime, &raw, complete, by).await
 }
 
 /// Raw bytes read from the page per command. Each comes back as one base64 string inside one frame of the extension
@@ -3091,6 +3119,7 @@ async fn capture_local_download(
     frame_id: &str,
     url: &str,
     name: &str,
+    by: Option<u32>,
 ) -> Result<(), BoxError> {
     let session = shared.session();
     // The page's own scripts can replace `fetch` and the blob readers in its main world, so the read runs in a world
@@ -3120,13 +3149,13 @@ async fn capture_local_download(
     let _ = session.send("Runtime.releaseObject", json!({"objectId": reply}), Some(session_id)).await;
     let (complete, blob) = unpacked?;
     let blob = blob.ok_or("the page would not hand the file over")?;
-    let read = read_blob(shared, session_id, &blob, url, name).await;
+    let read = read_blob(shared, session_id, &blob, name, by).await;
     let _ = session.send("Runtime.releaseObject", json!({"objectId": blob}), Some(session_id)).await;
     let Some((raw, mime)) = read? else { return Ok(()) };
     // A page mints a new object address on every export, so what repeats is the name and the bytes; a network
     // address repeats as itself, as one `handle_paused` kept does.
     let identity = if url.starts_with("blob:") || url.starts_with("data:") { name } else { url };
-    keep_download(shared, name.to_owned(), url, identity, &mime, &raw, complete).await
+    keep_download(shared, name.to_owned(), url, identity, &mime, &raw, complete, by).await
 }
 
 /// The blob's bytes and type, or `None` after recording the refusal for a blob over the ceiling. The length that
@@ -3135,8 +3164,8 @@ async fn read_blob(
     shared: &Arc<Shared>,
     session_id: &str,
     blob: &str,
-    url: &str,
     name: &str,
+    by: Option<u32>,
 ) -> Result<Option<(Vec<u8>, String)>, BoxError> {
     let session = shared.session();
     let call = |function: &str, arguments: Value| json!({"objectId": blob, "functionDeclaration": function, "arguments": arguments, "awaitPromise": true, "returnByValue": true});
@@ -3152,7 +3181,7 @@ async fn read_blob(
         return Err("the page did not report the file's size".into());
     };
     if size > shared.max_download_bytes as u64 {
-        refuse_download(shared, name.to_owned(), url, too_large(shared, size));
+        refuse_download(shared, name.to_owned(), too_large(shared, size), by);
         return Ok(None);
     }
     let mut raw = Vec::with_capacity(size as usize);
@@ -3177,6 +3206,7 @@ async fn read_blob(
 
 /// Stores a downloaded body as an artifact and records it for the run to read. `identity` and the bytes say whether a
 /// later download saves what an earlier one did; `url` is kept as the file's origin.
+#[allow(clippy::too_many_arguments)]
 async fn keep_download(
     shared: &Arc<Shared>,
     name: String,
@@ -3185,6 +3215,7 @@ async fn keep_download(
     mime: &str,
     raw: &[u8],
     complete: bool,
+    by: Option<u32>,
 ) -> Result<(), BoxError> {
     let kind = response_mime(mime);
     let stored_mime = if kind.is_empty() { "application/octet-stream".to_owned() } else { kind.clone() };
@@ -3192,18 +3223,22 @@ async fn keep_download(
     let artifact = shared.artifact_sink.put(ArtifactKind::Download, &name, &stored_mime, raw).await?;
     let mut state = shared.state.lock().unwrap();
     state.artifacts.push(artifact);
-    state.downloads_captured += 1;
-    state.download_keys.push(Some((identity.to_owned(), crate::page::sha256_bytes(raw))));
-    match readable {
-        Ok(texts) => state.download_texts.extend(texts.into_iter().map(|(name, text)| DownloadText {
-            mime: kind.clone(),
-            name,
-            url: url.to_owned(),
-            text,
-            complete,
-        })),
-        Err(reason) => state.download_unread.push(DownloadUnread { name, url: url.to_owned(), reason }),
-    }
+    let new = state.download_keys.insert((identity.to_owned(), crate::page::sha256_bytes(raw)));
+    let outcome = if new { Saved::Kept } else { Saved::Again };
+    let unread = match readable {
+        Ok(texts) => {
+            state.download_texts.extend(texts.into_iter().map(|(name, text)| DownloadText {
+                mime: kind.clone(),
+                name,
+                url: url.to_owned(),
+                text,
+                complete,
+            }));
+            None
+        }
+        Err(reason) => Some(unread_because(reason)),
+    };
+    state.download_log.push((Download { name, outcome, unread }, by));
     Ok(())
 }
 
@@ -3240,6 +3275,31 @@ fn content_length(value: &str) -> Option<u64> {
     value.split(',').next()?.trim().parse::<u64>().ok()
 }
 
+/// A byte count in the unit a person reads it in.
+fn bytes_of(count: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB"];
+    let mut size = count as f64;
+    for (index, unit) in units.iter().enumerate() {
+        if size < 1024.0 || index == units.len() - 1 {
+            return if index == 0 { format!("{size:.0} {unit}") } else { format!("{size:.1} {unit}") };
+        }
+        size /= 1024.0;
+    }
+    format!("{size:.1} GiB")
+}
+
+/// The address as the input watch reports it, which is without its fragment.
+fn without_fragment(url: &str) -> String {
+    url.split_once('#').map_or(url, |(address, _)| address).to_owned()
+}
+
+/// Where a redirect response sends the request, as an absolute address without its fragment.
+fn redirect_target(event: &Value, headers: &HashMap<String, String>, url: &str) -> Option<String> {
+    let status = event["responseStatusCode"].as_u64()?;
+    let location = headers.get("location").filter(|_| (300..400).contains(&status))?;
+    Some(without_fragment(url::Url::parse(url).ok()?.join(location).ok()?.as_str()))
+}
+
 /// The name a kept file carries: the response's own, else its address's last path segment.
 fn download_filename(disposition: &str, url: &str) -> String {
     let name =
@@ -3251,16 +3311,25 @@ fn too_large(shared: &Shared, size_bytes: u64) -> Refusal {
     Refusal::TooLarge { size_bytes, limit_bytes: shared.max_download_bytes as u64 }
 }
 
-fn refuse_download(shared: &Arc<Shared>, name: String, url: &str, reason: Refusal) {
-    let mut state = shared.state.lock().unwrap();
-    state.download_keys.push(None);
-    state.download_refusals.push(DownloadRefused { name, url: url.to_owned(), reason });
+fn refuse_download(shared: &Arc<Shared>, name: String, reason: Refusal, by: Option<u32>) {
+    let outcome = Saved::Refused(reason.to_string());
+    shared.state.lock().unwrap().download_log.push((Download { name, outcome, unread: None }, by));
 }
 
-fn repeated(keys: &[Option<(String, String)>], since: usize) -> bool {
-    let later = keys.get(since..).unwrap_or_default();
-    let earlier: HashSet<&(String, String)> = keys[..since.min(keys.len())].iter().flatten().collect();
-    !later.is_empty() && later.iter().all(|key| key.as_ref().is_some_and(|key| earlier.contains(key)))
+/// Why a kept file's text was not read: said rather than left out, as a file that shows no text looks like one that
+/// holds none.
+fn unread_because(reason: crate::PdfUnread) -> String {
+    use crate::PdfUnread;
+    match reason {
+        PdfUnread::NoReader => "this program has no document reader set up".to_owned(),
+        PdfUnread::TooLarge => "its decompressed contents or complete text exceed max_download_bytes".to_owned(),
+        PdfUnread::TimedOut => format!("reading it took longer than {PARSE_SECONDS} seconds"),
+        PdfUnread::Unparsable => "it could not be parsed as its declared document format".to_owned(),
+        // Not the file's fault, so not said to be: the run should not judge the document by it.
+        PdfUnread::ReaderFailed => {
+            "the document reader did not start or ended without an answer, which says nothing about the file".to_owned()
+        }
+    }
 }
 
 /// The name the response states, preferring the one it states exactly.
@@ -3571,20 +3640,6 @@ mod tests {
         assert!(!is_download("text/html", "INLINE"));
         assert_eq!(filename_from_disposition("attachment; filename=\"report.CSV\"").as_deref(), Some("report.CSV"));
         assert_eq!(filename_from_disposition("inline"), None);
-    }
-
-    #[test]
-    fn a_download_an_earlier_click_already_saved_is_told_apart() {
-        let saved = Some(("https://example.test/a.csv".to_owned(), "d1".to_owned()));
-        let keys = [saved.clone(), saved.clone()];
-        assert!(repeated(&keys, 1));
-        assert!(!repeated(&keys, 0));
-        assert!(!repeated(&keys, 2));
-        // A refusal settles a download without saving one, so it counts toward `since` and never repeats a save.
-        let keys = [None, saved.clone(), saved.clone()];
-        assert!(repeated(&keys, 2));
-        assert!(!repeated(&keys, 1));
-        assert!(!repeated(&[saved, None], 1));
     }
 
     #[test]

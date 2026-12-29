@@ -1240,7 +1240,13 @@ impl Agent {
     /// The masked page a condition is judged on: the observation the step decision reads, with the notes and recent
     /// actions that say what the run has already read, and the task and date unmasked. `recent_actions` is the history
     /// as the question shows it: a check before a submission tells which form each earlier submission sent (#881).
-    fn condition_page(&self, state: &RunState, observation: &Observation, recent_actions: Vec<JsonValue>) -> JsonValue {
+    fn condition_page(
+        &self,
+        state: &RunState,
+        observation: &Observation,
+        mut recent_actions: Vec<JsonValue>,
+    ) -> JsonValue {
+        recent_actions.extend(state.download_records());
         let elements: Vec<_> =
             observation.controls.iter().map(|c| JsonValue::Object(crate::policy::element(c))).collect();
         let mut page = json!({
@@ -1578,7 +1584,8 @@ impl Agent {
     /// showing "Loading..." beside the stock count it was asked for a failure at 0.72.
     fn verdict_context(&self, state: &RunState) -> Map<String, JsonValue> {
         // Masked here, as the task is: a secret typed after the run opened its first page can sit in that address.
-        let mut history = JsonValue::Array(state.actions_taken().map(HistoryEntry::shown).collect());
+        let records = state.actions_taken().map(HistoryEntry::shown).chain(state.download_records());
+        let mut history = JsonValue::Array(records.collect());
         self.mask_strings(&mut history);
         Map::from_iter([("task".to_string(), self.caller_task(state).into()), ("recent_actions".to_string(), history)])
     }
