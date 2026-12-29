@@ -19,7 +19,7 @@ use fastbrowse_core::models::{
     Image, ImagesHeldReason, LLMPurpose, Operation, RunResult, SourceControl, Status, Steer, StepChoice, StepOutcome,
     UntilCheck,
 };
-use fastbrowse_core::page::{Control, Observation, Unread};
+use fastbrowse_core::page::{Control, Observation, Saved, Unread};
 use fastbrowse_core::protocol::{SessionAction, SessionPage};
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
@@ -97,6 +97,11 @@ pub(super) struct Chat {
     pub(super) steer_ids: Vec<String>,
     /// What code tells the model before the next page: a refusal, a stall, a dropped plan.
     pub(super) notices: Vec<Notice>,
+    /// How many of the page's downloads the driver has been told of.
+    pub(super) downloads_told: usize,
+    /// A done was already held for a download its driver had not seen: once, so a page that keeps saving cannot hold
+    /// every done.
+    pub(super) download_held: bool,
     /// Why the done just dispatched was refused, for `chat_loop` to tell one the driver repeats.
     pub(super) refused: Option<Notice>,
     /// The action just run with more of its plan queued, judged at the next observation: the page it leaves shows
@@ -1138,6 +1143,52 @@ impl Agent {
 }
 
 impl Agent {
+    /// Each file the run saved or refused that the driver has not been told of, as the notice that tells it and the
+    /// line its history keeps, with the count [`Self::told_downloads`] records once the notices are sent. They come
+    /// from the page's own list, so one that lands between two actions, or during another, is still told.
+    pub(super) fn untold_downloads(&self, state: &RunState) -> (Vec<(Notice, String)>, usize) {
+        let downloads = self.page.downloads();
+        let untold = downloads.get(state.chat.downloads_told..).unwrap_or_default();
+        let told = untold
+            .iter()
+            .map(|download| {
+                // A page chooses the name: quoted and escaped, it can neither end the notice nor pass for a second.
+                let name = text::repr(&self.redact(&download.name));
+                let (notice, line) = match &download.outcome {
+                    Saved::Kept => (
+                        Notice::new().rule("the run saved a file to its downloads: ").quoted(self, &name),
+                        format!("saved {name}"),
+                    ),
+                    Saved::Again => (
+                        Notice::new()
+                            .rule("the run saved a file again, the same as one it had saved earlier: ")
+                            .quoted(self, &name),
+                        format!("saved {name} again"),
+                    ),
+                    Saved::Refused(why) => (
+                        Notice::new()
+                            .rule("the run did not keep a file the page offered, and nothing was saved: ")
+                            .quoted(self, &name)
+                            .rule(". ")
+                            .quoted(self, why),
+                        format!("did not keep {name}"),
+                    ),
+                };
+                (notice, line)
+            })
+            .collect();
+        (told, downloads.len())
+    }
+
+    /// Records that the driver has been told of `downloads`, and keeps each beside the last step, which is where Jev
+    /// and the answer check read what the run did.
+    pub(super) fn told_downloads(&self, state: &mut RunState, downloads: Vec<(Notice, String)>, count: usize) {
+        state.chat.downloads_told = count;
+        if let Some(entry) = state.history.last_mut() {
+            entry.downloads.extend(downloads.into_iter().map(|(_, line)| line));
+        }
+    }
+
     /// Takes in what the person sent while the run went on, to be read at the next turn. Their text is their own
     /// instruction and not page content, and the notice says so. Actions already planned are dropped: they were planned
     /// before the person spoke, and running them first would act on a plan the person may be steering away from.
@@ -1428,6 +1479,10 @@ impl Agent {
         for notice in state.chat.notices.drain(..) {
             notice.write_into(&mut content);
         }
+        let (downloads, downloads_told) = self.untold_downloads(state);
+        for (notice, _) in &downloads {
+            notice.write_into(&mut content);
+        }
         // The browser's own solver clears a CAPTCHA by itself, which the page does not say: shown PyPI's search
         // challenge with nothing more, the driver gave up the run as blocked.
         if let Some(solve) = self.page.captcha_solve().filter(|solve| solve.url == observation.url) {
@@ -1479,6 +1534,7 @@ impl Agent {
                 return Err(error);
             }
         };
+        self.told_downloads(state, downloads, downloads_told);
         if whole && window.is_none() {
             state.read_urls.insert(observation.url.clone());
         }
@@ -1635,6 +1691,13 @@ impl Agent {
         state.chat.keep(capture);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
+        let (downloads, downloads_told) = self.untold_downloads(state);
+        for (notice, _) in &downloads {
+            let mut line = Text::default();
+            notice.write_into(&mut line);
+            notices.push(line.as_str().trim().to_string());
+        }
+        self.told_downloads(state, downloads, downloads_told);
         Ok(SessionPage {
             url: self.redact(&observation.url),
             title: self.redact(&observation.title),

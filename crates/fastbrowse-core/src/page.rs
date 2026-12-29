@@ -981,6 +981,24 @@ pub struct FillReceiver {
 
 pub type PageResult<T> = Result<T, BrowserError>;
 
+/// One file a page offered to save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    /// The name the page chose: data, never words of the run's.
+    pub name: String,
+    pub outcome: Saved,
+}
+
+/// What became of a [`Download`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    Kept,
+    /// Kept, and the same file as one kept earlier.
+    Again,
+    /// Not kept, and why.
+    Refused(String),
+}
+
 /// What a page read without a browser left out of the current document, which a browser shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unread {
@@ -1031,6 +1049,12 @@ pub trait Page: Send + Sync {
     }
 
     fn artifacts(&self) -> Vec<Artifact>;
+
+    /// Every file the run's pages offered to save, kept or not, oldest first. The list only grows, so a caller that
+    /// counts what it has passed on reads the rest.
+    fn downloads(&self) -> Vec<Download> {
+        Vec::new()
+    }
 
     /// Keeps a capture's masked text as a `capture` artifact where this page keeps its downloads. A page with nowhere
     /// to keep one, such as a page fetched over HTTP, keeps none.

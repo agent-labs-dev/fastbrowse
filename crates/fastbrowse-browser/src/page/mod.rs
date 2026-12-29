@@ -24,7 +24,7 @@ use fastbrowse_core::models::{Artifact, ArtifactKind, Held, Link, Operation, Sou
 use fastbrowse_core::origins::origin_of;
 use fastbrowse_core::page::json as json_document;
 use fastbrowse_core::page::{
-    ActResult, Action, Between, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog,
+    ActResult, Action, Between, Block, BlockKind, CaptchaSolve, Capture, Control, DOWNLOAD_SOURCE, Dialog, Download,
     FillReceiver, ItemPlace, Media, Observation, Page, PageResult, PathItem,
 };
 use fastbrowse_core::py::datetime::DateTime;
@@ -40,7 +40,7 @@ use crate::PdfUnread;
 use crate::cdp::secs;
 use crate::error::{BrowserError, Failure};
 use crate::pdf::PARSE_SECONDS;
-use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, py_json};
+use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, SNAPSHOT_UNINSTALLED, py_json};
 use crate::urlsplit::urlsplit;
 use scripts::py_float;
 
@@ -693,19 +693,6 @@ fn control_from_raw(
     }
 }
 
-/// A byte count in the unit a person reads it in.
-fn bytes_of(count: u64) -> String {
-    let units = ["B", "KiB", "MiB", "GiB"];
-    let mut size = count as f64;
-    for (index, unit) in units.iter().enumerate() {
-        if size < 1024.0 || index == units.len() - 1 {
-            return if index == 0 { format!("{size:.0} {unit}") } else { format!("{size:.1} {unit}") };
-        }
-        size /= 1024.0;
-    }
-    format!("{size:.1} GiB")
-}
-
 fn combine_page_keys(mut keys: Vec<String>) -> String {
     keys.sort();
     sha256_hex(&keys.join("|"))
@@ -948,17 +935,9 @@ impl CdpPage {
                     ));
                 }
                 for refused in self.session.pending_download_refusals() {
-                    let why = match refused.reason {
-                        Refusal::TooLarge { size_bytes, limit_bytes } => format!(
-                            "The file is {} and this run keeps downloads up to {}",
-                            bytes_of(size_bytes),
-                            bytes_of(limit_bytes)
-                        ),
-                        Refusal::Failed => "The browser could not hand over or store the file".to_owned(),
-                    };
                     notices.push_str(&format!(
-                        "\n\n[Download not kept: {} from {}] {why}; nothing was saved.",
-                        refused.name, refused.url,
+                        "\n\n[Download not kept: {} from {}] {}; nothing was saved.",
+                        refused.name, refused.url, refused.reason,
                     ));
                 }
                 for unread in self.session.pending_download_unread() {
@@ -978,12 +957,6 @@ impl CdpPage {
                         unread.name, unread.url,
                     ));
                 }
-            }
-            // Repeated on every look, not handed out once as the notices above are: a file can land after its
-            // action's receipt, and an observation the driver is never shown would take a one-time line with it.
-            let saved = self.session.saved_files();
-            if !saved.is_empty() {
-                notices.push_str(&format!("\n\n[Saved in this run's downloads: {}]", saved.join(", ")));
             }
             viewport_text.push_str(&notices);
             let response_status = match main {
@@ -2373,6 +2346,10 @@ fn seam<T>(result: Result<T, BrowserError>) -> PageResult<T> {
 impl Page for CdpPage {
     fn artifacts(&self) -> Vec<Artifact> {
         CdpPage::artifacts(self)
+    }
+
+    fn downloads(&self) -> Vec<Download> {
+        self.session.downloads()
     }
 
     fn keep_capture<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, PageResult<Option<Artifact>>> {

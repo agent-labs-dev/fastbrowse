@@ -689,9 +689,12 @@ which `Fetch` lets through as a page; for either, `Page.downloadWillBegin` trigg
 it (a network address is requested again with the frame's cookies; Chrome follows the attribute only on the frame's own origin), in an isolated world its scripts cannot reach, in chunks of at most 16 MiB (each reply fits the extension relay's frame limit), checked against the blob's size and
 the same ceiling; its name is the event's `suggestedFilename`, and a page that will not hand the blob over is a refusal.
 A repeated download is the same name or address and the same bytes; a blob's fresh address on every export does not make it new.
-Every observation lists the names of the files kept so far (`[Saved in this run's downloads: ...]`), because an image
-has no text to show and a page script's export changes nothing on screen. An action during which a save lands names it in
-its receipt; one that lands later is in the next look.
+The session lists every download it resolves (`Page::downloads`), and the driver is told each once, as a notice in its
+next turn, whichever action it landed during or between: an image has no text to show and a page script's export changes
+nothing on screen. The name is the page's, so it is quoted and escaped. The told file is kept in the step history Jev
+and the answer check read, and a done written before the driver was told of one is held once. A save counts as the
+action's progress only when it is new and came from an address the run's input moved to, so a file the page saves by
+itself, a refusal and a second copy do not. A canvas export that finishes after the click's task is told but not counted.
 A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run
 that clicked an export it could not hold says the file was not saved instead of reporting success. The
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced

@@ -1,78 +1,99 @@
-//! A file the page's own script makes and saves (a canvas or blob export) has no link and changes nothing on screen.
-//! The run keeps it, so both the click's receipt and the next look name it.
+//! The session records every file a page offers to save, however it was made, and which of them the run's input saved.
 
 mod common;
 mod dispatch_support;
+
+use std::time::Instant;
 
 use common::{Harness, chrome, eval_active, find, harness_on, wait_until};
 use dispatch_support::action;
 use fastbrowse_browser::session::SessionOptions;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::Operation;
-use fastbrowse_core::page::Action;
+use fastbrowse_core::page::Saved;
 
-const SAVED: &str = "[Saved in this run's downloads: export.png]";
-
-/// A page whose one button saves `export.png`: a canvas export `delay_ms` after the click, or with none, a blob made
-/// and saved inside the click itself.
-async fn exporting(delay_ms: Option<u32>) -> Option<Harness> {
+/// A page whose body is `body`, with `save(name)` to save a small blob under that name as a page's script does.
+async fn page(body: &str) -> Option<Harness> {
     let h = harness_on(chrome()?.clone(), Config::default(), SessionOptions::default()).await?;
     h.goto("").await;
-    let save = "(blob) => { const link = document.createElement('a'); link.download = 'export.png'; \
-                link.href = URL.createObjectURL(blob); link.click(); }";
-    let export = match delay_ms {
-        Some(delay) => format!("setTimeout(() => document.createElement('canvas').toBlob(save), {delay})"),
-        None => "save(new Blob(['png']))".to_owned(),
-    };
     let script = format!(
-        "document.body.innerHTML = \"<button id='save'>Export</button>\"; const save = {save}; \
-         document.getElementById('save').onclick = () => {export};"
+        "document.body.innerHTML = {}; window.save = (name) => {{ const link = document.createElement('a'); \
+         link.download = name; link.href = URL.createObjectURL(new Blob(['png'])); link.click(); }};",
+        serde_json::Value::from(body)
     );
     eval_active(h.page.session(), &format!("(() => {{ {script} }})()")).await;
     Some(h)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_file_the_page_script_saves_is_named_to_the_run() {
-    let Some(h) = exporting(Some(0)).await else { return };
-    let before = h.session.downloads_settled();
+async fn click(h: &Harness, label: &str) -> fastbrowse_core::page::ActResult {
     let obs = h.observe().await;
-    h.page.act(&action(Operation::Click, find(&obs, "Export")), &obs).await.expect("act");
+    h.page.act(&action(Operation::Click, find(&obs, label)), &obs).await.expect("act")
+}
+
+async fn settled(h: &Harness, count: u32) {
     let session = &h.session;
-    wait_until(move || async move { session.downloads_settled() > before }, 10.0).await;
-    let seen = [h.observe().await, h.observe().await];
-    h.close().await;
-    for look in seen {
-        assert!(look.viewport_text.contains(SAVED), "{}", look.viewport_text);
-    }
+    wait_until(move || async move { session.downloads_settled() >= count }, 10.0).await;
+}
+
+fn told(h: &Harness) -> Vec<(String, Saved)> {
+    h.session.downloads().into_iter().map(|download| (download.name, download.outcome)).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_the_receipt_of_a_click_that_saves_a_file_names_it() {
-    let Some(h) = exporting(None).await else { return };
-    let obs = h.observe().await;
-    let result = h.page.act(&action(Operation::Click, find(&obs, "Export")), &obs).await.expect("act");
+async fn test_a_file_saved_by_the_click_is_progress_and_the_same_file_again_is_not() {
+    let Some(h) = page("<button onclick=\"save('export.png')\">Export</button>").await else { return };
+    let first = click(&h, "Export").await;
+    settled(&h, 1).await;
+    let second = click(&h, "Export").await;
+    settled(&h, 2).await;
+    let downloads = told(&h);
     h.close().await;
-    let detail = result.detail.unwrap_or_default();
-    assert!(detail.contains("export.png"), "the click's receipt does not name the file: {detail:?}");
-    assert!(result.page_changed, "a saved file is what the click did");
+    assert!(first.page_changed, "a new file is what the click did");
+    assert!(!second.page_changed, "saving an identical file again must not renew progress");
+    assert_eq!(downloads, [("export.png".into(), Saved::Kept), ("export.png".into(), Saved::Again)]);
 }
 
-/// An export that finishes after the click's receipt is named by the action it lands during, and on the look after.
+/// The page saves on its own while the run clicks something else: the file is recorded, and the click did nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_slow_export_is_named_once_it_lands() {
-    let Some(h) = exporting(Some(3000)).await else { return };
-    let before = h.session.downloads_settled();
+async fn test_a_file_the_page_saves_by_itself_is_not_the_clicks_progress() {
+    let body = "<button onclick=\"\">Idle</button><a href='#' onclick='return false'>Stay</a>";
+    let Some(h) = page(body).await else { return };
     let obs = h.observe().await;
-    h.page.act(&action(Operation::Click, find(&obs, "Export")), &obs).await.expect("act");
-    let early = h.observe().await;
-    assert!(!early.viewport_text.contains("export.png"), "the export landed before the look: make it slower");
-    let waited = h.page.wait(&Action::new(Operation::Wait), &early, 8.0).await.expect("wait");
-    let session = &h.session;
-    wait_until(move || async move { session.downloads_settled() > before }, 10.0).await;
-    let seen = h.observe().await;
+    eval_active(h.page.session(), "setTimeout(() => save('timer.png'))").await;
+    settled(&h, 1).await;
+    let result = h.page.act(&action(Operation::Click, find(&obs, "Idle")), &obs).await.expect("act");
+    let downloads = told(&h);
     h.close().await;
-    assert!(seen.viewport_text.contains(SAVED), "{}", seen.viewport_text);
-    let detail = waited.detail.unwrap_or_default();
-    assert!(detail.contains("export.png"), "the wait it landed during does not name it: {detail:?}");
+    assert!(!result.page_changed);
+    assert_eq!(downloads, [("timer.png".into(), Saved::Kept)]);
+}
+
+/// A canvas export finishes after the click's own task, so nothing says the click made it. It is recorded all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_later_export_is_recorded_when_it_lands() {
+    let body = "<button onclick=\"window.go = () => document.createElement('canvas').toBlob(() => save('late.png'))\">\
+                Export</button>";
+    let Some(h) = page(body).await else { return };
+    click(&h, "Export").await;
+    assert_eq!(h.session.downloads_settled(), 0);
+    eval_active(h.page.session(), "go()").await;
+    settled(&h, 1).await;
+    let downloads = told(&h);
+    h.close().await;
+    assert_eq!(downloads, [("late.png".into(), Saved::Kept)]);
+}
+
+/// The input watch reports the link's address and the file arrives from another: left at the first, the download
+/// counted as still on its way, and later waits sat out their whole timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_redirected_download_leaves_nothing_to_wait_for() {
+    let Some(h) = page("<a download href='/moved-download'>Fetch file</a>").await else { return };
+    let result = click(&h, "Fetch file").await;
+    settled(&h, 1).await;
+    let asked = Instant::now();
+    assert!(!h.session.download_settled(1, 30.0).await);
+    let waited = asked.elapsed();
+    h.close().await;
+    assert!(result.page_changed, "a redirected file is still the click's");
+    assert!(waited.as_secs() < 5, "waited {waited:?} for a download that had landed");
 }

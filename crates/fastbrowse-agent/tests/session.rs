@@ -12,7 +12,9 @@ use fastbrowse_core::llm::ExternalLlm;
 use fastbrowse_core::models::{
     Approval, Artifact, CostBasis, CostComponent, CostLine, Limits, Operation, SecretRef, SecretResolver, Status,
 };
-use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, FillReceiver, Observation, Page};
+use fastbrowse_core::page::{
+    ActResult, Action, BrowserError, Capture, Control, Download, FillReceiver, Observation, Page, Saved,
+};
 use fastbrowse_core::protocol::{
     SessionAction, SessionActionOutcome, SessionClaim, SessionGiveUpStatus, SessionStopReason,
 };
@@ -93,11 +95,18 @@ struct MockPage {
     index: Mutex<usize>,
     actions: Mutex<Vec<Action>>,
     withheld: Mutex<bool>,
+    downloads: Mutex<Vec<Download>>,
 }
 
 impl MockPage {
     fn new(pages: Vec<Observation>) -> Self {
-        Self { pages: Mutex::new(pages), index: Mutex::new(0), actions: Mutex::default(), withheld: Mutex::new(false) }
+        Self {
+            pages: Mutex::new(pages),
+            index: Mutex::new(0),
+            actions: Mutex::default(),
+            withheld: Mutex::new(false),
+            downloads: Mutex::default(),
+        }
     }
 
     fn current(&self) -> Observation {
@@ -182,6 +191,10 @@ impl Page for MockPage {
 
     fn artifacts(&self) -> Vec<Artifact> {
         vec![]
+    }
+
+    fn downloads(&self) -> Vec<Download> {
+        self.downloads.lock().unwrap().clone()
     }
 
     fn document_changed<'a>(&'a self, _before: &'a Observation) -> BoxFuture<'a, Result<bool, BrowserError>> {
@@ -530,4 +543,42 @@ async fn external_session_runs_consecutive_reads_before_stopping_at_following_ac
     assert_eq!(acted.stop_reason, SessionStopReason::Refused);
     assert_eq!(acted.stopped_at, Some(2));
     assert!(mock.actions.lock().unwrap().is_empty(), "Click behind reads must not run");
+}
+
+/// Files that land between an external driver's calls are told on the next page it is given, each once, whether
+/// that call was an action or a done.
+#[tokio::test]
+async fn external_session_is_told_of_each_saved_file_once() {
+    let page =
+        obs("https://edit.test/", "doc1", "Editor", vec![Control::new("main:1", "button", "Zoom", [Operation::Click])]);
+    let mock = Arc::new(MockPage::new(vec![page]));
+    let jev = Arc::new(ScriptedDecision::new(0.0).with("reports", 0.9));
+    let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm));
+    let (mut session, _) =
+        AgentSession::open(agent, "sess-files".into(), "Export the image.", RunOptions::default()).await.unwrap();
+    let saved = |name: &str, outcome| Download { name: name.into(), outcome };
+    let told = |notices: &[String]| -> Vec<String> {
+        notices.iter().filter(|notice| notice.starts_with("Note: the run ")).cloned().collect()
+    };
+
+    mock.downloads
+        .lock()
+        .unwrap()
+        .extend([saved("export.png", Saved::Kept), saved("big.mov", Saved::Refused("The file is 2.0 GiB".into()))]);
+    let refused = session.done(vec![], false, None, vec![]).await.unwrap();
+    assert!(!refused.accepted, "a done written before the files were told is held");
+    assert_eq!(
+        told(&refused.page.unwrap().notices),
+        [
+            "Note: the run saved a file to its downloads: 'export.png'",
+            "Note: the run did not keep a file the page offered, and nothing was saved: 'big.mov'. The file is 2.0 GiB",
+        ]
+    );
+
+    let acted = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
+    assert!(told(&acted.page.notices).is_empty(), "{:?}", acted.page.notices);
+
+    mock.downloads.lock().unwrap().push(saved("second.png", Saved::Kept));
+    let acted = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
+    assert_eq!(told(&acted.page.notices), ["Note: the run saved a file to its downloads: 'second.png'"]);
 }
