@@ -1852,7 +1852,7 @@ impl Agent {
         // words (#1631).
         let mut out = Text::default();
         let quote = |out: &mut Text, text: &str| out.push_plain(&self.redact(text));
-        for entry in state.history.iter().skip(state.chat.reported) {
+        for (index, entry) in state.history.iter().enumerate().skip(state.chat.reported) {
             out.push_rule("- ");
             match entry.operation {
                 Some(operation) => out.push_rule(operation.as_str()),
@@ -1865,6 +1865,22 @@ impl Agent {
             out.push_rule(": ");
             out.push_rule(entry.outcome.as_str());
             out.push_rule(if entry.page_changed { ", the page changed" } else { ", the page did not change" });
+            if let Some((start, end)) = entry.timing {
+                out.push(&Text::default().rule("; step took ").number((end - start).as_millis() as usize).rule(" ms"));
+                if entry.operation == Some(Operation::Wait)
+                    && let Some(prior) = state.history[..index].iter().rev().find(|step| step.acted())
+                    && let (Some((began, _)), Some(operation)) = (prior.timing, prior.operation)
+                {
+                    out.push(
+                        &Text::default()
+                            .rule(", ")
+                            .number((end - began).as_millis() as usize)
+                            .rule(" ms since the ")
+                            .rule(operation.as_str())
+                            .rule(" step began"),
+                    );
+                }
+            }
             // A send whose reply never showed may still have reached the site: a driver that saw nothing change sent a
             // submission again each time it picked it (#516), and nothing in code stops an authorized repeat.
             if entry.commit.is_some() && !entry.page_changed {

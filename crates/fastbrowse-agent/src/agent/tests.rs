@@ -9334,3 +9334,23 @@ mod stopped_revisit;
 
 #[path = "tests/stopped_frame_context.rs"]
 mod stopped_frame_context;
+
+#[test]
+fn action_feedback_reports_observed_time_across_waits() {
+    use std::time::{Duration, Instant};
+
+    let agent = agent();
+    let mut state = run_state();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut click = executed(Some(Operation::Click), Some("Start"), false);
+    click.timing = Some((start, at(200)));
+    state.history.push(click);
+    agent.results(&mut state);
+    let mut wait = executed(Some(Operation::Wait), None, true);
+    wait.timing = Some((at(1500), at(5000)));
+    state.history.push(wait);
+    let text = agent.redactor().mask_text(&agent.results(&mut state));
+    assert!(text.contains("step took 3500 ms"), "{text}");
+    assert!(text.contains("5000 ms since the click step began"), "{text}");
+}

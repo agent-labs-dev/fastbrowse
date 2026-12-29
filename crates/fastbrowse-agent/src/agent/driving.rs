@@ -311,6 +311,7 @@ impl Agent {
         };
         state.drew = None;
         let raw = self.raw().unwrap_or_else(|| observation.clone());
+        let dispatched_at = Instant::now();
         let acted = {
             let dispatched = async {
                 if action.operation == Operation::Wait {
@@ -346,6 +347,7 @@ impl Agent {
         {
             result = retried;
         }
+        let responded_at = Instant::now();
         let executed = result.outcome == StepOutcome::Executed;
         if action.operation == Operation::Navigate
             && result.outcome == StepOutcome::Failed
@@ -488,6 +490,7 @@ impl Agent {
             text: typed,
             before,
             effect: effect_now,
+            timing: executed.then_some((dispatched_at, responded_at)),
             put: put_now,
             pictured: std::mem::take(&mut state.pictured),
             setting: setting.then_some(true),

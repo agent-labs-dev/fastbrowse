@@ -452,6 +452,16 @@ fn opt_i64(value: &Value) -> Result<Option<i64>, BrowserError> {
     }
 }
 
+fn scroll_detail(scope: &str, axis: &str, before: f64, after: f64, extent: Option<f64>) -> String {
+    let boundary = match extent {
+        Some(0.0) => " (no scroll range)",
+        Some(_) if after == 0.0 => " (at start)",
+        Some(limit) if after.abs() == limit => " (at end)",
+        _ => "",
+    };
+    format!("{scope} {axis} scroll: {before} -> {after} px{boundary}")
+}
+
 impl CdpPage {
     /// Dispatch at most once. Returns STALE or COVERED without dispatching when guards fail. A WAIT dispatched here
     /// lasts one armed watch at most; [`CdpPage::wait`] gives it the run's remaining time.
@@ -675,6 +685,15 @@ impl CdpPage {
             }
             _ => false,
         };
+        // A wheel can land on a nested panel. Compare the document itself across the settle and name it explicitly.
+        let wheel = if matches!(action.operation, Operation::Scroll | Operation::ScrollUp)
+            && target.is_none()
+            && self.session.pending_dialog().is_none()
+        {
+            self.evaluate(&active, "[performance.timeOrigin, scrollY]").await.ok()
+        } else {
+            None
+        };
         let dispatched = if action.operation == Operation::Wait {
             let seen = self.await_change(wait_seconds).await?;
             waited = Some(seen);
@@ -794,6 +813,23 @@ impl CdpPage {
                 landed: None,
                 no_click: false,
             });
+        }
+        let mut detail = detail;
+        if let Some(before) = wheel
+            && detail.is_none()
+            && self.session.pending_dialog().is_none()
+            && let Ok(after) = self
+                .evaluate(
+                    &active,
+                    "(() => { const e = document.scrollingElement; return e && \
+                [performance.timeOrigin, scrollY, e.scrollHeight - e.clientHeight]; })()",
+                )
+                .await
+            && before[0] == after[0]
+            && let (Some(from), Some(to)) = (before[1].as_f64(), after[1].as_f64())
+        {
+            changed |= from != to;
+            detail = Some(scroll_detail("page", "vertical", from, to, after[2].as_f64()));
         }
         let moved = self.moved_by_input(document);
         if !changed
@@ -1788,20 +1824,28 @@ impl CdpPage {
             let script = format!(
                 "(() => {{ const r = window.__fastbrowse, e = r?.nodes.get({local_id}), \
                  axis = r?.scrollAxes.get({local_id}); if (!e?.isConnected || !axis) return false; \
-                 e.scrollBy({{left: axis === 'x' ? e.clientWidth * {direction} : 0, \
-                 top: axis === 'y' ? e.clientHeight * {direction} : 0, behavior: 'instant'}}); return true; }})()"
+                 const x = axis === 'x', before = x ? e.scrollLeft : e.scrollTop; \
+                 e.scrollBy({{left: x ? e.clientWidth * {direction} : 0, \
+                 top: x ? 0 : e.clientHeight * {direction}, behavior: 'instant'}}); \
+                 return [x, before, x ? e.scrollLeft : e.scrollTop, \
+                 x ? e.scrollWidth - e.clientWidth : e.scrollHeight - e.clientHeight]; }})()"
             );
             // A scroll area the page redrew away is a stale target, as a disconnected click target is: raised as an
             // error, it ended the run where a click on the same page was told back and tried again.
             self.sends(Sent::Acted);
-            if !truthy(&self.evaluate(session_id, &script).await?) {
+            let measured = self.evaluate(session_id, &script).await?;
+            if measured == false {
                 return Ok((
                     StepOutcome::Stale,
                     Some("scroll target is no longer an indexed scroll area".into()),
                     None,
                 ));
             }
-            return Ok((StepOutcome::Executed, None, None));
+            let (horizontal, before, after, extent): (bool, f64, f64, f64) =
+                serde_json::from_value(measured).map_err(|_| bad("scroll measurement"))?;
+            let axis = if horizontal { "horizontal" } else { "vertical" };
+            let detail = scroll_detail("area", axis, before, after, Some(extent));
+            return Ok((StepOutcome::Executed, Some(detail), None));
         }
         let session_id = self.session.active_session_id()?;
         let delta = if operation == Operation::ScrollUp { -560 } else { 560 };
@@ -3136,6 +3180,20 @@ fn focus_script(prepare_fill: bool, secret: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_feedback_distinguishes_an_unmoved_scroller_from_a_boundary() {
+        assert_eq!(scroll_detail("page", "vertical", 50.0, 50.0, Some(100.0)), "page vertical scroll: 50 -> 50 px");
+        assert_eq!(
+            scroll_detail("area", "horizontal", 50.0, 100.0, Some(100.0)),
+            "area horizontal scroll: 50 -> 100 px (at end)"
+        );
+        assert_eq!(
+            scroll_detail("page", "vertical", 10.0, 0.0, Some(100.0)),
+            "page vertical scroll: 10 -> 0 px (at start)"
+        );
+        assert_eq!(scroll_detail("area", "horizontal", -10.0, 0.0, None), "area horizontal scroll: -10 -> 0 px");
+    }
 
     #[test]
     fn a_chord_may_press_the_plus_key() {
