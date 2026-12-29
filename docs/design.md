@@ -685,13 +685,19 @@ Verified over raw CDP against local headless Chrome and a Browser Use cloud brow
 
 A frame with no session of its own takes input through its parent's process, so each pointer gesture measures where
 the frame is drawn just before it sends: the four corners of the frame element's content box from `DOM.getBoxModel`,
-which hold its border, padding and any transform. A point scrolled out of view is brought in with
-`DOM.scrollIntoViewIfNeeded` on the frame element, and before a press `DOM.getNodeForLocation` must find the point in
-that frame, since a hit test run inside it sees nothing the documents around it draw over it. The measurement is not
-kept: any move, scroll or script can redraw the frame. A run limited to certain sites gives a frame outside them no
-session, so none of its controls or text are read. Over the extension, the four methods are best-effort: a copy that does
-not relay them leaves such a frame unread. A frame in a process of its own takes input in its own session, so an
-overlay drawn over it by the page around it does not stop a press on its control.
+which hold its border, padding, scale and rotation. A perspective transform leaves the corners no parallelogram, and
+nothing is pressed into such a frame. A point scrolled out of view is brought in with `DOM.scrollIntoViewIfNeeded` on
+the frame element, and before a press `DOM.getNodeForLocation` must find the point in that frame, since a hit test run
+inside it sees nothing the documents around it draw over it. The measurement is not kept: any move, scroll or script
+can redraw the frame. No drag starts or ends in such a frame, since the page around it could redraw it while the button
+is held; it is refused before any press.
+
+A run limited to certain sites gives a frame no session unless both its origin and the address its document came from
+are within them, so none of its controls or text are read and no press is aimed into it.
+
+The extension relays none of the methods that say where a frame is drawn, so over it such a frame is left unread. A
+frame in a process of its own takes input in its own session, so an overlay drawn over it by the page around it does not
+stop a press on its control.
 
 Network downloads arrive whole over the DevTools socket, so a session keeps them up to `Config.max_download_bytes`
 (512 MiB by default) and refuses a response whose stated `Content-Length` is larger without reading it. A `blob:` or

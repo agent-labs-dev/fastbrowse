@@ -38,21 +38,12 @@ pub const MIN_EXTENSION_VERSION: &str = "0.1.2";
 
 /// Methods a run sends best-effort, which an older copy lacks and the run still works without. Each is logged as a
 /// warning when the extension does not relay it, never a reason to refuse the run before it starts.
-pub const BEST_EFFORT: [&str; 6] = [
+pub const BEST_EFFORT: [&str; 2] = [
     // Older Store copies release interception when closing the run detaches chrome.debugger instead.
     "Fetch.disable",
     // Only adds the chooser a page opens from a script: the session sends it and runs on when it is refused.
     "Page.setInterceptFileChooserDialog",
-    // Where a same-site, cross-origin frame is drawn: without all four, such a frame is left unread.
-    FRAME_GEOMETRY[0],
-    FRAME_GEOMETRY[1],
-    FRAME_GEOMETRY[2],
-    FRAME_GEOMETRY[3],
 ];
-
-/// The methods that map a point of a frame with no CDP session of its own onto its page.
-pub const FRAME_GEOMETRY: [&str; 4] =
-    ["DOM.getBoxModel", "DOM.getFrameOwner", "DOM.getNodeForLocation", "DOM.scrollIntoViewIfNeeded"];
 
 /// What a connected browser's host writes next to its socket once it is listening, so a run can find it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,6 +349,11 @@ mod tests {
                     }
                 }
             }
+        }
+        // Sent only to a host that says where a frame is drawn, which this one does not.
+        const { assert!(super::super::shim::CAPABILITIES.hides_frame_geometry) };
+        for method in ["DOM.getBoxModel", "DOM.getFrameOwner", "DOM.getNodeForLocation", "DOM.scrollIntoViewIfNeeded"] {
+            sent.remove(method);
         }
         let domains = super::super::shim::ENABLED_DOMAINS.iter().map(|domain| format!("{domain}.enable"));
         sent.extend(domains);
