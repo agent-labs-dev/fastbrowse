@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head><title>Widget</title></head>
+<body style="margin:0">
+  <button id="far" style="position:absolute; left:200px; top:150px; width:120px; height:40px">Frame button</button>
+  <button id="pick" style="position:absolute; left:20px; top:20px">Pick file</button>
+  <button id="blob" style="position:absolute; left:20px; top:60px">Open blob</button>
+  <canvas aria-label="Drawing pad" width="100" height="100" style="position:absolute; left:20px; top:100px; background:#ddd"></canvas>
+  <output style="position:absolute; left:130px; top:100px"></output>
+  <script>
+    const pad = document.querySelector('canvas');
+    const at = event => event.offsetX + ',' + event.offsetY;
+    pad.addEventListener('pointerdown', event => { document.querySelector('output').textContent = 'Stroke ' + at(event); });
+    pad.addEventListener('pointerup', event => { document.querySelector('output').textContent += ' to ' + at(event); });
+    document.getElementById('blob').addEventListener('click', () => {
+      location = URL.createObjectURL(new Blob(['<button>Blob button</button>'], { type: 'text/html' }));
+    });
+    let presses = 0;
+    document.getElementById('far').addEventListener('click', event => { event.target.textContent = 'Clicked ' + ++presses; });
+    document.getElementById('pick').addEventListener('click', () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.click();
+    });
+  </script>
+</body>
+</html>

@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use crate::PdfUnread;
-use crate::cdp::secs;
+use crate::cdp::{secs, split_frame};
 use crate::error::{BrowserError, Failure};
 use crate::pdf::PARSE_SECONDS;
 use crate::session::{BrowserSession, CAPTURE_JS, LISTENERS_UNREAD, Refusal, SNAPSHOT_UNINSTALLED, py_json};
@@ -554,6 +554,9 @@ pub(crate) struct PageState {
     pub(crate) no_click: bool,
     /// What the action under way has sent, which decides what can be said of it when its document goes away.
     pub(crate) sent: act::Sent,
+    /// The target frame's session and fingerprint as the action found it, for a frame that is not the tab's own
+    /// document: the tab's fingerprint holds nothing of it.
+    pub(crate) frame_before: Option<(String, String)>,
 }
 
 pub struct CdpPage {
@@ -1312,6 +1315,8 @@ impl CdpPage {
     async fn report_unread_frame(&self, session_id: &str, seconds: f64) {
         let frame = self.session.frame_sessions().into_iter().find(|(_, session)| session == session_id);
         let origin = match &frame {
+            // A frame with no session of its own is no target to ask about.
+            Some((frame, _)) if split_frame(session_id).1.is_some() => self.session.frame_origin(frame),
             Some((frame, _)) => timeout(
                 secs(FRAME_RETRY_SECONDS),
                 self.session.send("Target.getTargetInfo", json!({"targetId": frame}), None),
