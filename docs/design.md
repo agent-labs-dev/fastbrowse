@@ -55,10 +55,18 @@ When the task rules out downloading, a control the page says downloads a file is
 rules out changing anything, a fill, a select or a click on a setting control (a checkbox, radio, switch,
 option, or any control that reports a checked state) is refused. Typing into a search box is exempt, since searching is how a read-only task finds things.
 A task that calls itself read-only without saying to change nothing can still ask for what a page shows only after a
-choice, such as free slots once a service is ticked. Each such edit is put to Jev, from the control, its context and
-the value, with no page text: it goes ahead only if it just picks what the page shows next, is not kept by the site and
-commits to nothing. A setting, a held slot, a basket or personal details are refused, and so is anything Jev is unsure
-of. The irreversible-action gate still asks about the step.
+choice, such as free slots once a service is ticked. A secret, and a field the page declares takes a credential, a
+payment or a personal detail (a password, email or telephone input, or an HTML autofill token for one), is refused in
+code. A postal code is not one of these unless the page declares it part of a shipping or billing address, since branch
+look-ups ask for it. Every other edit is put to Jev as two questions in one request: whether it only picks what the page
+shows next, and whether the site stores it. It goes ahead only on a yes to the first and a no to the second, so a setting,
+a time slot, a basket or an unanswered question refuses it, authorized or not. Jev is told what the page declares about
+the control (role, input type, name, autofill token, form method and address, the controls beside it, its state and the
+new value) and not its description or the form's text. Labels, headings, names and values are still the page's own words,
+and a page that saves by script declares nothing a question could read, so this rests on Jev's judgment.
+A click or a key press is then asked about by the irreversible-action gate as any other is, and one it judges
+irreversible is refused. A fill or a select has no such gate: when the task forbids something only in some state of the
+page, the edit gate checks that state itself.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
 whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about

@@ -9061,5 +9061,3 @@ mod stopped_revisit;
 
 #[path = "tests/stopped_frame_context.rs"]
 mod stopped_frame_context;
-
-mod jev_table;

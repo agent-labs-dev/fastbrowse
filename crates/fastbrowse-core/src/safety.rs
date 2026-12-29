@@ -1050,7 +1050,8 @@ pub fn declared_facts(control: &Control, controls: &[Control]) -> Text {
         }
     };
     // Only a submit button or a text field states what a form sends, so a checkbox or list takes it from one of those.
-    // The form's text is left out: it is the page's prose, and would argue for itself.
+    // The form's text and label are left out: they are the page's prose, and a form with no submit button is labelled
+    // with all of it.
     if control.form_id.is_some()
         && let Some(sends) = with.iter().find_map(|c| c.submit_semantics.as_deref())
         && let Ok(sends) = serde_json::from_str::<Value>(sends)
@@ -1060,8 +1061,6 @@ pub fn declared_facts(control: &Control, controls: &[Control]) -> Text {
         facts.push_plain(&said("method"));
         facts.push_rule(" to ");
         facts.push_plain(&said("action"));
-        facts.push_rule(", with the control labelled ");
-        facts.push_plain(&said("label"));
         facts.push_rule(".\n");
     }
     let mut others = with.iter().filter(|c| c.id != control.id).peekable();
@@ -2943,7 +2942,8 @@ mod tests {
     fn test_the_shows_only_question_names_what_a_look_up_never_does() {
         let shows = serde_json::to_value(shows_only_question(&Text::default())).unwrap();
         let no = shows["false"].to_string();
-        for kept in ["setting", "particular time of day", "basket", "personal or contact details", "says not to", "cannot be"]
+        for kept in
+            ["setting", "particular time of day", "basket", "personal or contact details", "says not to", "cannot be"]
         {
             assert!(no.contains(kept), "{kept}: {no}");
         }
