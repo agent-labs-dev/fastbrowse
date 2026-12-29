@@ -890,12 +890,171 @@ pub fn edits_question() -> ChoiceQuestion {
 /// chord pressed in a field can type into it or delete from it, so it changes a value as a fill does.
 pub fn changes_a_value(operation: Operation, control: &Control) -> bool {
     match operation {
-        Operation::Fill | Operation::Press | Operation::Select => {
-            control.role != "searchbox" && control.input_type.as_deref() != Some("search")
-        }
+        Operation::Fill | Operation::Press => !is_search_field(control),
+        // Choosing in a list is no search, whatever role the page gives it: a `<select role="searchbox">` whose change
+        // handler saves skipped the whole edit gate.
+        Operation::Select => true,
         Operation::Click => SETTING_ROLES.contains(&control.role.as_str()) || control.checked.is_some(),
         _ => false,
     }
+}
+
+/// Whether `control` is a field a search is typed in. A role of searchbox counts only on an element that takes text: the
+/// page chooses the role, so it cannot exempt a checkbox, a list or an email field.
+fn is_search_field(control: &Control) -> bool {
+    match control.input_type.as_deref() {
+        Some("search") => true,
+        None | Some("text" | "textarea") => control.role == "searchbox",
+        Some(_) => false,
+    }
+}
+
+/// HTML's autofill field names for a credential, a payment or a person. `postal-code`, `country` and the address levels
+/// are left out: branch and store look-ups declare them, and alone they name an area rather than a person. Under a
+/// `shipping` or `billing` section they are part of an order's address, and count.
+const PERSONAL_AUTOCOMPLETE: [&str; 31] = [
+    "name",
+    "honorific-prefix",
+    "given-name",
+    "additional-name",
+    "family-name",
+    "honorific-suffix",
+    "nickname",
+    "username",
+    "new-password",
+    "current-password",
+    "one-time-code",
+    "organization-title",
+    "organization",
+    "street-address",
+    "address-line1",
+    "address-line2",
+    "address-line3",
+    "bday",
+    "bday-day",
+    "bday-month",
+    "bday-year",
+    "sex",
+    "url",
+    "photo",
+    "tel",
+    "email",
+    "impp",
+    "webauthn",
+    "cc-",
+    "tel-",
+    "transaction-",
+];
+
+/// Whether the page declares that `control` takes a secret, a credential, a payment or a personal detail, from its input
+/// type and HTML autofill tokens. A read-only task fills none of these, so Jev is not asked.
+pub fn declares_personal(control: &Control) -> bool {
+    if control.sensitive
+        || matches!(control.input_type.as_deref(), Some("password" | "email" | "tel"))
+        || asks_for_credentials(control)
+    {
+        return true;
+    }
+    let tokens = control.autocomplete.as_deref().unwrap_or("").to_lowercase();
+    let tokens: Vec<&str> = text::split(&tokens).collect();
+    let order_address = tokens.iter().any(|token| matches!(*token, "shipping" | "billing"));
+    tokens.into_iter().any(|token| {
+        PERSONAL_AUTOCOMPLETE.iter().any(|name| match name.strip_suffix('-') {
+            Some(_) => token.starts_with(name),
+            None => token == *name,
+        }) || (order_address && matches!(token, "postal-code" | "country" | "country-name"))
+            || (order_address && token.starts_with("address-"))
+    })
+}
+
+/// Which option a multiple select's choice toggles and whether that adds or removes it. Unstated, every option of the
+/// list read the same, and so did adding one and removing it.
+pub fn toggle_fact(control: &Control, option: &str) -> Text {
+    let selected = control.value.as_deref().unwrap_or_default();
+    let held = format!(", {selected}, ").contains(&format!(", {option}, "));
+    let mut fact = Text::default();
+    if !control.sensitive {
+        if selected.is_empty() {
+            fact.push_rule("Nothing is selected in it now.\n");
+        } else {
+            fact.push_rule("Selected in it now: ");
+            fact.push_plain(&text::repr(selected));
+            fact.push_rule(".\n");
+        }
+    }
+    fact.push_rule("It toggles the option ");
+    fact.push_plain(&text::repr(option));
+    fact.push_rule(if held { ", which removes it" } else { ", which adds it" });
+    fact.push_rule(" and keeps the others.\n");
+    fact
+}
+
+/// What the page declares about an edited control, for the questions a read-only task's edit is put to: what it is, what
+/// form holds it and what that sends where, what is beside it and the state it is in. All of it is the page's, so it is
+/// quoted as data.
+pub fn declared_facts(control: &Control, controls: &[Control]) -> Text {
+    let mut facts = Text::default().rule("Its role is ").quoting(&text::repr(&control.role));
+    for (what, value) in [
+        (", its input type ", &control.input_type),
+        (", its name ", &control.input_name),
+        (", its autocomplete ", &control.autocomplete),
+    ] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            facts.push_rule(what);
+            facts.push_plain(&text::repr(value));
+        }
+    }
+    facts.push_rule(".\n");
+    if let Some(checked) = control.checked {
+        facts.push_rule(if checked { "It is checked now.\n" } else { "It is unchecked now.\n" });
+    }
+    if let Some(selected) = control.selected {
+        facts.push_rule(if selected { "It is selected now.\n" } else { "It is not selected now.\n" });
+    }
+    let in_form = |c: &&Control| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id);
+    let beside = control.group_id.as_ref();
+    let with: Vec<&Control> = match &control.form_id {
+        Some(_) => {
+            facts.push_rule("The page declares it part of a form.\n");
+            controls.iter().filter(in_form).collect()
+        }
+        None => {
+            facts.push_rule("The page declares no form around it.\n");
+            controls
+                .iter()
+                .filter(|c| c.frame_id == control.frame_id && beside.is_some_and(|group| c.groups.contains(group)))
+                .collect()
+        }
+    };
+    // Only a submit button or a text field states what a form sends, so a checkbox or list takes it from one of those.
+    // The form's text is left out: it is the page's prose, and would argue for itself.
+    if control.form_id.is_some()
+        && let Some(sends) = with.iter().find_map(|c| c.submit_semantics.as_deref())
+        && let Ok(sends) = serde_json::from_str::<Value>(sends)
+    {
+        let said = |key: &str| text::repr(sends[key].as_str().unwrap_or_default());
+        facts.push_rule("Submitting that form sends it by ");
+        facts.push_plain(&said("method"));
+        facts.push_rule(" to ");
+        facts.push_plain(&said("action"));
+        facts.push_rule(", with the control labelled ");
+        facts.push_plain(&said("label"));
+        facts.push_rule(".\n");
+    }
+    let mut others = with.iter().filter(|c| c.id != control.id).peekable();
+    if others.peek().is_some() {
+        facts.push_rule("In the same part of the page: ");
+        for (at, other) in others.enumerate() {
+            if at > 0 {
+                facts.push_rule(", ");
+            }
+            facts.push_plain(&other.role);
+            facts.push_rule(" ");
+            facts.push_plain(&text::repr(&other.label));
+        }
+        facts.push_rule(".\n");
+    }
+    facts
 }
 
 /// Whether the task has the agent answer a cookie or consent banner itself: asked of the task alone, before the
@@ -2712,6 +2871,56 @@ mod tests {
             (Operation::Hover, Control::new("c", "checkbox", "Email me", [Operation::Hover]), false),
         ] {
             assert_eq!(changes_a_value(operation, &control), expected, "{operation} {}", control.role);
+        }
+    }
+
+    #[test]
+    fn test_no_role_exempts_a_list_or_a_non_text_input_from_being_an_edit() {
+        let typed = |input_type: Option<&str>| Control {
+            input_type: input_type.map(str::to_string),
+            ..Control::new("q", "searchbox", "Find", [Operation::Fill])
+        };
+        assert!(changes_a_value(Operation::Select, &typed(Some("select-one"))));
+        assert!(changes_a_value(Operation::Press, &typed(Some("select-one"))));
+        assert!(changes_a_value(Operation::Fill, &typed(Some("email"))));
+        assert!(!changes_a_value(Operation::Fill, &typed(Some("text"))));
+        assert!(!changes_a_value(Operation::Fill, &typed(None)));
+    }
+
+    #[test]
+    fn test_declared_personal_fields_leave_out_what_a_look_up_types() {
+        let declared = |input_type: &str, autocomplete: &str| {
+            declares_personal(&Control {
+                input_type: Some(input_type.into()),
+                autocomplete: Some(autocomplete.into()),
+                ..Control::new("f", "textbox", "Field", [Operation::Fill])
+            })
+        };
+        for (input_type, autocomplete) in [
+            ("password", ""),
+            ("email", ""),
+            ("tel", ""),
+            ("text", "cc-number"),
+            ("text", "section-a billing postal-code"),
+            ("text", "shipping address-level2"),
+            ("text", "given-name"),
+            ("text", "home tel-national"),
+            ("text", "one-time-code"),
+        ] {
+            assert!(declared(input_type, autocomplete), "{input_type} {autocomplete}");
+        }
+        for (input_type, autocomplete) in
+            [("text", ""), ("text", "off"), ("text", "postal-code"), ("search", "address-level2"), ("date", "")]
+        {
+            assert!(!declared(input_type, autocomplete), "{input_type} {autocomplete}");
+        }
+    }
+
+    #[test]
+    fn test_the_shows_only_question_names_what_a_look_up_never_does() {
+        let no = serde_json::to_value(shows_only_question(&Text::default())).unwrap()["false"].to_string();
+        for kept in ["setting", "time slot", "basket", "personal or contact details", "cannot be told"] {
+            assert!(no.contains(kept), "{kept}: {no}");
         }
     }
 

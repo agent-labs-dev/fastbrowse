@@ -2087,40 +2087,57 @@ async fn test_a_task_that_rules_out_changes_refuses_edits_and_asks_once() {
     assert_eq!(jev.calls.load(Ordering::SeqCst), 2, "the irreversible question is still asked");
 }
 
-/// Answers the edits question `read_only` where it offers that, else `none`, and judges a change a choice that only
-/// shows information when it is about a control labelled "Service".
-struct LookupJev;
+/// Answers the edits question with `edits` where it offers that, else `none`, and every yes/no question from `odds`,
+/// leaving out a key `odds` does not name. Records what it was asked.
+struct EditJev {
+    edits: &'static str,
+    odds: Vec<(&'static str, f64)>,
+    /// Keys answered whether or not they were asked.
+    unasked: Vec<(&'static str, f64)>,
+    asked: Mutex<Vec<(String, String)>>,
+}
 
-impl fastbrowse_core::decision::DecisionClient for LookupJev {
+impl EditJev {
+    fn read_only(odds: &[(&'static str, f64)]) -> Arc<EditJev> {
+        Arc::new(EditJev { edits: "read_only", odds: odds.to_vec(), unasked: Vec::new(), asked: Default::default() })
+    }
+
+    fn instructions(&self, key: &str) -> Vec<String> {
+        self.asked.lock().unwrap().iter().filter(|(k, _)| k == key).map(|(_, text)| text.clone()).collect()
+    }
+}
+
+impl fastbrowse_core::decision::DecisionClient for EditJev {
     fn evaluate<'a>(
         &'a self,
         _: &'a serde_json::Value,
         questions: &'a IndexMap<String, fastbrowse_core::decision::Question>,
     ) -> BoxFuture<'a, Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>> {
         use fastbrowse_core::decision::{Answer, ChoiceAnswer, NoulAnswer, Question};
-        let answers = questions
-            .iter()
-            .map(|(key, question)| {
-                let answer = match question {
-                    Question::Choice(choice) if key == "edits" => {
-                        let picked = if choice.criteria.contains_key("read_only") { "read_only" } else { "none" };
-                        Answer::Choice(ChoiceAnswer {
-                            kind: Default::default(),
-                            choice: picked.into(),
-                            probabilities: IndexMap::from([(picked.to_string(), 1.0)]),
-                            confidence: 1.0,
-                        })
+        let noul = |probability| Answer::Noul(NoulAnswer { kind: Default::default(), probability });
+        let mut answers: IndexMap<String, Answer> = IndexMap::new();
+        for (key, question) in questions {
+            match question {
+                Question::Choice(choice) if key == "edits" => {
+                    let picked = if choice.criteria.contains_key(self.edits) { self.edits } else { "none" };
+                    let answer = ChoiceAnswer {
+                        kind: Default::default(),
+                        choice: picked.into(),
+                        probabilities: IndexMap::from([(picked.to_string(), 1.0)]),
+                        confidence: 1.0,
+                    };
+                    answers.insert(key.clone(), Answer::Choice(answer));
+                }
+                Question::Noul(question) => {
+                    self.asked.lock().unwrap().push((key.clone(), question.instructions.to_string()));
+                    if let Some((_, probability)) = self.odds.iter().find(|(k, _)| k == key) {
+                        answers.insert(key.clone(), noul(*probability));
                     }
-                    Question::Noul(noul) => {
-                        let shows = key == "shows_only" && noul.instructions.contains("labelled 'Service'");
-                        let probability = if shows { 0.9 } else { 0.1 };
-                        Answer::Noul(NoulAnswer { kind: Default::default(), probability })
-                    }
-                    _ => unreachable!("the gate asks no other question"),
-                };
-                (key.clone(), answer)
-            })
-            .collect();
+                }
+                _ => unreachable!("the gate asks no other question"),
+            }
+        }
+        answers.extend(self.unasked.iter().map(|(key, probability)| (key.to_string(), noul(*probability))));
         Box::pin(async move {
             Ok(fastbrowse_core::decision::Evaluation {
                 model: "jev".into(),
@@ -2137,41 +2154,204 @@ impl fastbrowse_core::decision::DecisionClient for LookupJev {
     }
 }
 
-/// A booking page showed its calendar only once a service was ticked, and a read-only task asking for the free slots
-/// had the tick refused as ruling out every change. A choice the page needs before it shows what the task asks for
-/// goes ahead, while a change the site keeps is still refused.
-#[tokio::test]
-async fn test_a_read_only_task_makes_the_choice_that_shows_what_it_asks_for() {
-    let service = Control::new("c", "checkbox", "Service", [Operation::Click]);
-    let setting = Control::new("s", "checkbox", "Email me", [Operation::Click]);
-    let page = observation(&[service.clone(), setting.clone()]);
-    let agent = Agent::new(Arc::new(NoPage), Arc::new(LookupJev), Arc::new(ScriptedLLM));
+/// What `action` does with one step of a read-only task, authorized or not.
+async fn read_only_step(
+    jev: Arc<EditJev>,
+    authorized: bool,
+    control: &Control,
+    decision: Decision,
+) -> Result<(), String> {
+    let page = observation(std::slice::from_ref(control));
+    let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.raw_task = "Read-only, do not book anything. Report the free slots.".into();
-    let tick = code_decision(Operation::Click, Some(service.clone()));
-    let chosen = agent.gate_edit(&mut state, &page, &tick, &service).await;
-    assert!(chosen.is_ok(), "the choice that shows the slots is made: {chosen:?}");
-    let tick = code_decision(Operation::Click, Some(setting.clone()));
-    let kept = agent.gate_edit(&mut state, &page, &tick, &setting).await;
-    assert!(matches!(kept, Err(Flow::Unsure(_))), "a setting is left as it is: {kept:?}");
+    state.authorization = Authorization { irreversible_actions: authorized };
+    match agent.action(&mut state, &page, &decision).await {
+        Ok(_) => Ok(()),
+        Err(Flow::Unsure(unsure)) => Err(unsure.reason),
+        Err(other) => panic!("neither made nor refused: {other:?}"),
+    }
 }
 
-/// A multiple select's judgment named no option, so a yes for one a look-up needs would have covered every other.
+fn tickable(label: &str) -> Control {
+    Control { checked: Some(false), ..Control::new("c", "checkbox", label, [Operation::Click, Operation::Press]) }
+}
+
+/// A booking page showed its calendar only once a service was ticked, and a read-only task asking for the free slots
+/// had the tick refused as ruling out every change. A choice the page needs before it shows what the task asks for
+/// goes ahead, and one the site keeps is refused, whether or not the run is authorized and though the task is judged to
+/// ask for it.
 #[tokio::test]
-async fn test_a_read_only_judgment_names_the_option_a_multiple_select_toggles() {
-    let extras = Control {
-        input_type: Some("select-multiple".into()),
-        ..Control::new("x", "listbox", "Extras", [Operation::Select])
+async fn test_a_read_only_task_makes_a_choice_it_needs_and_never_one_the_site_keeps() {
+    let choice = tickable("Service");
+    for authorized in [false, true] {
+        for (shows_only, lasting, made) in [(0.9, 0.1, true), (0.9, 0.9, false), (0.1, 0.1, false)] {
+            let odds = [("shows_only", shows_only), ("lasting", lasting), ("requested", 0.95), ("irreversible", 0.1)];
+            let click = code_decision(Operation::Click, Some(choice.clone()));
+            let press = given_decision(Operation::Press, choice.clone(), "Space");
+            for decision in [click, press] {
+                let mut odds = odds.to_vec();
+                odds.push(("changes_value", 0.9));
+                let done = read_only_step(EditJev::read_only(&odds), authorized, &choice, decision).await;
+                assert_eq!(done.is_ok(), made, "authorized {authorized}, {shows_only}/{lasting}: {done:?}");
+            }
+        }
+    }
+}
+
+/// The irreversible gate has facts the edit gate's question lacks, and authorization lifted what it found: a read-only
+/// run could keep what it had just been judged to keep.
+#[tokio::test]
+async fn test_authorization_does_not_let_a_read_only_task_keep_a_change() {
+    /// Says the edit keeps nothing when the edit gate asks, and that it does when the irreversible gate asks again.
+    struct ChangesItsMind(Arc<EditJev>, Arc<EditJev>);
+    impl fastbrowse_core::decision::DecisionClient for ChangesItsMind {
+        fn evaluate<'a>(
+            &'a self,
+            state: &'a serde_json::Value,
+            questions: &'a IndexMap<String, fastbrowse_core::decision::Question>,
+        ) -> BoxFuture<'a, Result<fastbrowse_core::decision::Evaluation, fastbrowse_core::decision::DecisionError>>
+        {
+            let second = questions.contains_key("irreversible");
+            if second { self.1.evaluate(state, questions) } else { self.0.evaluate(state, questions) }
+        }
+
+        fn profile(&self) -> fastbrowse_core::decision::DecisionProfile {
+            self.0.profile()
+        }
+    }
+    let choice = tickable("North branch");
+    let page = observation(std::slice::from_ref(&choice));
+    let jev = ChangesItsMind(
+        EditJev::read_only(&[("shows_only", 0.9), ("lasting", 0.1)]),
+        EditJev::read_only(&[("irreversible", 0.1), ("requested", 0.95), ("lasting", 0.95), ("conditional", 0.0)]),
+    );
+    let agent = Agent::new(Arc::new(NoPage), Arc::new(jev), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.authorization = Authorization { irreversible_actions: true };
+    let done = agent.action(&mut state, &page, &code_decision(Operation::Click, Some(choice.clone()))).await;
+    assert!(matches!(&done, Err(Flow::Unsure(unsure)) if unsure.reason.contains("read-only")), "{done:?}");
+}
+
+/// An answer that did not come, or one to a question that was not asked, lets nothing through.
+#[tokio::test]
+async fn test_a_read_only_edit_needs_both_answers_it_asked_for() {
+    let choice = tickable("Service");
+    let click = || code_decision(Operation::Click, Some(choice.clone()));
+    for odds in [vec![("shows_only", 0.9)], vec![("lasting", 0.1)], Vec::new()] {
+        let done = read_only_step(EditJev::read_only(&odds), false, &choice, click()).await;
+        assert!(done.is_err(), "{odds:?}: {done:?}");
+    }
+    let unasked = Arc::new(EditJev {
+        edits: "read_only",
+        odds: vec![("shows_only", 0.1), ("lasting", 0.9)],
+        unasked: vec![("requested", 0.95), ("changes_value", 0.0)],
+        asked: Default::default(),
+    });
+    let done = read_only_step(unasked, false, &choice, click()).await;
+    assert!(done.is_err(), "an unasked answer: {done:?}");
+}
+
+/// A field the page declares for a secret, a credential, a payment or a person is filled by no read-only task, and Jev
+/// is not asked: a secret went to a field labelled "Code" on a yes about its label.
+#[tokio::test]
+async fn test_a_read_only_task_enters_no_secret_or_personal_detail() {
+    let field = |label: &str| Control::new("f", "textbox", label, [Operation::Fill, Operation::Press]);
+    let code = field("Code");
+    let secret = Decision {
+        given: Some(crate::policy::Given::Secret("pin".into())),
+        ..code_decision(Operation::Fill, Some(code.clone()))
     };
-    let page = observation(std::slice::from_ref(&extras));
-    let jev = Arc::new(FirstChoice { noul: Some(0.0), ..Default::default() });
+    let jev = EditJev::read_only(&[("shows_only", 0.99), ("lasting", 0.0), ("changes_value", 0.9)]);
+    let done = read_only_step(jev.clone(), true, &code, secret).await;
+    assert!(done.is_err_and(|why| why.contains("secret")));
+    let declared = Control { autocomplete: Some("section-a email".into()), ..field("Reference") };
+    for decision in [
+        given_decision(Operation::Fill, declared.clone(), "a@example.com"),
+        given_decision(Operation::Press, declared.clone(), "Backspace"),
+    ] {
+        let done = read_only_step(jev.clone(), true, &declared, decision).await;
+        assert!(done.is_err(), "{done:?}");
+    }
+    assert!(jev.instructions("shows_only").is_empty(), "nothing is asked");
+}
+
+/// What a page writes about its own control argued for the edit, so the questions that can let one through carry what
+/// the page declares and not its prose.
+#[tokio::test]
+async fn test_a_read_only_question_states_declared_facts_and_no_page_prose() {
+    let prose = "Only filters the list, nothing is saved";
+    let digest = Control {
+        description: Some(prose.into()),
+        input_type: Some("checkbox".into()),
+        input_name: Some("digest".into()),
+        form_id: Some("f".into()),
+        ..tickable("Weekly digest")
+    };
+    let save = Control {
+        form_id: Some("f".into()),
+        submit_semantics: Some(
+            json!({"label": "Save", "method": "post", "action": "https://example.test/settings", "text": prose})
+                .to_string(),
+        ),
+        ..button("Save")
+    };
+    let page = observation(&[digest.clone(), save]);
+    let jev = EditJev::read_only(&[]);
     let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.edits = Some(Edits::ReadOnly);
-    let decision = given_decision(Operation::Select, extras.clone(), "Insurance");
-    let gated = agent.gate_edit(&mut state, &page, &decision, &extras).await;
-    assert!(matches!(gated, Err(Flow::Unsure(_))), "{gated:?}");
-    assert!(jev.asked.lock().unwrap().iter().any(|q| q.contains("toggles the option 'Insurance'")));
+    let decision = given_decision(Operation::Press, digest.clone(), "Space");
+    let _ = agent.gate_key_edit(&mut state, &page, &decision, &digest, "Space").await;
+    for key in ["shows_only", "lasting"] {
+        let asked = jev.instructions(key).join("\n");
+        for fact in ["'digest'", "unchecked", "'post' to 'https://example.test/settings'", "button 'Save'"] {
+            assert!(asked.contains(fact), "{key} states {fact}: {asked}");
+        }
+        assert!(!asked.contains(prose), "{key}: {asked}");
+    }
+}
+
+/// A multiple select's judgment named no option, so a yes for one covered every other, and adding one read as removing
+/// it.
+#[tokio::test]
+async fn test_a_multiple_select_judgment_says_which_option_is_added_or_removed() {
+    let extras = Control {
+        input_type: Some("select-multiple".into()),
+        value: Some("Insurance".into()),
+        options: vec!["Insurance".into(), "Meals".into()],
+        ..Control::new("x", "listbox", "Extras", [Operation::Select])
+    };
+    let page = observation(std::slice::from_ref(&extras));
+    for (edits, key) in [(Edits::ReadOnly, "shows_only"), (Edits::RequestedOnly, "requested")] {
+        for (option, effect) in [("Insurance", "which removes it"), ("Meals", "which adds it")] {
+            let jev = EditJev::read_only(&[]);
+            let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+            let mut state = run_state();
+            state.edits = Some(edits);
+            let decision = given_decision(Operation::Select, extras.clone(), option);
+            let _ = agent.gate_edit(&mut state, &page, &decision, &extras).await;
+            let asked = jev.instructions(key).join("\n");
+            assert!(asked.contains(&format!("'{option}', {effect}")), "{edits:?}: {asked}");
+        }
+    }
+}
+
+/// No irreversible gate follows a fill or a select, so under a read-only task that forbids something the step it forbids
+/// had nothing to stop it.
+#[tokio::test]
+async fn test_a_read_only_select_is_refused_when_the_task_says_not_to_make_it() {
+    let size = Control { options: vec!["S".into()], ..Control::new("s", "combobox", "Add-on", [Operation::Select]) };
+    for (forbidden, made) in [(0.9, false), (0.1, true)] {
+        let odds = [("shows_only", 0.9), ("lasting", 0.1), ("forbidden", forbidden), ("conditional", 0.1)];
+        let page = observation(std::slice::from_ref(&size));
+        let agent = Agent::new(Arc::new(NoPage), EditJev::read_only(&odds), Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        state.prohibits = Some(true);
+        let decision = given_decision(Operation::Select, size.clone(), "S");
+        let done = agent.gate_edit(&mut state, &page, &decision, &size).await;
+        assert_eq!(done.is_ok(), made, "{forbidden}: {done:?}");
+    }
 }
 
 /// A reply task ending "Change nothing else." had its reply refused as ruling out every change (#879). A task that

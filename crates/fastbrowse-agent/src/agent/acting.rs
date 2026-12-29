@@ -13,10 +13,11 @@ use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET,
     NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, allowed_question, asks_for_credentials, changes_a_value,
-    changes_credentials, conditional_question, control_action, downloads_question, edit_fact, edits_question,
-    forbidden_question, happened_question, irreversible_question, lasting_question, leaves_question,
-    may_be_irreversible, met_question, origin_of, page_description, prohibits_question, received_question,
-    requested_question, resolve_secret, responded_question, shows_only_question, starts_download, values_question,
+    changes_credentials, conditional_question, control_action, declared_facts, declares_personal, downloads_question,
+    edit_fact, edits_question, forbidden_question, happened_question, irreversible_question, lasting_question,
+    leaves_question, may_be_irreversible, met_question, origin_of, page_description, prohibits_question,
+    received_question, requested_question, resolve_secret, responded_question, shows_only_question, starts_download,
+    toggle_fact, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -264,14 +265,6 @@ pub(super) fn gate_questions(
 pub(super) const NOT_AUTHORIZED: &str = "needs confirmation: this run is not authorized to take actions that cannot be undone, so it stopped before taking it. Run the task again with authorization to let it.";
 /// What a step held for confirmation in an authorized run says: authorization covers only what the task asks for.
 pub(super) const NOT_ASKED: &str = "needs confirmation: it cannot be undone and the task, as judged, does not ask for it, so the run stopped before taking it.";
-
-/// What Jev is asked about an edit, under the key its answer is read by.
-fn edit_question(edits: Edits, action: &Text) -> (&'static str, NoulQuestion) {
-    match edits {
-        Edits::ReadOnly => ("shows_only", shows_only_question(action)),
-        Edits::RequestedOnly | Edits::Allowed | Edits::Forbidden => ("requested", requested_question(action)),
-    }
-}
 
 /// Whether the page reports that the site failed. The chat driver named Google Flights' "Oops, something went wrong.
 /// Reload" panel an error and still ended the run complete on it, so a finish asks this of the page itself.
@@ -691,9 +684,16 @@ impl Agent {
         if edits == Edits::Allowed {
             return Ok(());
         }
+        // A secret, or a field the page declares takes one or a personal detail, is nothing a look-up needs.
+        if edits == Edits::ReadOnly
+            && (matches!(decision.given, Some(Given::Secret(_))) || declares_personal(&self.raw_target(control)))
+        {
+            let why = "enters a secret, credential, payment or personal detail, and the task is read-only";
+            return self.refuse_once(state, observation, decision, &describe(control), why).await;
+        }
         let mut questions = IndexMap::new();
+        let mut prohibited = None;
         if edits != Edits::Forbidden {
-            let mut action = control_action(decision.operation, control, None, &observation.controls);
             // The text as the driver wrote it, never as typed: a written address is masked, as the task Jev reads is,
             // and both sides are redacted here too, as the question leaves the run. A fetched page reads no values, so
             // it states no current value rather than an empty one.
@@ -706,20 +706,24 @@ impl Agent {
                 (Operation::Fill, Some(Given::Text(next))) => edit_fact(holds, next, false),
                 (Operation::Select, Some(Given::Text(next))) if !multiple => edit_fact(holds, next, false),
                 (Operation::Fill, Some(Given::Secret(name))) => edit_fact(holds, name, true),
-                // Unstated, every option of the list read the same, so a yes for a look-up's choice covered them all.
-                (Operation::Select, Some(Given::Text(option))) if edits == Edits::ReadOnly => {
-                    let mut fact = Text::default().rule("It toggles the option ");
-                    fact.push_plain(&text::repr(option));
-                    fact.push_rule(" and keeps the others.\n");
-                    fact
-                }
+                (Operation::Select, Some(Given::Text(option))) => toggle_fact(control, option),
                 _ => Text::default(),
             };
-            action.push(&fact.map_plain(|plain| self.redact(plain)));
-            let (key, question) = edit_question(edits, &action);
-            questions.insert(key.to_string(), Question::Noul(question));
+            self.ask_about_edit(edits, decision.operation, control, &observation.controls, &fact, &mut questions);
+            // No irreversible gate follows a fill or a select, so what the task says not to do is asked here. A click
+            // and a key press are asked there.
+            if edits == Edits::ReadOnly
+                && matches!(decision.operation, Operation::Fill | Operation::Select)
+                && self.prohibits(state).await?
+            {
+                let mut action = control_action(decision.operation, control, None, &observation.controls);
+                action.push(&fact.map_plain(|plain| self.redact(plain)));
+                questions.insert("forbidden".to_string(), Question::Noul(forbidden_question(&action)));
+                questions.insert("conditional".to_string(), Question::Noul(conditional_question(&action)));
+                prohibited = Some(action);
+            }
         }
-        self.gate_asked_edit(state, observation, decision, control, edits, questions).await
+        self.gate_asked_edit(state, observation, decision, control, edits, questions, prohibited).await
     }
 
     pub(super) async fn gate_key_edit(
@@ -761,18 +765,54 @@ impl Agent {
             ),
         );
         let mut questions = IndexMap::from([("changes_value".into(), Question::Noul(question))]);
-        if edits != Edits::Forbidden {
+        // With nothing asked, a chord that changes a declared personal field is refused.
+        if edits == Edits::RequestedOnly || edits == Edits::ReadOnly && !declares_personal(&self.raw_target(control)) {
             // As at the irreversible gate, the chord tells a requested press from another on the same control.
-            let mut action = control_action(Operation::Press, control, None, &observation.controls);
-            action.push_rule("\nThe exact key chord to press is ");
-            action.push_plain(&text::repr(key));
-            action.push_rule(".\n");
-            let (key, question) = edit_question(edits, &action);
-            questions.insert(key.to_string(), Question::Noul(question));
+            let fact = Text::default().rule("\nThe exact key chord to press is ").quoting(&text::repr(key)).rule(".\n");
+            self.ask_about_edit(edits, Operation::Press, control, &observation.controls, &fact, &mut questions);
         }
-        self.gate_asked_edit(state, observation, decision, control, edits, questions).await
+        self.gate_asked_edit(state, observation, decision, control, edits, questions, None).await
     }
 
+    /// What Jev is asked about an edit, `fact` being what the edit would do. A read-only task's is asked both whether it
+    /// only shows what the task asks for and whether the site keeps it, told what the page declares about the control:
+    /// the first alone let a yes rest on a label, and a choice or a fill has no irreversible gate behind it.
+    fn ask_about_edit(
+        &self,
+        edits: Edits,
+        operation: Operation,
+        control: &Control,
+        controls: &[Control],
+        fact: &Text,
+        questions: &mut IndexMap<String, Question>,
+    ) {
+        match edits {
+            Edits::ReadOnly => {
+                let mut told = declared_facts(control, controls);
+                told.push(fact);
+                let told = told.map_plain(|plain| self.redact(plain));
+                // A yes lets a read-only task's edit through, so the page's own prose is left out of what it is asked
+                // with: a description, or a form's text, could say that nothing is saved.
+                let bare =
+                    Control { description: None, role_description: None, submit_semantics: None, ..control.clone() };
+                let mut action = control_action(operation, &bare, None, &[]);
+                action.push(&told);
+                let mut lasting = lasting_question(operation, &bare, None, &[]);
+                lasting.instructions.push_rule("\n");
+                lasting.instructions.push(&told);
+                questions.insert("lasting".to_string(), Question::Noul(lasting));
+                questions.insert("shows_only".to_string(), Question::Noul(shows_only_question(&action)));
+            }
+            Edits::RequestedOnly => {
+                let mut action = control_action(operation, control, None, controls);
+                action.push(&fact.map_plain(|plain| self.redact(plain)));
+                questions.insert("requested".to_string(), Question::Noul(requested_question(&action)));
+            }
+            Edits::Allowed | Edits::Forbidden => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     /// Ask `questions` about an edit the task may not allow and refuse the edit unless Jev says it changes no value or,
     /// when the task rules out only the changes it does not ask for, that the task asks for it or, when the task is
     /// read-only, that it only shows what the task asks for. No page content goes in
@@ -786,6 +826,7 @@ impl Agent {
         control: &Control,
         edits: Edits,
         questions: IndexMap<String, Question>,
+        prohibited: Option<Text>,
     ) -> Step {
         if !questions.is_empty() {
             fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
@@ -817,10 +858,27 @@ impl Agent {
             if questions.contains_key("changes_value") && noul("changes_value").is_some_and(|p| p <= EVEN_ODDS) {
                 return Ok(());
             }
-            if noul("requested").is_some_and(|p| p > self.config.thresholds.requested_above) {
-                return Ok(());
-            }
-            if noul("shows_only").is_some_and(|p| p > EVEN_ODDS) {
+            // Only the answers to what was asked count: a client may answer more than it was asked.
+            let yes = |key: &str, above: f64| questions.contains_key(key) && noul(key).is_some_and(|p| p > above);
+            let allowed = match edits {
+                Edits::RequestedOnly => yes("requested", self.config.thresholds.requested_above),
+                // An unanswered question refuses.
+                Edits::ReadOnly => yes("shows_only", EVEN_ODDS) && noul("lasting").is_some_and(|p| p <= EVEN_ODDS),
+                Edits::Allowed | Edits::Forbidden => false,
+            };
+            if allowed {
+                let Some(action) = prohibited else { return Ok(()) };
+                let label = describe(control);
+                if !noul("forbidden").is_some_and(|p| p <= EVEN_ODDS) {
+                    return self
+                        .refuse_once(state, observation, decision, &label, "is what the task says not to do")
+                        .await;
+                }
+                if !noul("conditional").is_some_and(|p| p <= EVEN_ODDS)
+                    && let Some(why) = self.prohibition_refusal(state, observation, &action).await?
+                {
+                    return self.refuse_once(state, observation, decision, &label, why).await;
+                }
                 return Ok(());
             }
         }
@@ -1035,6 +1093,15 @@ impl Agent {
             let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked_request);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
+            // A read-only task keeps nothing and commits nothing by an edit, so neither authorization nor a person's
+            // yes lifts this: an authorized run would otherwise save what this gate's fuller facts showed is kept.
+            let read_only_edit = state.edits == Some(Edits::ReadOnly)
+                && decision.target.as_ref().is_some_and(|target| changes_a_value(decision.operation, target));
+            if read_only_edit && (keeps || !reversible) {
+                self.trace_authorization(state, decision, GateReason::UnrequestedChange);
+                let why = "would change what the site keeps, and the task is read-only";
+                return self.refuse_once(state, observation, decision, label, why).await;
+            }
             if reversible && keeps && !wanted {
                 self.trace_authorization(state, decision, GateReason::UnrequestedChange);
                 let why = "would change what the site keeps, and the task does not ask for it";
