@@ -987,6 +987,8 @@ pub struct Download {
     /// The name the page chose: data, never words of the run's.
     pub name: String,
     pub outcome: Saved,
+    /// Why the text of a kept file was not read, when reading it was tried and failed.
+    pub unread: Option<String>,
 }
 
 /// What became of a [`Download`].

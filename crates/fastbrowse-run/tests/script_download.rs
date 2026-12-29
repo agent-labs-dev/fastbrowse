@@ -203,3 +203,13 @@ async fn test_a_refused_file_is_named_and_is_not_progress() {
     assert!(told[0].starts_with("Note: the run did not keep a file the page offered"), "{}", told[0]);
     assert!(sent[1].contains("the page did not change"), "{}", sent[1]);
 }
+
+/// No PDF reader is registered in this binary, so the file is kept and its text is not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_kept_file_that_could_not_be_read_is_named_with_why() {
+    let body = "<button onclick=\"save('report.pdf')\">Export</button>";
+    let Some(sent) = turns(body, None, "click Export", 1, None).await else { return };
+    let told = "Note: the run saved a file to its downloads: 'report.pdf'. Its text was not read: this program has no \
+                document reader set up";
+    assert_eq!(notices(&sent[1]), [told], "{}", sent[1]);
+}

@@ -11,7 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
-- A run is told the name of every file it saves. An image or other file with no readable text was kept in the downloads directory but never named to the driver, so a canvas or blob export from an editor's Download button read as a click that did nothing, and the run said it could not verify the download or clicked again. The driver is now told once of each file saved or refused, including one that lands later, and a redirected download no longer leaves later waits counting on it. A file a page saves without the click's doing is no longer counted as the click's progress.
+- A run is told the name of every file it saves. An image or other file with no readable text was kept in the downloads directory but never named to the driver, so a canvas or blob export from an editor's Download button read as a click that did nothing, and the run said it could not verify the download or clicked again. The driver is now told once of each file saved or refused, including one that lands later or whose text could not be read, and a redirected download no longer leaves later waits counting on it. A file a page saves without the click's doing is no longer counted as the click's progress. A launched local Chrome now lets one page save more than one file: it used to drop the second without telling the run.
 
 ## [0.14.0] - 2026-12-25
 

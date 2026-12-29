@@ -503,6 +503,8 @@ async fn terminate(child: &mut Child) {
 ///   interface, outside the page the agent sees.
 /// - Network prediction is off (`2` is "never"). Chrome preconnects to an address it expects to load before the
 ///   request reaches Fetch, so a host outside a run's scope saw TCP connections from a request the scope gate failed.
+/// - A page may save more than one file (`1` is "allow"). Chrome otherwise drops the second file a page saves without
+///   asking, and sends nothing over DevTools for it, so the run could not say it was lost.
 fn set_preferences(profile: &Path) -> Result<(), LocalChromeError> {
     let preferences = profile.join("Default").join("Preferences");
     let held: Option<Value> = match std::fs::read(&preferences) {
@@ -521,6 +523,12 @@ fn set_preferences(profile: &Path) -> Result<(), LocalChromeError> {
     };
     owned.insert("password_manager_enabled".into(), Value::Bool(false));
     owned.insert("password_manager_leak_detection".into(), Value::Bool(false));
+    let mut content = match owned.remove("default_content_setting_values") {
+        Some(Value::Object(content)) => content,
+        _ => Map::new(),
+    };
+    content.insert("automatic_downloads".into(), Value::from(1));
+    owned.insert("default_content_setting_values".into(), Value::Object(content));
     held.insert("profile".into(), Value::Object(owned));
     let mut net = match held.remove("net") {
         Some(Value::Object(net)) => net,
@@ -816,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn the_password_manager_and_network_prediction_are_off_and_other_preferences_kept() {
+    fn a_run_sets_the_preferences_it_depends_on_and_keeps_the_others() {
         let profile = scratch();
         set_preferences(&profile).unwrap();
         let preferences = profile.join("Default").join("Preferences");
@@ -826,7 +834,11 @@ mod tests {
             serde_json::json!({
                 "credentials_enable_service": false,
                 "net": {"network_prediction_options": 2},
-                "profile": {"password_manager_enabled": false, "password_manager_leak_detection": false},
+                "profile": {
+                    "password_manager_enabled": false,
+                    "password_manager_leak_detection": false,
+                    "default_content_setting_values": {"automatic_downloads": 1},
+                },
             })
         );
         std::fs::write(
@@ -841,7 +853,12 @@ mod tests {
                 "homepage": "x",
                 "credentials_enable_service": false,
                 "net": {"x": 1, "network_prediction_options": 2},
-                "profile": {"name": "Me", "password_manager_enabled": false, "password_manager_leak_detection": false},
+                "profile": {
+                    "name": "Me",
+                    "password_manager_enabled": false,
+                    "password_manager_leak_detection": false,
+                    "default_content_setting_values": {"automatic_downloads": 1},
+                },
             })
         );
         for garbage in [&b"[1, 2]"[..], b"not json", b"\xff\xfe"] {

@@ -28,6 +28,7 @@ use tokio::time::{Instant, timeout};
 use crate::cdp::{CDP_PAGE_SECONDS, Capabilities, Cdp, CdpError, Event, ProtocolFailure, browser_error, secs};
 use crate::error::BrowserError;
 use crate::page::{FRAME_READ_SECONDS, LOAD_AWAITED_SECONDS};
+use crate::pdf::PARSE_SECONDS;
 use crate::urlsplit::urlsplit;
 use crate::warn;
 
@@ -322,15 +323,6 @@ pub(crate) struct TabState {
     pub(crate) opener_id: Option<String>,
 }
 
-/// A PDF the run kept and could not read. Said rather than left out: a PDF that shows no text looks like one that
-/// holds none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadUnread {
-    pub name: String,
-    pub url: String,
-    pub reason: crate::PdfUnread,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadText {
     pub mime: String,
@@ -340,18 +332,8 @@ pub struct DownloadText {
     pub complete: bool,
 }
 
-/// A file the site offered and the run did not keep. Recorded rather than dropped: a download that silently never
-/// arrives looks exactly like a click that never started one, so a migration would report success while holding no
-/// archive.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadRefused {
-    pub name: String,
-    pub url: String,
-    pub reason: Refusal,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
+enum Refusal {
     /// The body is over the ceiling. `size_bytes` is what the response stated, or what arrived when it stated
     /// nothing usable.
     TooLarge { size_bytes: u64, limit_bytes: u64 },
@@ -469,14 +451,6 @@ pub(crate) struct State {
     /// (session, address without fragment) of each move the run's input made that has not settled as a download or been
     /// left by its tab's next document: a download from one is the input's doing, one from anywhere else is not known to be.
     pub(crate) input_addresses: HashSet<(String, String)>,
-    /// Downloads not kept, oldest first: evidence the file was offered.
-    pub(crate) download_refusals: Vec<DownloadRefused>,
-    /// How many refusals an observation has already reported, so each is reported once.
-    pub(crate) download_refusals_shown: usize,
-    /// Kept downloads whose PDF text could not be read.
-    pub(crate) download_unread: Vec<DownloadUnread>,
-    /// How many of `download_unread` an observation has already shown.
-    pub(crate) download_unread_shown: usize,
     /// Pending JS dialog per tab session id; cleared once handled.
     pub(crate) dialogs: HashMap<String, Dialog>,
     /// The address of the document each pending dialog came from, which `Dialog` does not carry.
@@ -1225,24 +1199,6 @@ impl BrowserSession {
         let mut state = self.0.state.lock().unwrap();
         let pending = state.download_texts[state.download_texts_shown.min(state.download_texts.len())..].to_vec();
         state.download_texts_shown = state.download_texts.len();
-        pending
-    }
-
-    /// Refusals the run has not been told about yet, and now marked as told.
-    pub fn pending_download_refusals(&self) -> Vec<DownloadRefused> {
-        let mut state = self.0.state.lock().unwrap();
-        let shown = state.download_refusals_shown.min(state.download_refusals.len());
-        let pending = state.download_refusals[shown..].to_vec();
-        state.download_refusals_shown = state.download_refusals.len();
-        pending
-    }
-
-    /// PDFs kept and not read that the run has not been shown yet, and now marked as shown.
-    pub fn pending_download_unread(&self) -> Vec<DownloadUnread> {
-        let mut state = self.0.state.lock().unwrap();
-        let shown = state.download_unread_shown.min(state.download_unread.len());
-        let pending = state.download_unread[shown..].to_vec();
-        state.download_unread_shown = state.download_unread.len();
         pending
     }
 
@@ -2607,7 +2563,7 @@ impl Shared {
                     None,
                     || warn("Download capture failed"),
                 );
-                refuse_download(&shared, name, &url, Refusal::Failed, caused);
+                refuse_download(&shared, name, Refusal::Failed, caused);
             }
             shared.state.lock().unwrap().paused.remove(&key);
             // Wakes `download_settled`.
@@ -3066,7 +3022,7 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
                     None,
                     || warn("Download capture failed"),
                 );
-                refuse_download(shared, download_filename(&disposition, &url), &url, Refusal::Failed, caused);
+                refuse_download(shared, download_filename(&disposition, &url), Refusal::Failed, caused);
             }
         }
     }
@@ -3125,7 +3081,7 @@ async fn capture_download(
     if let Some(stated) = content_length
         && stated > shared.max_download_bytes as u64
     {
-        refuse_download(shared, name, url, too_large(shared, stated), caused);
+        refuse_download(shared, name, too_large(shared, stated), caused);
         return Ok(());
     }
     let body =
@@ -3134,7 +3090,7 @@ async fn capture_download(
     let raw = if body["base64Encoded"] == true { BASE64.decode(text.as_bytes())? } else { text.as_bytes().to_vec() };
     if raw.len() > shared.max_download_bytes {
         // Bounded size: refuse to hold an oversized body in memory as an artifact, and say that it was refused.
-        refuse_download(shared, name, url, too_large(shared, raw.len() as u64), caused);
+        refuse_download(shared, name, too_large(shared, raw.len() as u64), caused);
         return Ok(());
     }
     keep_download(shared, name, url, url, mime, &raw, complete, caused).await
@@ -3186,7 +3142,7 @@ async fn capture_local_download(
     let _ = session.send("Runtime.releaseObject", json!({"objectId": reply}), Some(session_id)).await;
     let (complete, blob) = unpacked?;
     let blob = blob.ok_or("the page would not hand the file over")?;
-    let read = read_blob(shared, session_id, &blob, url, name, caused).await;
+    let read = read_blob(shared, session_id, &blob, name, caused).await;
     let _ = session.send("Runtime.releaseObject", json!({"objectId": blob}), Some(session_id)).await;
     let Some((raw, mime)) = read? else { return Ok(()) };
     // A page mints a new object address on every export, so what repeats is the name and the bytes; a network
@@ -3201,7 +3157,6 @@ async fn read_blob(
     shared: &Arc<Shared>,
     session_id: &str,
     blob: &str,
-    url: &str,
     name: &str,
     caused: bool,
 ) -> Result<Option<(Vec<u8>, String)>, BoxError> {
@@ -3219,7 +3174,7 @@ async fn read_blob(
         return Err("the page did not report the file's size".into());
     };
     if size > shared.max_download_bytes as u64 {
-        refuse_download(shared, name.to_owned(), url, too_large(shared, size), caused);
+        refuse_download(shared, name.to_owned(), too_large(shared, size), caused);
         return Ok(None);
     }
     let mut raw = Vec::with_capacity(size as usize);
@@ -3263,17 +3218,20 @@ async fn keep_download(
     state.artifacts.push(artifact);
     let new = state.download_keys.insert((identity.to_owned(), crate::page::sha256_bytes(raw)));
     let outcome = if new { Saved::Kept } else { Saved::Again };
-    state.download_log.push((Download { name: name.clone(), outcome }, caused));
-    match readable {
-        Ok(texts) => state.download_texts.extend(texts.into_iter().map(|(name, text)| DownloadText {
-            mime: kind.clone(),
-            name,
-            url: url.to_owned(),
-            text,
-            complete,
-        })),
-        Err(reason) => state.download_unread.push(DownloadUnread { name, url: url.to_owned(), reason }),
-    }
+    let unread = match readable {
+        Ok(texts) => {
+            state.download_texts.extend(texts.into_iter().map(|(name, text)| DownloadText {
+                mime: kind.clone(),
+                name,
+                url: url.to_owned(),
+                text,
+                complete,
+            }));
+            None
+        }
+        Err(reason) => Some(unread_because(reason)),
+    };
+    state.download_log.push((Download { name, outcome, unread }, caused));
     Ok(())
 }
 
@@ -3346,11 +3304,25 @@ fn too_large(shared: &Shared, size_bytes: u64) -> Refusal {
     Refusal::TooLarge { size_bytes, limit_bytes: shared.max_download_bytes as u64 }
 }
 
-fn refuse_download(shared: &Arc<Shared>, name: String, url: &str, reason: Refusal, caused: bool) {
-    let mut state = shared.state.lock().unwrap();
-    let why = reason.to_string();
-    state.download_log.push((Download { name: name.clone(), outcome: Saved::Refused(why) }, caused));
-    state.download_refusals.push(DownloadRefused { name, url: url.to_owned(), reason });
+fn refuse_download(shared: &Arc<Shared>, name: String, reason: Refusal, caused: bool) {
+    let outcome = Saved::Refused(reason.to_string());
+    shared.state.lock().unwrap().download_log.push((Download { name, outcome, unread: None }, caused));
+}
+
+/// Why a kept file's text was not read: said rather than left out, as a file that shows no text looks like one that
+/// holds none.
+fn unread_because(reason: crate::PdfUnread) -> String {
+    use crate::PdfUnread;
+    match reason {
+        PdfUnread::NoReader => "this program has no document reader set up".to_owned(),
+        PdfUnread::TooLarge => "its decompressed contents or complete text exceed max_download_bytes".to_owned(),
+        PdfUnread::TimedOut => format!("reading it took longer than {PARSE_SECONDS} seconds"),
+        PdfUnread::Unparsable => "it could not be parsed as its declared document format".to_owned(),
+        // Not the file's fault, so not said to be: the run should not judge the document by it.
+        PdfUnread::ReaderFailed => {
+            "the document reader did not start or ended without an answer, which says nothing about the file".to_owned()
+        }
+    }
 }
 
 /// The name the response states, preferring the one it states exactly.

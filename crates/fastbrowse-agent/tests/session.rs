@@ -556,7 +556,7 @@ async fn external_session_is_told_of_each_saved_file_once() {
     let agent = Agent::new(mock.clone(), jev, Arc::new(ExternalLlm));
     let (mut session, _) =
         AgentSession::open(agent, "sess-files".into(), "Export the image.", RunOptions::default()).await.unwrap();
-    let saved = |name: &str, outcome| Download { name: name.into(), outcome };
+    let saved = |name: &str, outcome| Download { name: name.into(), outcome, unread: None };
     let told = |notices: &[String]| -> Vec<String> {
         notices.iter().filter(|notice| notice.starts_with("Note: the run ")).cloned().collect()
     };

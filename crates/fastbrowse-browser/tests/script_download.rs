@@ -53,6 +53,18 @@ async fn test_a_file_saved_by_the_click_is_progress_and_the_same_file_again_is_n
     assert_eq!(downloads, [("export.png".into(), Saved::Kept), ("export.png".into(), Saved::Again)]);
 }
 
+/// Chrome left to itself drops the second file a page saves without asking, and announces nothing for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_every_file_one_click_saves_is_recorded() {
+    let Some(h) = page("<button onclick=\"save('one.png'); save('two.png')\">Export</button>").await else { return };
+    click(&h, "Export").await;
+    settled(&h, 2).await;
+    let mut names: Vec<String> = told(&h).into_iter().map(|(name, _)| name).collect();
+    names.sort();
+    h.close().await;
+    assert_eq!(names, ["one.png", "two.png"]);
+}
+
 /// The page saves on its own while the run clicks something else: the file is recorded, and the click did nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_file_the_page_saves_by_itself_is_not_the_clicks_progress() {

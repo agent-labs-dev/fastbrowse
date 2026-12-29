@@ -501,16 +501,10 @@ async fn title_advice_stays_with_its_record_and_visible_text() {
 async fn test_a_pdf_with_no_helper_to_read_it_is_kept_and_said_unread() {
     let Some(h) = harness().await else { return };
     h.goto("/map.pdf").await;
-    let url = format!("{}/map.pdf", sites().main);
-    let glance = h.page.glance().await.expect("PDF safety reading");
-    assert!(!glance.viewport_text.contains("The file was kept, but its text was not read"));
     let text = h.observe().await.viewport_text;
-    let notice = format!(
-        "[Downloaded file: map.pdf from {url}] The file was kept, but its text was not read: this program has no document \
-         reader set up."
-    );
-    assert!(text.contains(&notice), "{text}");
     assert!(!text.contains("Fairbanks Wind"), "{text}");
+    let unread = h.session.downloads().into_iter().map(|download| (download.name, download.unread)).collect::<Vec<_>>();
+    assert_eq!(unread, [("map.pdf".into(), Some("this program has no document reader set up".into()))]);
     assert!(h.sink.artifacts.lock().unwrap().iter().any(|artifact| artifact.name == "map.pdf"));
     h.close().await;
 }
@@ -520,10 +514,10 @@ async fn test_a_pdf_with_no_helper_to_read_it_is_kept_and_said_unread() {
 async fn test_an_inline_pdf_with_a_filename_is_continued_to_the_viewer() {
     let Some(h) = harness().await else { return };
     h.goto("/map.pdf?inline").await;
-    let url = format!("{}/map.pdf?inline", sites().main);
-    let text = h.observe().await.viewport_text;
-    assert!(text.contains(&format!("[Downloaded file: map.pdf from {url}]")), "{text}");
+    h.observe().await;
+    let kept: Vec<String> = h.session.downloads().into_iter().map(|download| download.name).collect();
     h.close().await;
+    assert_eq!(kept, ["map.pdf"]);
 }
 
 const PACKAGE_JSON: &str =

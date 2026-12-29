@@ -695,8 +695,10 @@ nothing on screen. The name is the page's, so it is quoted and escaped. The told
 and the answer check read, and a done written before the driver was told of one is held once. A save counts as the
 action's progress only when it is new and came from an address the run's input moved to, so a file the page saves by
 itself, a refusal and a second copy do not. A canvas export that finishes after the click's task is told but not counted.
-A refusal is reported once in the observation (`[Download not kept: ...]`) rather than dropped, so a run
-that clicked an export it could not hold says the file was not saved instead of reporting success. The
+A refusal is one of those notices, with why, so a run that clicked an export it could not hold says the file was not
+saved instead of reporting success; so is a kept file whose text could not be read. A launched Chrome lets a page save
+more than one file: left to itself it drops the second without a DevTools event. In a browser the run did not launch
+that setting is its owner's, and a file Chrome blocks this way goes unreported. The
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced
 to one safe path segment.
 A download the run kept or refused is aborted at the response, so Chrome saves no second copy in its own profile; a
@@ -712,8 +714,8 @@ itself. The `fastbrowse` binary runs itself. The Python package runs its interpr
 does so when Python parsed the process arguments, detected by `sys.argv` differing from `sys.orig_argv`;
 a frozen application or an embedding host that keeps its own arguments registers nothing. The Node addon runs the binary
 selected by `binaryPath`, `FASTBROWSE_BINARY` or its platform package, and a Rust program calls `fastbrowse::helper::run_if_requested()`
-first in `main`. A program that registers no helper still keeps the PDF, and the observation says its text was not
-read (`[Downloaded file: ...] The file was kept, but its text was not read: ...`), naming why: no reader, a read
+first in `main`. A program that registers no helper still keeps the PDF, and the driver's notice of the file says its text was not
+read, naming why: no reader, a read
 past 10 seconds, a file that is no PDF, or a reader that did not start or ended without an answer.
 
 Downloaded XLSX workbooks, DOCX documents and ZIP archives use the same killable helper. Workbooks retain each

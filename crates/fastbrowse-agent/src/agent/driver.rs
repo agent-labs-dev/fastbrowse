@@ -1174,6 +1174,10 @@ impl Agent {
                         format!("did not keep {name}"),
                     ),
                 };
+                let notice = match &download.unread {
+                    Some(why) => notice.rule(". Its text was not read: ").quoted(self, why),
+                    None => notice,
+                };
                 (notice, line)
             })
             .collect();
