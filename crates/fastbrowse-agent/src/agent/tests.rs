@@ -21,7 +21,7 @@ use fastbrowse_core::telemetry::{Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
-use super::acting::{Judged, gate_questions};
+use super::acting::gate_questions;
 use super::helpers::{describe, unsent_fields};
 use super::state::{Edits, FailureCause, Flow, RunState, SiteFailure};
 use super::{Agent, Outcome};
@@ -1236,16 +1236,7 @@ async fn test_a_commit_proceeds_when_jev_calls_it_reversible_or_the_authorized_t
         let question = (!credential).then(|| irreversible_question(Operation::Click, &finish, None, &[]));
         let action = control_action(Operation::Click, &finish, None, &[]);
         let gated = agent
-            .gate_question(
-                &mut state,
-                &observation,
-                &decision,
-                Judged { reach: Reach::Act, requested: None },
-                "Finish",
-                question,
-                &action,
-                None,
-            )
+            .gate_question(&mut state, &observation, &decision, Reach::Act, "Finish", question, &action, None)
             .await;
         let case = format!("authorized {authorized}, credential {credential}, requested {requested}");
         assert_eq!(gated.is_ok(), acts, "{case}");
@@ -1857,7 +1848,7 @@ async fn test_a_conditional_gate_describes_press_chords_and_navigation_addresses
                 &mut state,
                 &page,
                 &decision,
-                Judged { reach: Reach::Act, requested: None },
+                Reach::Act,
                 target.as_ref().map_or("address", |control| control.label.as_str()),
                 Some(irreversible),
                 &action.into(),
@@ -2478,9 +2469,10 @@ async fn test_an_unanswered_edits_question_limits_every_later_step() {
     assert_eq!(asked.iter().filter(|(_, questions)| questions.contains_key("edits")).count(), 1);
 }
 
-/// The edit gate and the irreversible gate each asked whether the task wants one press, and could answer differently.
+/// "Confirm the dialog" is the task's word for a button reading OK, which only the run's steps connect: the edit gate's
+/// question knows the control alone, so its answer never stands in for the irreversible gate's.
 #[tokio::test]
-async fn test_whether_the_task_asks_for_a_step_is_asked_once() {
+async fn test_a_requested_press_is_asked_about_with_the_steps_the_run_took() {
     let digest = tickable("Weekly digest");
     let odds =
         [("changes_value", 0.9), ("requested", 0.95), ("irreversible", 0.1), ("lasting", 0.9), ("conditional", 0.01)];
@@ -2488,10 +2480,12 @@ async fn test_whether_the_task_asks_for_a_step_is_asked_once() {
     let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
     let mut state = run_state();
     state.authorization = Authorization { irreversible_actions: true };
+    state.history.push(executed(Some(Operation::Click), Some("Attach logo"), true));
     let page = observation(std::slice::from_ref(&digest));
     let done = agent.action(&mut state, &page, &code_decision(Operation::Enter, Some(digest.clone()))).await;
     assert!(done.is_ok(), "{done:?}");
-    assert_eq!(jev.instructions("requested").len(), 1);
+    let asked = jev.instructions("requested");
+    assert!(asked.last().is_some_and(|asked| asked.contains("Attach logo")), "{asked:?}");
 }
 
 /// An answer that did not come, or one to a question that was not asked, lets nothing through.
@@ -4586,18 +4580,8 @@ async fn test_page_text_cannot_argue_a_commit_through_its_gate() {
     let decision = code_decision(Operation::Click, Some(delete.clone()));
     let question = Some(irreversible_question(Operation::Click, &delete, None, &[]));
     let action = control_action(Operation::Click, &delete, None, &[]);
-    let refused = agent
-        .gate_question(
-            &mut state,
-            &page,
-            &decision,
-            Judged { reach: Reach::Act, requested: None },
-            "Delete account",
-            question,
-            &action,
-            None,
-        )
-        .await;
+    let refused =
+        agent.gate_question(&mut state, &page, &decision, Reach::Act, "Delete account", question, &action, None).await;
     assert!(refused.is_err(), "a commit passed on an answer that had read the page");
 }
 
