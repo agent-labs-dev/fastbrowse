@@ -55,18 +55,26 @@ When the task rules out downloading, a control the page says downloads a file is
 rules out changing anything, a fill, a select or a click on a setting control (a checkbox, radio, switch,
 option, or any control that reports a checked state) is refused. Typing into a search box is exempt, since searching is how a read-only task finds things.
 A task that calls itself read-only without saying to change nothing can still ask for what a page shows only after a
-choice, such as free slots once a service is ticked. A secret, and a field the page declares takes a credential, a
-payment or a personal detail (a password, email or telephone input, or an HTML autofill token for one), is refused in
-code. A postal code is not one of these unless the page declares it part of a shipping or billing address, since branch
-look-ups ask for it. Every other edit is put to Jev as two questions in one request: whether it only picks what the page
-shows next, and whether the site stores it. It goes ahead only on a yes to the first and a no to the second, so a setting,
-a time slot, a basket or an unanswered question refuses it, authorized or not. Jev is told what the page declares about
-the control (role, input type, name, autofill token, form method and address, the controls beside it, its state and the
-new value) and not its description or the form's text. Labels, headings, names and values are still the page's own words,
-and a page that saves by script declares nothing a question could read, so this rests on Jev's judgment.
+choice, such as free slots once a service is ticked. Every operation passes this rule before it is built or sent, and
+each is placed by what it can leave behind: nothing (moving about, reading), a value (a fill, a select, a click or
+Enter on a setting, a key in a field), a search box, a drag, a button, link or dialog, or an upload. An upload is
+refused. A value, a search or a drag that types or picks a secret the run knows, or that touches a field the page
+declares takes a credential, a payment or a personal detail (a password, email or telephone input, or an HTML autofill
+token for one), is refused in code, on the text as written rather than as masked. A postal code is not one of these
+unless the page declares it part of a shipping or billing address, since branch look-ups ask for it. Jev is asked
+whether the site stores what each other edit does, and, except in a search box, whether it only picks what kind of
+thing the page shows next; it goes ahead only on a no to the first and a yes to the second. A key that changes no
+value, as a save chord does not, is still refused when the site stores it. A button, link, key press or dialog that is
+no edit is asked the first question by the irreversible-action gate, authorized or not. An unanswered question refuses.
+Jev is told what the page declares about the control (role, input type, name, autofill token, form method and address,
+the controls beside it, its state and the new value) and, for an edit, not its description or the form's text. Labels,
+headings, names and values are still the page's own words, and a page that saves by script declares nothing a question
+could read, so this rests on Jev's judgment.
 A click or a key press is then asked about by the irreversible-action gate as any other is, and one it judges
-irreversible is refused. A fill or a select has no such gate: when the task forbids something only in some state of the
-page, the edit gate checks that state itself.
+irreversible is refused after a read-only edit. A fill or a select has no such gate: when the task forbids something
+only in some state of the page, the edit gate checks that state itself.
+A fill follows focus from the field it clicked to a successor, but not to one that declares a password, email,
+telephone or autofill detail the first did not: that fill is stale, and the successor is judged as its own target.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
 whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about

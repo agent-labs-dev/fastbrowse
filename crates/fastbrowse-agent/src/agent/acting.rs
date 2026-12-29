@@ -995,6 +995,10 @@ impl Agent {
             unclicked_commit(&state.history, observation, decision.operation, decision.target.as_ref(), label);
         let unclicked = earlier.is_some();
         let unclicked_request = earlier.is_some_and(|entry| !entry.approved);
+        // A read-only task's button, key, link or dialog is asked what its edits are asked: `lasting` counts any form
+        // sent, a search's included.
+        let lasting =
+            if state.edits == Some(Edits::ReadOnly) { lasting.map(|_| kept_question(action)) } else { lasting };
         // The run's own steps go to every question about the action, not only the condition check: the page's text
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.

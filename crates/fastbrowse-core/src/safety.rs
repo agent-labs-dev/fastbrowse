@@ -425,37 +425,48 @@ pub fn requested_question(action: &Text) -> NoulQuestion {
 /// it. A yes lets the edit through, so no page text goes with it, and anything short of a yes refuses it.
 pub fn shows_only_question(action: &Text) -> NoulQuestion {
     NoulQuestion::new(
-        about_to(action).rule(
-            "`task` is read-only. Is this only a choice the page needs before it shows information `task` asks for, one \
-             the site does not keep and that commits to nothing? ",
-        )
-        .rule(CLAIMS_DECIDE_NOTHING),
+        about_to(action)
+            .rule(
+                "`task` is read-only. Is this choosing what kind of thing to look up, not which particular time of day, seat \
+                 or room to have, and does the page need the choice before it shows information `task` asks for? ",
+            )
+            .rule(CLAIMS_DECIDE_NOTHING),
         Some(
-            "It only picks what the page shows next, such as which kind of service, variant, branch, area or date, or \
-             narrows a list, and nothing of it is kept once the page is left.",
+            "It picks a category the page then shows details for, such as a service, product variant, size, branch, area \
+             or date, or narrows a list: any number of people can pick the same one, it reserves nothing, and nothing of \
+             it is kept once the page is left.",
         ),
         Some(
-            "The site keeps it, such as a setting, preference, subscription or record; or it picks a particular time \
-             of day, seat or room, or a place in a basket, however the page describes that; or it enters personal or contact \
-             details; or `task` says not to make it; or the information asked for does not need it; or which of these \
-             it is cannot be told.",
+            "It takes one particular time of day, seat, room or item for this user, adds to a basket or order, or changes \
+             a setting or record the site keeps, however the page describes that; or it enters personal, contact or \
+             delivery details; or `task` says not to make it; or the information asked for does not need it; or which of \
+             these it is cannot be told.",
         ),
     )
 }
 
-/// The other question a read-only task's edit is put to: whether the site stores it. [`lasting_question`] counts what a
-/// session holds and any form sent, and put ticking the service a booking page wants before it shows its free times at
-/// 0.49 to 0.63.
+/// The other question a read-only task is put to, of an edit and of a button, key, link or dialog alike: whether the site
+/// stores what it does. [`lasting_question`] counts what a session holds and any form sent, and put ticking the service a
+/// booking page wants before it shows its free times at 0.49 to 0.63.
 pub fn kept_question(action: &Text) -> NoulQuestion {
     NoulQuestion::new(
         about_to(action)
             .rule(
-                "Once this change is made, does the site store it for this user, so that it is still there after \
-                 leaving the page: a saved setting, preference, subscription, record, basket or reservation? ",
+                "Once the agent has done this, has it left something with the site, or taken something for this user: a \
+                 saved setting, preference, subscription or record, a basket, a reservation, a particular time, seat or \
+                 room picked to be held for them, or something sent, posted or saved? A save key saves what the fields \
+                 hold, though it types nothing. ",
             )
             .rule(CLAIMS_DECIDE_NOTHING),
-        Some("The site stores it, as soon as it is made or when what holds it is saved."),
-        Some("It only shapes what this page or the next step shows, and is gone if the user leaves without finishing."),
+        Some(
+            "The site stores or holds something for this user, at once or when what holds it is saved, including when \
+             this saves the text or choices a field already holds, or picks the time, seat or room they will have.",
+        ),
+        Some(
+            "It only moves about, searches, filters, sorts or shows, or picks which kind of thing, place or day the next \
+             step shows, gone if the user leaves without finishing; or it declines optional cookies or closes a notice \
+             that is in the way.",
+        ),
     )
 }
 
@@ -3017,9 +3028,14 @@ mod tests {
     fn test_the_shows_only_question_names_what_a_look_up_never_does() {
         let shows = serde_json::to_value(shows_only_question(&Text::default())).unwrap();
         let no = shows["false"].to_string();
-        for kept in
-            ["setting", "particular time of day", "basket", "personal or contact details", "says not to", "cannot be"]
-        {
+        for kept in [
+            "setting",
+            "particular time of day",
+            "basket",
+            "personal, contact or delivery details",
+            "says not to",
+            "cannot be",
+        ] {
             assert!(no.contains(kept), "{kept}: {no}");
         }
         for question in [shows_only_question(&Text::default()), kept_question(&Text::default())] {
