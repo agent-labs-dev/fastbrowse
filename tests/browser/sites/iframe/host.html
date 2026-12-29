@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<head><title>Frame host</title></head>
+<body style="margin:0">
+  <!-- An app framework hears every click inside its root, the frame's wrapper. -->
+  <div id="root">
+    <h1>Host page</h1>
+    <iframe id="widget" src="__IFRAME_ORIGIN__/widget.html" style="width:400px; height:250px; border:0"></iframe>
+  </div>
+  <script>document.getElementById('root').addEventListener('click', () => {});</script>
+</body>
+</html>

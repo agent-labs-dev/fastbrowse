@@ -103,6 +103,8 @@ pub enum ProtocolFailure {
     ContextNotFound,
     /// Chrome has no box to measure for an element: it is not drawn.
     NoBoxModel,
+    /// The frame a command named has left its page.
+    NoFrame,
 }
 
 impl ProtocolFailure {
@@ -112,9 +114,28 @@ impl ProtocolFailure {
             "Not attached to an active page" | "Not attached to a page" => Some(Self::NotAttached),
             "uniqueContextId not found" | "Cannot find context with specified id" => Some(Self::ContextNotFound),
             "Could not compute box model." => Some(Self::NoBoxModel),
+            "No frame for given id found" | "Frame with the given id was not found." => Some(Self::NoFrame),
             _ => None,
         }
     }
+}
+
+/// Chrome gives a site a process, not an origin: a frame of its parent's site and another origin, as a booking widget on
+/// a sibling subdomain is, stays in the parent's process, so no CDP session attaches to it and no script of the parent's
+/// can read it. It is read and acted on as a session of its own all the same, named by the session of the process it is
+/// in and its frame id. Every command takes that name and is sent to the process's session.
+pub(crate) const LOCAL_FRAME: char = '#';
+
+/// The CDP session a command for `session` goes to, and the frame `session` names when that frame has none of its own.
+pub(crate) fn split_frame(session: &str) -> (&str, Option<&str>) {
+    match session.split_once(LOCAL_FRAME) {
+        Some((process, frame)) => (process, Some(frame)),
+        None => (session, None),
+    }
+}
+
+pub(crate) fn process_of(session: &str) -> &str {
+    split_frame(session).0
 }
 
 /// One thing a browser host sends the connection, in the order it sent it. The end is its own item rather than a
@@ -151,6 +172,9 @@ pub struct Capabilities {
     /// The browser is the person's own, where a file chooser the run fails to intercept opens a native picker in
     /// front of them: a run with files stops when interception is refused rather than carrying on without it.
     pub picker_in_persons_browser: bool,
+    /// The host does not relay where a frame is drawn, so a frame with no session of its own cannot be acted on and is
+    /// left unread.
+    pub hides_frame_geometry: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -319,6 +343,7 @@ impl Cdp {
     /// `_BrowserClient.send_raw`: a command under the reply, liveness and command deadlines, its failure mapped to
     /// the browser error a run reports.
     pub async fn send(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value, BrowserError> {
+        let session = session.map(process_of);
         self.answer(method, params, session).await?.map_err(|error| browser_error(method, &error, session, true))
     }
 
@@ -329,6 +354,7 @@ impl Cdp {
         params: Value,
         session: Option<&str>,
     ) -> Result<Result<Value, CdpError>, BrowserError> {
+        let session = session.map(process_of);
         let deadlines = session.map_or(0, |id| self.deadlines().get(id).copied().unwrap_or(0));
         if deadlines >= CDP_DEADLINES_BEFORE_STOP {
             return Err(BrowserError::PageUnresponsive(Failure::new(
@@ -420,13 +446,14 @@ impl Cdp {
     /// Count a deadline the caller met on `session` itself, as when it cancelled an evaluation the renderer did not
     /// answer in time, so `wedged` probes that renderer before the next navigation.
     pub fn missed_deadline(&self, session: &str) {
-        *self.deadlines().entry(session.to_string()).or_default() += 1;
+        *self.deadlines().entry(process_of(session).to_string()).or_default() += 1;
     }
 
     /// Whether this session's renderer is stuck, so a new target is needed. A met deadline alone does not say so: a
     /// slow server's `Page.navigate` meets one on a live renderer. Past `CDP_DEADLINES_BEFORE_STOP` its commands are
     /// refused anyway; below it the renderer is asked to evaluate once, outside the deadline count.
     pub async fn wedged(&self, session: &str) -> bool {
+        let session = process_of(session);
         let deadlines = self.deadlines().get(session).copied().unwrap_or(0);
         if deadlines == 0 {
             return false;
@@ -495,6 +522,9 @@ pub fn browser_error(method: &str, error: &CdpError, session: Option<&str>, lost
         }
         CdpError::Protocol { failure: Some(ProtocolFailure::ContextNotFound), .. } => {
             BrowserError::ContextLost(format!("{method} failed (its world's document is gone)"))
+        }
+        CdpError::Protocol { failure: Some(ProtocolFailure::NoFrame), .. } => {
+            BrowserError::ContextLost(format!("{method} failed (its frame is gone)"))
         }
         CdpError::Protocol { code: SERVER_ERROR, reason, .. } => {
             BrowserError::ContextLost(protocol_failed(method, SERVER_ERROR, reason.as_deref()))

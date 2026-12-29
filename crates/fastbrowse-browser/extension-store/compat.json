@@ -4,7 +4,7 @@
     "version": "0.1.2",
     "snapshot": "published/0.1.2",
     "needs": "0.1.2",
-    "missing": [],
+    "missing": ["DOM.getBoxModel", "DOM.getFrameOwner", "DOM.getNodeForLocation", "DOM.scrollIntoViewIfNeeded"],
     "blocking": [],
     "issue": "https://github.com/agent-labs-dev/fastbrowse/issues/1063"
   }
