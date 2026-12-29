@@ -460,6 +460,25 @@ async fn test_dom_swap_after_observe_makes_act_stale() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_a_control_renamed_during_input_readiness_is_stale() {
+    let _turn = turn().await;
+    let Some(h) = loaded().await else { return };
+    let obs = h.observe().await;
+    let target = find(&obs, "Swap target");
+    eval_active(
+        &h,
+        "const button = document.getElementById('swap-target'); \
+         button.addEventListener('pointerenter', () => { \
+             window.addEventListener('fastbrowse-input-ping', () => { button.textContent = 'Updated'; }, {once: true}); \
+         }, {once: true}); true",
+    )
+    .await;
+    let result = act(&h.page, click(target), &obs).await;
+    assert_eq!(result.outcome, StepOutcome::Stale);
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_upload_bytes_match_sha256() {
     let _turn = turn().await;
     use ring::rand::SecureRandom;

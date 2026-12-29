@@ -2854,7 +2854,7 @@ impl CdpPage {
         // Guard validation and hit testing share a renderer task, so no page script can swap the verified control
         // between them. Stale controls must never be scrolled into view.
         let mut script = String::from("(async () => { ");
-        // The watch ping runs window listeners. Let any redraw finish before reading the guard and press point.
+        // The watch ping runs window listeners. Read the guard and point after synchronous updates.
         if after_move {
             script.push_str(&format!(
                 "const node = window.__fastbrowse?.nodes.get({local_id}); \
