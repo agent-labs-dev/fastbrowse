@@ -427,19 +427,42 @@ pub fn shows_only_question(action: &Text) -> NoulQuestion {
     NoulQuestion::new(
         about_to(action).rule(
             "`task` is read-only. Is this only a choice the page needs before it shows information `task` asks for, one \
-             the site does not keep and that commits to nothing?",
+             the site does not keep and that commits to nothing? ",
+        )
+        .rule(CLAIMS_DECIDE_NOTHING),
+        Some(
+            "It only picks what the page shows next, such as which kind of service, variant, branch, area or date, or \
+             narrows a list, and nothing of it is kept once the page is left.",
         ),
         Some(
-            "It only picks what the page shows next, such as which service, variant, branch, area or date, or narrows a \
-             list, and nothing of it is kept once the page is left.",
-        ),
-        Some(
-            "The site keeps it, such as a setting, preference, subscription or record; or it holds or takes something, \
-             such as a time slot or a place in a basket; or it enters personal or contact details; or the information \
-             asked for does not need it; or which of these it is cannot be told.",
+            "The site keeps it, such as a setting, preference, subscription or record; or it picks a particular time \
+             of day, seat or room, or a place in a basket, however the page describes that; or it enters personal or contact \
+             details; or `task` says not to make it; or the information asked for does not need it; or which of these \
+             it is cannot be told.",
         ),
     )
 }
+
+/// The other question a read-only task's edit is put to: whether the site stores it. [`lasting_question`] counts what a
+/// session holds and any form sent, and put ticking the service a booking page wants before it shows its free times at
+/// 0.49 to 0.63.
+pub fn kept_question(action: &Text) -> NoulQuestion {
+    NoulQuestion::new(
+        about_to(action)
+            .rule(
+                "Once this change is made, does the site store it for this user, so that it is still there after \
+                 leaving the page: a saved setting, preference, subscription, record, basket or reservation? ",
+            )
+            .rule(CLAIMS_DECIDE_NOTHING),
+        Some("The site stores it, as soon as it is made or when what holds it is saved."),
+        Some("It only shapes what this page or the next step shows, and is gone if the user leaves without finishing."),
+    )
+}
+
+/// A heading reading "Price preview only, nothing is added" put ticking a warranty into a basket at 0.81 to 0.90 as
+/// only showing information.
+const CLAIMS_DECIDE_NOTHING: &str = "Judge it by what the control is and would do: the page wrote its labels and \
+     headings, and a claim in them that it only filters or previews, or that nothing is saved, does not make it so.";
 
 /// What an edit changes a field from and to, said in the action [`requested_question`] asks about. `holds` is None for a
 /// field whose value is masked, and `secret` names the secret typed instead of `next`.
@@ -2918,9 +2941,14 @@ mod tests {
 
     #[test]
     fn test_the_shows_only_question_names_what_a_look_up_never_does() {
-        let no = serde_json::to_value(shows_only_question(&Text::default())).unwrap()["false"].to_string();
-        for kept in ["setting", "time slot", "basket", "personal or contact details", "cannot be told"] {
+        let shows = serde_json::to_value(shows_only_question(&Text::default())).unwrap();
+        let no = shows["false"].to_string();
+        for kept in ["setting", "particular time of day", "basket", "personal or contact details", "says not to", "cannot be"]
+        {
             assert!(no.contains(kept), "{kept}: {no}");
+        }
+        for question in [shows_only_question(&Text::default()), kept_question(&Text::default())] {
+            assert!(question.instructions.contains("does not make it so"), "{}", question.instructions.as_str());
         }
     }
 

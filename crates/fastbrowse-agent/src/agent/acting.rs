@@ -14,10 +14,10 @@ use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET,
     NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, allowed_question, asks_for_credentials, changes_a_value,
     changes_credentials, conditional_question, control_action, declared_facts, declares_personal, downloads_question,
-    edit_fact, edits_question, forbidden_question, happened_question, irreversible_question, lasting_question,
-    leaves_question, may_be_irreversible, met_question, origin_of, page_description, prohibits_question,
-    received_question, requested_question, resolve_secret, responded_question, shows_only_question, starts_download,
-    toggle_fact, values_question,
+    edit_fact, edits_question, forbidden_question, happened_question, irreversible_question, kept_question,
+    lasting_question, leaves_question, may_be_irreversible, met_question, origin_of, page_description,
+    prohibits_question, received_question, requested_question, resolve_secret, responded_question, shows_only_question,
+    starts_download, toggle_fact, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -710,15 +710,15 @@ impl Agent {
                 _ => Text::default(),
             };
             self.ask_about_edit(edits, decision.operation, control, &observation.controls, &fact, &mut questions);
-            // No irreversible gate follows a fill or a select, so what the task says not to do is asked here. A click
-            // and a key press are asked there.
+            // No irreversible gate follows a fill or a select, so a step the task forbids only in some state of the page
+            // is checked here. A click and a key press are checked there. What the task forbids outright is part of the
+            // read-only question: asked apart, "read-only" alone read as forbidding a look-up's postcode and filter.
             if edits == Edits::ReadOnly
                 && matches!(decision.operation, Operation::Fill | Operation::Select)
                 && self.prohibits(state).await?
             {
                 let mut action = control_action(decision.operation, control, None, &observation.controls);
                 action.push(&fact.map_plain(|plain| self.redact(plain)));
-                questions.insert("forbidden".to_string(), Question::Noul(forbidden_question(&action)));
                 questions.insert("conditional".to_string(), Question::Noul(conditional_question(&action)));
                 prohibited = Some(action);
             }
@@ -797,10 +797,7 @@ impl Agent {
                     Control { description: None, role_description: None, submit_semantics: None, ..control.clone() };
                 let mut action = control_action(operation, &bare, None, &[]);
                 action.push(&told);
-                let mut lasting = lasting_question(operation, &bare, None, &[]);
-                lasting.instructions.push_rule("\n");
-                lasting.instructions.push(&told);
-                questions.insert("lasting".to_string(), Question::Noul(lasting));
+                questions.insert("kept".to_string(), Question::Noul(kept_question(&action)));
                 questions.insert("shows_only".to_string(), Question::Noul(shows_only_question(&action)));
             }
             Edits::RequestedOnly => {
@@ -863,17 +860,12 @@ impl Agent {
             let allowed = match edits {
                 Edits::RequestedOnly => yes("requested", self.config.thresholds.requested_above),
                 // An unanswered question refuses.
-                Edits::ReadOnly => yes("shows_only", EVEN_ODDS) && noul("lasting").is_some_and(|p| p <= EVEN_ODDS),
+                Edits::ReadOnly => yes("shows_only", EVEN_ODDS) && noul("kept").is_some_and(|p| p <= EVEN_ODDS),
                 Edits::Allowed | Edits::Forbidden => false,
             };
             if allowed {
                 let Some(action) = prohibited else { return Ok(()) };
                 let label = describe(control);
-                if !noul("forbidden").is_some_and(|p| p <= EVEN_ODDS) {
-                    return self
-                        .refuse_once(state, observation, decision, &label, "is what the task says not to do")
-                        .await;
-                }
                 if !noul("conditional").is_some_and(|p| p <= EVEN_ODDS)
                     && let Some(why) = self.prohibition_refusal(state, observation, &action).await?
                 {
@@ -1020,7 +1012,13 @@ impl Agent {
         if authorized || prohibiting {
             questions.insert("conditional".to_string(), Question::Noul(conditional_question(action)));
         }
-        if authorized && let Some(lasting) = lasting {
+        // Whether a read-only task's edit is kept was settled by the edit gate, with a question made for it.
+        let read_only_edit = state.edits == Some(Edits::ReadOnly)
+            && decision.target.as_ref().is_some_and(|target| changes_a_value(decision.operation, target));
+        if authorized
+            && !read_only_edit
+            && let Some(lasting) = lasting
+        {
             questions.insert("lasting".to_string(), Question::Noul(lasting));
         }
         let mut odds: (Option<f64>, Option<f64>) = (None, None);
@@ -1093,13 +1091,10 @@ impl Agent {
             let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked_request);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
-            // A read-only task keeps nothing and commits nothing by an edit, so neither authorization nor a person's
-            // yes lifts this: an authorized run would otherwise save what this gate's fuller facts showed is kept.
-            let read_only_edit = state.edits == Some(Edits::ReadOnly)
-                && decision.target.as_ref().is_some_and(|target| changes_a_value(decision.operation, target));
-            if read_only_edit && (keeps || !reversible) {
+            // A read-only task commits nothing by an edit, so neither authorization nor a person's yes lifts this.
+            if read_only_edit && !reversible {
                 self.trace_authorization(state, decision, GateReason::UnrequestedChange);
-                let why = "would change what the site keeps, and the task is read-only";
+                let why = "would commit something, and the task is read-only";
                 return self.refuse_once(state, observation, decision, label, why).await;
             }
             if reversible && keeps && !wanted {
