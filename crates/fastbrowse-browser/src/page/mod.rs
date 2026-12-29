@@ -979,6 +979,12 @@ impl CdpPage {
                     ));
                 }
             }
+            // Repeated on every look, not handed out once as the notices above are: a file can land after its
+            // action's receipt, and an observation the driver is never shown would take a one-time line with it.
+            let saved = self.session.saved_files();
+            if !saved.is_empty() {
+                notices.push_str(&format!("\n\n[Saved in this run's downloads: {}]", saved.join(", ")));
+            }
             viewport_text.push_str(&notices);
             let response_status = match main {
                 Some(main) if main.raw.url == document.url && main.raw.document_key == document.document_key => {

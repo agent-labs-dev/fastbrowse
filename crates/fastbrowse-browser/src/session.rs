@@ -1100,6 +1100,13 @@ impl BrowserSession {
         self.0.state.lock().unwrap().artifacts.clone()
     }
 
+    /// The name of every file the run has kept in its downloads, oldest first.
+    pub fn saved_files(&self) -> Vec<String> {
+        let state = self.0.state.lock().unwrap();
+        let downloads = state.artifacts.iter().filter(|artifact| artifact.kind == ArtifactKind::Download);
+        downloads.map(|artifact| artifact.name.clone()).collect()
+    }
+
     /// Downloads resolved since the session opened, kept or refused.
     ///
     /// A navigation that resolves straight to a file aborts with `net::ERR_ABORTED`, and the abort is that

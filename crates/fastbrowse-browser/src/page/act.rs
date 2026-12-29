@@ -649,6 +649,7 @@ impl CdpPage {
         let window_opens = self.session.window_opens();
         let requests = self.session.requests_mark();
         let downloads_before = self.session.downloads_settled();
+        let saved_before = self.session.saved_files().len();
         let mut waited = None;
         // A fill cancelled after its text went in leaves its receiver, which this action did not type into.
         self.state.lock().unwrap().fill_receiver = None;
@@ -768,21 +769,22 @@ impl CdpPage {
             });
         }
         let moved = self.moved_by_input(document);
-        if !changed && moved && self.download_landed(downloads_before).await {
-            // A link whose target is a file downloads it: Chrome aborts the document navigation and the tab keeps
-            // the page it was on, so nothing on the page changed. The download is the action's whole effect, and
-            // the text it carries is only read by the next observation, so the run must not be told the click did
-            // nothing and must not observe before the captured file is there to read.
-            // A file an earlier click already saved is named as such: an exports page whose one link was clicked four
-            // times, each time rewriting the same CSV, kept the run's click loop going.
+        if self.download_landed(downloads_before).await {
+            // Neither a link to a file nor an export the page's own script makes changes anything on screen, and
+            // only a readable file's text is shown later, so without this the run is told the click did nothing
+            // and clicks again. A file an earlier step already saved is named as such and is not progress: an
+            // exports page whose one link was clicked four times kept the run's click loop going.
             let repeated = self.session.repeated_download(downloads_before);
-            changed = !repeated;
-            detail = detail.or_else(|| {
-                Some(if repeated {
-                    "downloaded the same file an earlier step already saved".into()
-                } else {
-                    "downloaded the file the link points at".into()
-                })
+            changed |= !repeated;
+            let saved = self.session.saved_files().split_off(saved_before).join(", ");
+            let said = match (saved.is_empty(), repeated) {
+                (true, _) => "the file offered was not kept".into(),
+                (false, true) => format!("saved the same file an earlier step already saved: {saved}"),
+                (false, false) => format!("saved a file to the run's downloads: {saved}"),
+            };
+            detail = Some(match detail {
+                Some(detail) => format!("{detail}; {said}"),
+                None => said,
             });
         }
         Ok(ActResult {
@@ -798,8 +800,7 @@ impl CdpPage {
 
     /// Whether a download landed since `since`, waiting the capture's own task out briefly.
     ///
-    /// Bounded and only asked after an input the run made began a navigation that left the page unchanged, so a
-    /// plain click that only redrew its page pays nothing for it. A download already captured returns at once.
+    /// Bounded, and waits only while a download has begun or a response is paused. One already captured returns at once.
     async fn download_landed(&self, since: u32) -> bool {
         self.session.downloads_settled() > since || self.session.download_settled(since, DOWNLOAD_SETTLE_SECONDS).await
     }

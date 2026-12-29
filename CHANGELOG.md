@@ -11,6 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A run is told the name of every file it saves. An image or other file with no readable text was kept in the downloads directory but never named to the driver, so a canvas or blob export from an editor's Download button read as a click that did nothing, and the run said it could not verify the download or clicked again. Every observation now lists the files saved so far, and the step whose action a save lands during names it, so a slow export is reported on the next look or wait.
+
 ## [0.14.0] - 2026-12-25
 
 - Text a task gives to be entered keeps its Markdown marks ([#1850](https://github.com/agent-labs-dev/fastbrowse/issues/1850)). Asked to post a message opening with `**Release 2 is out**`, the driver left the `**` out in 6 of 24 runs and saved it in the same turn. Text that is a passage of the task, or of an input, without the marks inside it is now held once before it is typed, and the driver, or a host driving its own session, is told which line lost them. Sent again unchanged it is typed, since marks can be the task's own emphasis. Marks only around the whole passage are not checked. With the check, 48 of 48 runs kept them.

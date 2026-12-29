@@ -569,7 +569,7 @@ async fn test_saving_the_same_download_again_is_not_new_progress() {
     assert!(first.page_changed, "the first file supplies new evidence");
     assert_eq!(second.outcome, StepOutcome::Executed);
     assert!(!second.page_changed, "saving an identical file again must not renew progress");
-    assert_eq!(second.detail.as_deref(), Some("downloaded the same file an earlier step already saved"));
+    assert_eq!(second.detail.as_deref(), Some("saved the same file an earlier step already saved: report.csv"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
