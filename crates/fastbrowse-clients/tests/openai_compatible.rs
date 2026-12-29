@@ -994,7 +994,7 @@ async fn test_a_keyless_client_sends_no_authorization_and_scrubs_nothing() {
 #[tokio::test(start_paused = true)]
 async fn test_keep_alive_cannot_hold_an_action_but_a_compose_can_finish() {
     for purpose in [LLMPurpose::Action, LLMPurpose::Compose] {
-        let http = answering(move |request| {
+        let mut http = answering(move |request| {
             let gap = request.timeout / 3;
             Box::pin(async move {
                 // The transport keeps receiving a frame before its silence timer runs out.
@@ -1005,8 +1005,11 @@ async fn test_keep_alive_cannot_hold_an_action_but_a_compose_can_finish() {
                 Ok(Response::json(200, &answer))
             })
         });
+        let trace = Trace::collecting();
+        http.trace = trace.clone();
         let llm = client(http, "https://llm.test", purpose, "model");
         let result = generate(&llm, purpose, &[Message::user("Count")], None).await.unwrap();
+        assert!(!trace.events().iter().any(|event| event["event"] == "request_transient"));
         assert_eq!(result.data["count"], 1);
         if purpose == LLMPurpose::Action {
             assert_eq!(result.cost.physical_requests, Some(2));
