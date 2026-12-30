@@ -3476,6 +3476,27 @@ fn the_runs_record_says_what_it_downloaded_by_the_pages_own_list() {
     assert_eq!(agent.run_record(&state), [kept], "told, and recorded once");
 }
 
+/// The line that says nothing was downloaded is the run's record, not a step: a claim resting on it was published as
+/// "The release notes file was not downloaded. [step]".
+#[test]
+fn an_answer_citing_that_nothing_was_downloaded_shows_that_record() {
+    let page = Arc::new(Saves::default());
+    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.history.push(executed(Some(Operation::Click), Some("Release notes"), true));
+    let claim = crate::retrieval::Claim::new("The file was not downloaded.", vec!["s2".into()]);
+    let linked = |state: &super::state::RunState| {
+        let steps = agent.run_record(state);
+        crate::retrieval::assemble_answer(std::slice::from_ref(&claim), &state.notes, &steps).linked_answer
+    };
+    assert_eq!(linked(&state), "The file was not downloaded. [downloaded files: none]");
+    page.under_way.store(true, Ordering::SeqCst);
+    assert_eq!(
+        linked(&state),
+        "The file was not downloaded. [downloaded files: none so far, and one may still be downloading]"
+    );
+}
+
 /// A file told before the first step, or after a wait, is still in the record the answer is checked against.
 #[tokio::test]
 async fn test_a_file_told_with_no_acting_step_is_still_in_the_runs_record() {
