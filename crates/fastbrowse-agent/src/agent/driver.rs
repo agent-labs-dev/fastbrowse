@@ -138,9 +138,9 @@ pub(super) struct Chat {
     pub(super) answer: Option<WrittenAnswer>,
     /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
     pub(super) rests_on_typing: Option<Drafts>,
-    /// When each page of `shown` that is a failed reply (`RunState::on_failed_reply`) was captured.
-    failed_replies: Vec<DateTime>,
-    /// Whether every quote of the done being judged is off such a page. False when it quotes nothing.
+    /// When each capture and screenshot of a failed reply (`RunState::mark_failed_reply`) was taken.
+    pub(super) failed_replies: Vec<DateTime>,
+    /// Whether every page the done being judged cites is such a one, or it cites none while a failed send stands.
     pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
@@ -156,9 +156,9 @@ pub(super) struct Chat {
     /// The screenshot the model took, sent with its next turn. Without one the driver read only text, and gave up stuck
     /// on a shop whose products were drawn as images with no alt text, a chart drawn on a canvas and an icon toolbar.
     image: Option<Vec<u8>>,
-    /// Each screenshot the model was shown, by the page state it shows: a quote no page text holds is read off the
-    /// latest of the page done is called on.
-    pictures: Vec<((String, String, String), Vec<u8>)>,
+    /// Each screenshot the model was shown, by its page's address and when that page was read: a quote no page text
+    /// holds is read off the latest of the page done is called on.
+    pictures: Vec<(String, DateTime, Vec<u8>)>,
     /// What `read_text` and `read_controls` showed since the last turn. It goes after the page in the next request, so
     /// it is cut with that page at the turn after, as the page's own render is: kept as a notice it was permanent, and a
     /// few long slices filled the context for the rest of the run.
@@ -213,9 +213,7 @@ fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Op
 impl RunState {
     /// Keeps `capture`, of the page `observation` is, as the latest page shown to the driver.
     pub(super) fn keep_shown(&mut self, capture: fastbrowse_core::page::Capture, observation: &Observation) {
-        if self.on_failed_reply(observation) {
-            self.chat.failed_replies.push(capture.captured_at);
-        }
+        self.mark_failed_reply(observation, capture.captured_at);
         self.chat.keep(capture);
     }
 }
@@ -1294,7 +1292,8 @@ impl Agent {
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
-        if shown.iter().any(|piece| piece.added) {
+        // What a failed reply says is not what became of the send, so no claim is given it to cite.
+        if shown.iter().any(|piece| piece.added) && !state.on_failed_reply(observation) {
             // A failed capture loses only the quotes: the step's effect still records what the page added.
             if let Ok(capture) = self.capture(observation).await {
                 self.record_sent_notice(state, &capture, &shown);
@@ -2068,20 +2067,21 @@ impl Agent {
                 }
                 state.chat.answer = None;
                 state.chat.rests_on_typing = None;
-                state.chat.rests_on_failed_reply = false;
+                let mut cited_pages = Vec::new();
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
                     );
                     let capture = self.capture(observation).await?;
+                    state.mark_failed_reply(observation, capture.captured_at);
                     let earlier = std::mem::take(&mut state.chat.shown);
                     let ranging: Vec<String> = crate::memory::unique(
                         answer.iter().filter(|claim| claim.ranges()).flat_map(|claim| claim.quotes().iter().cloned()),
                     );
                     let pages: Vec<String> =
                         crate::memory::unique(answer.iter().flat_map(|claim| claim.pages().iter().cloned()));
-                    let pictured = state.chat.pictures.iter().rev().find(|((url, _, _), _)| *url == observation.url);
-                    let pictured = pictured.map(|(_, png)| png.clone());
+                    let pictured = state.chat.pictures.iter().rev().find(|(url, ..)| *url == observation.url);
+                    let pictured = pictured.map(|(_, captured_at, png)| (*captured_at, png.clone()));
                     let read = self.read_quoted(
                         state,
                         capture,
@@ -2091,12 +2091,15 @@ impl Agent {
                             quotes: &quotes,
                             ranging: &ranging,
                             pages: &pages,
-                            pictured: pictured.as_deref(),
+                            pictured: pictured.as_ref().map(|(captured_at, png)| (*captured_at, png.as_slice())),
                         },
                     );
                     state.chat.shown = earlier;
                     let read = match read {
-                        Ok(read) => read,
+                        Ok(read) => {
+                            cited_pages = read.captured;
+                            read.quotes
+                        }
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
@@ -2158,8 +2161,6 @@ impl Agent {
                             .collect(),
                         quotes_page: typed_by(&quotes).is_none(),
                     });
-                    state.chat.rests_on_failed_reply = !read.is_empty()
-                        && read.iter().all(|read| state.chat.failed_replies.contains(&read.captured_at));
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)
@@ -2172,16 +2173,22 @@ impl Agent {
                         Err(errors) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
+                            state.forget_failed_replies();
                             let errors = Notice::new().quoted(self, &errors.join("; "));
                             self.refuse(state, errors.rule(". Rewrite the answer."));
                             return Ok(None);
                         }
                     }
                 }
+                let send_failed = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
+                let failed = &state.chat.failed_replies;
+                state.chat.rests_on_failed_reply = (send_failed || !cited_pages.is_empty())
+                    && cited_pages.iter().all(|captured_at| failed.contains(captured_at));
                 let finished = self.finish(state, observation, until).await?;
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
+                    state.forget_failed_replies();
                     state.chat.answer = None;
                     state.chat.data = None;
                 }
@@ -2248,7 +2255,6 @@ impl Agent {
                 let placed = self.page.edges(&ids).await.unwrap_or_default();
                 match self.screenshots().await?.pop() {
                     Some(png) => {
-                        let key = read_key(observation);
                         let edges = self.page.edges(&ids).await.unwrap_or_default();
                         let marks: Vec<(String, Edges)> = listed
                             .into_iter()
@@ -2264,7 +2270,8 @@ impl Agent {
                             SCREENSHOT
                         }));
                         state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));
-                        state.chat.pictures.push((key, png));
+                        state.mark_failed_reply(observation, observation.captured_at);
+                        state.chat.pictures.push((observation.url.clone(), observation.captured_at, png));
                     }
                     // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
                     None if self.images_withheld() => {}

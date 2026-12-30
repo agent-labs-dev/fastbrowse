@@ -3329,9 +3329,11 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     // reaches the run the way a downloaded file's does.
     let mut handled = false;
     let url = str_of(&event["request"]["url"]);
-    let read_as_file = is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf";
     let address = (session_id.clone(), without_fragment(&url));
     let moved_to = redirect_target(&event, &headers, &url);
+    // A redirect has no body to read, whatever type it states: the file is the answer to the request that follows it.
+    let read_as_file =
+        moved_to.is_none() && (is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf");
     let (by, viewer_ends_session) = {
         let state = shared.state.lock().unwrap();
         (state.input_addresses.get(&address).copied(), state.capabilities.pdf_viewer_ends_session)

@@ -9229,6 +9229,9 @@ mod sent_notice_multiline_source;
 #[path = "tests/sent_notice_multiline_repeated_word.rs"]
 mod sent_notice_multiline_repeated_word;
 
+#[path = "tests/failed_reply.rs"]
+mod failed_reply;
+
 #[path = "tests/drawn_step_effect.rs"]
 mod drawn_step_effect;
 
