@@ -10,6 +10,8 @@ with evidence and a status. Give it the user's goal and necessary values rather 
 For a list, state whether the task covers the shown records, every page or a numbered page range. fastbrowse
 can follow the list's next-page links while checking each page; an unfinished range remains partial, unless one
 passage the list states, such as its total, answers the task.
+For a heading, check the citation against the page body. If the answer quotes the opening words because it
+could find no heading, keep that qualification. Ask for the document title when the user wants the tab name.
 
 ## Choose an entry point
 

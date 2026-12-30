@@ -11,8 +11,8 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- The agent looks for headings in the page body and quotes the opening words when it cannot find one. It receives the tab title separately ([#1943](https://github.com/agent-labs-dev/fastbrowse/issues/1943)).
 - The agent sees how long each step took and how far a scroll moved the page or a selected area. After a wait it also sees how much time has passed since the preceding action began.
-- A slow action decision can retry once after 30 seconds even while the provider sends keep-alives. The retry can finish a long answer. The cost estimate includes the abandoned request when it reached the provider ([#1934](https://github.com/agent-labs-dev/fastbrowse/issues/1934)).
 - A slow action decision can retry once after 45 seconds even while the provider sends keep-alives. The retry can finish a long answer. The cost estimate includes the abandoned request when it reached the provider ([#1934](https://github.com/agent-labs-dev/fastbrowse/issues/1934)).
 
 - A read-only task can now make a choice the page needs before it shows what was asked for, such as ticking a service to see its free slots, or picking a branch, date or product variant. Every change was refused under a task that called itself read-only, so a booking check stopped before the calendar. Such a task still never enters a secret, fills a field the page declares takes a credential, a payment or a personal detail, or uploads a file. A task counts as read-only only when it says so: one that asks to confirm, check or verify something is not limited by that word alone.
