@@ -38,7 +38,7 @@ from fastbrowse.evals.judge import ProviderError, jev_from_environment, judge
 from fastbrowse.evals.local import Recorder, fixture_server
 from fastbrowse.evals.mock import mock_site
 from fastbrowse.evals.mock_tasks import TASKS as MOCK_TASKS
-from fastbrowse.evals.mock_tasks import VISUAL_TASKS, MockTask, told
+from fastbrowse.evals.mock_tasks import VISUAL_TASKS, MockTask
 from fastbrowse.evals.status import TIMING_BASIS, Ending, normalize
 from fastbrowse.evals.tasks import TASKS, LocalTask
 from fastbrowse.evals.versions import load_lock, provenance, suite_version, task_version
@@ -218,7 +218,7 @@ async def _judge_claims(
         return await judge(
             jev_from_environment(http),
             task=task.task,
-            answer=told(task, result) if isinstance(task, MockTask) else result.answer,
+            answer=result.answer,
             data=result.data,
             submitted=submitted,
             claims=task.claims,

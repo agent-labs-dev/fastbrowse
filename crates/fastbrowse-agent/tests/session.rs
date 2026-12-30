@@ -1,6 +1,7 @@
 //! End-to-end unit/integration tests for `AgentSession` driven by an external caller.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fastbrowse_agent::agent::{Agent, AgentSession, RunOptions};
@@ -96,6 +97,9 @@ struct MockPage {
     actions: Mutex<Vec<Action>>,
     withheld: Mutex<bool>,
     downloads: Mutex<Vec<Download>>,
+    under_way: AtomicBool,
+    /// Whether a file lands during the next capture of the page.
+    saves_on_capture: AtomicBool,
 }
 
 impl MockPage {
@@ -106,6 +110,8 @@ impl MockPage {
             actions: Mutex::default(),
             withheld: Mutex::new(false),
             downloads: Mutex::default(),
+            under_way: AtomicBool::default(),
+            saves_on_capture: AtomicBool::default(),
         }
     }
 
@@ -156,6 +162,9 @@ impl Page for MockPage {
 
     fn capture(&self) -> BoxFuture<'_, Result<Capture, BrowserError>> {
         Box::pin(async {
+            if self.saves_on_capture.swap(false, Ordering::SeqCst) {
+                self.downloads.lock().unwrap().push(saved("export.png"));
+            }
             let obs = self.current();
             let end = obs.viewport_text.chars().count() as i64;
             let blocks = if end > 0 {
@@ -195,6 +204,10 @@ impl Page for MockPage {
 
     fn downloads(&self) -> Vec<Download> {
         self.downloads.lock().unwrap().clone()
+    }
+
+    fn download_under_way(&self) -> bool {
+        self.under_way.load(Ordering::SeqCst)
     }
 
     fn document_changed<'a>(&'a self, _before: &'a Observation) -> BoxFuture<'a, Result<bool, BrowserError>> {
@@ -587,14 +600,17 @@ async fn external_session_is_told_of_each_saved_file_once() {
 /// it reached for a download and named the file (#1900).
 #[tokio::test]
 async fn a_driver_is_told_when_its_actions_saved_no_file() {
-    const NONE: &str = "These actions saved no file to the run's downloads.";
+    const NONE: &str = "These actions have saved no file to the run's downloads so far.";
+    const COMING: &str =
+        "These actions have saved no file to the run's downloads yet, and one may still be downloading.";
     let mock = editor();
     let mut session = open_on(&mock, RunOptions::default()).await;
     let click = || vec![SessionAction::Click { id: "1".into() }];
-    let told = |notices: &[String]| {
+    let said = |notices: &[String], line: &str| {
         let results = notices.iter().find(|notice| notice.starts_with("What your last actions did:"));
-        results.expect("the click is reported").ends_with(NONE)
+        results.expect("the click is reported").ends_with(line)
     };
+    let told = |notices: &[String]| said(notices, NONE);
 
     assert!(told(&session.act(click()).await.unwrap().page.notices));
 
@@ -602,6 +618,26 @@ async fn a_driver_is_told_when_its_actions_saved_no_file() {
     assert!(!told(&session.act(click()).await.unwrap().page.notices), "this click saved one");
 
     assert!(told(&session.act(click()).await.unwrap().page.notices), "an earlier file is not this click's");
+
+    mock.under_way.store(true, Ordering::SeqCst);
+    let notices = session.act(click()).await.unwrap().page.notices;
+    assert!(said(&notices, COMING) && !told(&notices), "{notices:?}");
+}
+
+/// The page is captured between the two notices, and a file that settled meanwhile was told as saved beside a line that
+/// none was.
+#[tokio::test]
+async fn a_file_that_settles_while_the_page_is_captured_is_told_on_the_next_page() {
+    let mock = editor();
+    let mut session = open_on(&mock, RunOptions::default()).await;
+    let click = || vec![SessionAction::Click { id: "1".into() }];
+    let none = |notices: &[String]| notices.iter().any(|notice| notice.contains("have saved no file"));
+    let kept = |notices: &[String]| notices.iter().any(|notice| notice.contains("saved a file to its downloads"));
+    mock.saves_on_capture.store(true, Ordering::SeqCst);
+    let first = session.act(click()).await.unwrap().page.notices;
+    assert!(none(&first) != kept(&first), "{first:?}");
+    let second = session.act(click()).await.unwrap().page.notices;
+    assert!(kept(&first) || kept(&second), "{second:?}");
 }
 
 #[tokio::test]
@@ -615,7 +651,7 @@ async fn a_file_an_earlier_run_saved_does_not_count_as_one_of_this_runs() {
             .unwrap();
     let acted = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
     assert!(
-        acted.page.notices.iter().any(|notice| notice.contains("These actions saved no file")),
+        acted.page.notices.iter().any(|notice| notice.contains("These actions have saved no file")),
         "{:?}",
         acted.page.notices
     );

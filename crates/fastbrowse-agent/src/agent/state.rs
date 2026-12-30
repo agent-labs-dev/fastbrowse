@@ -288,6 +288,11 @@ impl Held {
     }
 }
 
+/// A file the run saved or refused, as a record beside its steps.
+pub(crate) fn download_record(line: &str) -> serde_json::Value {
+    serde_json::json!({"operation": "download", "effect": line})
+}
+
 /// A step the gate refused, with the page it was on and what it would have done, as the gate states a step to Jev.
 #[derive(Debug, Clone)]
 pub(crate) struct RefusedStep {
@@ -433,21 +438,15 @@ impl RunState {
     }
 
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them, then the files
-    /// it was told of, or that there were none: shown only the click on a link to a text file, the composer named that
-    /// file as downloaded in the answer of a run that gave up because nothing was (#1900). An address the run opened is
-    /// not among the steps, and it can be such a file too, so any step carried out brings the record.
+    /// it was told of.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
         let steps = self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown);
-        let mut steps: Vec<serde_json::Value> = steps.chain(self.download_records()).collect();
-        if !self.history.is_empty() && self.downloads.is_empty() {
-            steps.push(serde_json::json!({"downloaded_files": "none"}));
-        }
-        steps
+        steps.chain(self.download_records()).collect()
     }
 
     /// The files the run was told of, as records beside its steps.
     pub fn download_records(&self) -> impl Iterator<Item = serde_json::Value> {
-        self.downloads.iter().map(|line| serde_json::json!({"operation": "download", "effect": line}))
+        self.downloads.iter().map(|line| download_record(line))
     }
 
     /// Counts the step just sent as a commit the run made when it sent one and was executed: only a commit opens the

@@ -1069,6 +1069,11 @@ pub trait Page: Send + Sync {
         Vec::new()
     }
 
+    /// Whether a file may still be on its way to [`Self::downloads`], as one a click began is until its last byte is read.
+    fn download_under_way(&self) -> bool {
+        false
+    }
+
     /// Keeps a capture's masked text as a `capture` artifact where this page keeps its downloads. A page with nowhere
     /// to keep one, such as a page fetched over HTTP, keeps none.
     fn keep_capture<'a>(&'a self, _name: &'a str, _text: &'a str) -> BoxFuture<'a, PageResult<Option<Artifact>>> {

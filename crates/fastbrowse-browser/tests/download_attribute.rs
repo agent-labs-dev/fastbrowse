@@ -20,9 +20,14 @@ async fn kept_after_saving(href: &str) -> Option<Vec<String>> {
     eval_active(h.page.session(), &script).await;
     let obs = h.observe().await;
     h.page.act(&action(Operation::Click, find(&obs, "Save it")), &obs).await.expect("act");
+    assert!(
+        h.session.downloads_settled() > before || h.session.download_under_way(),
+        "{href} is neither listed nor said to be on its way"
+    );
     assert!(h.session.download_settled(before, 10.0).await, "{href} was neither kept nor refused");
     // Chrome announces the download after `Fetch` is answered; give a second read the time it would take to land.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!h.session.download_under_way(), "{href} has landed");
     let kept = h.session.artifacts().into_iter().map(|artifact| artifact.name).collect();
     h.close().await;
     Some(kept)

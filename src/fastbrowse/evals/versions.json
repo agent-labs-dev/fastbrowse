@@ -196,8 +196,8 @@
     "version": 8
   },
   "mock-inline-download": {
-    "version": 1,
-    "fingerprint": "7e1db7448a671e86"
+    "version": 3,
+    "fingerprint": "3a5753f543cbec8e"
   },
   "mock-invoice-export": {
     "fingerprint": "f390cb827c3b2720",
@@ -224,8 +224,8 @@
     "fingerprint": "a7f0c2831763597b"
   },
   "mock-notifications-cut-short": {
-    "version": 1,
-    "fingerprint": "f16bc77952fdbd67"
+    "version": 2,
+    "fingerprint": "d59848cbd27aee6b"
   },
   "mock-notifications-unread": {
     "version": 3,

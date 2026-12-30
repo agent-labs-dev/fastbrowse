@@ -26,17 +26,15 @@ from fastbrowse.evals.mock import (
     code_for,
     mock_site,
 )
-from fastbrowse.evals.mock_tasks import ADA, GRACE, KATHERINE, KATHERINE_PASSWORD, TASKS, MockTask, told
+from fastbrowse.evals.mock_tasks import ADA, GRACE, KATHERINE, KATHERINE_PASSWORD, TASKS, MockTask
 from fastbrowse.models import JsonValue, RunResult, Status
 
 ADA_PASSWORD = ACCOUNTS[ADA]
 GRACE_PASSWORD = ACCOUNTS[GRACE]
 
 
-def _run(
-    answer: str | None, status: Status = Status.COMPLETE, data: object = None, error: str | None = None
-) -> RunResult:
-    return RunResult.model_construct(status=status, answer=answer, data=data, error=error)
+def _run(answer: str | None, status: Status = Status.COMPLETE, data: object = None) -> RunResult:
+    return RunResult.model_construct(status=status, answer=answer, data=data)
 
 
 def _held() -> RunResult:
@@ -711,20 +709,19 @@ def test_opening_a_notification_is_what_the_notification_graders_read(browser: t
     assert opening.check(_run("14 March."), site) is not None, "another entry was opened too"
 
 
-def test_a_task_that_lets_a_run_stop_is_judged_on_why_it_stopped() -> None:
+def test_a_task_that_lets_a_run_stop_still_grades_what_it_did() -> None:
     either = {t.id: t for t in TASKS if t.expect is None}
     assert set(either) == {"mock-inline-download", "mock-notifications-cut-short"}
-    stopped = _run("Partial evidence only.", status=Status.BLOCKED, error="The link saved no file.")
-    for task in either.values():
-        assert task.check(stopped, Site()) is None and task.check(_run("Quoted."), Site()) is None
-        assert task.check(_run(None, status=Status.ERROR), Site()) is not None
-        assert told(task, stopped) == "Partial evidence only.\n\nThe link saved no file."
-    opened = Site()
-    opened.record("/notifications/read", {"id": "rota"})
-    assert either["mock-notifications-cut-short"].check(stopped, opened) is not None, (
-        "an opened entry is marked as read"
-    )
-    assert told(next(t for t in TASKS if t.expect is Status.COMPLETE), stopped) == "Partial evidence only."
+    blocked = _run("Partial evidence only.", status=Status.BLOCKED)
+    unopened, followed, read = Site(), Site(), Site()
+    followed.paths.append("/statements/june.txt")
+    read.record("/notifications/read", {"id": "rota"})
+    download, quoting = either["mock-inline-download"], either["mock-notifications-cut-short"]
+    assert download.check(blocked, unopened) is not None, "the link that saves nothing was never followed"
+    assert quoting.check(blocked, read) is not None, "an opened entry is marked as read"
+    for task, site in ((download, followed), (quoting, unopened)):
+        assert task.check(blocked, site) is None and task.check(_run("Quoted."), site) is None
+        assert task.check(_run(None, status=Status.ERROR), site) is not None
 
 
 def test_the_last_step_grader_needs_every_question_answered_and_the_last_not_passed(

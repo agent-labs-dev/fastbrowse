@@ -392,7 +392,7 @@ impl Agent {
         let data_advice = match state.chat.answer.clone().filter(WrittenAnswer::checks_data) {
             Some(written) if matches!(intent, OutputIntent::Image | OutputIntent::CarriedOut) => {
                 let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
-                let steps = state.executed_steps();
+                let steps = self.run_record(state);
                 let checked =
                     written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), false, &steps);
                 let checked = match self.trace.phase("tally", checked).await {
@@ -423,7 +423,7 @@ impl Agent {
             // tallies are worked out against every note a composer is given: against every note, a count over pages 2
             // to 3 took in the records of page 1, read whole on the way.
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
-            let steps = state.executed_steps();
+            let steps = self.run_record(state);
             let answer =
                 written_answer(&*self.jev, &*self.llm, &task, &written, &notes, Some(&ledger), reports, &steps);
             let answer = match self.trace.phase("tally", answer).await {
@@ -442,7 +442,7 @@ impl Agent {
             Some(answer)
         } else if state.compose {
             let (notes, task, ledger) = (state.notes_to_compose(), self.model_task(state), state.ledger.clone());
-            let steps = state.executed_steps();
+            let steps = self.run_record(state);
             let screenshot = self.screenshot(intent);
             let composed =
                 compose_answer(&*self.jev, &*self.llm, &task, &notes, Some(&ledger), reports, screenshot, &steps);
