@@ -882,15 +882,17 @@ impl Agent {
     }
 
     /// Whether `target`'s form can be the login a saved secret is for: its page and everywhere it sends what it holds are
-    /// origins `allowed` accepts. Read from the page as it is, as masking could hide what a field declares.
+    /// the same origin, which `allowed` accepts. Read from the page as it is, as masking could hide what a field declares.
     fn login_form(&self, observation: &Observation, target: &Control, allowed: impl Fn(&str) -> bool) -> bool {
         let raw = self.raw();
         let controls = raw.as_ref().map_or(&observation.controls, |raw| &raw.controls);
         let form = form_controls(target, controls);
         let origin = self.target_origin(target);
+        let destinations = form_destinations(&form, &origin);
         possible_login(&form)
             && allowed(&origin)
-            && form_destinations(&form, &origin).iter().all(|origin| allowed(origin))
+            && !destinations.is_empty()
+            && destinations.iter().all(|destination| destination == &origin)
     }
 
     /// Whether a click or Enter sends a login this run entered. Only the form it filled can, and an earlier submission

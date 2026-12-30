@@ -2319,6 +2319,9 @@ fn login_control(input: &str, mut control: Control) -> Control {
     control.sensitive = input == "password";
     control.frame_origin = Some("https://example.test".into());
     control.form_id = Some("login".into());
+    if input == "submit" {
+        control.submit_semantics = Some(r#"{"method":"post","action":"/session"}"#.into());
+    }
     control
 }
 
@@ -2334,10 +2337,7 @@ async fn test_read_only_sign_in_fills_and_submits_only_the_requested_login() {
     let email = login_control("email", Control::new("user", "textbox", "Email", [Operation::Fill]));
     let password =
         login_control("password", Control::new("pw", "textbox", "Password", [Operation::Fill, Operation::Enter]));
-    let submit = Control {
-        submit_semantics: Some(r#"{"method":"post","action":"/session"}"#.into()),
-        ..login_control("submit", button("Continue"))
-    };
+    let submit = login_control("submit", button("Continue"));
     let page = observation(&[email.clone(), password.clone(), submit.clone()]);
     for (edits, op, target) in [("read_only", Operation::Click, &submit), ("none", Operation::Enter, &password)] {
         let odds = [
@@ -2524,6 +2524,7 @@ async fn test_read_only_sign_in_refuses_other_origins_payment_registration_chang
     };
     state.raw_task = "Sign in as ada and read only.".into();
     for (controls, decision) in [
+        (vec![password.clone()], saved_login(&password, "password")),
         (vec![formless.clone()], saved_login(&formless, "password")),
         (vec![elsewhere.clone()], given_decision(Operation::Fill, elsewhere, "ada")),
         (vec![password.clone(), sends_away], saved_login(&password, "password")),
