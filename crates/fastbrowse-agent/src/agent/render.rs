@@ -10,12 +10,6 @@ use fastbrowse_core::page::{Block, BlockKind, Capture, Control, Observation, Pat
 use fastbrowse_core::py::text;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// `observation` as lines, with `seen` the control ids of the page the driver looked at before. `text` is the page's
-/// captured text, the text a quote is checked against; without it the observation's visible text goes instead.
-pub(super) fn render(observation: &Observation, seen: &HashSet<String>, text: Option<&str>) -> String {
-    render_view(observation, seen, text, None)
-}
-
 /// The lines of the page text a viewport window shows, as indexes into the text's lines, both included.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct Window {
@@ -157,15 +151,23 @@ pub(super) fn in_window(control: &Control) -> bool {
     control.screen.abs() <= 1
 }
 
-/// `render`, with the page text and controls cut to `window` when one is given: the text and controls of the window,
-/// and a line naming what is left out and the tools that read it.
+/// The page with its controls and text cut to `window` when given. A turn that can fit only the visible text
+/// still knows the structure of the full capture.
 pub(super) fn render_view(
     observation: &Observation,
     seen: &HashSet<String>,
     text: Option<&str>,
     window: Option<Window>,
+    capture: &Capture,
 ) -> String {
-    let mut out = format!("Page: {} {}\n", q(&observation.title), observation.url);
+    let mut out = format!("Page: {}\nDocument title: {}\n", observation.url, q(&observation.title));
+    // A title alone was quoted as a heading. Check the whole capture since a heading can be outside the window.
+    if !capture.blocks.iter().any(|block| block.kind == BlockKind::Heading) {
+        out +=
+            "No headings are marked in the captured text. A section title may still appear as ordinary or bold text.\n";
+    } else if text.is_none() {
+        out += "The page has marked headings, but this plain text view omits the marks. Use read_text to see them.\n";
+    }
     if let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
         out += &format!("A modal is open: {}. Controls behind it are not listed.\n", q(modal));
     }
@@ -241,7 +243,7 @@ pub(super) fn text_view(text: &str, window: Option<Window>) -> String {
 /// What the driver reads of `capture`: every block but the capture's own observations and its title. Observations
 /// describe elements the control list already gives, links and fields with their values, or images the driver was never
 /// shown; with them a Google Flights page sent its ten city images' 200-character addresses every turn, and a run's
-/// input doubled. The title is on the page's first line already.
+/// input doubled. The document title is already shown beside the page address.
 ///
 /// A heading starts `# `: given the page's lines unmarked, a run asked for a new window's heading answered with its
 /// title, "Example of a new window", over the `h1` "Example of a new window page for Automation Testing Practice".
@@ -468,7 +470,7 @@ mod tests {
             "controls": [], "captured_at": "2026-12-17T00:00:00Z", "viewport_text": "", "inaccessible_frames": 22, "tabs": []
         }))
         .unwrap();
-        let shown = render(&observation, &HashSet::new(), Some("Gallery"));
+        let shown = render_view(&observation, &HashSet::new(), Some("Gallery"), None, &capture_of(1, &[], &[]));
         assert!(
             shown.ends_with(
                 "Gallery\n(not the page's text: frames of this page whose content was not read, so is not shown: 22)"
@@ -488,7 +490,7 @@ mod tests {
             "inaccessible_frame_origins": ["https://ads.test", "", "https://cdn.test", "https://ads.test"]
         }))
         .unwrap();
-        let shown = render(&observation, &HashSet::new(), Some("Gallery"));
+        let shown = render_view(&observation, &HashSet::new(), Some("Gallery"), None, &capture_of(1, &[], &[]));
         assert!(
             shown.ends_with(
                 "Gallery\n(not the page's text: frames of this page whose content was not read, so is not shown: 4, \
@@ -508,7 +510,8 @@ mod tests {
             "controls": [day, field]
         }))
         .unwrap();
-        let text = render(&observation, &HashSet::new(), None);
+        let text = render_view(&observation, &HashSet::new(), None, None, &capture_of(1, &[], &[]));
+        assert!(text.contains("No headings are marked"));
         let page = text.find(r#"[1] textbox "Date""#).unwrap();
         let layer = text.find("Controls in a layer drawn over the page:\n[2] link \"4\"").unwrap();
         assert!(page < layer, "{text}");
@@ -669,9 +672,13 @@ mod tests {
             "controls": [near, below, far]
         }))
         .unwrap();
-        let capture = capture_of(20, &[8], &[]);
+        let mut capture = capture_of(20, &[8], &[]);
+        capture.blocks[0].kind = BlockKind::Heading;
         let text = page_text(&capture);
-        let shown = render_view(&observation, &HashSet::new(), Some(&text), window_of(&capture));
+        let shown = render_view(&observation, &HashSet::new(), Some(&text), window_of(&capture), &capture);
+        assert!(!shown.contains("No headings"), "the heading is outside the window: {shown}");
+        let plain = render_view(&observation, &HashSet::new(), None, None, &capture);
+        assert!(plain.contains("this plain text view omits the marks"), "{plain}");
         assert!(shown.contains("Page text, lines 16 to 18 of 39"), "{shown}");
         assert!(
             shown.contains("The first 15 lines and the last 21 are not shown: read_text(null, from, lines, null)"),
@@ -692,7 +699,12 @@ mod tests {
             "captured_at": "2026-11-18T00:00:00Z", "viewport_text": "Argo\n7\n3", "tabs": [], "controls": []
         }))
         .unwrap();
-        let text = render(&observation, &HashSet::new(), Some("| Argo | 7 | 3 | [flag icon] |"));
+        let capture = crate::retrieval::testing::capture(&[(BlockKind::Table, "| Argo | 7 | 3 | [flag icon] |")]);
+        let text = render_view(&observation, &HashSet::new(), Some(&page_text(&capture)), None, &capture);
+        assert!(text.contains(
+            "No headings are marked in the captured text. A section title may still appear as ordinary or bold text."
+        ));
+        assert!(text.starts_with("Page: https://example.test/\nDocument title: \"t\"\n"), "{text}");
         assert!(text.ends_with("Page text:\n| Argo | 7 | 3 | [flag icon] |"), "{text}");
         assert!(!text.contains("Visible text"), "{text}");
     }
@@ -707,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_heading_is_marked_and_the_title_left_to_the_page_line() {
+    fn a_heading_is_marked_and_the_document_title_stays_out_of_the_body() {
         let capture = crate::retrieval::testing::capture(&[
             (BlockKind::Heading, "Example of a new window page for Automation Testing Practice"),
             (BlockKind::Paragraph, "Body"),

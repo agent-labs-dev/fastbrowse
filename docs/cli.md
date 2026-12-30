@@ -17,6 +17,10 @@ beside `status` and `cost_complete` false when a line reported no cost or has no
 `live_url` printed as `watch live` when the run gave one. The plain line names
 those lines after the total, such as `no reported cost for llm:action` or `not yet settled: proxy`.
 
+A document title names the browser tab. A heading comes from the page body. If the agent cannot find a
+heading, it is asked to quote the opening words and describe what it sees. A heading can appear as plain
+text when the page groups it with other content.
+
 This example passes a secret and authorizes irreversible actions:
 
 ```sh

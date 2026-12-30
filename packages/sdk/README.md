@@ -4,6 +4,8 @@ A browser agent for Node.js. An LLM acts on the numbered controls each page has,
 a quote from a page it read. This package is the TypeScript SDK. It runs the agent as
 a native binary, so the machine needs no Python.
 
+Ask for the document title to cite the tab name. For a heading, check the quoted text against the page body.
+
 ## Install
 
 ```sh

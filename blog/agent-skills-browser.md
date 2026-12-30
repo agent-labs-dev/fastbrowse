@@ -3,9 +3,9 @@ title: Add a browser skill to Claude Code and Codex
 description: Install the fastbrowse skill so Claude Code or Codex can browse a site and come back with an answer, its quotes and a run status.
 topic: Coding agents and MCP
 published: 2026-11-01
-updated: 2026-12-29
+updated: 2026-12-30
 verifiedAgainst: v0.14.0
-verifiedOn: 2026-12-29
+verifiedOn: 2026-12-30
 ---
 
 The fastbrowse skill lets a coding agent hand a browser task to fastbrowse and get back an answer, the quotes behind it and a run status it can branch on.
@@ -39,7 +39,7 @@ The skill picks a browser in this order:
 3. A Browser Use Cloud browser (`--cloud`), which passes most bot checks and needs `BROWSER_USE_API_KEY`, when the task needs a clean browser or no extension is connected.
 4. The hosted fastbrowse API (`--hosted`), which runs the whole task on the service and bills the account of `FASTBROWSE_API_KEY`, only when you ask for fastbrowse Cloud.
 
-The command line has no `--headed`, `--profile`, `--cdp-url` or `--cdp-port`, so a DevTools address, a kept profile or a headless Chrome goes through an SDK. Your own Chrome needs only the model key and the extension, and no browser credential.
+The command line refuses `--headed`, `--profile`, `--cdp-url` or `--cdp-port`, so a DevTools address, a kept profile or a headless Chrome goes through an SDK. Your own Chrome needs only the model key and the extension, and no browser credential.
 
 For a list, say whether the task covers the shown records, every page or a numbered range. fastbrowse can follow observed next-page links while checking each page and keeping its citations.
 
