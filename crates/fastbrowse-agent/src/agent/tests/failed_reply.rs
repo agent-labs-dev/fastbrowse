@@ -47,6 +47,36 @@ fn quoting(quote: &str) -> serde_json::Value {
     json!([{"text": "The message was sent.", "quotes": [quote], "pages": [], "tally": null, "within": null}])
 }
 
+/// The delivery claim quoted only the 503 page, and a second claim quoting the form carried it past the check.
+#[tokio::test]
+async fn a_claim_resting_on_the_failed_reply_is_refused_beside_one_that_does_not() {
+    let (agent, mut state, form) = after_failed_send(SENT);
+    let mut claims = quoting(SENT);
+    claims.as_array_mut().unwrap().extend(quoting("Send the team a message.").as_array().unwrap().clone());
+    let told = done(&agent, &mut state, &form, claims).await;
+    assert!(told.contains(FAILED), "{told}");
+}
+
+/// A field of the caller's record is a claim too, whatever the fields beside it cite.
+#[tokio::test]
+async fn a_field_resting_on_the_failed_reply_is_refused_beside_one_that_does_not() {
+    let (agent, mut state, form) = after_failed_send(SENT);
+    let schema = fastbrowse_core::output_schema::output_model(&json!({"type": "object",
+        "properties": {"outcome": {"type": "string"}, "form": {"type": "string"}}}))
+    .unwrap();
+    let cites = json!([{"field": "outcome", "quotes": [SENT]},
+        {"field": "form", "quotes": ["Send the team a message."]}]);
+    let act = super::super::driver::Act::Terminal(super::super::driver::TerminalAct::Done {
+        answer: Vec::new(),
+        numbered: false,
+        data: Some(json!({"outcome": "sent", "form": "Send the team a message."})),
+        cites: serde_json::from_value(cites).unwrap(),
+    });
+    let ended = agent.dispatch(&mut state, &form, act, Some(&schema), None).await;
+    let told: String = state.chat.notices.iter().map(|notice| notice.text().to_string()).collect();
+    assert!(told.contains(FAILED), "{ended:?}: {told}");
+}
+
 /// The refused done left its quote in the notes, and a done that quotes nothing answers from the notes.
 #[tokio::test]
 async fn a_done_that_quotes_nothing_does_not_answer_from_the_refused_one() {
@@ -68,6 +98,20 @@ async fn a_later_send_that_goes_through_is_not_shown_by_the_failed_ones_page() {
     let told = done(&agent, &mut state, &form, quoting(SENT)).await;
     assert!(told.contains(EARLIER), "{told}");
     assert!(state.site_failure.is_none(), "the page in front reported no failure");
+}
+
+/// Another tab's send went through and cleared the failure, and the run went back to the tab that still showed the 503
+/// page: read again there, its confirmation is still the failed send's.
+#[tokio::test]
+async fn the_failed_reply_read_again_after_a_later_send_is_still_the_failed_one() {
+    let (agent, mut state, form) = after_failed_send("");
+    let reply = Observation { document_key: "reply".into(), ..page(503, 30) };
+    agent.arrive(&mut state, &reply).await.unwrap();
+    state.site_failure = None;
+    let again = Capture { url: FORM.into(), captured_at: time(41), ..capture(&[(BlockKind::Paragraph, SENT)]) };
+    state.keep_shown(again, &Observation { captured_at: time(40), ..reply });
+    let told = done(&agent, &mut state, &form, quoting(SENT)).await;
+    assert!(told.contains(EARLIER), "{told}");
 }
 
 /// The words read off a screenshot are of the page it was taken of, though the form is now open at that address.
@@ -112,6 +156,38 @@ async fn a_run_that_ends_on_the_failed_send_does_not_answer_with_its_page() {
         assert!(state.notes.facts().iter().all(|fact| fact.text != SENT), "given to the answer: {:?}", state.notes);
         assert!(!serde_json::to_string(&result).unwrap().contains(SENT), "{result:?}");
     }
+}
+
+/// A Jev that never answers, so the run's clock or its browser's bill runs out on the question.
+struct SilentJev;
+
+impl DecisionClient for SilentJev {
+    fn profile(&self) -> DecisionProfile {
+        DecisionProfile::jev()
+    }
+
+    fn evaluate<'a>(
+        &'a self,
+        _: &'a serde_json::Value,
+        _: &'a indexmap::IndexMap<String, Question>,
+    ) -> BoxFuture<'a, Result<Evaluation, DecisionError>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A limit reached while the done was judged dropped the judging with the failed reply's words already in the notes, and
+/// the partial answer said the message had been sent.
+#[tokio::test(start_paused = true)]
+async fn a_run_cut_short_judging_a_done_does_not_answer_with_the_failed_reply() {
+    let (_, mut state, form) = after_failed_send(SENT);
+    state.output_intent = super::super::state::OutputIntent::Unknown;
+    let agent = Agent::new(Arc::new(FinishPage(form.clone())), Arc::new(SilentJev), Arc::new(ScriptedLLM));
+    let judging = done(&agent, &mut state, &form, quoting(SENT));
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(60), judging).await.is_err(), "the done was judged");
+    let ledger = state.ledger.clone();
+    let result = agent.out_of_budget(Some(&mut state), &ledger, None);
+    assert_eq!(result.status, Status::BudgetExceeded);
+    assert!(!serde_json::to_string(&result).unwrap().contains(SENT), "{result:?}");
 }
 
 /// The page a send lands on is quoted for claims to cite, unless the site served it as a failure.
