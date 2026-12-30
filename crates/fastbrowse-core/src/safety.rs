@@ -176,7 +176,11 @@ fn describe_control(
         && (matches!(operation, Operation::Enter | Operation::Press)
             || (operation == Operation::Click && control.role == "button"))
     {
-        instructions.push_rule("The action submits this form: ");
+        if serde_json::from_str::<Value>(semantics).is_ok_and(|s| s["disabled"] == true) {
+            instructions.push_rule("The form submission is currently disabled: ");
+        } else {
+            instructions.push_rule("The action submits this form: ");
+        }
         instructions.push_plain(semantics);
         instructions.push_rule("\n");
     }
@@ -1066,17 +1070,15 @@ pub fn possible_login(form: &[&Control]) -> bool {
         && !form.iter().any(|field| personal_autocomplete(field, true))
 }
 
-/// The origins submitting `form` sends it to, for each of its routes. A button can declare its own as a relative address,
-/// which is read from the form's own origin, `base`.
-pub fn form_destinations(form: &[&Control], base: &str) -> Vec<String> {
-    let base = Url::parse(base).ok();
-    let actions = form.iter().filter_map(|field| {
-        let sends: Value = serde_json::from_str(field.submit_semantics.as_deref()?).ok()?;
-        let action = sends["action"].as_str().filter(|action| !action.is_empty())?;
-        let resolved = base.as_ref().and_then(|base| base.join(action).ok());
-        Some(origin_of(resolved.as_ref().map_or(action, Url::as_str)))
-    });
-    actions.collect()
+/// Read each submission's destination as the browser resolved it against its document base.
+pub fn form_destinations(form: &[&Control]) -> Vec<String> {
+    form.iter()
+        .filter_map(|field| field.submit_semantics.as_deref())
+        .map(|route| {
+            let sends = serde_json::from_str::<Value>(route).unwrap_or_default();
+            origin_of(sends["action"].as_str().unwrap_or_default())
+        })
+        .collect()
 }
 
 /// Which option a multiple select's choice toggles and whether that adds or removes it. Unstated, every option of the

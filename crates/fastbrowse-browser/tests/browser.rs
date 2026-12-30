@@ -2431,6 +2431,28 @@ async fn test_a_field_the_browser_refuses_carries_its_validation_message() {
     h.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn test_login_route_is_resolved_before_submit_is_enabled() {
+    let _turn = turn().await;
+    let Some(h) = harness().await else { return };
+    h.goto("/icons.html").await;
+    eval_active(
+        &h,
+        "document.body.innerHTML = '<base href=/account/><form><label>Email<input type=email></label>\
+         <button disabled formaction=login>Sign in</button></form>'; 0",
+    )
+    .await;
+    for disabled in [true, false] {
+        let observation = h.observe().await;
+        let field = find(&observation, "Email");
+        let route: Value = serde_json::from_str(field.submit_semantics.as_deref().unwrap()).unwrap();
+        assert!(route["action"].as_str().unwrap().ends_with("/account/login"));
+        assert_eq!(route["disabled"].as_bool().unwrap_or(false), disabled);
+        eval_active(&h, "document.querySelector('button').disabled = false; 0").await;
+    }
+    h.close().await;
+}
+
 /// A field named `method` makes `form.method` return that field, and a React fiber on it points back at it, so
 /// serialising the form's submission as if every property were text threw and ended the run as a browser error.
 #[tokio::test(flavor = "multi_thread")]

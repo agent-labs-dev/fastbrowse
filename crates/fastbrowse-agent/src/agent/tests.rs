@@ -2320,7 +2320,7 @@ fn login_control(input: &str, mut control: Control) -> Control {
     control.frame_origin = Some("https://example.test".into());
     control.form_id = Some("login".into());
     if input == "submit" {
-        control.submit_semantics = Some(r#"{"method":"post","action":"/session"}"#.into());
+        control.submit_semantics = Some(r#"{"method":"post","action":"https://example.test/session"}"#.into());
     }
     control
 }

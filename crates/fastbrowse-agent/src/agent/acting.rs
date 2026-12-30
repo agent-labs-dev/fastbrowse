@@ -888,7 +888,7 @@ impl Agent {
         let controls = raw.as_ref().map_or(&observation.controls, |raw| &raw.controls);
         let form = form_controls(target, controls);
         let origin = self.target_origin(target);
-        let destinations = form_destinations(&form, &origin);
+        let destinations = form_destinations(&form);
         possible_login(&form)
             && allowed(&origin)
             && !destinations.is_empty()
