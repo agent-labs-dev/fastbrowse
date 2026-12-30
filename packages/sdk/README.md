@@ -157,6 +157,7 @@ active tab; none are sent without it), and the browser choices `chrome`, `cloudP
 `Fastbrowse.start` takes the browser choices as defaults for every run, and a run passes `null` for one to go
 without that default. `liveViewerUrl(liveUrl, { readOnly, ui, fit, stats })` formats a Browser Use Cloud 60fps
 viewer URL with query parameters before `#wss=...` while preserving the fragment byte-for-byte.
+When you set `record`, the closing card scales down to fit long answers in the frame.
 
 A run reads pages over HTTP until the task needs a browser. `fetch: true` never starts one, and `browser: true`
 starts one from the first step; the server refuses the two together. A fetched page can only follow links and scroll, so the

@@ -125,6 +125,7 @@ Retry only after a concrete change, such as corrected input, a completed sign-in
 site's transient error (a 5xx, a 429, a maintenance page) clearing.
 Before repeating a write, inspect whether it already happened to avoid sending or purchasing twice.
 When an SDK cancellation error carries a receipt, preserve its reported steps, cost lines and recordings.
+Check the last frame before sharing a recording. Long answers shrink to fit, so include the answer as text when it is hard to read.
 A receipt has no success status or answer; unpriced charges remain `unknown`. An MCP runner cancellation
 may carry it in `_meta["fastbrowse.ai/cancellation"]`; client cancellation notifications have none.
 
