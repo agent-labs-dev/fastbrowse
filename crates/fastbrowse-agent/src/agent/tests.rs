@@ -1353,7 +1353,10 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             let gated = agent.gate_irreversible(&mut state, &page, &decision).await;
             assert_eq!(gated.is_ok(), acts, "{case}");
             if let Err(flow) = gated {
-                assert!(matches!(flow, Flow::Unsure(_)), "{case}: refused for another step, not stopped");
+                let Flow::Unsure(unsure) = flow else { panic!("{case}: expected a refused step") };
+                if allowed.is_none() {
+                    assert!(unsure.reason.contains("If the task accepts"), "{case}: {}", unsure.reason);
+                }
             }
         }
         let requests = jev.asked.lock().unwrap();

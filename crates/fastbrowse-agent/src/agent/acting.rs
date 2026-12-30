@@ -1135,17 +1135,22 @@ impl Agent {
             // Authorization does not lift it, as it does not lift the download rule: it lets a run commit what the task
             // asks for, never what the task forbids. Refused once, the run can pick another step. Asked unanswered, it
             // refuses too, as an unanswered irreversible question does.
-            if prohibiting && forbidden.is_none_or(|p| p > EVEN_ODDS) {
-                self.trace_authorization(state, decision, GateReason::Forbidden);
-                return self.refuse_once(state, observation, decision, label, "is what the task says not to do").await;
-            }
-            // Opening a message or notification can mark it as read, which no word of the click says.
             let past_odds = |p: Option<f64>| p.is_none_or(|p| p > EVEN_ODDS);
-            if questions.contains_key("leaves") && past_odds(leaves) && past_odds(received) {
+            let restriction = if prohibiting && past_odds(forbidden) {
+                Some("the task may forbid this action")
+            } else if questions.contains_key("leaves") && past_odds(leaves) && past_odds(received) {
+                // Opening an item can mark it as read, which no word of the click says.
+                Some("marking the item as read may violate the task")
+            } else {
+                None
+            };
+            if let Some(reason) = restriction {
                 self.trace_authorization(state, decision, GateReason::Forbidden);
-                let why = "did not run because marking the item as read may violate the task. \
-                    If the task accepts what is already visible, use done once you have covered what it asks for.";
-                return self.refuse_once(state, observation, decision, label, why).await;
+                let why = format!(
+                    "did not run because {reason}. If the task accepts what is already visible, use done once you \
+                     have covered what it asks for."
+                );
+                return self.refuse_once(state, observation, decision, label, &why).await;
             }
             let reversible = probability.is_some_and(|p| p <= thresholds.irreversible_above);
             // Authorization is what lets a run take what the task asks for; `requested` asked of an unauthorized run only
