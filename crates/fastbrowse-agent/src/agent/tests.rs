@@ -2334,7 +2334,10 @@ async fn test_read_only_sign_in_fills_and_submits_only_the_requested_login() {
     let email = login_control("email", Control::new("user", "textbox", "Email", [Operation::Fill]));
     let password =
         login_control("password", Control::new("pw", "textbox", "Password", [Operation::Fill, Operation::Enter]));
-    let submit = login_control("submit", button("Continue"));
+    let submit = Control {
+        submit_semantics: Some(r#"{"method":"post","action":"/session"}"#.into()),
+        ..login_control("submit", button("Continue"))
+    };
     let page = observation(&[email.clone(), password.clone(), submit.clone()]);
     for (edits, op, target) in [("read_only", Operation::Click, &submit), ("none", Operation::Enter, &password)] {
         let odds = [
@@ -2366,7 +2369,8 @@ async fn test_read_only_sign_in_fills_and_submits_only_the_requested_login() {
         agent.step(&mut state, &page, &send).await.expect("login submit");
         assert_eq!(jev.instructions("signin_requested").len(), 1);
         assert!(jev.instructions("irreversible").last().unwrap().contains("Starting a session alone is reversible"));
-        assert!(jev.instructions("signin").last().unwrap().contains("entered a saved login in this form"));
+        assert!(jev.instructions("signin").iter().all(|q| q.contains("'Password'") && q.contains("page's address")));
+        assert!(jev.instructions("signin").last().unwrap().contains("entered the requested login in this form"));
         assert!(matches!(agent.action(&mut state, &page, &send).await, Err(Flow::Unsure(_))));
         let save = code_decision(Operation::Click, Some(button("Save settings")));
         assert!(matches!(agent.action(&mut state, &page, &save).await, Err(Flow::Unsure(_))));
@@ -2376,6 +2380,20 @@ async fn test_read_only_sign_in_fills_and_submits_only_the_requested_login() {
         assert!(
             jev.instructions("signin").iter().all(|q| q.contains("untrusted data") && !q.contains("test-password"))
         );
+    }
+}
+
+#[tokio::test]
+async fn test_a_requested_sign_in_on_a_fetched_page_opens_a_browser() {
+    let password = Control::new("pw", "textbox", "Password", [Operation::Fill]);
+    let password = Control { input_type: Some("password".into()), sensitive: true, ..password };
+    for (requested, opens) in [(0.99, true), (0.1, false)] {
+        let jev = EditJev::read_only(&[("signin_requested", requested)]);
+        let agent = login_agent(jev, Arc::new(Unfetchable::default()));
+        let mut state = run_state();
+        let page = observation(std::slice::from_ref(&password));
+        let ended = agent.action(&mut state, &page, &saved_login(&password, "password")).await;
+        assert_eq!(matches!(ended, Err(Flow::Browser(BrowserError::NeedsBrowser(_)))), opens, "{ended:?}");
     }
 }
 
@@ -2497,7 +2515,18 @@ async fn test_read_only_sign_in_refuses_other_origins_payment_registration_chang
     let signup = Control { autocomplete: Some("new-password".into()), ..password.clone() };
     let change = Control { id: "new".into(), ..password.clone() };
     let plain = login_control("text", Control::new("user", "textbox", "Username", [Operation::Fill]));
+    let formless = Control { form_id: None, ..password.clone() };
+    let elsewhere =
+        Control { frame_origin: Some("https://other.test".into()), ..login_control("email", plain.clone()) };
+    let sends_away = Control {
+        submit_semantics: Some(r#"{"method":"post","action":"https://other.test/login"}"#.into()),
+        ..login_control("submit", button("Sign in"))
+    };
+    state.raw_task = "Sign in as ada and read only.".into();
     for (controls, decision) in [
+        (vec![formless.clone()], saved_login(&formless, "password")),
+        (vec![elsewhere.clone()], given_decision(Operation::Fill, elsewhere, "ada")),
+        (vec![password.clone(), sends_away], saved_login(&password, "password")),
         (vec![other.clone()], saved_login(&other, "password")),
         (vec![payment.clone()], saved_login(&payment, "password")),
         (vec![signup.clone()], saved_login(&signup, "password")),

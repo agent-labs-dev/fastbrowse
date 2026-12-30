@@ -1051,17 +1051,32 @@ fn personal_autocomplete(control: &Control, except_login: bool) -> bool {
     })
 }
 
-/// A login can use an ordinary text field for the account name. A declared payment, new credential or
-/// other personal field in the same form rules it out even if the page labels the form a sign-in.
-pub fn possible_login(control: &Control, controls: &[Control]) -> bool {
-    !personal_autocomplete(control, true)
-        && !form_passwords(controls, control).is_some_and(|fields| fields.len() > 1)
-        && !controls.iter().any(|field| {
-            control.form_id.is_some()
-                && field.frame_id == control.frame_id
-                && field.form_id == control.form_id
-                && personal_autocomplete(field, true)
-        })
+/// Every control of `control`'s form, itself included. None for a control outside any form.
+pub fn form_controls<'a>(control: &Control, controls: &'a [Control]) -> Vec<&'a Control> {
+    let same_form = |c: &&Control| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id);
+    if control.form_id.is_some() { controls.iter().filter(same_form).collect() } else { Vec::new() }
+}
+
+/// Whether `form` can be a login: at most one password, and no declared payment, new credential or other personal
+/// field, whatever the page labels it. An account name can take an ordinary text field. A field outside any form has
+/// nothing beside it to read, so it is no login.
+pub fn possible_login(form: &[&Control]) -> bool {
+    !form.is_empty()
+        && form.iter().filter(|field| is_password(field)).count() <= 1
+        && !form.iter().any(|field| personal_autocomplete(field, true))
+}
+
+/// The origins submitting `form` sends it to, for each of its routes. A button can declare its own as a relative address,
+/// which is read from the form's own origin, `base`.
+pub fn form_destinations(form: &[&Control], base: &str) -> Vec<String> {
+    let base = Url::parse(base).ok();
+    let actions = form.iter().filter_map(|field| {
+        let sends: Value = serde_json::from_str(field.submit_semantics.as_deref()?).ok()?;
+        let action = sends["action"].as_str().filter(|action| !action.is_empty())?;
+        let resolved = base.as_ref().and_then(|base| base.join(action).ok());
+        Some(origin_of(resolved.as_ref().map_or(action, Url::as_str)))
+    });
+    actions.collect()
 }
 
 /// Which option a multiple select's choice toggles and whether that adds or removes it. Unstated, every option of the
