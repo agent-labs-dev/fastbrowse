@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::Agent;
 use super::notice::Notice;
-use super::render::{page_text, render};
+use super::render::{page_text, render_view};
 use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop};
 use super::states_nothing;
 use crate::error::AgentError;
@@ -457,7 +457,8 @@ const NOT_FIT: &str =
 pub(super) const SYSTEM: &str = "You operate a web browser to complete the user's task. Each turn you are told what \
 your previous actions did, then the current page: its address and document title, one line per control as \
 `[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# ` and a block the page sets in bold, which often titles a section, \
-written `**like this**`. The document title names the tab. A page can have a title without a heading. A line \
+written `**like this**`. The document title names the tab. Report a heading only from the body of the page. \
+If the body shows no heading, say so. Keep the tab title separate. A line \
 such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items it is nested in, and `(end of list)` \
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
@@ -1545,21 +1546,22 @@ impl Agent {
         // A page with something outside its viewport goes as the viewport and a screen each side, the rest named and
         // read by `read_text` and `read_controls`: sent whole, a Wikipedia article's 100k tokens went with every turn.
         let window = super::render::window_of(&capture);
-        let page = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window, Some(&capture)));
+        let page = self.redact(&render_view(&shown, &seen, Some(&text), window, &capture));
         // A page the model was shown whole is read: it answers from what it saw. Counted unread, every page of a list
         // it paged through left the list unread, and code reopened page 2 after it answered from all ten.
         // A turn that fails keeps the screenshot for the next, so the request is counted with a copy of it.
         let png = state.chat.image.clone();
-        let whole = match self.fit(&mut state.chat, &content, page, reads, png.as_deref(), &shown, &seen).await {
-            Ok(whole) => whole,
-            Err(error) => {
-                let (messages, reported, secrets_told, notices, images_told) = untold;
-                state.chat.messages.truncate(messages);
-                (state.chat.reported, state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
-                    (reported, secrets_told, notices, images_told);
-                return Err(error);
-            }
-        };
+        let whole =
+            match self.fit(&mut state.chat, &content, page, reads, png.as_deref(), &shown, &seen, &capture).await {
+                Ok(whole) => whole,
+                Err(error) => {
+                    let (messages, reported, secrets_told, notices, images_told) = untold;
+                    state.chat.messages.truncate(messages);
+                    (state.chat.reported, state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
+                        (reported, secrets_told, notices, images_told);
+                    return Err(error);
+                }
+            };
         self.told_downloads(state, downloads, downloads_told);
         if whole && window.is_none() {
             state.read_urls.insert(observation.url.clone());
@@ -1691,7 +1693,7 @@ impl Agent {
         let capture = self.capture(observation).await?;
         let text = page_text(&capture);
         let window = super::render::window_of(&capture);
-        let mut rendered = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window, Some(&capture)));
+        let mut rendered = self.redact(&render_view(&shown, &seen, Some(&text), window, &capture));
         let shown_reads: String = reads.iter().map(|read| read.render(read.lines.len())).collect();
         rendered.push_str(&self.redact(&shown_reads));
         self.record_shown(state, super::render::text_view(&text, window) + &shown_reads);
@@ -1749,6 +1751,7 @@ impl Agent {
         png: Option<&[u8]>,
         shown: &Observation,
         seen: &HashSet<String>,
+        capture: &fastbrowse_core::page::Capture,
     ) -> Step<bool> {
         let mut whole = true;
         let mut kept: Vec<usize> = held.iter().map(|read| read.lines.len()).collect();
@@ -1806,7 +1809,7 @@ impl Agent {
                     ..shown.clone()
                 };
                 // The capture has no viewport to cut it to, so the visible text stands in for it here.
-                page = self.redact(&render(&viewport, seen, None))
+                page = self.redact(&render_view(&viewport, seen, None, None, capture))
                     + "\nThe controls and text outside the viewport are left out: with them the page is longer than \
                        your context. Scroll to see them.";
                 whole = false;
@@ -3038,7 +3041,7 @@ mod tests {
         assert!(SYSTEM.contains("a task that asks to have a page read for it is answered with what the page"));
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
         assert!(SYSTEM.contains("refused when such a field cites none"));
-        assert!(SYSTEM.contains("A page can have a title without a heading."));
+        assert!(SYSTEM.contains("Report a heading only from the body of the page."));
         assert!(SYSTEM.contains("For a document title, quote the title itself"));
         assert!(SYSTEM.contains("A heading's `# ` and a bold block's `**` are not page text"));
         // Gallery titles quoted as their pictures' labels, and a page's address quoted as its text, were refused
