@@ -49,15 +49,9 @@ Recorded on fastbrowse 0.13.0 through its Chrome extension against Sauce Demo, a
 seconds, 12 steps and $0.0025 in model calls. The full-resolution recording is
 [docs/assets/demo.mp4](docs/assets/demo.mp4).
 
-On 53 live tasks run three times each, against three other agents under the same limits on Browser Use cloud
-browsers, fastbrowse 0.10.0 passed 89.9% of its 159 attempts to the hosted Browser Use agent's 94.1%, Browser
-Harness's 88.2% and Jev Ultrafast's 4.6%, and cost $0.0150 a run to the hosted agent's $0.5508, 36.6x less. It
-was fastest on 35 of the 50 tasks two or more agents passed, against 11 for the hosted agent. That is the
-published campaign, release-0.10.0: 53 tasks at three repeats, run 2026-11-09, fastbrowse-evals at commit
-`2e94d24`, judged by anthropic/claude-opus-5.5 through OpenRouter. The hosted agent passed more attempts than
-fastbrowse on this suite; cost and speed are the measures fastbrowse leads. See
-[How it compares](#how-it-compares) and [Benchmark results](docs/benchmarks.md) for the runs each arm's figure
-excludes.
+[fastbrowse.ai/benchmarks](https://fastbrowse.ai/benchmarks) reports task success, cost and time for fastbrowse and other
+browser agents on live websites, with the build, date and judge behind the figures. See
+[How it compares](#how-it-compares) and [how the benchmarks are measured](docs/benchmarks.md).
 
 ## Try it
 
@@ -268,27 +262,9 @@ app can embed the same relay, host, controller, history, secret store, and zero-
 BU Ultrafast (`browser-use-ultrafast`) is the same hosted agent on Browser Use Cloud API V4 with the `bu-ultrafast`
 model; `browser-use` runs it on the API's default model.
 
-Benchmarking makes three comparisons:
-
-- **C1, agent against agent:** fastbrowse against the hosted Browser Use agent on its default model and on
-  `bu-ultrafast`, and Browser Harness, on the same tasks under identical limits with each agent at its own
-  defaults. On the same 53-task catalog, fastbrowse alone passed 90.5% of its 159 attempts at $0.0149 a run. The
-  published release-0.10.0 campaign also ran Jev Ultrafast, an open source agent the suite no longer measures: it
-  passed 4.6% of 129 attempts at $0.0017 a run, since it returns no answer and cannot be given login credentials.
-- **C2, browser against browser:** the same fastbrowse build on its own browser pool and on a Browser Use Cloud
-  browser. In an earlier record (release-0.5.25), not on the published page, the pool passed fewer tasks.
-- **C3, fastbrowse on its own browser pool against BU Ultrafast (`browser-use-ultrafast`):** not yet measured. It
-  pairs `fastbrowse-pool` with the hosted agent on `bu-ultrafast`, each product on its own backend, over the 52
-  tasks both run, three repeats each. Browser Use's vendor-reported 22 seconds and $0.0064 a task for Ultrafast
-  cover the model only, with the browser and proxy billed separately, so they are not comparable
-  with our figures.
-
-The [benchmark page](https://fastbrowse.ai/benchmarks) publishes campaign release-0.10.0 (fastbrowse-evals at
-commit `2e94d24`, run 2026-11-09, judged by anthropic/claude-opus-5.5 through OpenRouter). It measures 0.10.0,
-whose agent had Jev pick each step; the LLM-driven agent in this release has not been through a published campaign,
-so none of the figures above describe it.
-[Benchmark results](docs/benchmarks.md) gives the sources, cost basis, each arm's excluded runs and the
-limitations, and [eval results and workflow](docs/evals.md) covers the diagnostic suites.
+The [benchmark page](https://fastbrowse.ai/benchmarks) publishes the measured results, and
+[how the benchmarks are measured](docs/benchmarks.md) says what is compared and how it is counted.
+[Eval results and workflow](docs/evals.md) covers the diagnostic suites.
 
 ## How it works
 

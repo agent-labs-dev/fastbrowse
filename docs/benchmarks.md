@@ -1,198 +1,42 @@
-# Benchmark results
+# How the benchmarks are measured
 
-Measured results for fastbrowse against the agents it competes with. Every figure is traceable to a named
-source; where a comparison has not been run, this file says so rather than estimating. The
-[benchmark page](https://fastbrowse.ai/benchmarks) publishes campaign `release-0.10.0`; the figures in the
-published record below are the page's, and this file adds the sources, the cost basis, the runs each arm
-excludes and the earlier records the page no longer carries.
+The [benchmark page](https://fastbrowse.ai/benchmarks) publishes the results, with the fastbrowse build, the other
+agents' versions and models, the run date and the judge behind them. This file says what a campaign compares and how
+it is counted. It quotes no result, so read every figure from the page.
 
-These are recorded benchmark comparisons, not a controlled experiment: the associations below do not
-establish cause.
+## What is compared
 
-## Where the published campaign stands against the release
-
-The page publishes `release-0.10.0`: fastbrowse-evals at commit `2e94d24`, run 2026-11-09, judged by
-anthropic/claude-opus-5.5 through OpenRouter. It measures 0.10.0, whose agent had Jev pick each step. The agent in
-the current release is driven by one LLM conversation, and no published campaign has measured it, so no figure
-here describes it.
-
-A campaign becomes published only when its groups have run and its candidate export has been verified and
-merged, and since `bd02773b` a release does not wait on an eval run for its build, so a later tag can again run
-ahead of the page. When it does, the page is the source of truth and this file follows it: a figure the page
-does not publish does not go into a comparison here.
-
-Benchmarking compares exactly three things, and nothing else is a headline:
-
-| | Comparison | Arms | Publication group | Status |
-|:--|:--|:--|:--|:--|
-| C1 | agent against agent | `fastbrowse` live, `browser-use`, `browser-use-ultrafast` and `browser-harness` from the competitor reference | `internal-hosted` | published record below |
-| C2 | backend against backend | `fastbrowse-pool`, fastbrowse on its own browser pool, against `fastbrowse` on a Browser Use Cloud browser | `internal-backend` | earlier campaign record below; not on the published page |
-| C3 | fastbrowse and its backend against BU Ultrafast | `fastbrowse-pool` against `browser-use-ultrafast`, the hosted agent on `bu-ultrafast`, over the 52 tasks both run | `internal-ultrafast` | not yet measured |
-
-The Codex with Cua Driver arm and the upstream suites (BU Bench, Online-Mind2Web) are diagnostics, described in
-[measuring fastbrowse](evals.md); none of them is one of the three comparisons.
-
-## C1: fastbrowse against the hosted Browser Use agent
-
-### Published campaign record (`release-0.10.0`, run 2026-11-09)
-
-53 live tasks at three repeats each, every arm on Browser Use cloud browsers under identical limits at its own
-defaults, judged by anthropic/claude-opus-5.5 through OpenRouter. Source: the published campaign
-`release-0.10.0`, fastbrowse-evals at commit `2e94d24` (full SHA
-`2e94d242d1933f69816277a9a109b06aa33c3940`), measured in workflow run 42720659664 and computed from 555
-recorded attempts.
-
-| System | Attempts passed | Cost per run | Fastest on | Runs the figure excludes |
-|:--|:--|:--|:--|:--|
-| Browser Use agent (V3 API, Claude Opus 4.7) | 94.1% (144 of 153) | $0.5508 | 11 of 50 | cannot attempt 1 of 53 tasks (saucedemo-pause: its API has no way to pause before an irreversible step), counted as failures; 6 of 156 runs not judged because our harness failed (earlier task version), left out of the score |
-| fastbrowse 0.10.0 | 89.9% (143 of 159) | $0.0150 | 35 of 50 | blocked by the site's bot check, 6 of 159 runs, counted as failures |
-| Browser Harness | 88.2% (135 of 153) | $0.0046 | 2 of 50 | cannot attempt 6 of 53 tasks (expandtesting-login, practice-login, saucedemo-cart, saucedemo-checkout, saucedemo-locked-out, saucedemo-pause: we give it no login credentials, because it would hold them in its own shell, and it has no way to pause before an irreversible step), counted as failures; 6 of 141 runs not judged because our harness failed (earlier task version), left out of the score |
-| Jev Ultrafast | 4.6% (6 of 129) | $0.0017 | 2 of 50 | cannot attempt 6 of 53 tasks (the same six: it has no way to be given login credentials and no way to pause before an irreversible step), counted as failures; 4 of 141 runs blocked by the site's bot check, counted as failures; 30 of 141 runs not judged because our harness failed (evidence unavailable), left out of the score |
-
-Browser Harness's $0.0046 is our estimate from list prices applied to its token counts, not a charge we paid.
-
-Cost is the mean over every run, failures included, so lower is better. Fastest on counts the tasks where a
-system's median time over its passing runs was the lowest, out of the 50 tasks at least two systems passed.
-Attempts passed is the share of attempts the judge accepted, so higher is better. The page states the campaign
-as 53 tasks x 3 repeats = 159 attempts per system; an arm that cannot attempt a task carries fewer, which is
-why the denominators differ.
-
-On this campaign the hosted Browser Use agent passed the most attempts, at the highest cost and the fewest
-fastest-on tasks: 94.1% against fastbrowse's 89.9%, $0.5508 a run against $0.0150 (36.6x cheaper), and fastest
-on 11 of the 50 shared tasks against fastbrowse's 35.
-
-Jev Ultrafast is Browser Use's open source agent (MIT), measured at commit `1231850a`. It cannot return an
-answer, so every task that asks a question fails, which is most of what is left after the six credential and
-pause tasks it cannot attempt. Its 4.6% is a fact about a product that is not built to answer, not a like for
-like result against the other three arms.
-
-Timing is not like for like across arms, and the page's figures predate this harness. In the harness now, every
-arm's time ends when its agent returns the answer, so reading the final page, retaining artifacts and stopping the
-browser are not charged. Where it starts differs. fastbrowse (local), Jev Ultrafast and Browser Harness start once
-the browser session is ready, and end when the run or worker returns. The hosted Browser Use agent starts at the
-cloud's browser-ready event and ends at the poll that first sees a finished task, so it can include up to one
-poll interval. hosted fastbrowse reports the worker's own duration from the API, which leaves out queueing, boot
-and our 2s poll; only a run without that figure falls back to wall time from submit, marked as session-included.
-Median session opening and closing, as the page reports them: fastbrowse 3.0s and 0.2s, Browser Use agent 2.0s and
-0.1s, Jev Ultrafast 2.7s and 0.2s, Browser Harness 0.5s and 0.2s.
-
-The page's other live-suite card measures fastbrowse alone on all 53 tasks: 90.5% (144 of 159) at $0.0149 a
-run, against 0.7.1's 99.3% (158 of 159) at $0.0268. The two cards publish different fastbrowse numerators for
-the same 159 attempts (143 of 159 in the head-to-head, 144 of 159 alone); the page does not reconcile them and
-neither does this file. The 0.7.1 figures are not like for like either: 0.7.1 was graded by Jev on 2026-10-25
-and 0.10.0 by anthropic/claude-opus-5.5 through OpenRouter, and every task's version changed between the
-releases, 9 of the 53 to a different result.
-
-### Superseded record (`release-0.7.1`, 2026-10-25), no longer the published campaign
-
-An earlier head-to-head, kept for the record and not as the published campaign. Both agents attempted every
-catalog task the hosted agent supports (46), three repeats each, on Browser Use cloud browsers under identical
-limits, with the hosted agent at its defaults. Source: the group recorded for campaign `release-0.7.1`, agent
-commit `7b8b0e8f`, data sha256 `7d6ac26f23fa6d354128fa7e4bcc8190125c441f4f136dc39d0e3c35cec5d4e2`.
-
-| Metric | fastbrowse | Browser Use (hosted) | Delta |
-|:--|:--|:--|:--|
-| Task success | 99.2% (137 of 138 counted) | 96.3% (133 of 138) | 2.9 points higher |
-| Cost per run | $0.0296 | $0.3180 | 10.7x cheaper |
-
-Task success is the share of scored results the source grader passed. Completion is reported separately:
-fastbrowse completed 133 of 138 results to the hosted agent's 138 of 138. The page publishes no run time for
-this campaign and carries its head-to-head nowhere, so this file quotes no time and no time delta for it. The
-page now carries 0.7.1 only in the solo 53-task card above. No README claim rests on this record.
-
-An earlier record in the `fastbrowse-site` repository (`src/app/page.tsx`) measured 14 answer tasks (lookups,
-sign-ins, checkout, Google Flights) under a 30-step, $0.25 cap, 300s regime: fastbrowse passed 40 of 42 and the
-hosted agent 14 of 42, median 17.0s against 27.5s, $0.011 against $0.400 a task, with all 28 of the hosted agent's
-failures running past the $0.25 cap. That is a different task set under different limits, so it is not the C1
-headline, and the page carries it nowhere.
-
-### Internal matched-task campaigns (earlier builds, not on the published page)
-
-Medians and means are over each arm's recorded attempts on the tasks both arms ran, the matched subset named
-in the Matched tasks column (`docs/results/<build>.jsonl`). Cost is metered provider spend; the ratio is
-Browser Use's mean divided by fastbrowse's mean.
-
-| Build | Matched tasks | fastbrowse pass | Browser Use pass | fastbrowse med s | Browser Use med s | fastbrowse mean $ | Browser Use mean $ | Cost ratio |
-|:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| 0.5.6 | 39 | 85.5% | 92.3% | 28.7 | 19.6 | $0.0192 | $0.3808 | 19.9x |
-| 0.5.7 | 39 | 94.9% | 97.4% | 21.7 | 15.8 | $0.0258 | $0.3866 | 15.0x |
-| 0.5.8 | 47 | 100.0% | 97.9% | 13.9 | 18.6 | $0.0081 | $0.3771 | 46.3x |
-| 0.5.9 | 20 | 98.3% | 100.0% | 23.9 | 57.6 | $0.0081 | $0.3591 | 44.5x |
-
-Source: `docs/results/publication-baselines.json`, which names each build's `docs/results/<build>.jsonl`
-and its sha256.
-
-**The arms are not the same model.** In these campaigns the fastbrowse arm selected actions with Jev; the
-`browser-use` arm ran `claude-opus-4.7`. Task sets and revisions changed between builds, so rows compare
-within a build, not across.
-
-## C2: fastbrowse's own browser pool against a Browser Use Cloud browser
-
-### Earlier campaign record (release-0.5.25), not on the published page
-
-The `internal-backend` group runs fastbrowse on the 53 fastbrowse tasks three repeats each, once on its own
-hosted browser pool and once on a Browser Use Cloud browser, so the browser backend is the only difference.
-Source: `docs/results/benchmark-candidate.json`, campaign `release-0.5.25-48c964d`. The published benchmark page
-does not currently carry this group.
-
-| Metric | fastbrowse, Browser Use Cloud browser | fastbrowse, own pool | Delta |
-|:--|:--|:--|:--|
-| Task success | 98.1% (156 of 159 counted) | 96.2% (153 of 159) | 1.9 points lower on the pool |
-| Median time per result | 15.0s | 15.9s | 0.9s slower on the pool |
-| Median cost per result | $0.0200 | $0.0192 | $0.0008 cheaper on the pool |
-| Total cost | $6.76 | $7.14 | $0.38 more on the pool |
-
-This is a matched comparison of browsers, not of agents: both arms run the same fastbrowse build, tasks and
-repeats. On this backend fastbrowse passes fewer tasks on its own pool than on the Browser Use Cloud browser.
-
-### Browser cost basis
-
-| | fastbrowse's own fleet | Browser Use Cloud |
+| Publication group | Comparison | Arms |
 |:--|:--|:--|
-| Browser time | no per-browser-hour fee (self-hosted Chrome, or the hosted product's own browser pool) | $0.02/browser-hour pay-as-you-go, no subscription |
-| Billing granularity | n/a | billed per whole minute, 1-minute minimum |
-| Proxy | own egress | residential proxies, $5/GB, on by default |
+| `internal-fastbrowse` | fastbrowse on every live task | `fastbrowse` |
+| `internal-hosted` | agent against agent on the live task suite | `fastbrowse`, `browser-use`, `browser-use-ultrafast`, `browser-use-oss`, `browser-use-1-luna`, `browser-harness` and `agent-browser` |
+| `internal-backend` | browser against browser: the same fastbrowse build on its own pool and on a Browser Use Cloud browser | `fastbrowse-pool` and `fastbrowse` |
+| `internal-ultrafast` | each product on its own backend | `fastbrowse-pool` and `browser-use-ultrafast` |
+| `bu-bench` and `online-mind2web` | upstream suites, scored by their pinned judges | `fastbrowse` and, where publishable, `browser-use` |
 
-A recorded fastbrowse run settles at a median of **$0.0051 to $0.0103** in metered model+run cost across
-the campaigns above. One billed Browser Use Cloud browser minute ($0.0003 at the current $0.02/hour rate) is
-a fraction of that, so on fastbrowse's own cost scale the browser backend is not the cost driver: model
-routing is. Source: the campaign rows and Browser Use's published cloud pricing, checked 2026-10-18.
+A group appears on the page once a campaign that measured it is approved.
+[Publish benchmark results](agents/publish-evals.md) maps each arm to the harness that runs it, and
+[measuring fastbrowse](evals.md) covers the diagnostic suites.
 
-## C3: fastbrowse on its own browser pool against BU Ultrafast (`browser-use-ultrafast`)
+`browser-use` is the hosted Browser Use agent on its API's default model, and `browser-use-ultrafast` is the same
+hosted agent on `bu-ultrafast`. Some tasks need login credentials or a pause before an irreversible step, which some
+agents' interfaces cannot provide. The catalog states why an arm skips a task, and the page reports success both over
+all tasks and over the tasks every agent can attempt.
 
-The published page's Jev Ultrafast arm is a different agent: Browser Use's open source `jev-ultrafast`, the fourth
-arm of the C1 live suite above (4.6% of 129 attempts, $0.0017 a run, fastest on 2 of the 50 tasks two or more agents
-passed). It ran on a Browser Use Cloud browser like every other arm of the campaign, so it is the agent comparison,
-not this one, and no comparison runs it any more.
+## How it is counted
 
-The `internal-ultrafast` pairing this section owns is not yet measured. It compares the two products whole,
-each on its own backend: fastbrowse on its browser pool against the hosted Browser Use agent on `bu-ultrafast`
-(Browser Use Cloud API V4), on the 52 tasks both run, three repeats each. From publication schema 7 the gate holds
-every new candidate to that pairing.
+- **Attempts passed** is the share of attempts the judge accepted. Each task runs three times in the live suite.
+  A run that could not be judged because the harness failed is left out of the score.
+- **Cost per run** is the mean over every run, failures included. It is metered provider spend, except where the page
+  marks a figure as an estimate from list prices applied to token counts. The hosted fastbrowse product's customer
+  price is separate.
+- **Median time** is over the passing runs, from the moment the harness asks for a browser to the final answer. The
+  page marks a time that covers a whole dispatch, including an interrupted attempt and its retry.
+- **Fastest on** counts the tasks where a system's median passing time was the lowest, out of the tasks at least two
+  systems passed.
 
-The earlier record is not a C3 figure: the 0.5.14 core suite ran fastbrowse on a Browser Use Cloud browser, not on
-its own pool, against `jev-ultrafast` (fastbrowse 58 of 60, median 8.6s; `jev-ultrafast` 40 of 60, median 12.6s;
-source: the `docs/results/0.5.14.jsonl` entry in `docs/results/publication-baselines.json`). Figures approved
-under that pairing keep it, under their own schema.
+## Reading the figures
 
-### Browser Use Ultrafast (`bu-ultrafast`): vendor figures, not measured by us
-
-Browser Use put Ultrafast on every Cloud plan in the US on 2026-10-30 and publishes a vendor-reported median of
-22 seconds and $0.0064 a task (source: <https://browser-use.com/posts/bu-ultrafast-is-live>, read 2026-11-04).
-Those are Browser Use's figures about Browser Use, and they cover the model and the search only: browser time at
-$0.02 a browser-hour and proxy traffic at $5/GB are billed separately. They are not a measurement of ours, they
-are not the same kind of number as our `dollars` (metered provider spend, browser included), and this file puts
-them in no column above.
-
-The `browser-use-ultrafast` arm runs that hosted model, and its `dollars` are the session's metered total, browser and
-proxy included, as Browser Use reports it. Until a C3 campaign is published, the vendor figures stay labelled as the
-vendor's.
-
-## What is not claimed here
-
-- No speed, cost or success delta is claimed for the 6-task own-pool C3 pairing until an approved campaign of it exists.
-- The page publishes two fastbrowse numerators for the same 159 attempts (143 of 159 in the head-to-head card,
-  144 of 159 in the solo card); this file quotes each where the page publishes it and picks neither.
-- Browser Use Cloud rates are published and may change.
-- fastbrowse's `dollars` are metered provider cost. The hosted product's customer price is separate
-  (`fastbrowse-hosted/docs/billing.md`).
+These are recorded comparisons, not a controlled experiment, so they do not establish cause. Arms run different
+models. Tasks, judges and builds change between campaigns, so compare systems within one campaign and one benchmark.
+A vendor's own published speed or cost figures are not measurements from this harness and are not comparable with it.
