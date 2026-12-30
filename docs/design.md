@@ -108,6 +108,13 @@ it before dispatch, runs it through the navigation gate, and uses the browser's 
 When a site failure that can clear stands on the current page (an HTTP 408, 419, 429 or 5xx status, or an address the
 browser could not open), the driver reads the failed page like any other and can reload it, use a retry control or take
 another route. A run that gives up on such a failure ends `error` with `retryable` true and its address.
+A 5xx reply to a form the run sent is not the outcome of the send, whatever its page says: a `done` called on it while
+the failed send stands is refused, and so is one with a claim or data field that cites nothing but it, whatever the
+claims beside that one cite. A claim that also quotes a page showing the result is judged. The reply is known by its
+document, so this holds for a quote read off a screenshot of it, for a count over it, and when the run goes back to it
+after a later send went through. While the failed send stands, a `done` that cites nothing is refused too, and so is one
+with a claim that cites nothing, such as a count that names no page. What the reply says is kept out of the notes, so no
+answer is written from it, a partial one a time or spending limit cuts short included.
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 

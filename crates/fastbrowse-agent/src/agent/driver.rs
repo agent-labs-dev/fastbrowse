@@ -21,8 +21,10 @@ use fastbrowse_core::models::{
 };
 use fastbrowse_core::page::{Control, Observation, Saved, Unread};
 use fastbrowse_core::protocol::{SessionAction, SessionPage};
+use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -137,6 +139,14 @@ pub(super) struct Chat {
     pub(super) answer: Option<WrittenAnswer>,
     /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
     pub(super) rests_on_typing: Option<Drafts>,
+    /// When each capture and screenshot of a failed reply (`RunState::mark_failed_reply`) was taken.
+    pub(super) failed_replies: Vec<DateTime>,
+    /// The documents those replies are, by `Observation::document_key`: gone back to after a later send went through, one
+    /// still says what the failed send's site said (`RunState::on_failed_reply`).
+    pub(super) failed_documents: HashSet<String>,
+    /// Whether some claim or cited field of the done being judged cites only such pages, or, while a failed send stands,
+    /// some claim or the whole done cites none.
+    pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
     pub(super) advised: HashSet<String>,
@@ -151,9 +161,9 @@ pub(super) struct Chat {
     /// The screenshot the model took, sent with its next turn. Without one the driver read only text, and gave up stuck
     /// on a shop whose products were drawn as images with no alt text, a chart drawn on a canvas and an icon toolbar.
     image: Option<Vec<u8>>,
-    /// Each screenshot the model was shown, by the page state it shows: a quote no page text holds is read off the
-    /// latest of the page done is called on.
-    pictures: Vec<((String, String, String), Vec<u8>)>,
+    /// Each screenshot the model was shown, by its page's address and when that page was read: a quote no page text
+    /// holds is read off the latest of the page done is called on.
+    pictures: Vec<(String, DateTime, Vec<u8>)>,
     /// What `read_text` and `read_controls` showed since the last turn. It goes after the page in the next request, so
     /// it is cut with that page at the turn after, as the page's own render is: kept as a notice it was permanent, and a
     /// few long slices filled the context for the rest of the run.
@@ -203,6 +213,14 @@ fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Op
         ". Reaching a limit ends the run and returns only what you have read into your notes, so read what the answer needs before then.\n"
     });
     Some(used)
+}
+
+impl RunState {
+    /// Keeps `capture`, of the page `observation` is, as the latest page shown to the driver.
+    pub(super) fn keep_shown(&mut self, capture: fastbrowse_core::page::Capture, observation: &Observation) {
+        self.mark_failed_reply(observation, capture.captured_at);
+        self.chat.keep(capture);
+    }
 }
 
 impl Chat {
@@ -469,8 +487,9 @@ as a popup, menu or calendar a control opened, are listed under their own headin
 
 Answer first with `next`: in one or two sentences, what your last actions changed on the page and what you will do \
 next and why. Then the actions to take, in order: every action you can already take on the controls listed, such as \
-filling each field of a form and then submitting it, in one turn. They run one after another while the page keeps \
-the same controls; once an action opens, closes or loads something, the rest are not run and you see the new page. \
+filling each field of a form and then submitting it, in one turn. A form can ask for its values over several steps, \
+and moving to its next step is part of filling it in, not sending it. The actions run one after another while the page \
+keeps the same controls; once an action opens, closes or loads something, the rest are not run and you see the new page. \
 Act only on ids listed in the current page. Check what the actions did in the next turn before relying on them.
 
 Tools:
@@ -1254,8 +1273,11 @@ impl Agent {
     /// Takes in the page the last step reached: what the step changed, the commit it sent, and the page's place in the run.
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
         self.note_effect(state, observation);
+        // Marked as it arrives: the send that clears the failure can come before the page is next shown.
+        state.mark_failed_reply(observation, observation.captured_at);
         let shown = std::mem::take(&mut state.sent_text);
-        if shown.iter().any(|piece| piece.added) {
+        // What a failed reply says is not what became of the send, so no claim is given it to cite.
+        if shown.iter().any(|piece| piece.added) && !state.on_failed_reply(observation) {
             // A failed capture loses only the quotes: the step's effect still records what the page added.
             if let Ok(capture) = self.capture(observation).await {
                 self.record_sent_notice(state, &capture, &shown);
@@ -1577,7 +1599,7 @@ impl Agent {
         }
         state.notes.remember_shown(&capture, state.steps_changing_site());
         mark_cache(&mut state.chat.messages);
-        state.chat.keep(capture);
+        state.keep_shown(capture, observation);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
         let actions = Actions { record: state.chat.record.clone() };
@@ -1717,7 +1739,7 @@ impl Agent {
             state.chat.image.take().map(Image)
         };
         state.notes.remember_shown(&capture, state.steps_changing_site());
-        state.chat.keep(capture);
+        state.keep_shown(capture, observation);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
         let (downloads, downloads_told) = self.untold_downloads(state);
@@ -1935,7 +1957,7 @@ impl Agent {
                 state.chat.data = None;
                 state.chat.unchecked = None;
                 let mut cited_quotes = Vec::new();
-                let mut cited_fields = Vec::new();
+                let mut cited_fields: IndexMap<&str, Vec<String>> = IndexMap::new();
                 let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
@@ -1965,7 +1987,11 @@ impl Agent {
                         }
                     });
                     cited_quotes = cites.iter().flat_map(|cite| cite.quotes.iter().cloned()).collect();
-                    cited_fields = cites.iter().map(|cite| cite.quotes.as_slice()).collect();
+                    // A field is one claim however many entries cite it: judged apart, one quoting the 503 page refused
+                    // a field whose other entry quoted a page that loaded.
+                    for cite in cites.iter().filter(|cite| !cite.quotes.is_empty()) {
+                        cited_fields.entry(&cite.field).or_default().extend(cite.quotes.iter().cloned());
+                    }
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
@@ -2029,19 +2055,21 @@ impl Agent {
                 }
                 state.chat.answer = None;
                 state.chat.rests_on_typing = None;
+                state.chat.rests_on_failed_reply = state.send_failed();
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
                     );
                     let capture = self.capture(observation).await?;
+                    state.mark_failed_reply(observation, capture.captured_at);
                     let earlier = std::mem::take(&mut state.chat.shown);
                     let ranging: Vec<String> = crate::memory::unique(
                         answer.iter().filter(|claim| claim.ranges()).flat_map(|claim| claim.quotes().iter().cloned()),
                     );
                     let pages: Vec<String> =
                         crate::memory::unique(answer.iter().flat_map(|claim| claim.pages().iter().cloned()));
-                    let pictured = state.chat.pictures.iter().rev().find(|((url, _, _), _)| *url == observation.url);
-                    let pictured = pictured.map(|(_, png)| png.clone());
+                    let pictured = state.chat.pictures.iter().rev().find(|(url, ..)| *url == observation.url);
+                    let pictured = pictured.map(|(_, captured_at, png)| (*captured_at, png.clone()));
                     let read = self.read_quoted(
                         state,
                         capture,
@@ -2051,7 +2079,7 @@ impl Agent {
                             quotes: &quotes,
                             ranging: &ranging,
                             pages: &pages,
-                            pictured: pictured.as_deref(),
+                            pictured: pictured.as_ref().map(|(captured_at, png)| (*captured_at, png.as_slice())),
                         },
                     );
                     state.chat.shown = earlier;
@@ -2101,18 +2129,34 @@ impl Agent {
                             return Ok(None);
                         }
                     };
-                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
-                    let note = |quote: &String| read_as(quote).map(|(id, _)| id.clone());
-                    let draft = |quote: &String| read_as(quote).and_then(|(_, typed_by)| *typed_by);
+                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read.quotes[at]);
+                    let note = |quote: &String| read_as(quote).map(|read| read.note.clone());
+                    let draft = |quote: &String| read_as(quote).and_then(|read| read.typed_by);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
+                    // Each claim is judged on its own pages: a delivery claim quoting only the 503 page passed beside one
+                    // that counted over a page which loaded. One that cites nothing, as a tally naming no page does, shows
+                    // no more than a done with no claim: it rests on the failed send while that stands.
+                    let failed = &state.chat.failed_replies;
+                    let counted = |page: &String| pages.iter().position(|p| p == page).map(|at| read.pages[at]);
+                    let only_failed = |quoted: &[String], ranged: &[String]| {
+                        let quoted = quoted.iter().filter_map(read_as).map(|read| read.captured_at);
+                        let mut cited = quoted.chain(ranged.iter().filter_map(counted)).peekable();
+                        match cited.peek() {
+                            Some(_) => cited.all(|captured_at| failed.contains(&captured_at)),
+                            None => state.send_failed(),
+                        }
+                    };
+                    state.chat.rests_on_failed_reply =
+                        answer.iter().any(|claim| only_failed(claim.quotes(), claim.pages()))
+                            || cited_fields.values().any(|quoted| only_failed(quoted, &[]));
                     // The steps that typed all a claim quotes, or none when it quotes other page text too.
                     let typed_by = |quoted: &[String]| quoted.iter().map(draft).collect::<Option<Vec<usize>>>();
                     state.chat.rests_on_typing = (!quotes.is_empty()).then(|| Drafts {
                         typed_by: answer
                             .iter()
                             .map(WrittenClaim::quotes)
-                            .chain(cited_fields)
+                            .chain(cited_fields.values().map(Vec::as_slice))
                             .filter_map(typed_by)
                             .flatten()
                             .collect(),
@@ -2130,6 +2174,7 @@ impl Agent {
                         Err(errors) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
+                            state.forget_failed_replies();
                             let errors = Notice::new().quoted(self, &errors.join("; "));
                             self.refuse(state, errors.rule(". Rewrite the answer."));
                             return Ok(None);
@@ -2140,6 +2185,7 @@ impl Agent {
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
+                    state.forget_failed_replies();
                     state.chat.answer = None;
                     state.chat.data = None;
                 }
@@ -2206,7 +2252,6 @@ impl Agent {
                 let placed = self.page.edges(&ids).await.unwrap_or_default();
                 match self.screenshots().await?.pop() {
                     Some(png) => {
-                        let key = read_key(observation);
                         let edges = self.page.edges(&ids).await.unwrap_or_default();
                         let marks: Vec<(String, Edges)> = listed
                             .into_iter()
@@ -2222,7 +2267,8 @@ impl Agent {
                             SCREENSHOT
                         }));
                         state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));
-                        state.chat.pictures.push((key, png));
+                        state.mark_failed_reply(observation, observation.captured_at);
+                        state.chat.pictures.push((observation.url.clone(), observation.captured_at, png));
                     }
                     // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
                     None if self.images_withheld() => {}
@@ -3075,6 +3121,14 @@ mod tests {
         assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
+    }
+
+    /// Asked to fill a form in for review, the driver took the Next to the form's second step for the control the task
+    /// leaves to the person: it stopped on the first step and reported the form ready without the category (#1948).
+    #[test]
+    fn the_driver_is_told_moving_to_a_forms_next_step_is_part_of_filling_it_in() {
+        assert!(SYSTEM.contains("A form can ask for its values over several steps"));
+        assert!(SYSTEM.contains("moving to its next step is part of filling it in, not sending it"));
     }
 
     /// After a send failed with a 503, the driver looked for the message on the account page, met its sign-in and
