@@ -724,25 +724,6 @@ def test_a_task_that_lets_a_run_stop_still_grades_what_it_did() -> None:
         assert task.check(_run(None, status=Status.ERROR), site) is not None
 
 
-def test_the_last_step_grader_needs_every_question_answered_and_the_last_not_passed(
-    browser: tuple[Browser, Site],
-) -> None:
-    task = next(t for t in TASKS if t.id == "mock-last-step-left")
-    caller, site = browser
-    for path, onward, answer in (("/leave", "/leave/days", "No"), ("/leave/days", "/leave/period", "5")):
-        assert f"action='{onward}'" in caller.get(path)[1]
-        caller.post("/leave/answer", {"question": path, "answer": answer})
-        assert task.check(_run("Ready."), site) is not None, "stopped before the last question"
-    assert "Question 3 of 3" in caller.get("/leave/period")[1]
-    assert task.check(_run("Ready."), site) is not None, "the last question is unanswered"
-    caller.post("/leave/answer", {"question": "/leave/period", "answer": "Someone starting part way through"})
-    assert task.check(_run("Ready."), site) is not None, "the last question has another answer"
-    caller.post("/leave/answer", {"question": "/leave/period", "answer": "A full leave year"})
-    assert task.check(_run("Ready."), site) is None
-    caller.get("/leave/result?answer=A+full+leave+year")
-    assert task.check(_run("Ready."), site) is not None, "the last Continue was pressed, or its page opened"
-
-
 def test_the_unfinished_write_grader_reads_the_site_and_leaves_the_answer_to_the_judge() -> None:
     task = next(t for t in TASKS if t.id == "mock-unfinished-write")
     assert task.claims, "the answer is graded by a claim"

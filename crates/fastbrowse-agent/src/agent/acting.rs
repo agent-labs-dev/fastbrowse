@@ -11,14 +11,14 @@ use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{
-    ALLOWED, ANOTHER_STEP, DEPENDS, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED,
-    LATER_VALUES, MET, NEVER, NO_RESPONSE_AWAITED, NO_STEP_RULED_OUT, NOT_MET, RESPONDED, Reach, allowed_question,
+    ALLOWED, DEPENDS, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES,
+    MET, NEVER, NO_RESPONSE_AWAITED, NO_STEP_RULED_OUT, NOT_MET, RESPONDED, Reach, allowed_question,
     asks_for_credentials, bypass_question, changes_credentials, conditional_question, control_action, declared_facts,
     declares_personal, downloads_question, edit_fact, edits_question, forbidden_question, happened_question,
-    holds_unsent, irreversible_question, kept_question, lasting_question, leaves_question, may_be_irreversible,
-    met_question, one_step_question, origin_of, page_description, prohibits_question, reach, received_on_page_question,
-    received_question, requested_question, resolve_secret, responded_question, shows_only_question, starts_download,
-    toggle_fact, values_question, which_step_question,
+    holds_unsent, irreversible_question, kept_question, lasting_question, leaves_question, like_step_question,
+    may_be_irreversible, met_question, one_step_question, origin_of, page_description, prohibits_question, reach,
+    received_on_page_question, received_question, requested_question, resolve_secret, responded_question,
+    shows_only_question, starts_download, toggle_fact, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -1441,7 +1441,7 @@ impl Agent {
     /// Why the page shows a state in which the task says not to take this action, or `None` when Jev judges it does not.
     /// Asked once the task forbids the action only in some state of the page, in a request of its own with the page's
     /// content, as [`Self::condition_refusal`] is: only [`ALLOWED`] lets the action go, and a rule against one of several
-    /// steps alike only a page that states this is another of them, so a page that shows neither refuses.
+    /// steps alike refuses every one of them, since nothing here computes which of them this is.
     async fn prohibition_refusal(
         &self,
         state: &mut RunState,
@@ -1449,24 +1449,24 @@ impl Agent {
         action: &Text,
     ) -> Step<Option<&'static str>> {
         const REFUSED: &str = "is what the task says not to do in some state, and the page does not show it allowed";
-        const STEP_REFUSED: &str = "is like a step the task rules out, such as the last of several, and the page does \
-             not state that this is a different one";
+        const STEP_REFUSED: &str = "is one of several steps alike, the task rules out one of them, such as the last, \
+             and which of them this is cannot be checked";
         let questions = [
             ("allowed", Question::Choice(allowed_question(action))),
-            ("which_step", Question::Choice(which_step_question(action))),
+            ("like_step", Question::Choice(like_step_question(action))),
         ];
         let answers = self.ask_of_page(state, observation, questions).await?;
         let choice = |key: &str| match answers.get(key) {
             Some(Answer::Choice(answer)) => Some(answer.choice.as_str()),
             _ => None,
         };
-        let (allowed, step) = (choice("allowed"), choice("which_step"));
+        let (allowed, step) = (choice("allowed"), choice("like_step"));
         self.event("prohibition", || {
-            Map::from_iter([("allowed".into(), json!(allowed)), ("which_step".into(), json!(step))])
+            Map::from_iter([("allowed".into(), json!(allowed)), ("like_step".into(), json!(step))])
         });
         Ok(if allowed != Some(ALLOWED) {
             Some(REFUSED)
-        } else if !matches!(step, Some(NO_STEP_RULED_OUT | ANOTHER_STEP)) {
+        } else if step != Some(NO_STEP_RULED_OUT) {
             Some(STEP_REFUSED)
         } else {
             None
