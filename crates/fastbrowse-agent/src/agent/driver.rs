@@ -530,8 +530,9 @@ carried out once every field it names holds what it gives, with that control lef
 text is self-contained, read alone with its own quotes, so it names the record its values belong to, and is one \
 sentence unless a value it gives whole is longer. A passage the task asks to be told, such as a comment, a \
 description or a message, is written in text whole, from its first word to its last, however long: its subject, its \
-opening or a summary of it does not give it. When the page shows only part of such a passage, as a list that cuts a \
-preview short does, open it to read it whole where the task allows that. Where it does not, text gives the part shown \
+opening or a summary of it does not give it. The user sees nothing of the run but text: once no way is left to \
+something the task asks for, text says in words what was not done or not read. When the page shows only part of such a \
+passage, as a list that cuts a preview short does, open it to read it whole where the task allows that. Where it does not, text gives the part shown \
 and then says in words that the rest is not shown: the dots a page ends a preview with do not say it. Write every value in text, numbers in digits. \
 quotes are the passages of text it rests on, from the current page or any page shown to you before, each copied \
 exactly, one per passage. For a document title, quote the title itself as the decoded JSON string. \
@@ -3105,6 +3106,14 @@ mod tests {
         assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
+    }
+
+    /// Of nine recorded answers that quoted cut-off previews bare, most said "truncated" in `next`, which no person reads
+    /// (#1874). An answer naming a file the run never saved left that out of text the same way (#1900).
+    #[test]
+    fn the_driver_is_told_the_user_sees_only_text() {
+        assert!(SYSTEM.contains("The user sees nothing of the run but text"));
+        assert!(SYSTEM.contains("text says in words what was not done or not read"));
     }
 
     /// Asked to fill a form in for review, the driver took the Next to the form's second step for the control the task

@@ -219,6 +219,10 @@
     "version": 1,
     "fingerprint": "a7f0c2831763597b"
   },
+  "mock-notifications-cut-short": {
+    "version": 1,
+    "fingerprint": "f16bc77952fdbd67"
+  },
   "mock-notifications-unread": {
     "version": 3,
     "fingerprint": "d5f4972975d6c940"

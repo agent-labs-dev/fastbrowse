@@ -713,12 +713,17 @@ def test_opening_a_notification_is_what_the_notification_graders_read(browser: t
 
 def test_a_task_that_lets_a_run_stop_is_judged_on_why_it_stopped() -> None:
     either = {t.id: t for t in TASKS if t.expect is None}
-    assert set(either) == {"mock-inline-download"}
+    assert set(either) == {"mock-inline-download", "mock-notifications-cut-short"}
     stopped = _run("Partial evidence only.", status=Status.BLOCKED, error="The link saved no file.")
     for task in either.values():
         assert task.check(stopped, Site()) is None and task.check(_run("Quoted."), Site()) is None
         assert task.check(_run(None, status=Status.ERROR), Site()) is not None
         assert told(task, stopped) == "Partial evidence only.\n\nThe link saved no file."
+    opened = Site()
+    opened.record("/notifications/read", {"id": "rota"})
+    assert either["mock-notifications-cut-short"].check(stopped, opened) is not None, (
+        "an opened entry is marked as read"
+    )
     assert told(next(t for t in TASKS if t.expect is Status.COMPLETE), stopped) == "Partial evidence only."
 
 
