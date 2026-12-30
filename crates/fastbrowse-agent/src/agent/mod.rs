@@ -905,8 +905,11 @@ impl Agent {
         };
         let start = self.seen().artifact_start;
         let artifacts = self.page.artifacts();
-        let mut artifacts = artifacts.get(start..).map(<[_]>::to_vec).unwrap_or_default();
-        artifacts.extend(self.seen().screenshot_artifacts.iter().cloned());
+        let screenshots = self.seen().screenshot_artifacts.clone();
+        // A file saved again is the same stored file, listed once, whatever type the site served it as that time.
+        let mut stored = HashSet::new();
+        let mut artifacts: Vec<_> = artifacts.into_iter().skip(start).chain(screenshots).collect();
+        artifacts.retain(|artifact| stored.insert((artifact.uri.clone(), artifact.sha256.clone())));
         RunResult {
             browser: None,
             retryable: false,

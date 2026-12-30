@@ -3329,12 +3329,20 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     // reaches the run the way a downloaded file's does.
     let mut handled = false;
     let url = str_of(&event["request"]["url"]);
-    let read_as_file = is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf";
     let address = (session_id.clone(), without_fragment(&url));
     let moved_to = redirect_target(&event, &headers, &url);
-    let by = shared.state.lock().unwrap().input_addresses.get(&address).copied();
+    // A redirect has no body to read, whatever type it states: the file is the answer to the request that follows it.
+    let read_as_file =
+        moved_to.is_none() && (is_download(&mime, &disposition) || response_mime(&mime) == "application/pdf");
+    let (by, viewer_ends_session) = {
+        let state = shared.state.lock().unwrap();
+        (state.input_addresses.get(&address).copied(), state.capabilities.pdf_viewer_ends_session)
+    };
     if read_as_file {
-        let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
+        // The browser would show this PDF in its viewer, and the run would lose the tab with it.
+        let kept_from_viewer = viewer_ends_session && !is_download(&mime, &disposition);
+        // Any other status that brings a file brings all of it: a PDF answered with 300 was read as sent only in part.
+        let complete = event["responseStatusCode"] != 206 && !headers.contains_key("content-range");
         // Recorded before Chrome is answered, so the download it may announce after the answer finds it.
         let file = (session_id.clone(), str_of(&event["frameId"]), url.clone());
         shared.state.lock().unwrap().fetched_files.insert(file);
@@ -3353,9 +3361,10 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
         .await
         {
             // A download the run kept or refused is the run's: the browser saves no copy of it. A PDF the viewer shows
-            // is no download and stays in the viewer.
-            Ok(()) => handled = is_download(&mime, &disposition),
+            // is no download and stays in the viewer, unless the viewer would end the session.
+            Ok(()) => handled = is_download(&mime, &disposition) || kept_from_viewer,
             Err(_) => {
+                handled = kept_from_viewer;
                 browser_warning(
                     shared,
                     BrowserWarningOperation::DownloadCapture,
@@ -3383,7 +3392,8 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     // (navigation, tab close), which is fine to swallow here. A download the run handled itself, kept in its downloads
     // directory or refused, is aborted: the browser cannot be told where to save (an extension run is refused
     // `Browser.setDownloadBehavior`), so continuing it would save a copy in the user's profile that the run holds or
-    // refused. What the run did not capture, a failed capture or a PDF in the viewer, continues.
+    // refused. What the run did not capture, a failed capture or a PDF in the viewer, continues, except a PDF whose
+    // viewer would end the session.
     let (method, params) = if handled {
         ("Fetch.failRequest", json!({"requestId": request_id, "errorReason": "Aborted"}))
     } else {
@@ -3627,10 +3637,11 @@ fn without_fragment(url: &str) -> String {
     url.split_once('#').map_or(url, |(address, _)| address).to_owned()
 }
 
-/// Where a redirect response sends the request, as an absolute address without its fragment.
+/// Where a redirect response sends the request, as an absolute address without its fragment. Only these statuses are
+/// redirects to Chrome (`HttpResponseHeaders::IsRedirectResponseCode`): any other 3xx answers with its own body.
 fn redirect_target(event: &Value, headers: &HashMap<String, String>, url: &str) -> Option<String> {
     let status = event["responseStatusCode"].as_u64()?;
-    let location = headers.get("location").filter(|_| (300..400).contains(&status))?;
+    let location = headers.get("location").filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))?;
     Some(without_fragment(url::Url::parse(url).ok()?.join(location).ok()?.as_str()))
 }
 

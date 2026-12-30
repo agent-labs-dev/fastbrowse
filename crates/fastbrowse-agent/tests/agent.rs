@@ -64,7 +64,7 @@ fn ready<'a, T: Send + 'a>(value: T) -> BoxFuture<'a, T> {
 
 impl Page for FakeSite {
     fn artifacts(&self) -> Vec<Artifact> {
-        Vec::new()
+        serde_json::from_value(self.screen()["saved"].clone()).unwrap_or_default()
     }
 
     fn keep_capture<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, PageResult<Option<Artifact>>> {
@@ -507,6 +507,23 @@ async fn a_task_that_reads_waits_and_reads_again_completes_with_both_readings() 
     assert!(quotes.contains(&"live, updated 16:59:21"), "{outcome}");
     assert!(quotes.contains(&"live, updated 16:59:27"), "{outcome}");
     assert_eq!(outcome["status"], "complete", "{outcome}");
+}
+
+/// Opening one PDF twice listed it twice in `artifacts`, both entries naming the one stored file.
+#[tokio::test(start_paused = true)]
+async fn a_file_saved_twice_is_one_artifact() {
+    let mut case = status_case();
+    let file = |name: &str| {
+        serde_json::json!({"kind": "download", "name": name, "mime_type": "application/pdf", "size_bytes": 4,
+            "sha256": "digest", "uri": format!("file:///downloads/{name}")})
+    };
+    // The same bytes served a second time under another type are still the one stored file.
+    let mut retyped = file("map.pdf");
+    retyped["mime_type"] = "application/octet-stream".into();
+    case["site"]["screens"]["later"]["saved"] =
+        serde_json::json!([file("map.pdf"), file("map.pdf"), retyped, file("copy.pdf")]);
+    let (outcome, _) = play(&case).await;
+    assert_eq!(outcome["artifacts"], serde_json::json!([file("map.pdf"), file("copy.pdf")]), "{outcome}");
 }
 
 /// Each page a citation quotes is kept as a `capture` artifact, and the evidence names it, so the quote can be checked
