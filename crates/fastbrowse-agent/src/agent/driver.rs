@@ -1873,7 +1873,13 @@ impl Agent {
             if let Some((start, end)) = entry.timing {
                 out.push(&Text::default().rule("; step took ").number((end - start).as_millis() as usize).rule(" ms"));
                 if entry.operation == Some(Operation::Wait)
-                    && let Some(prior) = state.history[..index].iter().rev().find(|step| step.acted())
+                    && let Some(prior) = state.history[..index].iter().rev().find(|step| {
+                        step.outcome == StepOutcome::Executed
+                            && !matches!(
+                                step.operation,
+                                None | Some(Operation::Read | Operation::Wait | Operation::Done)
+                            )
+                    })
                     && let (Some((began, _)), Some(operation)) = (prior.timing, prior.operation)
                 {
                     out.push(
