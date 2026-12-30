@@ -2567,16 +2567,40 @@ async fn scroll_targets_the_selected_container_and_axis() {
         assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
         assert!(result.page_changed, "container scrolling must count as observed progress: {result:?}");
         let moved = eval_active(&h.page, &format!("document.querySelector('section').{coordinate}")).await;
-        assert!(moved.as_f64().unwrap() > 0.0, "{coordinate}: {moved}");
+        let moved = moved.as_f64().unwrap();
+        assert!(moved > 0.0, "{coordinate}: {moved}");
+        let axis = if coordinate == "scrollTop" { "vertical" } else { "horizontal" };
+        assert_eq!(result.detail, Some(format!("area {axis} scroll: 0 -> {moved} px")));
         assert_eq!(eval_active(&h.page, "window.scrollY").await.as_f64(), Some(0.0));
         let before = h.observe().await;
         let result = h.page.act(&action(Operation::ScrollUp, find(&before, label)), &before).await.unwrap();
         assert_eq!(result.outcome, StepOutcome::Executed, "{result:?}");
+        assert_eq!(result.detail, Some(format!("area {axis} scroll: {moved} -> 0 px (at start)")));
         assert_eq!(
             eval_active(&h.page, &format!("document.querySelector('section').{coordinate}")).await.as_f64(),
             Some(0.0)
         );
     }
+    // A panel can snap to a record after scrollBy returns. Feedback must describe where it settled.
+    eval_active(
+        &h.page,
+        "document.querySelector('section').addEventListener('scroll', e => e.target.scrollTop = 42, {once:true})",
+    )
+    .await;
+    let before = h.observe().await;
+    let panel = find(&before, "Vertical scroll area: Side panel");
+    let snapped = h.page.act(&action(Operation::Scroll, panel), &before).await.unwrap();
+    assert_eq!(snapped.detail.as_deref(), Some("area vertical scroll: 0 -> 42 px"));
+    // The untargeted wheel lands on the panel at the viewport centre. Only the panel moves.
+    eval_active(&h.page, "document.querySelector('section').style.cssText += ';position:fixed;inset:0;margin:auto'")
+        .await;
+    let wheel = h.page.act(&Action::new(Operation::Scroll), &h.observe().await).await.unwrap();
+    assert_eq!(wheel.detail.as_deref(), Some("page vertical scroll: 0 -> 0 px (at start)"));
+    wait_until(
+        || async { eval_active(&h.page, "document.querySelector('section').scrollTop > 42").await == json!(true) },
+        10.0,
+    )
+    .await;
     eval_active(&h.page, "document.body.style.overflow = 'hidden'").await;
     let locked = h.observe().await;
     assert!(!locked.controls.iter().any(|c| c.label == "Vertical scroll area: Page"));

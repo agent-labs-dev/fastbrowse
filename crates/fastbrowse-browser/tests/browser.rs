@@ -247,6 +247,7 @@ async fn test_scroll_can_return_to_content_above_the_viewport() {
     let scroll_y = || async move { eval_value(s, sid, "window.scrollY").await.as_f64().unwrap_or_default() };
     wait_until(|| async { scroll_y().await > 200.0 }).await;
     let before = scroll_y().await;
+    assert_eq!(down.detail, Some(format!("page vertical scroll: 0 -> {before} px")));
     let up = act(&h.page, Action::new(Operation::ScrollUp), &h.observe().await).await;
     assert_eq!(up.outcome, StepOutcome::Executed);
     wait_until(|| async { scroll_y().await < before - 200.0 }).await;

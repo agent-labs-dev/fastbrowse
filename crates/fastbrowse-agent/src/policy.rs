@@ -101,6 +101,9 @@ pub struct HistoryEntry {
     /// theirs to decide too.
     #[serde(skip)]
     pub approved: bool,
+    /// The interval reported in the trace, so a wait can also report time since the preceding action across turns.
+    #[serde(skip)]
+    pub timing: Option<(std::time::Instant, std::time::Instant)>,
 }
 
 /// The scope of a form or field group. A local form id can be reused in other frames or documents.
@@ -266,6 +269,7 @@ impl HistoryEntry {
             put: None,
             no_click: false,
             approved: false,
+            timing: None,
         }
     }
 

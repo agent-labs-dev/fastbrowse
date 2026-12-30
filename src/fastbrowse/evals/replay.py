@@ -64,6 +64,8 @@ CANONICAL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(rf"\d{{4}}-\d{{2}}-\d{{2}} \({_WEEKDAY}\)"), "<today>"),
     # A screenshot sent to Jev as an asset is named by its pixels' digest, which differs from run to run.
     (re.compile(r"\bscreenshot-[0-9a-f]{64}\b"), "screenshot-<image>"),
+    # Step clocks vary with dispatch and provider latency. Preserve the operation and all measured scroll positions.
+    (re.compile(r"(?<=; step took )\d+ ms(?:, \d+ ms(?= since the ))?"), "<elapsed>"),
     # A capture time, should one reach a prompt.
     (re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"), "<timestamp>"),
 )

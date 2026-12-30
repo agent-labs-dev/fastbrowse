@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- The agent sees how long each step took and how far a scroll moved the page or a selected area. After a wait it also sees how much time has passed since the preceding action began.
 - A slow action decision can retry once after 45 seconds even while the provider sends keep-alives. The retry can finish a long answer. The cost estimate includes the abandoned request when it reached the provider ([#1934](https://github.com/agent-labs-dev/fastbrowse/issues/1934)).
 
 ## [0.14.1] - 2026-12-29

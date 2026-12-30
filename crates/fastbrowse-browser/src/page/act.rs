@@ -452,6 +452,18 @@ fn opt_i64(value: &Value) -> Result<Option<i64>, BrowserError> {
     }
 }
 
+fn scroll_detail(scope: &str, axis: &str, before: f64, after: f64, extent: f64) -> String {
+    let boundary = match extent {
+        0.0 => " (no scroll range)",
+        _ if after == 0.0 => " (at start)",
+        // Scroll offsets are fractional, but the two sizes whose difference gives the limit each round
+        // to a CSS pixel. Their rounding errors together can leave a fraction of a pixel at the end.
+        limit if (after.abs() - limit).abs() < 1.0 => " (at end)",
+        _ => "",
+    };
+    format!("{scope} {axis} scroll: {before} -> {after} px{boundary}")
+}
+
 impl CdpPage {
     /// Dispatch at most once. Returns STALE or COVERED without dispatching when guards fail. A WAIT dispatched here
     /// lasts one armed watch at most; [`CdpPage::wait`] gives it the run's remaining time.
@@ -675,6 +687,14 @@ impl CdpPage {
             }
             _ => false,
         };
+        // A wheel can land on a nested panel. Compare the document itself across the settle and name it explicitly.
+        let scroll_before = if matches!(action.operation, Operation::Scroll | Operation::ScrollUp)
+            && self.session.pending_dialog().is_none()
+        {
+            self.scroll_position(&active, target.as_ref()).await
+        } else {
+            None
+        };
         let dispatched = if action.operation == Operation::Wait {
             let seen = self.await_change(wait_seconds).await?;
             waited = Some(seen);
@@ -794,6 +814,18 @@ impl CdpPage {
                 landed: None,
                 no_click: false,
             });
+        }
+        let mut detail = detail;
+        if let Some((document_start, horizontal, from, _)) = scroll_before
+            && detail.is_none()
+            && self.session.pending_dialog().is_none()
+            && let Some((current, axis, to, extent)) = self.scroll_position(&active, target.as_ref()).await
+            && document_start == current
+            && horizontal == axis
+        {
+            let scope = if target.is_some() { "area" } else { "page" };
+            let axis = if horizontal { "horizontal" } else { "vertical" };
+            detail = Some(scroll_detail(scope, axis, from, to, extent));
         }
         let moved = self.moved_by_input(document);
         if !changed
@@ -1776,6 +1808,30 @@ impl CdpPage {
             up["windowsVirtualKeyCode"] = virtual_key.into();
         }
         self.input(self.session.send("Input.dispatchKeyEvent", up, Some(session_id))).await
+    }
+
+    // A handler can move an area again while the page settles. Measure the same document and axis on
+    // both sides of the settle and omit the detail if navigation or a redraw removed the scroller.
+    async fn scroll_position(&self, active: &str, target: Option<&Target>) -> Option<(f64, bool, f64, f64)> {
+        let (session, script) = if let Some((session, _, id, ..)) = target {
+            (
+                session.as_str(),
+                format!(
+                    "(() => {{ const r = window.__fastbrowse, e = r?.nodes.get({id}), axis = r?.scrollAxes.get({id}); \
+                 if (!e?.isConnected || !axis) return null; const x = axis === 'x'; \
+                 return [e.ownerDocument.defaultView.performance.timeOrigin, x, x ? e.scrollLeft : e.scrollTop, \
+                 x ? e.scrollWidth - e.clientWidth : e.scrollHeight - e.clientHeight]; }})()"
+                ),
+            )
+        } else {
+            (
+                active,
+                "(() => { const e = document.scrollingElement; return e && \
+                [performance.timeOrigin, false, scrollY, e.scrollHeight - e.clientHeight]; })()"
+                    .to_owned(),
+            )
+        };
+        serde_json::from_value(self.evaluate(session, &script).await.ok()?).ok()
     }
 
     async fn scroll(
@@ -3136,6 +3192,25 @@ fn focus_script(prepare_fill: bool, secret: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_feedback_distinguishes_an_unmoved_scroller_from_a_boundary() {
+        assert_eq!(scroll_detail("page", "vertical", 50.0, 50.0, 100.0), "page vertical scroll: 50 -> 50 px");
+        assert_eq!(
+            scroll_detail("area", "horizontal", 50.0, 100.0, 100.0),
+            "area horizontal scroll: 50 -> 100 px (at end)"
+        );
+        assert_eq!(scroll_detail("page", "vertical", 10.0, 0.0, 100.0), "page vertical scroll: 10 -> 0 px (at start)");
+        assert_eq!(
+            scroll_detail("area", "horizontal", -50.0, -99.75, 100.0),
+            "area horizontal scroll: -50 -> -99.75 px (at end)"
+        );
+        assert_eq!(scroll_detail("page", "vertical", 50.0, 99.0, 100.0), "page vertical scroll: 50 -> 99 px");
+        assert_eq!(
+            scroll_detail("page", "vertical", 0.0, 0.0, 0.0),
+            "page vertical scroll: 0 -> 0 px (no scroll range)"
+        );
+    }
 
     #[test]
     fn a_chord_may_press_the_plus_key() {

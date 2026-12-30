@@ -131,6 +131,9 @@ starts has none. The receipt has no status or answer, and an unpriced charge rem
 The result is the `RunResult` the Python library returns. Its fields keep their Python names, such as
 `final_url`, since the types are generated from the protocol's schema; the options are camelCase.
 
+A step reports its duration in `duration_ms`. A scroll can include a `note` with the page or area offsets in pixels
+and whether the scroll reached a boundary. After a wait the driver sees elapsed time since the previous action began.
+
 A safe final screenshot is returned in `result.artifacts` with `kind: "screenshot"`, `mime_type: "image/png"`,
 a SHA-256 digest and a base64 data URI in `uri`. A task can request the screenshot without enabling step frames.
 If a resolved secret is visible, the image is withheld.
