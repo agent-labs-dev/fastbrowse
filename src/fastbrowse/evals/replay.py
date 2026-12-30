@@ -556,11 +556,6 @@ class Proxy:
         self._requested_origin: str | None = None
         self._recording = forward is not None and not replay
 
-    @property
-    def replays(self) -> bool:
-        """Whether recorded responses are served: a replay or a fill, not a record."""
-        return self._replay
-
     def set_fixture_origin(self, requested_origin: str) -> None:
         """Set the live fixture origin used when translating URLs in recorded model responses."""
         self._requested_origin = requested_origin

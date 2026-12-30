@@ -1244,7 +1244,7 @@ impl BrowserSession {
         self.0.state.lock().unwrap().window_opens
     }
 
-    /// How many fetch and XHR requests the run's pages have started; pass it back to `requests_open_since`.
+    /// How many fetch and XHR requests the run's pages have started; `changed_since` takes it as the mark.
     pub fn requests_mark(&self) -> u64 {
         self.0.state.lock().unwrap().requests_started
     }
@@ -1274,14 +1274,6 @@ impl BrowserSession {
     pub fn captcha_solve(&self) -> Option<CaptchaSolve> {
         let state = self.0.state.lock().unwrap();
         state.captcha_solves.get(&state.active_target_id).cloned()
-    }
-
-    /// Whether a fetch, XHR or script request started after `mark` is still waiting for its response.
-    ///
-    /// A page that answers a click with a request (a cart that adds over fetch, then redraws) leaves its document as
-    /// it was until the response arrives, so an unchanged page with one open is not yet an action that did nothing.
-    pub fn requests_open_since(&self, mark: u64) -> bool {
-        self.0.state.lock().unwrap().requests_open.values().any(|request| request.started > mark)
     }
 
     /// Whether a download landed since `since`, waiting briefly for the intercept's own task.

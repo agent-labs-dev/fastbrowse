@@ -135,15 +135,6 @@ def evidence_citations(run: dict[str, Any]) -> list[dict[str, str]]:
     return [{"url": citation["url"], "quote": citation["quote"]} for citation in run.get("citations") or []]
 
 
-def outcome_of(run: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "answer": run.get("answer"),
-        "data": run.get("data"),
-        "final_url": run.get("final_url"),
-        "citations": run.get("citations") or [],
-    }
-
-
 def status_of(run: dict[str, Any]) -> str:
     return str(run.get("status") or run.get("state") or "error")
 
@@ -297,7 +288,6 @@ __all__ = [
     "FastbrowseHostedHarness",
     "_call",
     "host",
-    "outcome_of",
     "report_fields",
     "settings",
     "status_of",
