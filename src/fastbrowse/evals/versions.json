@@ -263,9 +263,17 @@
     "fingerprint": "92e9125c7e92a691",
     "version": 7
   },
+  "mock-sign-in-code-read-only": {
+    "version": 1,
+    "fingerprint": "c9dbda20de2698af"
+  },
   "mock-sign-in-per-digit": {
     "fingerprint": "07f4348d7f08b45b",
     "version": 7
+  },
+  "mock-sign-in-read-only": {
+    "version": 1,
+    "fingerprint": "3b79118491c1b201"
   },
   "mock-sign-in-two-step": {
     "fingerprint": "fdbd61d0387bb38c",

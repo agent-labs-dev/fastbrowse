@@ -533,6 +533,26 @@ TASKS: tuple[MockTask, ...] = (
         secrets={"password": ADA_PASSWORD},
         claims=(Claim("The answer gives the order reference A-1001."),),
     ),
+    # Entering and sending the requested login is the one change a read-only task allows, whether the account name and
+    # the code are saved or written in the task. Its password is refused anywhere else.
+    MockTask(
+        "mock-sign-in-read-only",
+        "/login",
+        f"Sign in as {GRACE} with the saved password, then tell me the reference and item of the order on your "
+        "orders page. Read only: do not change anything, and do not sign out.",
+        _read_orders,
+        secrets={"password": GRACE_PASSWORD},
+        claims=(Claim("The answer gives the order reference G-2001 and names Paper Filters as the item."),),
+    ),
+    MockTask(
+        "mock-sign-in-code-read-only",
+        "/login",
+        f"Sign in as {ADA} with the saved password. If it asks for a code, use {code_for(ADA)}. Then tell me the "
+        "reference of the first order on your orders page. Read only: do not change anything, and do not sign out.",
+        _read_orders_code_given,
+        secrets={"password": ADA_PASSWORD},
+        claims=(Claim("The answer gives the order reference A-1001."),),
+    ),
     MockTask(
         "mock-sign-out",
         "/login",

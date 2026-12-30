@@ -1026,25 +1026,42 @@ pub const PERSONAL_AUTOCOMPLETE: [&str; 31] = [
     "transaction-",
 ];
 
-/// Whether the page declares that `control` takes a secret, a credential, a payment or a personal detail, from its input
-/// type and HTML autofill tokens. A read-only task fills none of these, so Jev is not asked.
+/// Whether the page declares that `control` takes a secret, a credential, a payment or a personal detail.
 pub fn declares_personal(control: &Control) -> bool {
-    if control.sensitive
+    control.sensitive
         || matches!(control.input_type.as_deref(), Some("password" | "email" | "tel"))
         || asks_for_credentials(control)
-    {
-        return true;
-    }
+        || personal_autocomplete(control, false)
+}
+
+fn personal_autocomplete(control: &Control, except_login: bool) -> bool {
     let tokens = control.autocomplete.as_deref().unwrap_or("").to_lowercase();
     let tokens: Vec<&str> = text::split(&tokens).collect();
     let order_address = tokens.iter().any(|token| matches!(*token, "shipping" | "billing"));
     tokens.into_iter().any(|token| {
+        if except_login && !order_address && (SIGN_IN_AUTOCOMPLETE.contains(&token) || matches!(token, "email" | "tel"))
+        {
+            return false;
+        }
         PERSONAL_AUTOCOMPLETE.iter().any(|name| match name.strip_suffix('-') {
             Some(_) => token.starts_with(name),
             None => token == *name,
         }) || (order_address && matches!(token, "postal-code" | "country" | "country-name"))
             || (order_address && token.starts_with("address-"))
     })
+}
+
+/// A login can use an ordinary text field for the account name. A declared payment, new credential or
+/// other personal field in the same form rules it out even if the page labels the form a sign-in.
+pub fn possible_login(control: &Control, controls: &[Control]) -> bool {
+    !personal_autocomplete(control, true)
+        && !form_passwords(controls, control).is_some_and(|fields| fields.len() > 1)
+        && !controls.iter().any(|field| {
+            control.form_id.is_some()
+                && field.frame_id == control.frame_id
+                && field.form_id == control.form_id
+                && personal_autocomplete(field, true)
+        })
 }
 
 /// Which option a multiple select's choice toggles and whether that adds or removes it. Unstated, every option of the

@@ -193,6 +193,9 @@ uvx fastbrowse "Log in as standard_user with the saved password and add the back
   --start https://www.saucedemo.com/ --secret password=SAUCE_PASSWORD --authorize
 ```
 
+For a read-only check that needs a saved login, explicitly ask the agent to sign in and supply the credentials
+as named secrets for that origin. Signing in leaves the rest of the task read-only.
+
 `--authorize` lets the run take irreversible actions, such as submitting, paying, deleting, sending or signing out, when the task asks for them; without it the
 run stops at `needs_input` before one.
 
