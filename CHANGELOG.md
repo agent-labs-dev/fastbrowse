@@ -18,6 +18,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 - A slow action decision can retry once after 45 seconds even while the provider sends keep-alives. The retry can finish a long answer. The cost estimate includes the abandoned request when it reached the provider ([#1934](https://github.com/agent-labs-dev/fastbrowse/issues/1934)).
 - A run no longer reports a message sent on the strength of an error page. When the site answers a form with an HTTP 5xx page that says thank you, an answer quoting only that page is now refused after the run has opened another page too, not only while it is still on it. A page that shows the message arrived still counts ([#1947](https://github.com/agent-labs-dev/fastbrowse/issues/1947)).
 - A form filled in for you to review is filled on every step. The agent could take the Next button for the one it must leave to you, stop on the first step and report the form ready with a requested value missing ([#1948](https://github.com/agent-labs-dev/fastbrowse/issues/1948)).
+- A Claude driver no longer loses turns to a control it names in brackets ([#1903](https://github.com/agent-labs-dev/fastbrowse/issues/1903)). The page lists a control as `[25]` and the driver's id field took any text, so Claude Haiku 5.5 often answered `[25]` or `*[194]` and nothing ran on that turn. The field now takes a number. Replayed on three recorded turns, 14 of 36 replies named a bracketed id before and none of 36 after.
 
 ## [0.14.1] - 2026-12-29
 
