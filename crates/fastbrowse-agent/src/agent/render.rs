@@ -165,6 +165,8 @@ pub(super) fn render_view(
     if !capture.blocks.iter().any(|block| block.kind == BlockKind::Heading) {
         out +=
             "No headings are marked in the captured text. A section title may still appear as ordinary or bold text.\n";
+    } else if text.is_none() {
+        out += "The page has marked headings, but this plain text view omits the marks. Use read_text to see them.\n";
     }
     if let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
         out += &format!("A modal is open: {}. Controls behind it are not listed.\n", q(modal));
@@ -675,6 +677,8 @@ mod tests {
         let text = page_text(&capture);
         let shown = render_view(&observation, &HashSet::new(), Some(&text), window_of(&capture), &capture);
         assert!(!shown.contains("No headings"), "the heading is outside the window: {shown}");
+        let plain = render_view(&observation, &HashSet::new(), None, None, &capture);
+        assert!(plain.contains("this plain text view omits the marks"), "{plain}");
         assert!(shown.contains("Page text, lines 16 to 18 of 39"), "{shown}");
         assert!(
             shown.contains("The first 15 lines and the last 21 are not shown: read_text(null, from, lines, null)"),
