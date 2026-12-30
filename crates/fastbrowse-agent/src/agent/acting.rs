@@ -1143,8 +1143,8 @@ impl Agent {
             let past_odds = |p: Option<f64>| p.is_none_or(|p| p > EVEN_ODDS);
             if questions.contains_key("leaves") && past_odds(leaves) && past_odds(received) {
                 self.trace_authorization(state, decision, GateReason::Forbidden);
-                let why = "would risk marking the item as read. The task requires leaving it unread, so this step \
-                    did not run. If the task accepts what is already visible, use done once you have covered what it asks for.";
+                let why = "did not run because marking the item as read may violate the task. \
+                    If the task accepts what is already visible, use done once you have covered what it asks for.";
                 return self.refuse_once(state, observation, decision, label, why).await;
             }
             let reversible = probability.is_some_and(|p| p <= thresholds.irreversible_above);

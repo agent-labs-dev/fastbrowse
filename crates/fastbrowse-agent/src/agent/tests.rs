@@ -1421,7 +1421,9 @@ async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
         assert_eq!(gated.is_ok(), acts, "{case}");
         if let Err(flow) = gated {
             let Flow::Unsure(unsure) = flow else { panic!("{case}: expected a refused step") };
-            assert!(unsure.reason.contains("the task accepts"), "{case}: {}", unsure.reason);
+            for detail in ["did not run", "may violate the task", "If the task accepts", "use done"] {
+                assert!(unsure.reason.contains(detail), "{case}: {}", unsure.reason);
+            }
         }
     }
 }
