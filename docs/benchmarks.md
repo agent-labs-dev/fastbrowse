@@ -30,8 +30,9 @@ all tasks and over the tasks every agent can attempt.
 - **Cost per run** is the mean over every run, failures included. It is metered provider spend, except where the page
   marks a figure as an estimate from list prices applied to token counts. The hosted fastbrowse product's customer
   price is separate.
-- **Median time** is over the passing runs, from the moment the harness asks for a browser to the final answer. The
-  page marks a time that covers a whole dispatch, including an interrupted attempt and its retry.
+- **Median time** is over the passing runs, from the browser session being ready to the final answer. Opening and
+  closing the session are outside it. The page marks a time that covers a whole dispatch instead, session opening and
+  teardown included, as when an attempt was interrupted and retried on a different clock.
 - **Fastest on** counts the tasks where a system's median passing time was the lowest, out of the tasks at least two
   systems passed.
 
