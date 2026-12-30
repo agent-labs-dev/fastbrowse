@@ -3341,7 +3341,8 @@ async fn handle_paused(shared: &Arc<Shared>, event: Value, session_id: String) {
     if read_as_file {
         // The browser would show this PDF in its viewer, and the run would lose the tab with it.
         let kept_from_viewer = viewer_ends_session && !is_download(&mime, &disposition);
-        let complete = event["responseStatusCode"] == 200 && !headers.contains_key("content-range");
+        // Any other status that brings a file brings all of it: a PDF answered with 300 was read as sent only in part.
+        let complete = event["responseStatusCode"] != 206 && !headers.contains_key("content-range");
         // Recorded before Chrome is answered, so the download it may announce after the answer finds it.
         let file = (session_id.clone(), str_of(&event["frameId"]), url.clone());
         shared.state.lock().unwrap().fetched_files.insert(file);
