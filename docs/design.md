@@ -94,9 +94,9 @@ names the click that marks it. The page can only add this refusal: a "Next" the 
 refused in a shop too. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. The same request asks which of the like steps this is, and a step like the one ruled out goes ahead
-only when the page states its place, such as its number out of a total, and it is another. A site that never says which
-step it is on has every such step refused. The page is asked before a person is: their yes covers what the task leaves
+it does not. The same request asks whether the step does what the like steps do, and every one that does is refused, the
+earlier ones the task wants taken included: telling the last from another means comparing its number with a total, which
+Jev is not asked to do. The page is asked before a person is: their yes covers what the task leaves
 open, never what it forbids. That request asks about the condition alone, since the question above already judges what the task
 rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
 not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
