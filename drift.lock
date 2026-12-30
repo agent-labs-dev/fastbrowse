@@ -3,7 +3,7 @@ version = 1
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
 target = "crates/fastbrowse-agent/src/agent/acting.rs"
-sig = "e60c53825782492e"
+sig = "6e22d22acfc99bb7"
 
 [[bindings]]
 doc = "blog/agent-actions-need-confirmation.md"
