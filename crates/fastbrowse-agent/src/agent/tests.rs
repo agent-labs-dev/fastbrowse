@@ -9339,18 +9339,20 @@ mod stopped_frame_context;
 fn action_feedback_reports_observed_time_across_waits() {
     use std::time::{Duration, Instant};
 
-    let agent = agent();
-    let mut state = run_state();
-    let start = Instant::now();
-    let at = |ms| start + Duration::from_millis(ms);
-    let mut click = executed(Some(Operation::Click), Some("Start"), false);
-    click.timing = Some((start, at(200)));
-    state.history.push(click);
-    agent.results(&mut state);
-    let mut wait = executed(Some(Operation::Wait), None, true);
-    wait.timing = Some((at(1500), at(5000)));
-    state.history.push(wait);
-    let text = agent.redactor().mask_text(&agent.results(&mut state));
-    assert!(text.contains("step took 3500 ms"), "{text}");
-    assert!(text.contains("5000 ms since the click step began"), "{text}");
+    for operation in [Operation::Click, Operation::Scroll, Operation::ScrollUp, Operation::Hover] {
+        let agent = agent();
+        let mut state = run_state();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut action = executed(Some(operation), Some("Start"), false);
+        action.timing = Some((start, at(200)));
+        state.history.push(action);
+        agent.results(&mut state);
+        let mut wait = executed(Some(Operation::Wait), None, true);
+        wait.timing = Some((at(1500), at(5000)));
+        state.history.push(wait);
+        let text = agent.redactor().mask_text(&agent.results(&mut state));
+        assert!(text.contains("step took 3500 ms"), "{text}");
+        assert!(text.contains(&format!("5000 ms since the {} step began", operation.as_str())), "{text}");
+    }
 }
