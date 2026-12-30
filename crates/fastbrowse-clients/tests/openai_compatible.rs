@@ -991,6 +991,62 @@ async fn test_a_keyless_client_sends_no_authorization_and_scrubs_nothing() {
     assert!(error.contains("local") && !error.contains("[api key]"), "{error}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn test_silence_before_a_slow_action_still_reports_the_transport_failure() {
+    let calls = AtomicUsize::new(0);
+    let mut http = answering(move |request| {
+        let attempt = calls.fetch_add(1, Ordering::SeqCst);
+        let timeout = request.timeout;
+        Box::pin(async move {
+            if attempt == 0 {
+                // Connection setup precedes the transport's silence timer.
+                tokio::time::sleep(timeout + std::time::Duration::from_secs(1)).await;
+                return Err(TransportError::Timeout("ReadTimeout"));
+            }
+            if attempt == 1 {
+                tokio::time::sleep(timeout * 2).await;
+            }
+            Ok(Response::json(200, &json!({"choices": [{"message": {"content": r#"{"count":1}"#}}]})))
+        })
+    });
+    let trace = Trace::collecting();
+    http.trace = trace.clone();
+    let llm = client(http, "https://llm.test", LLMPurpose::Action, "model");
+    let result = generate(&llm, LLMPurpose::Action, &[Message::user("Count")], None).await.unwrap();
+    assert_eq!(result.cost.physical_requests, Some(3));
+    assert_eq!(trace.events().iter().filter(|event| event["event"] == "request_transient").count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_keep_alive_cannot_hold_an_action_but_a_compose_can_finish() {
+    for purpose in [LLMPurpose::Action, LLMPurpose::Compose] {
+        let mut http = answering(move |request| {
+            let gap = request.timeout / 3;
+            Box::pin(async move {
+                // The transport keeps receiving a frame before its silence timer runs out.
+                for _ in 0..8 {
+                    tokio::time::sleep(gap).await;
+                }
+                let answer = json!({"choices": [{"message": {"content": r#"{"count":1}"#}}], "usage": {"cost": 0.01}});
+                Ok(Response::json(200, &answer))
+            })
+        });
+        let trace = Trace::collecting();
+        http.trace = trace.clone();
+        let llm = client(http, "https://llm.test", purpose, "model");
+        let result = generate(&llm, purpose, &[Message::user("Count")], None).await.unwrap();
+        assert!(!trace.events().iter().any(|event| event["event"] == "request_transient"));
+        assert_eq!(result.data["count"], 1);
+        if purpose == LLMPurpose::Action {
+            assert_eq!(result.cost.physical_requests, Some(2));
+            assert_eq!((result.cost.basis, result.cost.dollars), (CostBasis::Estimated, Some(0.02)));
+        } else {
+            assert_eq!(result.cost.physical_requests, Some(1));
+            assert_eq!(result.cost.dollars, Some(0.01));
+        }
+    }
+}
+
 /// A provider on a local socket that sends its response head, then `chunks` body pieces `gap` apart.
 async fn trickling(chunks: &'static [&'static str], gap: std::time::Duration) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

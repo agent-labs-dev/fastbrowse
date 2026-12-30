@@ -719,6 +719,7 @@ impl OpenAICompatibleLLM {
         &self,
         body: &Value,
         wire: Wire,
+        purpose: LLMPurpose,
         ledger: Option<&Ledger>,
         usage: &Usage,
     ) -> Result<Map<String, Value>, LLMError> {
@@ -727,6 +728,9 @@ impl OpenAICompatibleLLM {
         let attempts = Attempts {
             call: format!("llm {}", body["model"].as_str().unwrap_or_default()),
             attempt_seconds: LLM_ATTEMPT_SECONDS,
+            // A provider kept a single action alive for 141s. The longest of 475 successful actions took
+            // 14.33s. Allow over three times that and let the 30s silence timer fire first on silent providers.
+            elapsed_seconds: (purpose == LLMPurpose::Action).then_some(45.0),
             before_retry: reserve.as_ref().map(|reserve| reserve as _),
             start_attempt: 0,
             split_batch: false,
@@ -1071,7 +1075,7 @@ impl OpenAICompatibleLLM {
             billing.in_flight = Some(usage.clone());
             billing.sent = Some(body.clone());
             let sent = Value::Object(body.clone());
-            let payload = match self.request(&sent, self.wire_for(&billing.model), ledger, &usage).await {
+            let payload = match self.request(&sent, self.wire_for(&billing.model), purpose, ledger, &usage).await {
                 Ok(payload) => payload,
                 Err(error) => {
                     let offset = billing.charge_unanswered(&usage);

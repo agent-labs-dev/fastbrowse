@@ -254,9 +254,8 @@ pub const JEV_ATTEMPT_SECONDS: f64 = 15.0;
 /// A Jev call slower than this is the provider's outage: 45 measured gateway calls from 10 to 600 controls (670 to 25k
 /// input tokens) took 0.40 to 0.48s median and 0.93s at worst. Retries and backoff count toward it.
 pub const JEV_SLOW_SECONDS: f64 = 2.0;
-/// How long an LLM provider may stay silent before the attempt is retried. It bounds a stall, not an answer: OpenRouter
-/// sends its response head at once and a keep-alive byte every few seconds while the model writes, so a long read or
-/// verification answer is read to its end however long it takes.
+/// Silence limit for every LLM attempt. Action calls also get one retry on elapsed time, since a gateway
+/// sending keep-alives can otherwise hold a step for minutes. Long answers can finish on the retry.
 pub const LLM_ATTEMPT_SECONDS: f64 = 30.0;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -339,6 +338,7 @@ pub(crate) type BeforeRetry<'a> = Option<&'a (dyn Fn() -> Result<(), BudgetExcee
 pub(crate) struct Attempts<'a> {
     pub call: String,
     pub attempt_seconds: f64,
+    pub elapsed_seconds: Option<f64>,
     pub before_retry: BeforeRetry<'a>,
     pub start_attempt: usize,
     pub split_batch: bool,
@@ -361,7 +361,9 @@ pub(crate) async fn post_with_retry(
     usage: &Usage,
 ) -> Result<Option<Response>, RetryStop> {
     let retries = RETRY_DELAYS_SECONDS.len();
-    let began = monotonic();
+    let mut began = monotonic();
+    let mut elapsed = attempts.elapsed_seconds;
+    let mut first = attempts.start_attempt;
     let start_attempt = attempts.start_attempt;
     let request_limit = (start_attempt > 0).then(|| (retries + 1 - start_attempt) as i64);
     let mut response = None;
@@ -373,11 +375,33 @@ pub(crate) async fn post_with_retry(
             before_retry().map_err(RetryStop::Budget)?;
         }
         let attempted = monotonic();
-        response = send(http, url, body, headers, attempts.attempt_seconds, usage).await.map_err(RetryStop::Fatal)?;
+        if attempt == first {
+            began = attempted;
+        }
+        let request = send(http, url, body, headers, attempts.attempt_seconds, usage);
+        response = if let Some(seconds) = elapsed.filter(|_| delay.is_some()) {
+            match tokio::time::timeout(Duration::from_secs_f64(seconds), request).await {
+                Ok(result) => result,
+                Err(_) => {
+                    // Dropping send settles any billable handoff. A local deadline is agent time: only report
+                    // earlier transport failures as transient, or evals would discard the slow turn.
+                    if attempt > first {
+                        transient(&http.trace, &attempts.call, began, attempted);
+                    }
+                    elapsed = None;
+                    first = attempt + 1;
+                    usage.lock().failures.push(format!("attempt exceeded {seconds:.0}s"));
+                    Ok(None)
+                }
+            }
+        } else {
+            request.await
+        }
+        .map_err(RetryStop::Fatal)?;
         if let Some(answered) = &response
             && !retryable(answered)
         {
-            if attempt > 0 {
+            if attempt > first {
                 transient(&http.trace, &attempts.call, began, attempted);
             }
             return Ok(response);
@@ -607,6 +631,7 @@ pub(crate) async fn post(
     let attempts = Attempts {
         call: "jev".into(),
         attempt_seconds: JEV_ATTEMPT_SECONDS,
+        elapsed_seconds: None,
         before_retry: Some(&check),
         start_attempt,
         split_batch,
