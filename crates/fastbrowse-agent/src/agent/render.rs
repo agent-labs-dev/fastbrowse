@@ -169,7 +169,8 @@ pub(super) fn render_view(
     let mut out = format!("Page: {}\nDocument title: {}\n", observation.url, q(&observation.title));
     // A title alone was quoted as a heading. Check the whole capture since a heading can be outside the window.
     if capture.is_some_and(|page| !page.blocks.iter().any(|block| block.kind == BlockKind::Heading)) {
-        out += "No headings were found in the captured page text.\n";
+        out +=
+            "No headings are marked in the captured text. A section title may still appear as ordinary or bold text.\n";
     }
     if let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
         out += &format!("A modal is open: {}. Controls behind it are not listed.\n", q(modal));
@@ -701,7 +702,9 @@ mod tests {
         .unwrap();
         let capture = crate::retrieval::testing::capture(&[(BlockKind::Table, "| Argo | 7 | 3 | [flag icon] |")]);
         let text = render_view(&observation, &HashSet::new(), Some(&page_text(&capture)), None, Some(&capture));
-        assert!(text.contains("No headings were found in the captured page text."));
+        assert!(text.contains(
+            "No headings are marked in the captured text. A section title may still appear as ordinary or bold text."
+        ));
         assert!(text.starts_with("Page: https://example.test/\nDocument title: \"t\"\n"), "{text}");
         assert!(text.ends_with("Page text:\n| Argo | 7 | 3 | [flag icon] |"), "{text}");
         assert!(!text.contains("Visible text"), "{text}");

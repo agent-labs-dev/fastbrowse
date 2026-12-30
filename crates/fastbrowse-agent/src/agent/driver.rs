@@ -513,7 +513,8 @@ opening or a summary of it does not give it. When the page shows only part of su
 preview short does, open it to read it whole where the task allows that. Where it does not, text gives the part shown \
 and then says in words that the rest is not shown: the dots a page ends a preview with do not say it. Write every value in text, numbers in digits. \
 quotes are the passages of text it rests on, from the current page or any page shown to you before, each copied \
-exactly, one per passage. What only a screenshot you took of this page shows, such as a chart's \
+exactly, one per passage. For a document title, quote the title itself without its surrounding quotation marks. \
+What only a screenshot you took of this page shows, such as a chart's \
 bar, is quoted as one passage you read off it that names what the value belongs to, such as \"Week 3: 12 kg\". A heading's `# ` and a bold block's `**` are not page text, and nor is \
 a control line: quote a field's value alone, as its value, without the id, role, label or quotation marks around it. A \
 control's label, such as a picture's or a link's, is often not page text: quote the page's own writing of those words, \
@@ -3038,6 +3039,7 @@ mod tests {
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
         assert!(SYSTEM.contains("refused when such a field cites none"));
         assert!(SYSTEM.contains("A page can have a title without a heading."));
+        assert!(SYSTEM.contains("For a document title, quote the title itself"));
         assert!(SYSTEM.contains("A heading's `# ` and a bold block's `**` are not page text"));
         // Gallery titles quoted as their pictures' labels, and a page's address quoted as its text, were refused
         // (#1880).
