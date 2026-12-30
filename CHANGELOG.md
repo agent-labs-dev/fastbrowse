@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A PDF opened through the extension no longer ends the run ([#1945](https://github.com/agent-labs-dev/fastbrowse/issues/1945)). Chrome disconnects an extension from a tab that shows its PDF viewer, so the file was saved and the run then failed with `Runtime.evaluate failed (CDP -32001)`. The PDF is now saved and read without opening the viewer, whether it is opened directly, from a link or in a frame, and the tab keeps its page. When Chrome disconnects a tab for another reason, the run stops at once instead of asking the lost tab again until its time is up.
 - A recording fits the closing card to the frame so a long answer leaves the task and outcome visible ([#1902](https://github.com/agent-labs-dev/fastbrowse/issues/1902)).
 - The agent looks for headings in the page body and quotes the opening words when it cannot find one. It receives the tab title separately ([#1943](https://github.com/agent-labs-dev/fastbrowse/issues/1943)).
 - The agent sees how long each step took and how far a scroll moved the page or a selected area. After a wait it also sees how much time has passed since the preceding action began.

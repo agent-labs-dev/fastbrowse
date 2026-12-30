@@ -137,7 +137,8 @@ still blocks a page, fastbrowse stops cleanly with `blocked` or a retryable `err
 - **Visual questions.** When the task asks how a page looks, a screenshot is read as evidence, cited as the model's
   reading of the image.
 - **Files.** Uploads are sent as bytes, so they work on a remote browser. Downloaded PDFs, spreadsheets, Word files
-  and ZIP archives are read so their text can be quoted.
+  and ZIP archives are read so their text can be quoted. In your own Chrome a PDF is saved and read rather than shown,
+  since Chrome's PDF viewer would disconnect the run from its tab.
 - **Your own browser.** Local runs work in a background tab without taking your window focus. A cursor drawn in the
   page shows where the agent acts; it never moves your mouse.
 - **Local and self-hosted models.** Both the LLM driver (Ollama, LM Studio, vLLM or any OpenAI-compatible endpoint)

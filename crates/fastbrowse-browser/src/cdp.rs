@@ -175,6 +175,9 @@ pub struct Capabilities {
     /// The host does not relay where a frame is drawn, so a frame with no session of its own cannot be acted on and is
     /// left unread.
     pub hides_frame_geometry: bool,
+    /// The host loses its session with a tab that shows Chrome's PDF viewer, in a frame included, so a PDF is kept as
+    /// a file and never reaches the viewer.
+    pub pdf_viewer_ends_session: bool,
 }
 
 #[derive(Debug, Clone)]
