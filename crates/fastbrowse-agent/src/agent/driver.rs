@@ -484,8 +484,9 @@ as a popup, menu or calendar a control opened, are listed under their own headin
 
 Answer first with `next`: in one or two sentences, what your last actions changed on the page and what you will do \
 next and why. Then the actions to take, in order: every action you can already take on the controls listed, such as \
-filling each field of a form and then submitting it, in one turn. They run one after another while the page keeps \
-the same controls; once an action opens, closes or loads something, the rest are not run and you see the new page. \
+filling each field of a form and then submitting it, in one turn. A form can ask for its values over several steps, \
+and moving to its next step is part of filling it in, not sending it. The actions run one after another while the page \
+keeps the same controls; once an action opens, closes or loads something, the rest are not run and you see the new page. \
 Act only on ids listed in the current page. Check what the actions did in the next turn before relying on them.
 
 Tools:
@@ -3093,6 +3094,14 @@ mod tests {
         assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
+    }
+
+    /// Asked to fill a form in for review, the driver took the Next to the form's second step for the control the task
+    /// leaves to the person: it stopped on the first step and reported the form ready without the category (#1948).
+    #[test]
+    fn the_driver_is_told_moving_to_a_forms_next_step_is_part_of_filling_it_in() {
+        assert!(SYSTEM.contains("A form can ask for its values over several steps"));
+        assert!(SYSTEM.contains("moving to its next step is part of filling it in, not sending it"));
     }
 
     /// After a send failed with a 503, the driver looked for the message on the account page, met its sign-in and
