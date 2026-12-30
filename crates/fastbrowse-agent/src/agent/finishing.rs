@@ -131,8 +131,20 @@ impl Agent {
         // answered 0.50, so the run completed on it. Nor is it the outcome once the run has left it: a run opened the
         // form again, which loaded with 200, and completed quoting nothing but that page (#1947). A page found elsewhere
         // showing the result is still judged.
-        let failed_reply = state.on_failed_reply(observation)
-            || (state.chat.rests_on_failed_reply && state.site_failure.as_ref().is_some_and(|failure| failure.sent));
+        let rests_on_failed_reply = state.chat.rests_on_failed_reply;
+        let send_failed = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
+        // A later send that went through leaves no failure standing, and is not shown by the page of the one that failed.
+        if rests_on_failed_reply && !send_failed {
+            self.refuse(
+                state,
+                Notice::new().rule(
+                    "All it cites is a page the site served as a failure in reply to an earlier send, which does not \
+                     show what the task asks for done. Cite a page that shows the result of the send that went through.",
+                ),
+            );
+            return Ok(None);
+        }
+        let failed_reply = rests_on_failed_reply || state.on_failed_reply(observation);
         let site_failed = failed_reply || self.site_failed(state, observation).await?;
         // A page reporting that the site failed is not where the task ends: the failure can clear, so the run is sent
         // back to retry it, or to give up, rather than complete on an error panel.
@@ -140,8 +152,7 @@ impl Agent {
         if site_failed {
             // A failed send stands wherever the run is now: looking for its result elsewhere and finding another failure
             // does not make sending it again safe.
-            let sent = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
-            if !sent && here.is_none_or(|failure| failure.cause == FailureCause::Reported) {
+            if !send_failed && here.is_none_or(|failure| failure.cause == FailureCause::Reported) {
                 let since = here.map_or(state.steps.len(), |failure| failure.since);
                 state.site_failure = Some(SiteFailure {
                     url: observation.url.clone(),
@@ -152,13 +163,13 @@ impl Agent {
             }
             // Told to repeat the action that led to a failed send, the driver sent a message again, which can make it
             // twice when the first went through.
-            let reason = if !sent && state.built_address(&observation.url) {
+            let reason = if !send_failed && state.built_address(&observation.url) {
                 // A 404 at an address the driver made up says the address may be wrong, not that the site failed; told
                 // to reload it, the driver opened the same one three times.
                 "The page reports a failure, but this address is one the run built itself: the task did not write it \
                 and no page the run was shown linked to it, so the address may be what is wrong, not the site. Go back \
                 to an address the task or a page gave and carry on from there, or give up."
-            } else if sent {
+            } else if send_failed {
                 "The site's reply to what the run sent reports a failure, so the task is not done and whether it went \
                 through is unknown: sending it again can make it twice. Look for its result where the site shows it, or, \
                 when it is nowhere to see, give_up as site_failed: a sign-in or other wall met while looking for it does \
