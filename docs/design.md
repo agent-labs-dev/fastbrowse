@@ -84,22 +84,28 @@ target.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
 whatever the page shows, is refused once, and so is one the question goes unanswered for. A rule about one step in a
-series of like steps ("do not press the last Continue") has an answer of its own, since the action alone does not say which
-step it is: the page is asked. Once a step is refused, each address `goto` opens is asked about beside the refused
-steps, and one that would do what a refused step was for is refused too. A step on a control or an address is
+series of like steps ("do not press the last Continue") is asked about of the task alone, since the action does not say
+which step it is, and every step the gate judges then goes to the page. A step on a control or an address is
 also asked about for what it changes by itself: whether the task says to leave as it is something the step would
-change, counting what a site changes when an item is opened. That answer leans yes on ordinary paging, so past even
-odds a request of its own with the masked page asks whether the step would open a message, email or notification to the
-user. Only the page tells a "Newer" beside an open message from one in a shop. Both together refuse the step once, since
-a task to mark nothing as read never names the click that marks it. When the task forbids it
+change, counting what a site changes when an item is opened. That answer leans yes on ordinary paging, so a second
+question asks whether the step would open a message, email or notification to the user, first of the action alone and,
+where that says no, of the masked page. Either yes refuses the step once, since a task to mark nothing as read never
+names the click that marks it. The page can only add this refusal: a "Next" the action alone reads as opening an item is
+refused in a shop too. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. A rule about the last step of a series is met only by a page that shows the step is the last, so a site
-that never says which step it is on leaves that step to the driver. That request asks about the condition alone, since the question above already judges what the task
+it does not. The same request asks which of the like steps this is, and a step like the one ruled out goes ahead
+only when the page states its place, such as its number out of a total, and it is another. A site that never says which
+step it is on has every such step refused. The page is asked before a person is: their yes covers what the task leaves
+open, never what it forbids. That request asks about the condition alone, since the question above already judges what the task
 rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
 not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
 fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
-its gates. Authorization does not lift any of these rules: it lets a run commit what
+its gates. The run remembers every step it was refused, whatever refused it: the gate, a condition, an edit or download
+rule, or the person. Each later step the gate judges, by a control, a key, a drag, a dialog or an address, is asked about
+beside them, and one that would do what a refused step was for is refused too, unless the task forbids nothing and asks
+for it. The refused step tried again is judged as itself. A page's own one-letter shortcut names nothing it would do, so
+it is not recognised as such a way round. Authorization does not lift any of these rules: it lets a run commit what
 the task asks for, never what the task forbids.
 
 The driver types a secret by the name it gives, so the task decides which secret goes in which password field;

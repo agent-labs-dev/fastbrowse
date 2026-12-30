@@ -305,6 +305,7 @@ async fn test_a_control_no_pointer_reaches_offers_no_click_and_says_so() {
           <button class="off" style="pointer-events:none">1024</button></div>
           <button style="pointer-events:none"><span style="pointer-events:auto">Half Open</span></button>
           <input type="checkbox" id="c" style="pointer-events:none"><label for="c">Gift wrap</label>
+          <input type="checkbox" id="d" style="pointer-events:none"><label for="d" style="pointer-events:none"><span style="pointer-events:auto">Gift note</span></label>
           <label>Code<input style="pointer-events:none"></label>
           <select aria-label="Size" style="pointer-events:none"><option>A<option>B</select>
           <input type="file" aria-label="File" style="pointer-events:none">`"#,
@@ -313,7 +314,7 @@ async fn test_a_control_no_pointer_reaches_offers_no_click_and_says_so() {
     let observation = h.observe().await;
     let off = find(&observation, "1024");
     assert!(off.no_pointer == Some(true) && off.operations.is_empty(), "{off:?}");
-    for label in ["512", "Half Open", "Gift wrap"] {
+    for label in ["512", "Half Open", "Gift wrap", "Gift note"] {
         let observation = h.observe().await;
         let control = find(&observation, label);
         assert!(control.no_pointer.is_none() && control.operations.contains(&Operation::Click), "{control:?}");
@@ -338,7 +339,9 @@ async fn test_a_control_no_pointer_reaches_offers_no_click_and_says_so() {
     }
     let capture = h.page.capture().await.expect("capture");
     assert!(capture.text.contains("1024: takes no clicks"), "{}", capture.text);
-    assert!(!capture.text.contains("Gift wrap: takes no clicks"), "{}", capture.text);
+    for clickable in ["Gift wrap", "Gift note"] {
+        assert!(!capture.text.contains(&format!("{clickable}: takes no clicks")), "{}", capture.text);
+    }
     h.close().await;
 }
 

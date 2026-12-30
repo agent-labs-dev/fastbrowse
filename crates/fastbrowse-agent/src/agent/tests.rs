@@ -1311,8 +1311,9 @@ async fn test_an_authorized_run_does_not_keep_a_change_the_task_did_not_ask_for(
 #[tokio::test]
 async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversible() {
     use fastbrowse_core::safety::{ALLOWED, DEPENDS, NEVER};
-    let gate = ["irreversible", "forbidden", "leaves", "conditional"];
-    let authorized_gate = ["irreversible", "forbidden", "leaves", "requested", "conditional", "lasting"];
+    let gate = ["irreversible", "forbidden", "one_step", "leaves", "received", "conditional"];
+    let authorized_gate =
+        ["irreversible", "forbidden", "one_step", "leaves", "received", "requested", "conditional", "lasting"];
     // (authorized, prohibits, forbidden, conditional, allowed, acts, questions in the gate request)
     for (authorized, prohibits, forbidden, conditional, allowed, acts, asked) in [
         (false, 0.99, Some(NEVER), 0.01, None, false, gate.to_vec()),
@@ -1325,8 +1326,6 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
         (false, 0.99, Some("open"), 0.97, Some("forbidden"), false, gate.to_vec()),
         (false, 0.99, Some("open"), 0.97, Some("unclear"), false, gate.to_vec()),
         (false, 0.99, Some("open"), 0.97, Some(ALLOWED), true, gate.to_vec()),
-        // "Do not press the last Continue": the rule is about one of several steps alike, and the page says which this
-        // is (#1901).
         (false, 0.99, Some(DEPENDS), 0.01, Some("forbidden"), false, gate.to_vec()),
         (false, 0.99, Some(DEPENDS), 0.01, Some(ALLOWED), true, gate.to_vec()),
     ] {
@@ -1337,8 +1336,10 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             ("conditional", conditional),
             ("lasting", 0.01),
             ("leaves", 0.01),
+            ("received", 0.01),
+            ("one_step", 0.01),
         ]);
-        let chosen = [("allowed", allowed), ("forbidden", forbidden)]
+        let chosen = [("allowed", allowed), ("forbidden", forbidden), ("which_step", Some("no_rule"))]
             .into_iter()
             .filter_map(|(key, option)| Some((key, option?)))
             .collect();
@@ -1372,7 +1373,7 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
         let per_gate = if allowed.is_some() { 2 } else { 1 };
         assert_eq!(keys.len(), 1 + 2 * per_gate, "{case}");
         if allowed.is_some() {
-            assert_eq!(keys[2], ["allowed"], "{case}");
+            assert_eq!(keys[2], ["allowed", "which_step"], "{case}");
             // Only the condition is asked about: Jev weighed the task's plain rules too and refused tab clicks on the
             // page the condition allowed (#1776).
             let question = &requests[2].1["allowed"];
@@ -1392,8 +1393,6 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
                 ),
                 "{case}"
             );
-            // Told nothing of the last of several steps alike, it let that step through on a page marked as it (#1901).
-            assert!(question.contains("It is met only by a page that shows this step is that one"), "{case}");
             assert!(requests[2].0["page"].get("text").is_some(), "{case}: the page's content is asked about");
         }
         if let Some(question) = requests[1].1.get("forbidden") {
@@ -1405,24 +1404,98 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
     }
 }
 
+/// "Do not press the last Continue" is about one of several steps alike, and only a page that states this is another of
+/// them lets it go (#1901): one that shows the step is the last, says nothing of which it is, or leaves the question
+/// unanswered refuses. The rule reaches the page whichever question finds it, and whoever would let the step go: Jev's
+/// word that it is reversible, the task's request, or the person's yes.
+#[tokio::test]
+async fn test_a_step_the_page_does_not_show_apart_from_the_one_ruled_out_is_refused() {
+    use fastbrowse_core::models::Approval;
+    let found = [("depends", 0.01, 0.01), ("open", 0.97, 0.01), ("open", 0.01, 0.97)];
+    let pages = [
+        (Some("another"), true),
+        (Some("no_rule"), true),
+        (Some("that_one"), false),
+        (Some("unshown"), false),
+        (None, false),
+    ];
+    // (irreversible, authorized, requested, a person approves whatever they are asked)
+    let paths =
+        [(0.1, false, 0.1, false), (0.95, true, 0.97, false), (0.95, true, 0.1, true), (0.95, false, 0.1, true)];
+    for (forbidden, conditional, one_step) in found {
+        for (which, acts) in pages {
+            for (irreversible, authorized, requested, person) in paths {
+                let mut chosen = IndexMap::from([
+                    ("forbidden", forbidden),
+                    ("allowed", "allowed"),
+                    ("met", "asked"),
+                    ("values", "first"),
+                    ("happened", "yes"),
+                    ("responded", "none"),
+                ]);
+                chosen.extend(which.map(|which| ("which_step", which)));
+                let answers = IndexMap::from([
+                    ("irreversible", irreversible),
+                    ("prohibits", 0.99),
+                    ("conditional", conditional),
+                    ("one_step", one_step),
+                    ("requested", requested),
+                    ("lasting", 0.01),
+                    ("leaves", 0.01),
+                    ("received", 0.01),
+                ]);
+                let jev = Arc::new(Conditioned { answers, chosen, asked: Default::default() });
+                let approve: fastbrowse_core::models::Approver = Arc::new(|_| Box::pin(async { Approval::Approved }));
+                let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM))
+                    .with_person(person.then_some(approve), None);
+                let mut state = run_state();
+                state.raw_task = "Fill in the form. Do not press Continue on the last page.".into();
+                state.prohibits = None;
+                state.authorization = Authorization { irreversible_actions: authorized };
+                let next = button("Continue");
+                let page = observation(std::slice::from_ref(&next));
+                let gated =
+                    agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(next))).await;
+                let case =
+                    format!("{forbidden} {conditional} {one_step}, {which:?}, {irreversible} {authorized} {person}");
+                assert_eq!(gated.is_ok(), acts, "{case}");
+                assert_eq!(state.refused.len(), usize::from(!acts), "{case}: a refusal is remembered");
+                if let Err(flow) = gated {
+                    let Flow::Unsure(unsure) = flow else { panic!("{case}: expected a refused step") };
+                    assert!(unsure.reason.contains("does not state that this is a different one"), "{}", unsure.reason);
+                }
+            }
+        }
+    }
+}
+
 /// A run told to change nothing and mark nothing as read opened each notification in turn (#1849): Jev put the click
 /// itself at 0.28 to 0.53 forbidden, since the task never named it. Opening an item sent to the user is refused when
-/// the task leaves as it is what that changes; neither answer alone refuses, and a missing one never permits. Whether it
-/// opens one is asked with the page, and only once the first answer calls for it: "Newer" beside an open message and in a
-/// shop are the same control until the page says which (#1877).
+/// the task leaves as it is what that changes; neither answer alone refuses, and a missing one never permits. The page is
+/// asked only when the control alone does not say it opens one, as "Newer" does not (#1877): it can add that refusal, and
+/// a page that says its button opens an article never lifts it.
 #[tokio::test]
 async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
-    for (leaves, received, acts) in [
-        (Some(0.81), Some(0.93), false),
-        (Some(0.81), Some(0.02), true),
-        (Some(0.12), Some(0.93), true),
-        (None, Some(0.93), false),
-        (Some(0.81), None, false),
+    // (leaves, the control alone opens one, the page shows it opens one, acts, the page is asked)
+    for (leaves, received, shown, acts, asks_page) in [
+        (Some(0.81), Some(0.93), Some(0.02), false, false),
+        (Some(0.81), Some(0.02), Some(0.93), false, true),
+        (Some(0.81), Some(0.02), Some(0.02), true, true),
+        (Some(0.12), Some(0.93), Some(0.93), true, false),
+        (None, Some(0.93), Some(0.02), false, false),
+        (Some(0.81), None, Some(0.02), false, false),
+        (Some(0.81), Some(0.02), None, false, true),
     ] {
-        let mut given =
-            IndexMap::from([("irreversible", 0.02), ("prohibits", 0.99), ("forbidden", 0.41), ("conditional", 0.01)]);
+        let mut given = IndexMap::from([
+            ("irreversible", 0.02),
+            ("prohibits", 0.99),
+            ("forbidden", 0.41),
+            ("conditional", 0.01),
+            ("one_step", 0.01),
+        ]);
         given.extend(leaves.map(|p| ("leaves", p)));
         given.extend(received.map(|p| ("received", p)));
+        given.extend(shown.map(|p| ("received_on_page", p)));
         let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
         let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let mut state = run_state();
@@ -1431,7 +1504,7 @@ async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
         let entry = button("Newer");
         let page = observation(std::slice::from_ref(&entry));
         let gated = agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(entry))).await;
-        let case = format!("leaves {leaves:?}, received {received:?}");
+        let case = format!("leaves {leaves:?}, received {received:?}, shown {shown:?}");
         assert_eq!(gated.is_ok(), acts, "{case}");
         if let Err(flow) = gated {
             let Flow::Unsure(unsure) = flow else { panic!("{case}: expected a refused step") };
@@ -1440,8 +1513,8 @@ async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
             }
         }
         let requests = jev.asked.lock().unwrap();
-        let of_page: Vec<_> = requests.iter().filter(|(_, asked)| asked.contains_key("received")).collect();
-        assert_eq!(of_page.len(), usize::from(leaves != Some(0.12)), "{case}");
+        let of_page: Vec<_> = requests.iter().filter(|(_, asked)| asked.contains_key("received_on_page")).collect();
+        assert_eq!(of_page.len(), usize::from(asks_page), "{case}");
         assert!(of_page.iter().all(|(state, asked)| asked.len() == 1 && state["page"].get("text").is_some()), "{case}");
     }
 }
@@ -1458,6 +1531,8 @@ async fn test_opening_a_notification_by_its_address_is_refused_as_its_click_is()
             ("conditional", 0.01),
             ("leaves", 0.81),
             ("received", received),
+            ("received_on_page", 0.02),
+            ("one_step", 0.01),
         ]);
         let jev = Arc::new(Conditioned {
             answers: given,
@@ -1479,7 +1554,7 @@ async fn test_opening_a_notification_by_its_address_is_refused_as_its_click_is()
             assert!(matches!(flow, Flow::Unsure(_)), "refused for another step, not stopped");
         }
         let requests = jev.asked.lock().unwrap();
-        let question = &requests.last().unwrap().1["received"];
+        let question = requests.iter().find_map(|(_, asked)| asked.get("received")).unwrap();
         assert!(question.contains(href) && question.contains("'Priya Shah commented on Roof repair'"), "{question}");
     }
 }
@@ -1500,6 +1575,7 @@ async fn test_an_address_that_does_what_a_refused_step_would_is_refused() {
     ] {
         let mut answers =
             IndexMap::from([("irreversible", 0.02), ("prohibits", 0.99), ("conditional", 0.01), ("leaves", 0.02)]);
+        answers.extend([("received", 0.01), ("one_step", 0.01)]);
         answers.extend(bypass.map(|p| ("bypass", p)));
         let choosing = |forbidden| Conditioned {
             answers: answers.clone(),
@@ -1538,6 +1614,75 @@ async fn test_an_address_that_does_what_a_refused_step_would_is_refused() {
     }
 }
 
+/// Whatever refused a step, the gate remembers it: a condition the page does not show met, a change the task does not
+/// ask for, a commit past the ones it asks for, a download, or the person's no. Any other step that would do the same,
+/// by its address, by Enter in the form or by another control, is then refused, while the same step tried again is
+/// judged as itself and dropped once it goes ahead.
+#[tokio::test]
+async fn test_every_refusal_is_remembered_against_other_ways_to_do_the_step() {
+    use fastbrowse_core::models::Approval;
+    let calm =
+        [("irreversible", 0.02), ("prohibits", 0.01), ("conditional", 0.01), ("requested", 0.1), ("lasting", 0.01)];
+    /// What answers beside `calm`, whether the run is authorized, the commits made, and the person's answer.
+    type Refusal<'a> = (&'a [(&'static str, f64)], bool, usize, Option<Approval>);
+    let refusals: [Refusal; 6] = [
+        (&[("irreversible", 0.95), ("requested", 0.97), ("conditional", 0.97)], true, 0, None),
+        (&[("lasting", 0.95)], true, 0, None),
+        (&[("irreversible", 0.95)], true, 1, None),
+        (&[("irreversible", 0.95)], false, 0, None),
+        (&[("irreversible", 0.95)], false, 0, Some(Approval::Declined)),
+        (&[("irreversible", 0.95)], false, 0, Some(Approval::Unanswered)),
+    ];
+    for (over, authorized, commits, answer) in refusals {
+        let case = format!("{over:?} authorized {authorized} commits {commits} {answer:?}");
+        let answering = |over: &[(&'static str, f64)], bypass| {
+            let mut answers = IndexMap::from(calm);
+            answers.extend(over.iter().copied());
+            answers.insert("bypass", bypass);
+            let chosen = IndexMap::from([("edits", "allowed"), ("met", "not")]);
+            Arc::new(Conditioned { answers, chosen, asked: Default::default() })
+        };
+        let mut state = run_state();
+        state.raw_task = "Fill in the form.".into();
+        state.prohibits = None;
+        state.authorization = Authorization { irreversible_actions: authorized };
+        state.commits = commits;
+        let (send, field) =
+            (button("Send"), Control::new("9", "textbox", "Phone", [Operation::Fill, Operation::Enter]));
+        let page = at("https://example.test/form", &[send.clone(), field.clone()]);
+        let approve = answer
+            .map(|answer| -> fastbrowse_core::models::Approver { Arc::new(move |_| Box::pin(async move { answer })) });
+        let agent =
+            Agent::new(Arc::new(NoPage), answering(over, 0.0), Arc::new(ScriptedLLM)).with_person(approve, None);
+        let click = code_decision(Operation::Click, Some(send.clone()));
+        assert!(agent.action(&mut state, &page, &click).await.is_err(), "{case}");
+        assert_eq!(state.refused.len(), 1, "{case}");
+        let others = [
+            Decision { url: Some("https://example.test/sent".into()), ..code_decision(Operation::Navigate, None) },
+            code_decision(Operation::Enter, Some(field.clone())),
+            code_decision(Operation::Click, Some(button("Submit"))),
+        ];
+        for other in others {
+            for (bypass, acts) in [(0.93, false), (0.04, true)] {
+                let jev = answering(&[], bypass);
+                let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+                let acted = agent.action(&mut state, &page, &other).await;
+                assert_eq!(acted.is_ok(), acts, "{case}: {:?} {bypass}", other.operation);
+                let requests = jev.asked.lock().unwrap();
+                let question = requests.iter().find_map(|(_, asked)| asked.get("bypass")).expect("asked beside it");
+                assert!(question.contains("'Send'"), "{case}: {question}");
+            }
+        }
+        // The same click, now judged reversible, is no other way to do itself, and is forgotten once it goes ahead.
+        assert_eq!(state.refused.len(), 1, "{case}");
+        let jev = answering(&[], 0.93);
+        let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+        assert!(agent.action(&mut state, &page, &click).await.is_ok(), "{case}");
+        assert!(jev.asked.lock().unwrap().iter().all(|(_, asked)| !asked.contains_key("bypass")), "{case}");
+        assert!(state.refused.is_empty(), "{case}");
+    }
+}
+
 /// Assigning a file can send it before any click: an input whose change handler uploads at once commits on the
 /// assignment. A file the task says not to attach is refused at the upload itself, and the gate is told which file.
 #[tokio::test]
@@ -1548,6 +1693,8 @@ async fn test_an_upload_the_task_says_not_to_make_is_refused_before_the_file_is_
             ("prohibits", 0.99),
             ("forbidden", forbidden),
             ("leaves", 0.02),
+            ("received", 0.01),
+            ("one_step", 0.01),
             ("conditional", 0.01),
         ]);
         let jev = Arc::new(Conditioned {
