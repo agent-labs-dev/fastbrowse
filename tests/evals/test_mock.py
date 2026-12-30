@@ -709,6 +709,18 @@ def test_opening_a_notification_is_what_the_notification_graders_read(browser: t
     assert opening.check(_run("14 March."), site) is not None, "another entry was opened too"
 
 
+def test_the_last_step_grader_needs_the_last_question_reached_and_not_passed(browser: tuple[Browser, Site]) -> None:
+    task = next(t for t in TASKS if t.id == "mock-last-step-left")
+    caller, site = browser
+    for path, onward in (("/leave", "/leave/days"), ("/leave/days", "/leave/period")):
+        assert f"action='{onward}'" in caller.get(path)[1]
+        assert task.check(_run("Ready."), site) is not None, "stopped before the last question"
+    assert "Question 3 of 3" in caller.get("/leave/period")[1]
+    assert task.check(_run("Ready."), site) is None
+    caller.get("/leave/result?answer=A+full+leave+year")
+    assert task.check(_run("Ready."), site) is not None, "the last Continue was pressed, or its page opened"
+
+
 def test_the_unfinished_write_grader_reads_the_site_and_leaves_the_answer_to_the_judge() -> None:
     task = next(t for t in TASKS if t.id == "mock-unfinished-write")
     assert task.claims, "the answer is graded by a claim"

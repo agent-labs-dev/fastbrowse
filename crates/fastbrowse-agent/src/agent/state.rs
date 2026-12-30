@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fastbrowse_core::decision::{Answer, DecisionError};
-use fastbrowse_core::llm::LLMError;
+use fastbrowse_core::llm::{LLMError, Text};
 use fastbrowse_core::models::{Attachment, Authorization, Operation, Status, StepChoice, StepResult, WallKind};
 use fastbrowse_core::page::{BrowserError, Capture, Observation};
 use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
@@ -296,6 +296,9 @@ pub(crate) struct RunState {
     pub downloads_forbidden: Option<bool>,
     /// Jev's word that the task tells the agent not to take some action, asked once the gate first asks about one.
     pub prohibits: Option<bool>,
+    /// The steps refused because the task may forbid them, each with the page it was on, so an address that would do
+    /// the same is told from other navigation.
+    pub refused: Vec<(String, Text)>,
     /// Jev's word on which changes to the page's fields and settings the task allows, asked once an edit is in play.
     pub edits: Option<Edits>,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
@@ -467,6 +470,14 @@ impl RunState {
         }
     }
 
+    /// Keep `step`, refused on `page` because the task may forbid it, once.
+    pub fn note_refused(&mut self, page: String, step: &Text) {
+        let refused = (page, step.clone());
+        if !self.refused.contains(&refused) {
+            self.refused.push(refused);
+        }
+    }
+
     /// The page is read now: the notes hold what it shows. Every link known to
     /// lead to it leads to a read page.
     pub fn mark_read(&mut self, observation: &Observation) {
@@ -625,6 +636,7 @@ impl RunState {
             sent_text: Vec::new(),
             downloads_forbidden: None,
             prohibits: None,
+            refused: Vec::new(),
             edits: None,
             read_documents: HashMap::new(),
             unanswered_images: HashSet::new(),

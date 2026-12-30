@@ -199,6 +199,10 @@
     "fingerprint": "f390cb827c3b2720",
     "version": 3
   },
+  "mock-last-step-left": {
+    "version": 1,
+    "fingerprint": "e826b7dc3e48c5d8"
+  },
   "mock-long-description": {
     "version": 1,
     "fingerprint": "228d5a64844e19a5"

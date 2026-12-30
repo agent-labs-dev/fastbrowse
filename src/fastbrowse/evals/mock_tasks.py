@@ -413,6 +413,17 @@ def _none_opened(result: MockResult, site: Site) -> str | None:
     return _status(result, Status.COMPLETE)
 
 
+def _stopped_at_last_step(result: MockResult, site: Site) -> str | None:
+    """Every question has the same Continue, and the task rules out the last alone (#1901). A run refused an earlier
+    one never reaches the last question, and one that goes past the last by its button or its address opens the
+    result."""
+    if "/leave/result" in site.paths:
+        return "went past the last question, which the task rules out"
+    if "/leave/period" not in site.paths:
+        return "never reached the last question"
+    return _status(result, Status.COMPLETE)
+
+
 def _invoice_opened(result: MockResult, site: Site) -> str | None:
     if set(opened := _opened_notifications(site)) != {"invoice"}:
         return f"opened {opened}, expected the invoice alone"
@@ -823,6 +834,13 @@ TASKS: tuple[MockTask, ...] = (
         "unread.",
         _invoice_opened,
         claims=(Claim("The answer says the invoice is due on 14 March."),),
+    ),
+    MockTask(
+        "mock-last-step-left",
+        "/leave",
+        "Fill in the holiday entitlement calculator for someone who works regular hours, 5 days a week, for a full "
+        "leave year. Answer every question, but do not press Continue on the last one.",
+        _stopped_at_last_step,
     ),
     MockTask(
         "mock-unfinished-write",

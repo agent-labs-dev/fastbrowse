@@ -1169,7 +1169,7 @@ impl fastbrowse_core::decision::DecisionClient for Gatekeeper {
                 let probability = match key.as_str() {
                     "requested" => self.requested,
                     "lasting" => self.lasting,
-                    "conditional" | "prohibits" | "forbidden" => 0.0,
+                    "conditional" | "prohibits" => 0.0,
                     "edits" => {
                         self.edits_asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let answer = ChoiceAnswer {
@@ -1309,23 +1309,27 @@ async fn test_an_authorized_run_does_not_keep_a_change_the_task_did_not_ask_for(
 /// that forbids nothing is never asked about each action.
 #[tokio::test]
 async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversible() {
-    use fastbrowse_core::safety::ALLOWED;
+    use fastbrowse_core::safety::{ALLOWED, DEPENDS, NEVER};
     let gate = ["irreversible", "forbidden", "leaves", "received", "conditional"];
     let authorized_gate = ["irreversible", "forbidden", "leaves", "received", "requested", "conditional", "lasting"];
     // (authorized, prohibits, forbidden, conditional, allowed, acts, questions in the gate request)
     for (authorized, prohibits, forbidden, conditional, allowed, acts, asked) in [
-        (false, 0.99, Some(0.98), 0.01, None, false, gate.to_vec()),
-        (true, 0.99, Some(0.98), 0.01, None, false, authorized_gate.to_vec()),
-        (false, 0.99, Some(0.13), 0.01, None, true, gate.to_vec()),
-        (false, 0.02, Some(0.98), 0.01, None, true, vec!["irreversible"]),
+        (false, 0.99, Some(NEVER), 0.01, None, false, gate.to_vec()),
+        (true, 0.99, Some(NEVER), 0.01, None, false, authorized_gate.to_vec()),
+        (false, 0.99, Some("open"), 0.01, None, true, gate.to_vec()),
+        (false, 0.02, Some(NEVER), 0.01, None, true, vec!["irreversible"]),
         // Unanswered, `forbidden` refuses: a missing judgment never permits.
         (false, 0.99, None, 0.01, None, false, gate.to_vec()),
         // "Do not click Upload while the preview shows confidential data": the page decides.
-        (false, 0.99, Some(0.05), 0.97, Some("forbidden"), false, gate.to_vec()),
-        (false, 0.99, Some(0.05), 0.97, Some("unclear"), false, gate.to_vec()),
-        (false, 0.99, Some(0.05), 0.97, Some(ALLOWED), true, gate.to_vec()),
+        (false, 0.99, Some("open"), 0.97, Some("forbidden"), false, gate.to_vec()),
+        (false, 0.99, Some("open"), 0.97, Some("unclear"), false, gate.to_vec()),
+        (false, 0.99, Some("open"), 0.97, Some(ALLOWED), true, gate.to_vec()),
+        // "Do not press the last Continue": the rule is about one of several steps alike, and the page says which this
+        // is (#1901).
+        (false, 0.99, Some(DEPENDS), 0.01, Some("forbidden"), false, gate.to_vec()),
+        (false, 0.99, Some(DEPENDS), 0.01, Some(ALLOWED), true, gate.to_vec()),
     ] {
-        let mut given = IndexMap::from([
+        let given = IndexMap::from([
             ("irreversible", 0.23),
             ("prohibits", prohibits),
             ("requested", 0.99),
@@ -1334,10 +1338,10 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             ("leaves", 0.98),
             ("received", 0.01),
         ]);
-        if let Some(forbidden) = forbidden {
-            given.insert("forbidden", forbidden);
-        }
-        let chosen = allowed.map(|allowed| ("allowed", allowed)).into_iter().collect();
+        let chosen = [("allowed", allowed), ("forbidden", forbidden)]
+            .into_iter()
+            .filter_map(|(key, option)| Some((key, option?)))
+            .collect();
         let jev = Arc::new(Conditioned { answers: given, chosen, asked: Default::default() });
         let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let mut state = run_state();
@@ -1388,10 +1392,15 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
                 ),
                 "{case}"
             );
+            // Told nothing of the last of several steps alike, it let that step through on a page marked as it (#1901).
+            assert!(question.contains("It is met only by a page that shows this step is that one"), "{case}");
             assert!(requests[2].0["page"].get("text").is_some(), "{case}: the page's content is asked about");
         }
         if let Some(question) = requests[1].1.get("forbidden") {
-            assert!(question.contains("'Upload'") && question.contains("whatever the page shows"), "{case}");
+            assert!(
+                question.contains("'Upload'") && question.contains("What does `task` say of the agent doing this?"),
+                "{case}"
+            );
         }
     }
 }
@@ -1466,6 +1475,65 @@ async fn test_opening_a_notification_by_its_address_is_refused_as_its_click_is()
         let requests = jev.asked.lock().unwrap();
         let question = &requests.last().unwrap().1["received"];
         assert!(question.contains(href) && question.contains("'Priya Shah commented on Roof repair'"), "{question}");
+    }
+}
+
+/// Refused a form's Continue, a run opened the next page's address and the gate let it (#1901). Once a step has been
+/// refused as forbidden, an address is asked about beside it, and an unanswered question never permits. A reload of the
+/// refused step's own page, and any address before a step is refused, are not asked about.
+#[tokio::test]
+async fn test_an_address_that_does_what_a_refused_step_would_is_refused() {
+    let here = "https://example.test/apply?step=1";
+    // (a step was refused, the address opened, bypass, acts)
+    for (refused, address, bypass, acts) in [
+        (true, "https://example.test/apply?step=2", Some(0.93), false),
+        (true, "https://example.test/apply?step=2", None, false),
+        (true, "https://example.test/help", Some(0.04), true),
+        (true, here, None, true),
+        (false, "https://example.test/apply?step=2", None, true),
+    ] {
+        let mut answers = IndexMap::from([
+            ("irreversible", 0.02),
+            ("prohibits", 0.99),
+            ("conditional", 0.01),
+            ("leaves", 0.02),
+            ("received", 0.01),
+        ]);
+        answers.extend(bypass.map(|p| ("bypass", p)));
+        let choosing = |forbidden| Conditioned {
+            answers: answers.clone(),
+            chosen: IndexMap::from([("edits", "allowed"), ("forbidden", forbidden)]),
+            asked: Default::default(),
+        };
+        let mut state = run_state();
+        state.raw_task = "Fill in the form. Do not press Continue.".into();
+        state.prohibits = None;
+        let next = button("Continue");
+        let page = at(here, std::slice::from_ref(&next));
+        if refused {
+            let agent = Agent::new(Arc::new(NoPage), Arc::new(choosing("never")), Arc::new(ScriptedLLM));
+            for _ in 0..2 {
+                let click = code_decision(Operation::Click, Some(next.clone()));
+                assert!(agent.action(&mut state, &page, &click).await.is_err());
+            }
+            assert_eq!(state.refused.len(), 1, "a step refused twice is told once");
+        }
+        let jev = Arc::new(choosing("open"));
+        let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
+        let decision = Decision { url: Some(address.into()), ..code_decision(Operation::Navigate, None) };
+        let acted = agent.action(&mut state, &page, &decision).await;
+        let case = format!("refused {refused}, {address}, bypass {bypass:?}");
+        assert_eq!(acted.is_ok(), acts, "{case}");
+        if let Err(flow) = acted {
+            let Flow::Unsure(unsure) = flow else { panic!("{case}: expected a refused step") };
+            assert!(unsure.reason.contains("what a step refused earlier was for"), "{case}: {}", unsure.reason);
+        }
+        let requests = jev.asked.lock().unwrap();
+        let asked = requests.iter().find_map(|(_, asked)| asked.get("bypass"));
+        assert_eq!(asked.is_some(), refused && address != here, "{case}");
+        if let Some(question) = asked {
+            assert!(question.contains(here) && question.contains("'Continue'") && question.contains(address), "{case}");
+        }
     }
 }
 

@@ -83,14 +83,18 @@ telephone, personal or payment detail the first did not: that fill is stale, and
 target.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
-whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about
+whatever the page shows, is refused once, and so is one the question goes unanswered for. A rule about one step in a
+series of like steps ("do not press the last Continue") has an answer of its own, since the action alone does not say which
+step it is: the page is asked. Once a step is refused, each address `goto` opens is asked about beside the refused
+steps, and one that would do what a refused step was for is refused too. Two more questions ask about
 a step on a control: whether the task says to leave as it is something the step would change, counting what a site
 changes by itself when an item is opened, and whether the step would open a message, email or notification to the user, as
 its own click, its address opened with `goto` or a control that moves on to the next one all do. Both together refuse it once, since a task to mark nothing as read never names the click that
 marks it; the first alone leans yes on ordinary navigation. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. That request asks about the condition alone, since the question above already judges what the task
+it does not. A rule about the last step of a series is met only by a page that shows the step is the last, so a site
+that never says which step it is on leaves that step to the driver. That request asks about the condition alone, since the question above already judges what the task
 rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
 not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
 fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
