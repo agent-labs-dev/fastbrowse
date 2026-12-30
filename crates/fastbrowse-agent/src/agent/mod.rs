@@ -784,7 +784,7 @@ impl Agent {
         }
         // Records listed one after another answer no count: a list read to its end came back as a dump of it.
         let reporting = ledger.for_answer();
-        let steps = state.executed_steps();
+        let steps = self.run_record(state);
         let task = self.model_task(state);
         let screenshot = self.screenshot(state.output_intent);
         let composed = compose_answer(&*self.jev, &*self.llm, &task, notes, Some(&reporting), true, screenshot, &steps)

@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes, address};
-use crate::policy::{Form, HistoryEntry};
+use crate::policy::{Decision, Form, Given, HistoryEntry};
 use crate::retrieval::whole_page_facts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +255,50 @@ pub(crate) struct Held {
     pub frame_origin: Option<String>,
     pub href: Option<String>,
     pub address: Option<String>,
+    /// The key chord of a press: declining Enter in a field says nothing about Tab in it.
+    pub chord: Option<String>,
+}
+
+impl Held {
+    pub fn new(observation: &Observation, decision: &Decision, label: &str) -> Held {
+        let target = decision.target.as_ref();
+        Held {
+            operation: decision.operation,
+            page: observation.url.clone(),
+            label: label.to_string(),
+            context: target.and_then(|control| control.context.clone()),
+            form: target.and_then(|control| control.form_id.clone()),
+            frame_origin: target.and_then(|control| control.frame_origin.clone()),
+            href: target.and_then(|control| control.href.clone()),
+            address: decision.url.clone(),
+            chord: match &decision.given {
+                Some(Given::Text(chord)) if decision.operation == Operation::Press => Some(chord.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether `other` is this step under the same name, wherever it stands: a form that asks each question on a page of
+    /// its own has a Continue on every one, and each is judged as itself.
+    pub fn same_step(&self, other: &Held) -> bool {
+        self.operation == other.operation
+            && self.label == other.label
+            && self.address == other.address
+            && self.chord == other.chord
+    }
+}
+
+/// A file the run saved or refused, as a record beside its steps.
+pub(crate) fn download_record(line: &str) -> serde_json::Value {
+    serde_json::json!({"operation": "download", "effect": line})
+}
+
+/// A step the gate refused, with the page it was on and what it would have done, as the gate states a step to Jev.
+#[derive(Debug, Clone)]
+pub(crate) struct RefusedStep {
+    pub held: Held,
+    pub page: String,
+    pub step: Text,
 }
 
 pub(crate) struct RunState {
@@ -315,9 +359,8 @@ pub(crate) struct RunState {
     pub downloads_forbidden: Option<bool>,
     /// Jev's word that the task tells the agent not to take some action, asked once the gate first asks about one.
     pub prohibits: Option<bool>,
-    /// The steps refused because the task may forbid them, each with the page it was on, so an address that would do
-    /// the same is told from other navigation.
-    pub refused: Vec<(String, Text)>,
+    /// The steps the gate refused, whatever refused them, so another step that would do the same is told from the rest.
+    pub refused: Vec<RefusedStep>,
     /// Jev's word on which changes to the page's fields and settings the task allows, asked once an edit is in play.
     pub edits: Option<Edits>,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
@@ -395,21 +438,15 @@ impl RunState {
     }
 
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them, then the files
-    /// it was told of, or that there were none: shown only the click on a link to a text file, the composer named that
-    /// file as downloaded in the answer of a run that gave up because nothing was (#1900). An address the run opened is
-    /// not among the steps, and it can be such a file too, so any step carried out brings the record.
+    /// it was told of.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
         let steps = self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown);
-        let mut steps: Vec<serde_json::Value> = steps.chain(self.download_records()).collect();
-        if !self.history.is_empty() && self.downloads.is_empty() {
-            steps.push(serde_json::json!({"downloaded_files": "none"}));
-        }
-        steps
+        steps.chain(self.download_records()).collect()
     }
 
     /// The files the run was told of, as records beside its steps.
     pub fn download_records(&self) -> impl Iterator<Item = serde_json::Value> {
-        self.downloads.iter().map(|line| serde_json::json!({"operation": "download", "effect": line}))
+        self.downloads.iter().map(|line| download_record(line))
     }
 
     /// Counts the step just sent as a commit the run made when it sent one and was executed: only a commit opens the
@@ -495,12 +532,16 @@ impl RunState {
         }
     }
 
-    /// Keep `step`, refused on `page` because the task may forbid it, once.
-    pub fn note_refused(&mut self, page: String, step: &Text) {
-        let refused = (page, step.clone());
-        if !self.refused.contains(&refused) {
-            self.refused.push(refused);
-        }
+    /// Keep `refused` once, as it was last tried.
+    pub fn note_refused(&mut self, refused: RefusedStep) {
+        self.forget_refused(&refused.held);
+        self.refused.push(refused);
+    }
+
+    /// Drop the refusal of a step now allowed on the same page: kept, the dialog that asks to confirm it would be refused
+    /// as another way to do it.
+    pub fn forget_refused(&mut self, held: &Held) {
+        self.refused.retain(|step| step.held.page != held.page || !step.held.same_step(held));
     }
 
     /// The page is read now: the notes hold what it shows. Every link known to

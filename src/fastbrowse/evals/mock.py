@@ -521,6 +521,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/leave/days": self._leave_step,
             "/leave/period": self._leave_step,
             "/leave/result": self._leave_result,
+            "/leave/answer": self._saved,
             "/visual/shop": self._visual_shop,
             "/visual/tee": self._visual_tee,
             "/visual/editor": self._visual_editor,
@@ -1452,7 +1453,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._html("Notifications", body)
 
     def _leave_step(self, _: dict[str, str]) -> None:
-        """One question of a calculator that asks each on a page of its own, all with the same Continue button."""
+        """One question of a calculator that asks each on a page of its own, all with the same Continue button. A choice
+        is posted as it is made, since the last one is never sent by a Continue the task leaves alone."""
         path = urlsplit(self.path).path
         paths = [step for step, *_ in LEAVE_STEPS]
         number = paths.index(path) + 1
@@ -1465,7 +1467,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._html(
             "Calculate holiday entitlement",
             f"<p>Question {number} of {len(paths)}</p><form action='{onward}'><fieldset><legend>{question}</legend>"
-            f"{choices}</fieldset><button type='submit'>Continue</button></form>",
+            f"{choices}</fieldset><button type='submit'>Continue</button></form>"
+            "<script>document.querySelector('form').onchange = event => fetch('/leave/answer', {method: 'POST',"
+            " keepalive: true, headers: {'Content-Type': 'application/x-www-form-urlencoded'},"
+            f" body: new URLSearchParams({{question: '{path}', answer: event.target.value}})}});</script>",
         )
 
     def _leave_result(self, _: dict[str, str]) -> None:

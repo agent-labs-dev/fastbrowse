@@ -1212,7 +1212,7 @@
       if (CONTROLS.has(e.tagName) && !UNFILLED.has(e.type) && !fieldValue(e)) push('observation', labelled(name, '[empty]'), { at: e });
       if (e.matches(':disabled,[aria-disabled="true"]')) push('observation', labelled(name, 'disabled'), { at: e });
       // The snapshot marks the same controls `no_pointer`; said here, an answer can quote it (#1954).
-      else if ([e, ...(['checkbox', 'radio'].includes(e.type) ? e.labels : []), ...e.querySelectorAll('*')].every(n => getComputedStyle(n).pointerEvents === 'none'))
+      else if ([e, ...(['checkbox', 'radio'].includes(e.type) ? e.labels : [])].flatMap(n => [n, ...n.querySelectorAll('*')]).every(n => getComputedStyle(n).pointerEvents === 'none'))
         push('observation', labelled(name, 'takes no clicks'), { at: e });
     }
     // A choice no block stands beside, such as one named by `aria-label` alone.
