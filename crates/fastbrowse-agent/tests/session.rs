@@ -351,7 +351,7 @@ async fn external_session_runs_batch_stops_on_page_change_and_completes_with_cit
         "external session should record zero LLM spend: {:?}",
         result.cost.lines
     );
-    assert!(session.is_terminal());
+    assert!(session.terminal_result().is_some());
 }
 
 /// A site that swaps its search field for another as it takes text leaves the id the batch named on no control: the
@@ -399,7 +399,7 @@ async fn external_session_give_up_preserves_status_and_reason() {
     let given_up = session.give_up(SessionGiveUpStatus::NeedsLogin, "Login wall requires MFA".into()).await.unwrap();
     assert_eq!(given_up.result.status, Status::NeedsLogin);
     assert!(given_up.result.error.as_deref().unwrap_or_default().contains("Login wall requires MFA"));
-    assert!(session.is_terminal());
+    assert!(session.terminal_result().is_some());
 }
 
 #[tokio::test]
@@ -511,7 +511,7 @@ async fn external_session_enforces_max_steps_on_refused_done_and_redacts_goto_cr
     assert!(!refused.accepted);
     let result = refused.result.expect("hitting max_steps on refused done must finalize session");
     assert_eq!(result.status, Status::BudgetExceeded);
-    assert!(session.is_terminal());
+    assert!(session.terminal_result().is_some());
 }
 
 #[tokio::test]
@@ -581,6 +581,44 @@ async fn external_session_is_told_of_each_saved_file_once() {
     mock.downloads.lock().unwrap().push(saved("second.png", Saved::Kept));
     let acted = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
     assert_eq!(told(&acted.page.notices), ["Note: the run saved a file to its downloads: 'second.png'"]);
+}
+
+/// A link the browser shows in the tab saves nothing, and only a saved file was ever told: the driver took the address
+/// it reached for a download and named the file (#1900).
+#[tokio::test]
+async fn a_driver_is_told_when_its_actions_saved_no_file() {
+    const NONE: &str = "These actions saved no file to the run's downloads.";
+    let mock = editor();
+    let mut session = open_on(&mock, RunOptions::default()).await;
+    let click = || vec![SessionAction::Click { id: "1".into() }];
+    let told = |notices: &[String]| {
+        let results = notices.iter().find(|notice| notice.starts_with("What your last actions did:"));
+        results.expect("the click is reported").ends_with(NONE)
+    };
+
+    assert!(told(&session.act(click()).await.unwrap().page.notices));
+
+    mock.downloads.lock().unwrap().push(saved("export.png"));
+    assert!(!told(&session.act(click()).await.unwrap().page.notices), "this click saved one");
+
+    assert!(told(&session.act(click()).await.unwrap().page.notices), "an earlier file is not this click's");
+}
+
+#[tokio::test]
+async fn a_file_an_earlier_run_saved_does_not_count_as_one_of_this_runs() {
+    let mock = editor();
+    let agent = Agent::new(mock.clone(), Arc::new(ScriptedDecision::new(0.0)), Arc::new(ExternalLlm));
+    mock.downloads.lock().unwrap().push(saved("earlier.png"));
+    let (mut session, _) =
+        AgentSession::open(agent, "sess-none".into(), "Say what the editor shows.", RunOptions::default())
+            .await
+            .unwrap();
+    let acted = session.act(vec![SessionAction::Click { id: "1".into() }]).await.unwrap();
+    assert!(
+        acted.page.notices.iter().any(|notice| notice.contains("These actions saved no file")),
+        "{:?}",
+        acted.page.notices
+    );
 }
 
 fn saved(name: &str) -> Download {

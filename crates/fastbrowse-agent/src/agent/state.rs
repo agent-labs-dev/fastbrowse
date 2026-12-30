@@ -4,9 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fastbrowse_core::decision::{Answer, DecisionError};
-use fastbrowse_core::llm::LLMError;
+use fastbrowse_core::llm::{LLMError, Text};
 use fastbrowse_core::models::{Attachment, Authorization, Operation, Status, StepChoice, StepResult, WallKind};
 use fastbrowse_core::page::{BrowserError, Capture, Observation};
+use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::telemetry::{BudgetExceeded, Ledger};
 use indexmap::IndexMap;
 
@@ -201,6 +202,31 @@ impl SiteFailure {
 }
 
 impl RunState {
+    /// Whether the page in front of the run is a 5xx answer while a send stands that the site answered with one: what
+    /// such a page says is not what became of the send.
+    pub fn on_failed_reply(&self, observation: &Observation) -> bool {
+        self.site_failure.as_ref().is_some_and(|failure| failure.sent)
+            && observation.response_status.is_some_and(|status| status >= 500)
+    }
+
+    /// Marks what was taken of the page `observation` is at `captured_at`, a capture or a screenshot, as showing a failed
+    /// reply when that page is one. It stays one whatever the run does next: a later send that goes through says
+    /// nothing of what the failed one's page claimed.
+    pub fn mark_failed_reply(&mut self, observation: &Observation, captured_at: DateTime) {
+        if self.on_failed_reply(observation) {
+            self.chat.failed_replies.push(captured_at);
+        }
+    }
+
+    /// Drops what was read off failed replies, which only the done quoting it is judged on. Left in the notes by a
+    /// refused done, "Your message has been sent" was the whole answer of the next done that quoted nothing, and the
+    /// partial answer of a run that ended on that very failure.
+    pub fn forget_failed_replies(&mut self) {
+        let failed = &self.chat.failed_replies;
+        self.notes.retain(|_, fact| !fact.evidence.as_ref().is_some_and(|read| failed.contains(&read.captured_at)));
+        self.read_whole.retain(|page| !failed.contains(&page.captured_at));
+    }
+
     /// `stop`, the driver's own ending on the page at `url`, with a failure the site reported there or on a send carried
     /// as information: its kind and whether it can clear, which a harness reads to judge an interruption. An `error`
     /// over a status that cannot clear, such as a 404, reports no outage, so it keeps the driver's own rule.
@@ -289,6 +315,9 @@ pub(crate) struct RunState {
     pub downloads_forbidden: Option<bool>,
     /// Jev's word that the task tells the agent not to take some action, asked once the gate first asks about one.
     pub prohibits: Option<bool>,
+    /// The steps refused because the task may forbid them, each with the page it was on, so an address that would do
+    /// the same is told from other navigation.
+    pub refused: Vec<(String, Text)>,
     /// Jev's word on which changes to the page's fields and settings the task allows, asked once an edit is in play.
     pub edits: Option<Edits>,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
@@ -366,10 +395,16 @@ impl RunState {
     }
 
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them, then the files
-    /// it was told of.
+    /// it was told of, or that there were none: shown only the click on a link to a text file, the composer named that
+    /// file as downloaded in the answer of a run that gave up because nothing was (#1900). An address the run opened is
+    /// not among the steps, and it can be such a file too, so any step carried out brings the record.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
         let steps = self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown);
-        steps.chain(self.download_records()).collect()
+        let mut steps: Vec<serde_json::Value> = steps.chain(self.download_records()).collect();
+        if !self.history.is_empty() && self.downloads.is_empty() {
+            steps.push(serde_json::json!({"downloaded_files": "none"}));
+        }
+        steps
     }
 
     /// The files the run was told of, as records beside its steps.
@@ -457,6 +492,14 @@ impl RunState {
     pub fn page_changed(&mut self, page: (String, String)) {
         if let Some(read) = self.read_documents.get_mut(&page) {
             *read = true;
+        }
+    }
+
+    /// Keep `step`, refused on `page` because the task may forbid it, once.
+    pub fn note_refused(&mut self, page: String, step: &Text) {
+        let refused = (page, step.clone());
+        if !self.refused.contains(&refused) {
+            self.refused.push(refused);
         }
     }
 
@@ -618,6 +661,7 @@ impl RunState {
             sent_text: Vec::new(),
             downloads_forbidden: None,
             prohibits: None,
+            refused: Vec::new(),
             edits: None,
             read_documents: HashMap::new(),
             unanswered_images: HashSet::new(),

@@ -293,6 +293,55 @@ async fn test_capture_preserves_empty_fields_disabled_actions_and_layout() {
     h.close().await;
 }
 
+/// A shop styles a size it does not sell with `pointer-events: none`. It was offered as any other button, and each click
+/// was refused as covered by the box around it (#1954). A part or a label that takes the pointer keeps the click.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_control_no_pointer_reaches_offers_no_click_and_says_so() {
+    let Some(h) = harness().await else { return };
+    h.goto("").await;
+    eval_active(
+        &h.page,
+        r#"document.body.innerHTML = `<div class="swatches"><button>512</button>
+          <button class="off" style="pointer-events:none">1024</button></div>
+          <button style="pointer-events:none"><span style="pointer-events:auto">Half Open</span></button>
+          <input type="checkbox" id="c" style="pointer-events:none"><label for="c">Gift wrap</label>
+          <label>Code<input style="pointer-events:none"></label>
+          <select aria-label="Size" style="pointer-events:none"><option>A<option>B</select>
+          <input type="file" aria-label="File" style="pointer-events:none">`"#,
+    )
+    .await;
+    let observation = h.observe().await;
+    let off = find(&observation, "1024");
+    assert!(off.no_pointer == Some(true) && off.operations.is_empty(), "{off:?}");
+    for label in ["512", "Half Open", "Gift wrap"] {
+        let observation = h.observe().await;
+        let control = find(&observation, label);
+        assert!(control.no_pointer.is_none() && control.operations.contains(&Operation::Click), "{control:?}");
+        let clicked = h.page.act(&action(Operation::Click, control), &observation).await.unwrap();
+        assert_eq!(clicked.outcome, StepOutcome::Executed, "{label}: {clicked:?}");
+    }
+    // A fill, a choice and an upload are sent to a point on the control too, and are refused as a click is: with the
+    // reason, not as covered by the box around it.
+    let now = h.observe().await;
+    for (label, operations) in [("Code", vec![Operation::Enter]), ("Size", vec![]), ("File", vec![])] {
+        let control = find(&now, label);
+        assert!(control.no_pointer == Some(true), "{control:?}");
+        assert_eq!(control.operations.iter().copied().collect::<Vec<_>>(), operations, "{label}");
+    }
+    let click = action(Operation::Click, find(&now, "1024"));
+    let choose = Action { text: Some("B".into()), ..action(Operation::Select, find(&now, "Size")) };
+    for refused in [click, fill(find(&now, "Code"), "x"), choose] {
+        let result = h.page.act(&refused, &now).await.unwrap();
+        assert_eq!(result.outcome, StepOutcome::Covered, "{refused:?}");
+        let detail = result.detail.unwrap_or_default();
+        assert_eq!(detail, "Nothing covers the target: the page's style lets no pointer reach it.");
+    }
+    let capture = h.page.capture().await.expect("capture");
+    assert!(capture.text.contains("1024: takes no clicks"), "{}", capture.text);
+    assert!(!capture.text.contains("Gift wrap: takes no clicks"), "{}", capture.text);
+    h.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_capture_says_which_choice_is_checked() {
     // #897: a checkout's order summary re-rendered in place for each shipping method, and no read could say which

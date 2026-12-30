@@ -11,13 +11,13 @@ use fastbrowse_core::page::{Action, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::{
-    ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET,
-    NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, Reach, allowed_question, asks_for_credentials, changes_credentials,
-    conditional_question, control_action, declared_facts, declares_personal, downloads_question, edit_fact,
-    edits_question, forbidden_question, happened_question, holds_unsent, irreversible_question, kept_question,
-    lasting_question, leaves_question, may_be_irreversible, met_question, origin_of, page_description,
-    prohibits_question, reach, received_question, requested_question, resolve_secret, responded_question,
-    shows_only_question, starts_download, toggle_fact, values_question,
+    ALLOWED, DEPENDS, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES,
+    MET, NEVER, NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, Reach, allowed_question, asks_for_credentials,
+    bypass_question, changes_credentials, conditional_question, control_action, declared_facts, declares_personal,
+    downloads_question, edit_fact, edits_question, forbidden_question, happened_question, holds_unsent,
+    irreversible_question, kept_question, lasting_question, leaves_question, may_be_irreversible, met_question,
+    origin_of, page_description, prohibits_question, reach, received_question, requested_question, resolve_secret,
+    responded_question, shows_only_question, starts_download, toggle_fact, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -1045,6 +1045,7 @@ impl Agent {
             unclicked_commit(&state.history, observation, decision.operation, decision.target.as_ref(), label);
         let unclicked = earlier.is_some();
         let unclicked_request = earlier.is_some_and(|entry| !entry.approved);
+        let bare = action;
         // The run's own steps go to every question about the action, not only the condition check: the page's text
         // is withheld from them, and "confirm the dialog" or "save" is the task's word for a step whose button reads
         // OK or Post, which only the steps the run took connect (#1705). They are the run's records, quoted as data.
@@ -1059,10 +1060,14 @@ impl Agent {
         }
         let prohibiting = self.prohibits(state).await?;
         if prohibiting {
-            questions.insert("forbidden".to_string(), Question::Noul(forbidden_question(action)));
+            questions.insert("forbidden".to_string(), Question::Choice(forbidden_question(action)));
+            // A reload opens the page the refused step was on, never what it leads to.
+            let refused: Vec<_> = state.refused.iter().filter(|(page, _)| page != label).cloned().collect();
+            if decision.operation == Operation::Navigate && !refused.is_empty() {
+                questions.insert("bypass".to_string(), Question::Noul(bypass_question(bare, &refused)));
+            }
             if decision.target.is_some() || decision.operation == Operation::Navigate {
                 questions.insert("leaves".to_string(), Question::Noul(leaves_question(action)));
-                questions.insert("received".to_string(), Question::Noul(received_question(action)));
             }
         }
         // A person who can be asked is told whether the task asked for the step, which an unauthorized run never learns.
@@ -1070,7 +1075,7 @@ impl Agent {
         if authorized || self.approve.is_some() {
             questions.insert("requested".to_string(), Question::Noul(requested_question(action)));
         }
-        // A task can forbid an action only in some state of the page, which `forbidden` leaves to this question.
+        // `forbidden` can miss a condition this finds, and either sends the action to the page check.
         if authorized || prohibiting {
             questions.insert("conditional".to_string(), Question::Noul(conditional_question(action)));
         }
@@ -1100,11 +1105,12 @@ impl Agent {
             if let Some((reference, _)) = looks.iter().next() {
                 page["looks_like"] = reference.clone().into();
                 for question in questions.values_mut() {
-                    if let Question::Noul(question) = question {
-                        question
-                            .instructions
-                            .push_rule("\nThe element is the one outlined in magenta in `looks_like`.");
-                    }
+                    let instructions = match question {
+                        Question::Noul(question) => &mut question.instructions,
+                        Question::Choice(question) => &mut question.instructions,
+                        _ => continue,
+                    };
+                    instructions.push_rule("\nThe element is the one outlined in magenta in `looks_like`.");
                 }
             }
             let evaluation =
@@ -1117,8 +1123,12 @@ impl Agent {
             };
             let (probability, requested, lasting) = (noul("irreversible"), noul("requested"), noul("lasting"));
             odds = (probability, requested);
-            let (conditional, forbidden) = (noul("conditional"), noul("forbidden"));
-            let (leaves, received) = (noul("leaves"), noul("received"));
+            let (conditional, bypass) = (noul("conditional"), noul("bypass"));
+            let forbidden = match answers.get("forbidden") {
+                Some(Answer::Choice(answer)) => Some(answer.choice.as_str()),
+                _ => None,
+            };
+            let leaves = noul("leaves");
             self.event("irreversible", || {
                 Map::from_iter([
                     ("target".into(), label.into()),
@@ -1128,17 +1138,22 @@ impl Agent {
                     ("lasting".into(), json!(lasting)),
                     ("conditional".into(), json!(conditional)),
                     ("forbidden".into(), json!(forbidden)),
+                    ("bypass".into(), json!(bypass)),
                     ("leaves".into(), json!(leaves)),
-                    ("received".into(), json!(received)),
                 ])
             });
             // Authorization does not lift it, as it does not lift the download rule: it lets a run commit what the task
             // asks for, never what the task forbids. Refused once, the run can pick another step. Asked unanswered, it
             // refuses too, as an unanswered irreversible question does.
             let past_odds = |p: Option<f64>| p.is_none_or(|p| p > EVEN_ODDS);
-            let restriction = if prohibiting && past_odds(forbidden) {
+            let restriction = if prohibiting && forbidden.is_none_or(|said| said == NEVER) {
                 Some("the task may forbid this action")
-            } else if questions.contains_key("leaves") && past_odds(leaves) && past_odds(received) {
+            } else if questions.contains_key("bypass") && past_odds(bypass) {
+                Some("it would do another way what a step refused earlier was for, and the task may forbid that")
+            } else if questions.contains_key("leaves")
+                && past_odds(leaves)
+                && past_odds(self.opens_received(state, observation, action).await?)
+            {
                 // Opening an item can mark it as read, which no word of the click says.
                 Some("marking the item as read may violate the task")
             } else {
@@ -1146,6 +1161,7 @@ impl Agent {
             };
             if let Some(reason) = restriction {
                 self.trace_authorization(state, decision, GateReason::Forbidden);
+                state.note_refused(self.mask(&observation.url), bare);
                 let why = format!(
                     "did not run because {reason}. If the task accepts what is already visible, use done once you \
                      have covered what it asks for."
@@ -1180,7 +1196,7 @@ impl Agent {
             }
             // Asked unanswered, the condition is checked as if the task set one: the check costs a call, a missed
             // condition an irreversible commit.
-            let conditional = conditional.is_none_or(|p| p > EVEN_ODDS);
+            let conditional = conditional.is_none_or(|p| p > EVEN_ODDS) || forbidden == Some(DEPENDS);
             let commits = wanted && (!reversible || keeps);
             if commits
                 && (conditional || state.commits > 0)
@@ -1200,6 +1216,7 @@ impl Agent {
                 && let Some(why) = self.prohibition_refusal(state, observation, action).await?
             {
                 self.trace_authorization(state, decision, GateReason::Forbidden);
+                state.note_refused(self.mask(&observation.url), bare);
                 return self.refuse_once(state, observation, decision, label, why).await;
             }
             if reversible || wanted {
@@ -1376,6 +1393,45 @@ impl Agent {
         })
     }
 
+    /// Jev's odds that this action opens an item sent to the user, which only the page can say of a "Next" or "Newer"
+    /// (#1877). `None` unanswered, which refuses as every unanswered authorization question does.
+    async fn opens_received(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        action: &Text,
+    ) -> Step<Option<f64>> {
+        let question = Question::Noul(received_question(action));
+        let received = match self.ask_of_page(state, observation, "received", question).await? {
+            Some(Answer::Noul(answer)) => Some(answer.probability),
+            _ => None,
+        };
+        self.event("received", || Map::from_iter([("probability".into(), json!(received))]));
+        Ok(received)
+    }
+
+    /// Jev's answer to one authorization question about the page, in a request of its own. `None` when it gives none, or
+    /// when the page is too large to ask about.
+    async fn ask_of_page(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        key: &str,
+        question: Question,
+    ) -> Step<Option<Answer>> {
+        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
+        let recent_actions = state.history.iter().map(HistoryEntry::shown).collect();
+        let page = self.condition_page(state, observation, recent_actions);
+        let questions = IndexMap::from([(key.to_string(), question)]);
+        let mut evaluation = match jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&page, &questions)).await {
+            Ok(evaluation) => evaluation,
+            Err(DecisionError::InputTooLarge(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        state.ledger.record([evaluation.cost.clone()])?;
+        Ok(evaluation.answers.shift_remove(key))
+    }
+
     /// Why the page shows a state in which the task says not to take this action, or `None` when Jev judges it does not.
     /// Asked once the task forbids the action only in some state of the page, in a request of its own with the page's
     /// content, as [`Self::condition_refusal`] is: only [`ALLOWED`] lets the action go, so the page can take it away and
@@ -1387,19 +1443,9 @@ impl Agent {
         action: &Text,
     ) -> Step<Option<&'static str>> {
         const REFUSED: &str = "is what the task says not to do in some state, and the page does not show it allowed";
-        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
-        let recent_actions = state.history.iter().map(HistoryEntry::shown).collect();
-        let page = self.condition_page(state, observation, recent_actions);
-        let questions = IndexMap::from([("allowed".to_string(), Question::Choice(allowed_question(action)))]);
-        let evaluation = match jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&page, &questions)).await {
-            Ok(evaluation) => evaluation,
-            // A page too large to ask about cannot show the action allowed.
-            Err(DecisionError::InputTooLarge(_)) => return Ok(Some(REFUSED)),
-            Err(error) => return Err(error.into()),
-        };
-        state.ledger.record([evaluation.cost.clone()])?;
-        let allowed = match evaluation.answers.get("allowed") {
-            Some(Answer::Choice(answer)) => Some(answer.choice.clone()),
+        let question = Question::Choice(allowed_question(action));
+        let allowed = match self.ask_of_page(state, observation, "allowed", question).await? {
+            Some(Answer::Choice(answer)) => Some(answer.choice),
             _ => None,
         };
         self.event("prohibition", || Map::from_iter([("allowed".into(), json!(allowed))]));

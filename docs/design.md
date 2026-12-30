@@ -83,14 +83,19 @@ telephone, personal or payment detail the first did not: that fill is stale, and
 target.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
-whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about
-a step on a control: whether the task says to leave as it is something the step would change, counting what a site
-changes by itself when an item is opened, and whether the step would open a message, email or notification to the user, as
-its own click, its address opened with `goto` or a control that moves on to the next one all do. Both together refuse it once, since a task to mark nothing as read never names the click that
-marks it; the first alone leans yes on ordinary navigation. When the task forbids it
+whatever the page shows, is refused once, and so is one the question goes unanswered for. A rule about one step in a
+series of like steps ("do not press the last Continue") has an answer of its own, since the action alone does not say which
+step it is: the page is asked. Once a step is refused, each address `goto` opens is asked about beside the refused
+steps, and one that would do what a refused step was for is refused too. A step on a control or an address is
+also asked about for what it changes by itself: whether the task says to leave as it is something the step would
+change, counting what a site changes when an item is opened. That answer leans yes on ordinary paging, so past even
+odds a request of its own with the masked page asks whether the step would open a message, email or notification to the
+user. Only the page tells a "Newer" beside an open message from one in a shop. Both together refuse the step once, since
+a task to mark nothing as read never names the click that marks it. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. That request asks about the condition alone, since the question above already judges what the task
+it does not. A rule about the last step of a series is met only by a page that shows the step is the last, so a site
+that never says which step it is on leaves that step to the driver. That request asks about the condition alone, since the question above already judges what the task
 rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
 not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
 fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
@@ -108,6 +113,11 @@ it before dispatch, runs it through the navigation gate, and uses the browser's 
 When a site failure that can clear stands on the current page (an HTTP 408, 419, 429 or 5xx status, or an address the
 browser could not open), the driver reads the failed page like any other and can reload it, use a retry control or take
 another route. A run that gives up on such a failure ends `error` with `retryable` true and its address.
+A 5xx reply to a form the run sent is not the outcome of the send, whatever its page says: a `done` called on it, or
+citing nothing but it after the run has moved on, is refused, and one quoting a page that shows the result is judged.
+That holds for a quote read off a screenshot of it, for a count over it, and after a later send went through; while the
+failed send stands, a `done` that cites nothing is refused too. What the reply says is kept out of the notes, so no
+answer, partial ones included, is written from it.
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 
@@ -191,7 +201,10 @@ the driver reads beside the field as `refused: "..."`: a refused submit shows th
 A control the page disables (`disabled`, or inside `aria-disabled="true"`) stays in the observation with
 `disabled: true` and no operations. The driver sees it listed as `disabled`, so a Save that an edit did not enable
 reads as a disabled Save rather than no Save, and an action on it is refused with that reason. A step that enables or
-disables a control says so in its effect, and the page state counts it. Replay counts no disabled control as a
+disables a control says so in its effect, and the page state counts it. A control whose style lets no pointer reach it
+(`pointer-events: none` on it, its parts and a checkbox's labels) carries `no_pointer: true` and keeps only the
+operations a key performs, since every other one is sent to a point on it. The driver sees it listed as `takes no
+clicks`, a read says the same for an answer to quote, and a refusal says nothing covers it. Replay counts no disabled control as a
 match for a recorded step.
 
 ## Reading and citations
@@ -736,7 +749,10 @@ A repeated download is the same name or address and the same bytes; a blob's fre
 The session lists every download it resolves (`Page::downloads`), and the driver is told each once, as a notice in its
 next turn, whichever action it landed during or between: an image has no text to show and a page script's export changes
 nothing on screen. The name is the page's, so it is quoted and escaped. A run is told only of files listed after it
-began. Each told file is kept in the run's own record, apart from its steps, which Jev and the answer check read. A
+began. When what its last actions did is reported and no file was listed since the last report, the driver is told those
+actions saved no file: a link to a text file or a page opens it in the tab, and told only where the link went, a driver
+asked to download it reported the address's name as the downloaded file. Each told file is kept in the run's own record,
+apart from its steps, which Jev and the answer check read; the composer's copy of that record says so when there are none. A
 `done` or `give_up` about to be accepted while a file is untold is held so the driver answers knowing it, once per
 step carried out, so a page that keeps saving cannot hold a run open. An external session's `give_up` is not held, as
 its reply has no page to tell the file on. A save counts as an action's progress only when it is new and came from an
@@ -750,7 +766,10 @@ that setting is its owner's, and a file Chrome blocks this way goes unreported. 
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced
 to one safe path segment.
 A download the run kept or refused is aborted at the response, so Chrome saves no second copy in its own profile; a
-failed capture, and a PDF the viewer shows, continue. Chrome reads only the disposition's type, so `inline; filename="a.pdf"`
+failed capture, and a PDF the viewer shows, continue. Over the extension a PDF never continues, kept or not: Chrome's
+viewer is an extension of its own, and Chrome detaches `chrome.debugger` from a tab that shows it, in a frame
+included, so the run lost the tab. The tab keeps the page it had, as it does for any download. The desktop app debugs
+its own web contents and is not an extension, so a PDF continues there. Chrome reads only the disposition's type, so `inline; filename="a.pdf"`
 is shown, not downloaded.
 
 A PDF is kept the same way, inline or downloaded, and its text is read in a helper process: the host program run

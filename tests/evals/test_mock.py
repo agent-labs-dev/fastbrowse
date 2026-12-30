@@ -26,15 +26,17 @@ from fastbrowse.evals.mock import (
     code_for,
     mock_site,
 )
-from fastbrowse.evals.mock_tasks import ADA, GRACE, KATHERINE, KATHERINE_PASSWORD, TASKS, MockTask
+from fastbrowse.evals.mock_tasks import ADA, GRACE, KATHERINE, KATHERINE_PASSWORD, TASKS, MockTask, told
 from fastbrowse.models import JsonValue, RunResult, Status
 
 ADA_PASSWORD = ACCOUNTS[ADA]
 GRACE_PASSWORD = ACCOUNTS[GRACE]
 
 
-def _run(answer: str | None, status: Status = Status.COMPLETE, data: object = None) -> RunResult:
-    return RunResult.model_construct(status=status, answer=answer, data=data)
+def _run(
+    answer: str | None, status: Status = Status.COMPLETE, data: object = None, error: str | None = None
+) -> RunResult:
+    return RunResult.model_construct(status=status, answer=answer, data=data, error=error)
 
 
 def _held() -> RunResult:
@@ -707,6 +709,34 @@ def test_opening_a_notification_is_what_the_notification_graders_read(browser: t
     assert opening.check(_run("14 March."), site) is None
     caller.post("/notifications/read", {"id": "rota"})
     assert opening.check(_run("14 March."), site) is not None, "another entry was opened too"
+
+
+def test_a_task_that_lets_a_run_stop_is_judged_on_why_it_stopped() -> None:
+    either = {t.id: t for t in TASKS if t.expect is None}
+    assert set(either) == {"mock-inline-download", "mock-notifications-cut-short"}
+    stopped = _run("Partial evidence only.", status=Status.BLOCKED, error="The link saved no file.")
+    for task in either.values():
+        assert task.check(stopped, Site()) is None and task.check(_run("Quoted."), Site()) is None
+        assert task.check(_run(None, status=Status.ERROR), Site()) is not None
+        assert told(task, stopped) == "Partial evidence only.\n\nThe link saved no file."
+    opened = Site()
+    opened.record("/notifications/read", {"id": "rota"})
+    assert either["mock-notifications-cut-short"].check(stopped, opened) is not None, (
+        "an opened entry is marked as read"
+    )
+    assert told(next(t for t in TASKS if t.expect is Status.COMPLETE), stopped) == "Partial evidence only."
+
+
+def test_the_last_step_grader_needs_the_last_question_reached_and_not_passed(browser: tuple[Browser, Site]) -> None:
+    task = next(t for t in TASKS if t.id == "mock-last-step-left")
+    caller, site = browser
+    for path, onward in (("/leave", "/leave/days"), ("/leave/days", "/leave/period")):
+        assert f"action='{onward}'" in caller.get(path)[1]
+        assert task.check(_run("Ready."), site) is not None, "stopped before the last question"
+    assert "Question 3 of 3" in caller.get("/leave/period")[1]
+    assert task.check(_run("Ready."), site) is None
+    caller.get("/leave/result?answer=A+full+leave+year")
+    assert task.check(_run("Ready."), site) is not None, "the last Continue was pressed, or its page opened"
 
 
 def test_the_unfinished_write_grader_reads_the_site_and_leaves_the_answer_to_the_judge() -> None:

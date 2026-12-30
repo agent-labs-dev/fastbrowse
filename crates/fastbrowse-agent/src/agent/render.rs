@@ -359,6 +359,8 @@ pub(super) fn line(control: &Control, new: bool) -> String {
         // A disabled Save left out of the list read as no Save: the driver pressed Enter in a bio field to submit it
         // and typed a newline into the bio (#1561).
         (control.disabled, "disabled"),
+        // A size swatch styled out was listed as any other, and the driver clicked it again and again (#1954).
+        (control.no_pointer, "takes no clicks"),
     ] {
         if on == Some(true) {
             states.push(name.to_string());
@@ -772,5 +774,11 @@ mod tests {
     fn a_disabled_control_is_listed_as_disabled_offering_nothing() {
         let save = Control { disabled: Some(true), ..Control::new("5", "button", "Save", []) };
         assert_eq!(line(&save, false), r#"[5] button "Save" (disabled)"#);
+    }
+
+    #[test]
+    fn a_control_no_pointer_reaches_is_listed_as_taking_no_clicks() {
+        let size = Control { no_pointer: Some(true), ..Control::new("13", "button", "1024", []) };
+        assert_eq!(line(&size, false), r#"[13] button "1024" (takes no clicks)"#);
     }
 }

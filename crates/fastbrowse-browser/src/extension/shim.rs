@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::protocol::{EXTENSION_IDS, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
-use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure};
+use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure, SESSION_NOT_FOUND};
 use crate::error::BrowserError;
 
 /// Domains the session enables with `<Domain>.enable`, which the extension must relay.
@@ -55,6 +55,9 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     picker_in_persons_browser: true,
     // The extension relays none of the methods that say where a frame is drawn.
     hides_frame_geometry: true,
+    // The viewer is an extension of Chrome's own, and Chrome detaches `chrome.debugger` from a tab the moment another
+    // extension's page appears in it, reporting `target_closed` for a tab that is still open (#1945).
+    pdf_viewer_ends_session: true,
 };
 
 const SERVER_ERROR: i64 = -32000;
@@ -93,6 +96,9 @@ enum Route {
 struct Tabs {
     /// Tabs this run holds a debugger attachment to.
     attached: HashMap<i64, TabInfo>,
+    /// Tabs Chrome detached or closed. A tab in neither can still have a session: the extension attaches a popup, and
+    /// its first request can be paused, before it reports the popup.
+    gone: HashSet<i64>,
     /// Child sessions a tab's own auto-attach reported, by the tab they belong to.
     children: HashMap<String, i64>,
     discover: bool,
@@ -230,14 +236,14 @@ impl Relay {
 
     fn route(&self, session: Option<&str>) -> Result<Route, String> {
         let Some(session) = session else { return Ok(Route::Browser) };
-        if let Some(tab) = tab_of_top_session(session) {
-            return Ok(Route::Tab(tab));
-        }
         let tabs = self.tabs.lock().unwrap();
-        match tabs.children.get(session) {
-            Some(tab) => Ok(Route::Child { tab: *tab, session: session.to_owned() }),
-            None => Err(format!("No session with given id: {session}")),
-        }
+        // A tab Chrome detached has no session left. Relayed, a command to it failed as a page mid-navigation does, so a
+        // wait for that page to load asked again until its time was up (#1945).
+        let known = match tab_of_top_session(session) {
+            Some(tab) => (!tabs.gone.contains(&tab)).then_some(Route::Tab(tab)),
+            None => tabs.children.get(session).map(|tab| Route::Child { tab: *tab, session: session.to_owned() }),
+        };
+        known.ok_or_else(|| format!("No session with given id: {session}"))
     }
 
     /// One CDP command from the session code: its reply, as CDP returns it.
@@ -249,7 +255,8 @@ impl Relay {
         let route = self.route(session);
         let native = matches!(&route, Ok(Route::Tab(_) | Route::Child { .. }));
         let outcome = match route {
-            Err(error) => Err(error),
+            // As a DevTools socket answers it, so the caller knows the session is gone and not only its document.
+            Err(error) => return json!({"id": id, "error": {"code": SESSION_NOT_FOUND, "message": error}}),
             Ok(Route::Browser) => self.browser_command(&method, params).await,
             Ok(Route::Tab(tab)) => self.tab_command(tab, None, &method, params).await,
             Ok(Route::Child { tab, session }) => self.tab_command(tab, Some(session), &method, params).await,
@@ -332,7 +339,9 @@ impl Relay {
                             )
                         })?;
                         let info = tab_info(&got);
-                        self.tabs.lock().unwrap().attached.insert(tab, info.clone());
+                        let mut tabs = self.tabs.lock().unwrap();
+                        tabs.gone.remove(&tab);
+                        tabs.attached.insert(tab, info.clone());
                         info
                     }
                 };
@@ -516,6 +525,7 @@ impl Relay {
                 let known = {
                     let mut tabs = self.tabs.lock().unwrap();
                     tabs.children.retain(|_, owner| *owner != tab);
+                    tabs.gone.insert(tab);
                     tabs.attached.remove(&tab).is_some()
                 };
                 if known {
@@ -530,7 +540,11 @@ impl Relay {
                 }
             }
             "tabRemoved" => {
-                let known = self.tabs.lock().unwrap().attached.remove(&tab).is_some();
+                let known = {
+                    let mut tabs = self.tabs.lock().unwrap();
+                    tabs.gone.insert(tab);
+                    tabs.attached.remove(&tab).is_some()
+                };
                 if known {
                     self.emit("Target.targetDestroyed", json!({"targetId": target_id(tab)}), None);
                 }
@@ -649,7 +663,9 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Co
             });
         }
     });
-    let capabilities = Capabilities { keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true), ..CAPABILITIES };
+    // Only the desktop app says it keeps them, and it debugs its own web contents, not through an extension.
+    let desktop = hello["keepsRunTabs"].as_bool() == Some(true);
+    let capabilities = Capabilities { keeps_run_tabs: desktop, pdf_viewer_ends_session: !desktop, ..CAPABILITIES };
     Ok(Connection { endpoint: Endpoint { commands, frames, capabilities }, hello })
 }
 
@@ -955,6 +971,34 @@ mod tests {
         // The shim writes a browser route's errors itself, so the same words there are not Chrome's answer.
         let own = failed_reply(None, "Target.createTarget", "uniqueContextId not found").await;
         assert!(own["error"].get("fastbrowseFailure").is_none(), "{own}");
+    }
+
+    #[tokio::test]
+    async fn a_detached_tab_answers_as_a_session_that_is_gone_and_is_asked_nothing_more() {
+        let (out, mut to_extension) = mpsc::unbounded_channel();
+        let relay = Arc::new(relay_to(out));
+        assert_eq!(relay.event(&serde_json::from_str(DETACHED).unwrap()), None);
+        let command = json!({"id": 42, "sessionId": top_session(7), "method": "Page.getFrameTree"});
+        let reply = relay.command(command).await;
+        assert_eq!(reply["error"]["code"], SESSION_NOT_FOUND, "{reply}");
+        assert!(to_extension.try_recv().is_err(), "a command reached a tab the run no longer holds");
+    }
+
+    /// The extension turns a popup's interception on before it reports the popup, so the popup's first request can be
+    /// paused before the run knows the tab. Refused as a tab that is gone, the request was never let go.
+    #[tokio::test]
+    async fn a_request_paused_before_its_popup_is_reported_is_let_go() {
+        let (out, mut to_extension) = mpsc::unbounded_channel();
+        let relay = Arc::new(relay_to(out));
+        let paused = json!({"event": "cdp", "tabId": 8, "method": "Fetch.requestPaused", "params": {"requestId": "r"}});
+        assert_eq!(relay.event(&paused), None);
+        let command = json!({"id": 42, "sessionId": top_session(8), "method": "Fetch.continueRequest",
+            "params": {"requestId": "r"}});
+        let commanding = tokio::spawn(relay.command(command));
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(5), to_extension.recv()).await;
+        commanding.abort();
+        let sent: Value = serde_json::from_str(&sent.expect("the command was not relayed").unwrap()).unwrap();
+        assert_eq!((sent["tabId"].as_i64(), sent["method"].as_str()), (Some(8), Some("Fetch.continueRequest")));
     }
 
     #[tokio::test]
