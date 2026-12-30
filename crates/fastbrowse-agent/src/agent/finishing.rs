@@ -128,9 +128,11 @@ impl Agent {
         // Whether the task's steps were carried out is the driver's call: it sees each page and what its actions did.
         // A page served as a 5xx reply to what the run sent is not its outcome, whatever it says: code knows the status,
         // and Jev, asked whether a "Thank you, your message has been sent" page served with 503 reports a failure,
-        // answered 0.50, so the run completed on it. A page found elsewhere showing the result is still judged.
-        let failed_reply = state.site_failure.as_ref().is_some_and(|failure| failure.sent)
-            && observation.response_status.is_some_and(|status| status >= 500);
+        // answered 0.50, so the run completed on it. Nor is it the outcome once the run has left it: a run opened the
+        // form again, which loaded with 200, and completed quoting nothing but that page (#1947). A page found elsewhere
+        // showing the result is still judged.
+        let failed_reply = state.on_failed_reply(observation)
+            || (state.chat.rests_on_failed_reply && state.site_failure.as_ref().is_some_and(|failure| failure.sent));
         let site_failed = failed_reply || self.site_failed(state, observation).await?;
         // A page reporting that the site failed is not where the task ends: the failure can clear, so the run is sent
         // back to retry it, or to give up, rather than complete on an error panel.

@@ -108,6 +108,8 @@ it before dispatch, runs it through the navigation gate, and uses the browser's 
 When a site failure that can clear stands on the current page (an HTTP 408, 419, 429 or 5xx status, or an address the
 browser could not open), the driver reads the failed page like any other and can reload it, use a retry control or take
 another route. A run that gives up on such a failure ends `error` with `retryable` true and its address.
+A 5xx reply to a form the run sent is not the outcome of the send, whatever its page says: a `done` called on it, or
+quoting nothing but it after the run has moved on, is refused, and one quoting a page that shows the result is judged.
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 

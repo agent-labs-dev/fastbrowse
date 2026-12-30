@@ -1,6 +1,7 @@
 //! Reading a page into the notes: the quotes the driver's done cites, each found on a page it was shown.
 
 use fastbrowse_core::page::{Capture, Observation};
+use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
 use serde_json::Map;
 
@@ -21,8 +22,16 @@ pub(super) struct Cited<'a> {
     pub pictured: Option<&'a [u8]>,
 }
 
-/// The note each quote was read into, with the step that typed it when it was cut from nothing but what the run typed.
-type QuotesRead = Vec<(String, Option<usize>)>;
+/// What one quote of a done was read off.
+#[derive(Debug, PartialEq)]
+pub(super) struct QuoteRead {
+    /// The id of the note it was read into.
+    pub note: String,
+    /// The step that typed it, when it was cut from nothing but what the run typed.
+    pub typed_by: Option<usize>,
+    /// When the page holding it was captured, which tells that page from every other the run was shown.
+    pub captured_at: DateTime,
+}
 
 impl Agent {
     /// Read `quotes` as the facts that answer the task, each off `capture` or else the latest of `earlier`, the pages
@@ -41,7 +50,7 @@ impl Agent {
         earlier: &[Capture],
         observation: &Observation,
         cited: Cited<'_>,
-    ) -> std::result::Result<QuotesRead, (Vec<String>, Vec<String>)> {
+    ) -> std::result::Result<Vec<QuoteRead>, (Vec<String>, Vec<String>)> {
         let Cited { quotes, ranging, pages, pictured } = cited;
         let mut missing = Vec::new();
         // The pages kept whole: the current one, and the earlier ones by their place in `earlier`.
@@ -58,14 +67,13 @@ impl Agent {
                 None => unshown.push(page.clone()),
             }
         }
-        // The note each quote is read into, in the quotes' order, for the claims that cite them.
-        let mut ids = Vec::new();
+        // What each quote is read off, in the quotes' order, for the claims that cite them.
+        let mut read = Vec::new();
         let mut current = Vec::new();
         let mut before: Vec<(usize, Vec<Fact>)> = Vec::new();
         // The fact is the evidence's text, which for a table row is the row under its header.
         let fact = |evidence: Evidence| Fact::read(&evidence.quote.clone(), evidence, FactReader::LlmQuote).answering();
         let notes = &state.notes;
-        let mut drafts = Vec::new();
         for quote in quotes {
             let typed_by = |evidence: &Evidence| notes.drafted_by_step(evidence, quote);
             let draft = |evidence: &Evidence| typed_by(evidence).is_some();
@@ -83,9 +91,9 @@ impl Agent {
                 latest = published.or(latest);
             }
             if let Some((at, evidence)) = latest {
-                drafts.push(typed_by(&evidence));
+                let (typed_by, captured_at) = (typed_by(&evidence), evidence.captured_at);
                 let fact = fact(evidence);
-                ids.push(crate::memory::fact_id(&fact));
+                read.push(QuoteRead { note: crate::memory::fact_id(&fact), typed_by, captured_at });
                 if at == earlier.len() {
                     whole_current |= ranging.contains(quote);
                     current.push(fact);
@@ -102,8 +110,8 @@ impl Agent {
                 // A chart's bars and a product drawn as an image are in no text layer: the driver read the value off the
                 // screenshot it took, as the invariant allows, and the evidence says so.
                 let fact = Fact::read_from_image(&self.mask(quote), &capture.url, observation.captured_at, png);
-                drafts.push(None);
-                ids.push(crate::memory::fact_id(&fact));
+                let note = crate::memory::fact_id(&fact);
+                read.push(QuoteRead { note, typed_by: None, captured_at: observation.captured_at });
                 current.push(fact);
             } else {
                 missing.push(quote.clone());
@@ -148,7 +156,7 @@ impl Agent {
         state.mark_read(observation);
         self.end_read(state, capture, current, compose);
         state.compose |= compose;
-        Ok(ids.into_iter().zip(drafts).collect())
+        Ok(read)
     }
 
     /// Rebuild the notes a stopped run's composer is given by replaying every page the run met, in the order it met

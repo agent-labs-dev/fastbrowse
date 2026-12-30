@@ -201,6 +201,13 @@ impl SiteFailure {
 }
 
 impl RunState {
+    /// Whether the page in front of the run is a 5xx answer while a send stands that the site answered with one: what
+    /// such a page says is not what became of the send.
+    pub fn on_failed_reply(&self, observation: &Observation) -> bool {
+        self.site_failure.as_ref().is_some_and(|failure| failure.sent)
+            && observation.response_status.is_some_and(|status| status >= 500)
+    }
+
     /// `stop`, the driver's own ending on the page at `url`, with a failure the site reported there or on a send carried
     /// as information: its kind and whether it can clear, which a harness reads to judge an interruption. An `error`
     /// over a status that cannot clear, such as a 404, reports no outage, so it keeps the driver's own rule.

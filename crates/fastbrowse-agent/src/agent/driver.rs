@@ -21,6 +21,7 @@ use fastbrowse_core::models::{
 };
 use fastbrowse_core::page::{Control, Observation, Saved, Unread};
 use fastbrowse_core::protocol::{SessionAction, SessionPage};
+use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,10 @@ pub(super) struct Chat {
     pub(super) answer: Option<WrittenAnswer>,
     /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
     pub(super) rests_on_typing: Option<Drafts>,
+    /// When each page of `shown` that is a failed reply (`RunState::on_failed_reply`) was captured.
+    failed_replies: Vec<DateTime>,
+    /// Whether every quote of the done being judged is off such a page. False when it quotes nothing.
+    pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
     pub(super) advised: HashSet<String>,
@@ -203,6 +208,16 @@ fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Op
         ". Reaching a limit ends the run and returns only what you have read into your notes, so read what the answer needs before then.\n"
     });
     Some(used)
+}
+
+impl RunState {
+    /// Keeps `capture`, of the page `observation` is, as the latest page shown to the driver.
+    pub(super) fn keep_shown(&mut self, capture: fastbrowse_core::page::Capture, observation: &Observation) {
+        if self.on_failed_reply(observation) {
+            self.chat.failed_replies.push(capture.captured_at);
+        }
+        self.chat.keep(capture);
+    }
 }
 
 impl Chat {
@@ -1577,7 +1592,7 @@ impl Agent {
         }
         state.notes.remember_shown(&capture, state.steps_changing_site());
         mark_cache(&mut state.chat.messages);
-        state.chat.keep(capture);
+        state.keep_shown(capture, observation);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
         let actions = Actions { record: state.chat.record.clone() };
@@ -1717,7 +1732,7 @@ impl Agent {
             state.chat.image.take().map(Image)
         };
         state.notes.remember_shown(&capture, state.steps_changing_site());
-        state.chat.keep(capture);
+        state.keep_shown(capture, observation);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
         let (downloads, downloads_told) = self.untold_downloads(state);
@@ -2029,6 +2044,7 @@ impl Agent {
                 }
                 state.chat.answer = None;
                 state.chat.rests_on_typing = None;
+                state.chat.rests_on_failed_reply = false;
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
@@ -2102,8 +2118,8 @@ impl Agent {
                         }
                     };
                     let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
-                    let note = |quote: &String| read_as(quote).map(|(id, _)| id.clone());
-                    let draft = |quote: &String| read_as(quote).and_then(|(_, typed_by)| *typed_by);
+                    let note = |quote: &String| read_as(quote).map(|read| read.note.clone());
+                    let draft = |quote: &String| read_as(quote).and_then(|read| read.typed_by);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
                     // The steps that typed all a claim quotes, or none when it quotes other page text too.
@@ -2118,6 +2134,8 @@ impl Agent {
                             .collect(),
                         quotes_page: typed_by(&quotes).is_none(),
                     });
+                    state.chat.rests_on_failed_reply = !read.is_empty()
+                        && read.iter().all(|read| state.chat.failed_replies.contains(&read.captured_at));
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)

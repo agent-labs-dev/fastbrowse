@@ -3034,6 +3034,50 @@ async fn test_done_on_a_5xx_reply_to_a_send_is_refused_as_the_site_failure() {
     assert!(refused.contains("give_up as site_failed"), "{refused}");
 }
 
+/// A form's send was answered 503 with "Your message has been sent", the run opened the form again, which loaded with 200,
+/// and its done quoted only the 503 page and ended complete (#1947). What that page says is no more the send's outcome
+/// once the run has left it, while a page that shows the message received is.
+#[tokio::test]
+async fn test_a_done_quoting_only_the_failed_reply_is_refused_after_the_form_is_opened_again() {
+    let url = "https://example.test/message";
+    let reply = Observation { response_status: Some(503), ..at(url, &[]) };
+    let form = Observation { response_status: Some(200), ..at(url, &[]) };
+    let page = |url: &str, text: &str, read_at: &str| Capture {
+        url: url.into(),
+        captured_at: serde_json::from_value(json!(read_at)).unwrap(),
+        ..capture(&[(BlockKind::Paragraph, text)])
+    };
+    let sent = "Your message has been sent.";
+    let received = "Received: Please restock the Paper Filters";
+    for (quotes, refused) in [(vec![sent], true), (vec![received], false), (vec![sent, received], false)] {
+        let jev = Arc::new(DoneCheckJev::new(Default::default(), 1.0, "done"));
+        let agent = Agent::new(Arc::new(FinishPage(form.clone())), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        state.output_intent = super::state::OutputIntent::Text;
+        state.history.push(executed(Some(Operation::Click), Some("Send"), true));
+        state.site_failure = Some(SiteFailure { sent: true, ..SiteFailure::http(url, 503, 0) });
+        state.keep_shown(page(url, sent, "2026-12-30T03:24:12Z"), &reply);
+        let outbox = Observation { response_status: Some(200), ..at("https://example.test/outbox", &[]) };
+        state.keep_shown(page(&outbox.url, received, "2026-12-30T03:24:14Z"), &outbox);
+        state.keep_shown(page(url, "Send the team a message.", "2026-12-30T03:24:16Z"), &form);
+        let claim = json!({"text": "The site answered the send.", "quotes": quotes, "pages": [], "tally": null, "within": null});
+        let done = super::driver::Act::Terminal(super::driver::TerminalAct::Done {
+            answer: vec![serde_json::from_value(claim).unwrap()],
+            numbered: false,
+            data: None,
+            cites: Vec::new(),
+        });
+        // A done that is not refused goes on to the answer's own checks, which this test scripts no reply for.
+        let _ = agent.dispatch(&mut state, &form, done, None, None).await;
+        let told: String = state.chat.notices.iter().map(|notice| notice.text().to_string()).collect();
+        assert_eq!(
+            told.contains("The site's reply to what the run sent reports a failure"),
+            refused,
+            "{quotes:?}: {told}"
+        );
+    }
+}
+
 /// An address the driver built stops being its own construction once a page links to it.
 #[test]
 fn test_a_page_linking_to_a_built_address_confirms_it() {
