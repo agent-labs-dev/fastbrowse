@@ -367,7 +367,7 @@ pub(super) enum Act {
 }
 
 impl Act {
-    /// The action as the model wrote it, for a note that names it: Rust's debug form showed the driver
+    /// The action as JSON, for a note that names it: Rust's debug form showed the driver
     /// `TypeSecret { id: "23", name: "username" }`, a shape it never writes.
     fn shown(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| format!("{self:?}"))
@@ -395,12 +395,36 @@ impl Act {
     }
 }
 
+/// The actions of a turn, each control's number held as the text a session host writes it as.
+///
+/// The schema asks for a number. Asked for a string beside lines that open `[25]`, a model whose reply no grammar holds
+/// to the schema copied the brackets, and nothing ran on that turn (#1903). A provider that does not hold a reply to the
+/// schema can still send them, or a fraction, so anything but a number the page can list fails the reply, which is asked
+/// for again. Digits sent as text name the same control, with the `*` that marks one as new or without.
+fn numbered<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Act>, D::Error> {
+    let mut actions = Vec::<Value>::deserialize(deserializer)?;
+    for action in &mut actions {
+        for field in ["id", "to"] {
+            let Some(id) = action.get_mut(field).filter(|id| !id.is_null()) else { continue };
+            let number = id.as_u64().or_else(|| id.as_str()?.trim_start_matches('*').parse().ok()).filter(|n| *n > 0);
+            let Some(number) = number else {
+                return Err(serde::de::Error::custom(format!(
+                    "{field} is the number the page lists a control by, not {id}"
+                )));
+            };
+            *id = Value::String(number.to_string());
+        }
+    }
+    actions.into_iter().map(|action| serde_json::from_value(action).map_err(serde::de::Error::custom)).collect()
+}
+
 #[derive(Debug, Deserialize)]
 struct Turn {
     /// What the last actions changed and what the model does next. Asked for before the actions: told only to act, the
     /// model clicked a datepicker's field again after its own Next had moved the popup to December, and asked first to
     /// say what changed it named the popup and picked its date (#1538).
     next: String,
+    #[serde(deserialize_with = "numbered")]
     actions: Vec<Act>,
 }
 
@@ -482,7 +506,11 @@ such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
 read_text and read_controls show. An id starting with `*` was not on \
-the page you last saw: it is what your last action opened or loaded. Controls in a layer drawn over the page, such \
+the page you last saw: it is what your last action opened or loaded. A control that takes no clicks is one the page's \
+style lets no pointer reach, as pages often show a choice they do not offer. When the task needs it and nothing its line \
+lists and no other step on the page opens it up, say in the answer that it takes no clicks, and never give what the page \
+shows for another choice as its own. \
+Controls in a layer drawn over the page, such \
 as a popup, menu or calendar a control opened, are listed under their own heading.
 
 Answer first with `next`: in one or two sentences, what your last actions changed on the page and what you will do \
@@ -660,6 +688,9 @@ impl ResponseSchema for Actions {
     fn json_schema(&self) -> Value {
         let string = json!({"type": "string"});
         let nullable = json!({"type": ["string", "null"]});
+        // A control's number, never text: text can carry the brackets its line shows the number in (#1903).
+        let control = json!({"type": "integer", "minimum": 1});
+        let control_or_null = json!({"type": ["integer", "null"], "minimum": 1});
         // A claim's schema refers to its parts' definitions, which are kept at the root, where its references point.
         let mut claim = fastbrowse_core::schema::json_schema(&WrittenClaim::ty());
         let mut defs = match claim.as_object_mut().and_then(|claim| claim.remove("$defs")) {
@@ -685,17 +716,17 @@ impl ResponseSchema for Actions {
             done.push(("cites", json!({"type": "array", "items": cite})));
         }
         let tools = [
-            Actions::tool("click", &[("id", string.clone())]),
-            Actions::tool("type", &[("id", string.clone()), ("text", string.clone())]),
-            Actions::tool("edit", &[("id", string.clone()), ("old", string.clone()), ("new", string.clone())]),
-            Actions::tool("type_secret", &[("id", string.clone()), ("name", string.clone())]),
-            Actions::tool("select", &[("id", string.clone()), ("option", string.clone())]),
-            Actions::tool("key", &[("id", string.clone()), ("key", string.clone())]),
-            Actions::tool("drag", &[("id", string.clone()), ("to", nullable.clone())]),
-            Actions::tool("upload", &[("id", string.clone()), ("file", string.clone())]),
-            Actions::tool("hover", &[("id", string.clone())]),
+            Actions::tool("click", &[("id", control.clone())]),
+            Actions::tool("type", &[("id", control.clone()), ("text", string.clone())]),
+            Actions::tool("edit", &[("id", control.clone()), ("old", string.clone()), ("new", string.clone())]),
+            Actions::tool("type_secret", &[("id", control.clone()), ("name", string.clone())]),
+            Actions::tool("select", &[("id", control.clone()), ("option", string.clone())]),
+            Actions::tool("key", &[("id", control.clone()), ("key", string.clone())]),
+            Actions::tool("drag", &[("id", control.clone()), ("to", control_or_null.clone())]),
+            Actions::tool("upload", &[("id", control.clone()), ("file", string.clone())]),
+            Actions::tool("hover", &[("id", control.clone())]),
             Actions::tool("switch_tab", &[("tab", string.clone())]),
-            Actions::tool("scroll", &[("id", nullable.clone()), ("down", json!({"type": "boolean"}))]),
+            Actions::tool("scroll", &[("id", control_or_null.clone()), ("down", json!({"type": "boolean"}))]),
             Actions::tool("goto", &[("url", string.clone())]),
             Actions::tool(
                 "read_text",
@@ -2414,13 +2445,18 @@ impl Agent {
             && !crate::policy::takes(target, decision.operation)
         {
             state.chat.queue.clear();
-            state.chat.notices.push(
-                Notice::new()
-                    .quoted(self, &act.shown())
-                    .rule(" was refused: that control does not take ")
-                    .operation(decision.operation)
-                    .rule("; use an operation its line lists."),
-            );
+            let refused = Notice::new()
+                .quoted(self, &act.shown())
+                .rule(" was refused: that control does not take ")
+                .operation(decision.operation);
+            state.chat.notices.push(if target.no_pointer == Some(true) {
+                refused.rule(
+                    ". The page's style lets no pointer reach it, as pages often show a choice that is not available. \
+                     Nothing covers it, so closing something will not help.",
+                )
+            } else {
+                refused.rule("; use an operation its line lists.")
+            });
             return Ok(None);
         }
         // The driver plans the save in the turn it types, so it sees what it typed only once that is posted. That the text
@@ -3010,6 +3046,17 @@ mod tests {
         ));
     }
 
+    /// Shown that the 1024 GB size takes no clicks, the driver gave the price of the size already chosen as its price in 17
+    /// of 20 replays of that turn, and in none of 20 when told this (#1954). It is told of the pointer alone: a key can still
+    /// work a control no pointer reaches, and its line lists one where it does.
+    #[test]
+    fn the_system_prompt_says_what_a_control_that_takes_no_clicks_means() {
+        assert!(SYSTEM.contains(
+            "nothing its line lists and no other step on the page opens it up, say in the answer that it takes no clicks, \
+             and never give what the page shows for another choice as its own."
+        ));
+    }
+
     /// Kept from opening a notification, 2 of 40 runs quoted its preview as if it were the whole text (#1874). Replayed
     /// on such turns, all 9 answers did so before, and 7 of 63 when told this.
     #[test]
@@ -3161,6 +3208,47 @@ mod tests {
             turn.actions[4],
             Act::Terminal(TerminalAct::GiveUp { status: GiveUp::NeedsLogin, reason: "wall".into() })
         );
+    }
+
+    /// A Claude model whose schema is stated in the prompt named `[25]` and `*[194]` where the id was a string (#1903).
+    #[test]
+    fn a_control_is_named_by_its_number() {
+        let schema = (Actions { record: None }).json_schema();
+        for tool in schema["properties"]["actions"]["items"]["anyOf"].as_array().unwrap() {
+            for field in ["id", "to"] {
+                if let Some(id) = tool["properties"].get(field) {
+                    let types = id["type"].as_array().cloned().unwrap_or_else(|| vec![id["type"].clone()]);
+                    assert!(types.contains(&json!("integer")) && !types.contains(&json!("string")), "{tool}");
+                }
+            }
+        }
+        let text = r#"{"next":"","actions":[{"tool":"click","id":25},{"tool":"drag","id":3,"to":4},
+            {"tool":"drag","id":3,"to":null},{"tool":"scroll","id":null,"down":true}]}"#;
+        let value = (Actions { record: None }).validate_json(text).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Turn>(value).unwrap().actions,
+            [
+                Act::Action(SessionAction::Click { id: "25".into() }),
+                Act::Action(SessionAction::Drag { id: "3".into(), to: Some("4".into()) }),
+                Act::Action(SessionAction::Drag { id: "3".into(), to: None }),
+                Act::Action(SessionAction::Scroll { id: None, down: true }),
+            ]
+        );
+    }
+
+    /// A reply no grammar holds to the schema passed with `"[25]"` or `-3`, and the turn's actions named no control.
+    #[test]
+    fn an_id_no_page_lists_fails_the_reply() {
+        let turn = |id: Value| {
+            serde_json::from_value::<Turn>(json!({"next": "", "actions": [{"tool": "click", "id": id}]}))
+                .map(|turn| turn.actions)
+        };
+        for id in [json!("[25]"), json!(2.5), json!(-3), json!(0), json!("Save"), json!([25])] {
+            assert!(turn(id.clone()).is_err(), "{id}");
+        }
+        for id in ["25", "*25"] {
+            assert_eq!(turn(json!(id)).unwrap(), turn(json!(25)).unwrap());
+        }
     }
 
     #[test]

@@ -1876,6 +1876,15 @@
       base.operations = [];
       delete base.next_page;
     }
+    // A size swatch styled out with `pointer-events: none` read as a live button, and every click on it was refused as
+    // covered by the box around it (#1954). A part of the control or of a checkbox's label that takes the
+    // pointer, or that label itself, still takes the click for it.
+    const unpointed = n => styleProperty(n, 'pointerEvents') === 'none';
+    if (!disabled && unpointed(e) && [...[...(nativeChoice(e) ? nativeLabels(e) : [])].flatMap(l => [l, ...descendants(l, '*')]), ...descendants(e, '*')].every(unpointed)) {
+      base.no_pointer = true;
+      // A key needs no point on the control; everything else is sent to one.
+      base.operations = base.operations.filter(o => o === 'enter' || o === 'press');
+    }
     controls.push(base);
   }
 
@@ -2187,8 +2196,8 @@
         // gains Hover beside Click, as one choice rather than a second control for the same element.
         if (hoverListened(e)) {
           const own = controlByElement.get(e);
-          // A disabled control offers nothing, Hover included.
-          if (own && !own.disabled && !own.operations.includes('hover')) own.operations.push('hover');
+          // A disabled control offers nothing, Hover included, and one that takes no pointer is never hovered.
+          if (own && !own.disabled && !own.no_pointer && !own.operations.includes('hover')) own.operations.push('hover');
         }
         continue;
       }

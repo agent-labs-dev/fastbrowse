@@ -430,8 +430,12 @@ fn control_description(control: &Control, shared: bool) -> Map<String, Value> {
     if control.offscreen {
         element.insert("offscreen".into(), true.into());
     }
-    for (key, marked) in [("required", control.required), ("invalid", control.invalid), ("disabled", control.disabled)]
-    {
+    for (key, marked) in [
+        ("required", control.required),
+        ("invalid", control.invalid),
+        ("disabled", control.disabled),
+        ("no_pointer", control.no_pointer),
+    ] {
         if marked == Some(true) {
             element.insert(key.into(), true.into());
         }

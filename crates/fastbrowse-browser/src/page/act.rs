@@ -966,6 +966,8 @@ impl CdpPage {
             "(() => {{ const e = window.__fastbrowse?.nodes.get({local_id}); \
              if (!e) return null; const rect = e.getBoundingClientRect(); {deep_hit}\
              const hit = deepHit(e.ownerDocument, rect.x + rect.width / 2, rect.y + rect.height / 2); \
+             if (hit && hit !== e && holds(hit, e) && \
+             e.ownerDocument.defaultView.getComputedStyle(e).pointerEvents === 'none') return 'unpointed'; \
              let cover = null; for (let node = hit; node && !cover; node = up(node)) \
              if (node.matches({obstructions})) cover = node; \
              if (!cover) for (let node = hit; node && node !== e.ownerDocument.body; node = up(node)) {{ \
@@ -983,6 +985,11 @@ impl CdpPage {
             obstructions = py_json(&Value::from(OBSTRUCTIONS)),
         );
         let mut detail = self.evaluate(session_id, &script).await.ok().filter(truthy);
+        // Named as covered by the box it sits in, a control the pointer passes through had the run closing banners
+        // that were nowhere near it (#1954).
+        if detail.as_ref().is_some_and(|detail| detail == "unpointed") {
+            return "Nothing covers the target: the page's style lets no pointer reach it.".into();
+        }
         // A frame drawn over the control keeps its controls in its own document, which a cross-origin frame does not
         // share: a full-window ad was reported with no controls, so recovery closed another ad and stayed covered.
         if let Some(Value::String(text)) = &detail
