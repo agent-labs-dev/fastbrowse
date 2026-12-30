@@ -363,7 +363,7 @@ Passing a cloud key and a CDP address together is an error.
 ### Recordings
 
 `record=Path("run.mp4")` writes captioned and plain videos, and needs ffmpeg. Both show the agent's cursor, which
-the page draws.
+the page draws. A long closing card shrinks to keep the task and outcome in the frame.
 
 ### A cloud browser that outlives a run
 

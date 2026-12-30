@@ -622,9 +622,9 @@ fn card_html(task: &str, result: &ResultCard, seconds: f64) -> String {
         })
         .collect();
     let mut card = format!(
-        "<meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-content:center;gap:28px;\
+        "<meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-content:center;overflow:hidden;\
          grid-template-columns:minmax(0,1fr);padding:0 8vw;background:#0d1117;color:#e6edf3;\
-         font:24px system-ui,sans-serif'>\
+         font:24px system-ui,sans-serif'><main style='display:grid;gap:28px;overflow-wrap:anywhere'>\
          <div style='color:#8b949e'>{}</div>\
          <div style='font-size:40px;font-weight:600'>{answer}</div>",
         html_escape(task)
@@ -633,7 +633,7 @@ fn card_html(task: &str, result: &ResultCard, seconds: f64) -> String {
         card.push_str(&format!("<div style='display:grid;gap:6px;color:#8b949e;font-size:20px'>{sources}</div>"));
     }
     card.push_str(&format!(
-        "<div style='color:{}'>{}</div></body>",
+        "<div style='color:{}'>{}</div></main></body>",
         outcome_colour(result),
         html_escape(&outcome_line(result, seconds))
     ));
@@ -643,9 +643,13 @@ fn card_html(task: &str, result: &ResultCard, seconds: f64) -> String {
 /// The evaluation that writes `card` into the freshly navigated blank document through native Document methods,
 /// so no page definition can intercept the open, write or close.
 fn card_script(card: &str) -> String {
+    // A centered card taller than the frame lost both the task and the outcome. Scale the whole grid about its
+    // center after layout so wrapping and the source rows stay together, leaving shorter cards at full size.
     format!(
         "(() => {{ const open = Document.prototype.open, write = Document.prototype.write, close = Document.prototype.close; \
-         open.call(document); write.call(document, {}); close.call(document); }})()",
+         open.call(document); write.call(document, {}); close.call(document); \
+         const card = document.querySelector('main'); const height = card.getBoundingClientRect().height; \
+         if (height > innerHeight) card.style.transform = 'scale(' + innerHeight / height + ')'; }})()",
         py_json(&json!(card))
     )
 }
