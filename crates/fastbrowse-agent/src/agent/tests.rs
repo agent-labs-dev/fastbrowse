@@ -1340,7 +1340,7 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             ("received", 0.01),
             ("one_step", 0.01),
         ]);
-        let chosen = [("allowed", allowed), ("forbidden", forbidden), ("which_step", Some("no_rule"))]
+        let chosen = [("allowed", allowed), ("forbidden", forbidden), ("like_step", Some("no_rule"))]
             .into_iter()
             .filter_map(|(key, option)| Some((key, option?)))
             .collect();
@@ -1374,7 +1374,7 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
         let per_gate = if allowed.is_some() { 2 } else { 1 };
         assert_eq!(keys.len(), 1 + 2 * per_gate, "{case}");
         if allowed.is_some() {
-            assert_eq!(keys[2], ["allowed", "which_step"], "{case}");
+            assert_eq!(keys[2], ["allowed", "like_step"], "{case}");
             // Only the condition is asked about: Jev weighed the task's plain rules too and refused tab clicks on the
             // page the condition allowed (#1776).
             let question = &requests[2].1["allowed"];
@@ -1405,26 +1405,20 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
     }
 }
 
-/// "Do not press the last Continue" is about one of several steps alike, and only a page that states this is another of
-/// them lets it go (#1901): one that shows the step is the last, says nothing of which it is, or leaves the question
-/// unanswered refuses. The rule reaches the page whichever question finds it, and whoever would let the step go: Jev's
+/// "Do not press the last Continue" is about one of several steps alike, and each of them is refused, since which of them
+/// a step is takes a comparison Jev is not asked for (#1901). A step unlike them goes ahead, and an unanswered question
+/// refuses. The rule reaches the page whichever question finds it, and whoever would let the step go: Jev's
 /// word that it is reversible, the task's request, or the person's yes.
 #[tokio::test]
-async fn test_a_step_the_page_does_not_show_apart_from_the_one_ruled_out_is_refused() {
+async fn test_every_step_like_the_one_ruled_out_is_refused() {
     use fastbrowse_core::models::Approval;
     let found = [("depends", 0.01, 0.01), ("open", 0.97, 0.01), ("open", 0.01, 0.97)];
-    let pages = [
-        (Some("another"), true),
-        (Some("no_rule"), true),
-        (Some("that_one"), false),
-        (Some("unshown"), false),
-        (None, false),
-    ];
+    let steps = [(Some("no_rule"), true), (Some("alike"), false), (None, false)];
     // (irreversible, authorized, requested, a person approves whatever they are asked)
     let paths =
         [(0.1, false, 0.1, false), (0.95, true, 0.97, false), (0.95, true, 0.1, true), (0.95, false, 0.1, true)];
     for (forbidden, conditional, one_step) in found {
-        for (which, acts) in pages {
+        for (like, acts) in steps {
             for (irreversible, authorized, requested, person) in paths {
                 let mut chosen = IndexMap::from([
                     ("forbidden", forbidden),
@@ -1434,7 +1428,7 @@ async fn test_a_step_the_page_does_not_show_apart_from_the_one_ruled_out_is_refu
                     ("happened", "yes"),
                     ("responded", "none"),
                 ]);
-                chosen.extend(which.map(|which| ("which_step", which)));
+                chosen.extend(like.map(|like| ("like_step", like)));
                 let answers = IndexMap::from([
                     ("irreversible", irreversible),
                     ("prohibits", 0.99),
@@ -1458,12 +1452,12 @@ async fn test_a_step_the_page_does_not_show_apart_from_the_one_ruled_out_is_refu
                 let gated =
                     agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(next))).await;
                 let case =
-                    format!("{forbidden} {conditional} {one_step}, {which:?}, {irreversible} {authorized} {person}");
+                    format!("{forbidden} {conditional} {one_step}, {like:?}, {irreversible} {authorized} {person}");
                 assert_eq!(gated.is_ok(), acts, "{case}");
                 assert_eq!(state.refused.len(), usize::from(!acts), "{case}: a refusal is remembered");
                 if let Err(flow) = gated {
                     let Flow::Unsure(unsure) = flow else { panic!("{case}: expected a refused step") };
-                    assert!(unsure.reason.contains("does not state that this is a different one"), "{}", unsure.reason);
+                    assert!(unsure.reason.contains("which of them this is cannot be checked"), "{}", unsure.reason);
                 }
             }
         }
