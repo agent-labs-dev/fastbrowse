@@ -517,7 +517,11 @@ async fn a_file_saved_twice_is_one_artifact() {
         serde_json::json!({"kind": "download", "name": name, "mime_type": "application/pdf", "size_bytes": 4,
             "sha256": "digest", "uri": format!("file:///downloads/{name}")})
     };
-    case["site"]["screens"]["later"]["saved"] = serde_json::json!([file("map.pdf"), file("map.pdf"), file("copy.pdf")]);
+    // The same bytes served a second time under another type are still the one stored file.
+    let mut retyped = file("map.pdf");
+    retyped["mime_type"] = "application/octet-stream".into();
+    case["site"]["screens"]["later"]["saved"] =
+        serde_json::json!([file("map.pdf"), file("map.pdf"), retyped, file("copy.pdf")]);
     let (outcome, _) = play(&case).await;
     assert_eq!(outcome["artifacts"], serde_json::json!([file("map.pdf"), file("copy.pdf")]), "{outcome}");
 }
