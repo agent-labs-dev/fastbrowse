@@ -56,7 +56,7 @@ from fastbrowse.evals.judge import OPENROUTER_MODEL, Jev, judge
 from fastbrowse.evals.local import fixture_server
 from fastbrowse.evals.mock import mock_site
 from fastbrowse.evals.mock_tasks import TASKS as MOCK_TASKS
-from fastbrowse.evals.mock_tasks import VISUAL_TASKS, MockTask
+from fastbrowse.evals.mock_tasks import VISUAL_TASKS, MockTask, told
 from fastbrowse.evals.replay import (
     JEV_MOUNT,
     LLM_MOUNT,
@@ -191,7 +191,11 @@ def fixture_site(task: BenchTask, proxy: str) -> Generator[tuple[str, Grader]]:
             if failure is None and mock.claims:
                 async with httpx.AsyncClient(timeout=60.0) as http:
                     failure = await judge(
-                        _jev(http, proxy), task=mock.task, answer=result.answer, data=result.data, claims=mock.claims
+                        _jev(http, proxy),
+                        task=mock.task,
+                        answer=told(mock, result),
+                        data=result.data,
+                        claims=mock.claims,
                     )
             return failure, extra
 

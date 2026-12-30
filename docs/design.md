@@ -738,7 +738,10 @@ A repeated download is the same name or address and the same bytes; a blob's fre
 The session lists every download it resolves (`Page::downloads`), and the driver is told each once, as a notice in its
 next turn, whichever action it landed during or between: an image has no text to show and a page script's export changes
 nothing on screen. The name is the page's, so it is quoted and escaped. A run is told only of files listed after it
-began. Each told file is kept in the run's own record, apart from its steps, which Jev and the answer check read. A
+began. When what its last actions did is reported and no file was listed since the last report, the driver is told those
+actions saved no file: a link to a text file or a page opens it in the tab, and told only where the link went, a driver
+asked to download it reported the address's name as the downloaded file. Each told file is kept in the run's own record,
+apart from its steps, which Jev and the answer check read; the composer's copy of that record says so when there are none. A
 `done` or `give_up` about to be accepted while a file is untold is held so the driver answers knowing it, once per
 step carried out, so a page that keeps saving cannot hold a run open. An external session's `give_up` is not held, as
 its reply has no page to tell the file on. A save counts as an action's progress only when it is new and came from an

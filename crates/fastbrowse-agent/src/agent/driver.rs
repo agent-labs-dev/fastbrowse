@@ -100,6 +100,9 @@ pub(super) struct Chat {
     pub(super) notices: Vec<Notice>,
     /// How many of the page's downloads the driver has been told of.
     pub(super) downloads_told: usize,
+    /// How many downloads the page had listed when the driver was last told what its actions did. Apart from
+    /// `downloads_told`, which a done held for a file moves on before the action that saved it is reported.
+    downloads_reported: usize,
     /// How many steps had been carried out when a done or give_up was last held for a download.
     pub(super) download_held: Option<usize>,
     /// Why the done just dispatched was refused, for `chat_loop` to tell one the driver repeats.
@@ -1450,7 +1453,7 @@ impl Agent {
         // it found it: kept, the browser's first turn went without the task, the secret names and the notices.
         let untold = (
             state.chat.messages.len(),
-            state.chat.reported,
+            (state.chat.reported, state.chat.downloads_reported),
             state.chat.secrets_told.clone(),
             state.chat.notices.clone(),
             state.chat.images_told,
@@ -1574,8 +1577,9 @@ impl Agent {
                 Err(error) => {
                     let (messages, reported, secrets_told, notices, images_told) = untold;
                     state.chat.messages.truncate(messages);
-                    (state.chat.reported, state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
-                        (reported, secrets_told, notices, images_told);
+                    (state.chat.reported, state.chat.downloads_reported) = reported;
+                    (state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
+                        (secrets_told, notices, images_told);
                     return Err(error);
                 }
             };
@@ -1867,7 +1871,9 @@ impl Agent {
         Ok(whole)
     }
 
-    /// One line per step the model has not been told of: what it did, and whether the page changed.
+    /// One line per step the model has not been told of: what it did, and whether the page changed. Then whether they
+    /// saved no file. A link to a text file or a page opens it in the tab, and told only where the link went, a driver
+    /// asked to download it named the file from the address and reported it downloaded (#1900).
     pub(super) fn results(&self, state: &mut RunState) -> Text {
         // Each line's words are code's and what it quotes is redacted, so a one-character secret blanks none of the
         // words (#1631).
@@ -1924,6 +1930,11 @@ impl Agent {
             out.push_rule("\n");
         }
         state.chat.reported = state.history.len();
+        let listed = self.page.downloads().len();
+        let before = std::mem::replace(&mut state.chat.downloads_reported, listed).max(self.seen().download_start);
+        if !out.is_empty() && listed <= before {
+            out.push_rule("These actions saved no file to the run's downloads.\n");
+        }
         out
     }
 

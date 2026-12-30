@@ -204,7 +204,8 @@ fn what_the_last_actions_did_keeps_its_words_under_a_one_character_secret() {
     let masked = agent.redactor().mask_text(&results);
     assert_eq!(
         masked,
-        "- click \"D[secret:pin]l[secret:pin]t[secret:pin]\": executed, the page changed; D[secret:pin]l[secret:pin]t[secret:pin]d th[secret:pin] row\n"
+        "- click \"D[secret:pin]l[secret:pin]t[secret:pin]\": executed, the page changed; D[secret:pin]l[secret:pin]t[secret:pin]d th[secret:pin] row\n\
+         These actions saved no file to the run's downloads.\n"
     );
 }
 
@@ -3171,6 +3172,19 @@ async fn test_a_give_up_after_a_failed_send_keeps_the_status_and_carries_the_sen
     );
 }
 
+/// The composer of a run that gave up because a link saved nothing was shown only that click, and wrote that the file
+/// was downloaded (#1900).
+#[test]
+fn the_runs_record_says_when_it_downloaded_no_file() {
+    let none = json!({"downloaded_files": "none"});
+    let mut state = run_state();
+    assert!(state.executed_steps().is_empty(), "a run that did nothing has no record");
+    state.history.push(executed(Some(Operation::Navigate), Some("https://example.test/june.txt"), true));
+    assert_eq!(state.executed_steps(), std::slice::from_ref(&none));
+    state.downloads.push("saved 'statement.txt'".into());
+    assert!(!state.executed_steps().contains(&none));
+}
+
 /// A file told before the first step, or after a wait, is still in the record the answer is checked against.
 #[tokio::test]
 async fn test_a_file_told_with_no_acting_step_is_still_in_the_runs_record() {
@@ -5966,7 +5980,8 @@ fn a_read_remembers_how_many_site_changing_steps_came_before_it() {
     state.record_read(&public, vec![after.clone()], false);
     let taken = |fact: &Fact| state.notes.steps_taken(fact.evidence.as_ref().unwrap());
     assert_eq!((taken(&before), taken(&after)), (Some(0), Some(2)));
-    assert_eq!(state.executed_steps().len(), 2);
+    let acted = state.executed_steps().iter().filter(|step| step.get("operation").is_some()).count();
+    assert_eq!(acted, 2);
 }
 
 /// Asked to check a page on a Pages preview, a run followed the page's store button to another site and ended blocked at
@@ -6476,7 +6491,8 @@ fn test_executed_steps_lists_only_acting_steps() {
         ..executed(Some(Operation::Click), Some("Create project"), true)
     });
     let steps = state.executed_steps();
-    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(steps[1], json!({"downloaded_files": "none"}));
     assert_eq!(steps[0]["target"], "Create project");
     assert_eq!(steps[0]["effect"], effect);
 }

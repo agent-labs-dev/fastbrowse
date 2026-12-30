@@ -373,10 +373,16 @@ impl RunState {
     }
 
     /// The steps this run carried out that act on a page, as the models deciding steps are shown them, then the files
-    /// it was told of.
+    /// it was told of, or that there were none: shown only the click on a link to a text file, the composer named that
+    /// file as downloaded in the answer of a run that gave up because nothing was (#1900). An address the run opened is
+    /// not among the steps, and it can be such a file too, so any step carried out brings the record.
     pub fn executed_steps(&self) -> Vec<serde_json::Value> {
         let steps = self.history.iter().filter(|entry| entry.changed_site()).map(HistoryEntry::shown);
-        steps.chain(self.download_records()).collect()
+        let mut steps: Vec<serde_json::Value> = steps.chain(self.download_records()).collect();
+        if !self.history.is_empty() && self.downloads.is_empty() {
+            steps.push(serde_json::json!({"downloaded_files": "none"}));
+        }
+        steps
     }
 
     /// The files the run was told of, as records beside its steps.
