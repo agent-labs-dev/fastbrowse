@@ -132,19 +132,20 @@ impl Agent {
         // form again, which loaded with 200, and completed quoting nothing but that page (#1947). A page found elsewhere
         // showing the result is still judged.
         let rests_on_failed_reply = state.chat.rests_on_failed_reply;
-        let send_failed = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
+        let send_failed = state.send_failed();
         // A later send that went through leaves no failure standing, and is not shown by the page of the one that failed.
         if rests_on_failed_reply && !send_failed {
             self.refuse(
                 state,
                 Notice::new().rule(
-                    "All it cites is a page the site served as a failure in reply to an earlier send, which does not \
-                     show what the task asks for done. Cite a page that shows the result of the send that went through.",
+                    "A claim or field in it cites only a page the site served as a failure in reply to an earlier send, \
+                     which does not show what the task asks for done. Cite a page that shows the result of the send \
+                     that went through, or leave that claim out.",
                 ),
             );
             return Ok(None);
         }
-        let failed_reply = rests_on_failed_reply || state.on_failed_reply(observation);
+        let failed_reply = rests_on_failed_reply || (send_failed && state.on_failed_reply(observation));
         let site_failed = failed_reply || self.site_failed(state, observation).await?;
         // A page reporting that the site failed is not where the task ends: the failure can clear, so the run is sent
         // back to retry it, or to give up, rather than complete on an error panel.
@@ -172,8 +173,9 @@ impl Agent {
             } else if send_failed {
                 "The site's reply to what the run sent reports a failure, so the task is not done and whether it went \
                 through is unknown: sending it again can make it twice. Look for its result where the site shows it and \
-                quote that, or, when it is nowhere to see, give_up as site_failed: a sign-in or other wall met while \
-                looking for it does not change that the site's failure is what stops the task."
+                quote that, with no claim or field citing only that reply, or, when it is nowhere to see, give_up as \
+                site_failed: a sign-in or other wall met while looking for it does not change that the site's failure is \
+                what stops the task."
             } else {
                 "The page reports that the site failed to deliver what was asked, so the task is not done from this page: \
                 open the page again with goto(its address), which loads it afresh, repeat the action that led to it, go \

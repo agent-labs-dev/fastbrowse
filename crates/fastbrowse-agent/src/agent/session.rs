@@ -7,9 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastbrowse_clients::validation::{Lines, jev_spend};
-use fastbrowse_core::models::{
-    BudgetResource, BudgetStop, FailureKind, Operation, RunResult, Status, StepOutcome, UntilCheck,
-};
+use fastbrowse_core::models::{Operation, RunResult, StepOutcome, UntilCheck};
 use fastbrowse_core::output_schema::OutputModel;
 use fastbrowse_core::page::{BrowserError, Observation};
 use fastbrowse_core::protocol::{
@@ -26,7 +24,6 @@ use super::notice::Notice;
 use super::state::{Flow, RunState};
 use super::{
     Agent, RunOptions, blocked_without_browser, browsing_spend, finishing, out_of_browsing_time, over_spend, state,
-    time_limit,
 };
 use crate::batches::Known;
 use crate::error::AgentError;
@@ -524,35 +521,8 @@ impl AgentSession {
         Ok(redacted)
     }
 
-    fn budget_result(&self, stop: Option<BudgetExceeded>) -> RunResult {
-        let notes = self.state.as_ref().map(|state| state.notes.clone()).unwrap_or_default();
-        match stop {
-            None => {
-                let limit = self.ledger.stated().max_seconds.unwrap_or_default();
-                let mut result = self.agent.partial_result(
-                    &notes,
-                    self.state.as_ref(),
-                    &self.ledger,
-                    Status::BudgetExceeded,
-                    Some(time_limit(limit)),
-                    Some(BudgetStop { resource: BudgetResource::Seconds, limit }),
-                );
-                result.failure_kind = Some("Budget/seconds".into());
-                result
-            }
-            Some(reached) => {
-                let mut result = self.agent.partial_result(
-                    &notes,
-                    self.state.as_ref(),
-                    &self.ledger,
-                    Status::BudgetExceeded,
-                    Some(reached.to_string()),
-                    Some(reached.budget.clone()),
-                );
-                result.failure_kind = Some(reached.failure_kind());
-                result
-            }
-        }
+    fn budget_result(&mut self, stop: Option<BudgetExceeded>) -> RunResult {
+        self.agent.out_of_budget(self.state.as_mut(), &self.ledger, stop)
     }
 
     async fn finalize_flow(&mut self, flow: Flow) -> RunResult {

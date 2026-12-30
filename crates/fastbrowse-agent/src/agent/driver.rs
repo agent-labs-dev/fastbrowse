@@ -140,7 +140,11 @@ pub(super) struct Chat {
     pub(super) rests_on_typing: Option<Drafts>,
     /// When each capture and screenshot of a failed reply (`RunState::mark_failed_reply`) was taken.
     pub(super) failed_replies: Vec<DateTime>,
-    /// Whether every page the done being judged cites is such a one, or it cites none while a failed send stands.
+    /// The documents those replies are, by `Observation::document_key`: gone back to after a later send went through, one
+    /// still says what the failed send's site said (`RunState::on_failed_reply`).
+    pub(super) failed_documents: HashSet<String>,
+    /// Whether some claim or cited field of the done being judged cites only such pages, or the done cites none while a
+    /// failed send stands.
     pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
@@ -1268,6 +1272,8 @@ impl Agent {
     /// Takes in the page the last step reached: what the step changed, the commit it sent, and the page's place in the run.
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
         self.note_effect(state, observation);
+        // Marked as it arrives: the send that clears the failure can come before the page is next shown.
+        state.mark_failed_reply(observation, observation.captured_at);
         let shown = std::mem::take(&mut state.sent_text);
         // What a failed reply says is not what became of the send, so no claim is given it to cite.
         if shown.iter().any(|piece| piece.added) && !state.on_failed_reply(observation) {
@@ -2044,7 +2050,7 @@ impl Agent {
                 }
                 state.chat.answer = None;
                 state.chat.rests_on_typing = None;
-                let mut cited_pages = Vec::new();
+                state.chat.rests_on_failed_reply = state.send_failed();
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
@@ -2073,10 +2079,7 @@ impl Agent {
                     );
                     state.chat.shown = earlier;
                     let read = match read {
-                        Ok(read) => {
-                            cited_pages = read.captured;
-                            read.quotes
-                        }
+                        Ok(read) => read,
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
@@ -2121,11 +2124,23 @@ impl Agent {
                             return Ok(None);
                         }
                     };
-                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read[at]);
+                    let read_as = |quote: &String| quotes.iter().position(|q| q == quote).map(|at| &read.quotes[at]);
                     let note = |quote: &String| read_as(quote).map(|read| read.note.clone());
                     let draft = |quote: &String| read_as(quote).and_then(|read| read.typed_by);
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
+                    // Each claim is judged on its own pages: a delivery claim quoting only the 503 page passed beside one
+                    // that counted over a page which loaded.
+                    let failed = &state.chat.failed_replies;
+                    let counted = |page: &String| pages.iter().position(|p| p == page).map(|at| read.pages[at]);
+                    let only_failed = |quoted: &[String], ranged: &[String]| {
+                        let quoted = quoted.iter().filter_map(read_as).map(|read| read.captured_at);
+                        let mut cited = quoted.chain(ranged.iter().filter_map(counted)).peekable();
+                        cited.peek().is_some() && cited.all(|captured_at| failed.contains(&captured_at))
+                    };
+                    state.chat.rests_on_failed_reply =
+                        answer.iter().any(|claim| only_failed(claim.quotes(), claim.pages()))
+                            || cited_fields.iter().any(|quoted| only_failed(quoted, &[]));
                     // The steps that typed all a claim quotes, or none when it quotes other page text too.
                     let typed_by = |quoted: &[String]| quoted.iter().map(draft).collect::<Option<Vec<usize>>>();
                     state.chat.rests_on_typing = (!quotes.is_empty()).then(|| Drafts {
@@ -2157,10 +2172,6 @@ impl Agent {
                         }
                     }
                 }
-                let send_failed = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
-                let failed = &state.chat.failed_replies;
-                state.chat.rests_on_failed_reply = (send_failed || !cited_pages.is_empty())
-                    && cited_pages.iter().all(|captured_at| failed.contains(captured_at));
                 let finished = self.finish(state, observation, until).await?;
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.

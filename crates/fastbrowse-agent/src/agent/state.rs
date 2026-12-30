@@ -202,19 +202,28 @@ impl SiteFailure {
 }
 
 impl RunState {
-    /// Whether the page in front of the run is a 5xx answer while a send stands that the site answered with one: what
-    /// such a page says is not what became of the send.
-    pub fn on_failed_reply(&self, observation: &Observation) -> bool {
+    /// Whether a send stands that the site answered with a 5xx.
+    pub fn send_failed(&self) -> bool {
         self.site_failure.as_ref().is_some_and(|failure| failure.sent)
-            && observation.response_status.is_some_and(|status| status >= 500)
+    }
+
+    /// Whether the page in front of the run is a 5xx answer met while such a send stood: what it says is not what became
+    /// of the send. The document stays one whatever the run does next, since a later send that goes through says nothing
+    /// of what the failed one's page claimed.
+    pub fn on_failed_reply(&self, observation: &Observation) -> bool {
+        self.chat.failed_documents.contains(&observation.document_key)
+            || (self.send_failed() && observation.response_status.is_some_and(|status| status >= 500))
     }
 
     /// Marks what was taken of the page `observation` is at `captured_at`, a capture or a screenshot, as showing a failed
-    /// reply when that page is one. It stays one whatever the run does next: a later send that goes through says
-    /// nothing of what the failed one's page claimed.
+    /// reply when that page is one, and its document with it.
     pub fn mark_failed_reply(&mut self, observation: &Observation, captured_at: DateTime) {
         if self.on_failed_reply(observation) {
             self.chat.failed_replies.push(captured_at);
+            // A page the browser gave no document identity is known only by when it was read.
+            if !observation.document_key.is_empty() {
+                self.chat.failed_documents.insert(observation.document_key.clone());
+            }
         }
     }
 
