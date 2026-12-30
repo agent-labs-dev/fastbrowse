@@ -29,6 +29,8 @@ pub(super) struct QuoteRead {
     pub note: String,
     /// The step that typed it, when it was cut from nothing but what the run typed.
     pub typed_by: Option<usize>,
+    /// When the page or screenshot it was cut from was taken, which tells that page from every other the run was shown.
+    pub captured_at: DateTime,
 }
 
 /// What a done was read off.
@@ -36,9 +38,8 @@ pub(super) struct QuoteRead {
 pub(super) struct DoneRead {
     /// Each quote, in the quotes' order.
     pub quotes: Vec<QuoteRead>,
-    /// When each page it cites, by a quote or whole, was captured, which tells that page from every other the run was
-    /// shown.
-    pub captured: Vec<DateTime>,
+    /// When each page it names whole was captured, in the pages' order.
+    pub pages: Vec<DateTime>,
 }
 
 impl Agent {
@@ -66,17 +67,22 @@ impl Agent {
         let mut unshown = Vec::new();
         // The current page is last, so it wins a tie among the captures of one address.
         let held: Vec<&str> = earlier.iter().map(|shown| shown.url.as_str()).chain([capture.url.as_str()]).collect();
+        let mut named = Vec::new();
         for page in pages {
             match latest_page(held.iter().copied(), page) {
-                Some(at) if at == earlier.len() => whole_current = true,
+                Some(at) if at == earlier.len() => {
+                    named.push(capture.captured_at);
+                    whole_current = true;
+                }
                 Some(at) => {
+                    named.push(earlier[at].captured_at);
                     whole_before.insert(at);
                 }
                 None => unshown.push(page.clone()),
             }
         }
         // What each quote is read off, in the quotes' order, for the claims that cite them.
-        let (mut read, mut captured) = (Vec::new(), Vec::new());
+        let mut read = Vec::new();
         let mut current = Vec::new();
         let mut before: Vec<(usize, Vec<Fact>)> = Vec::new();
         // The fact is the evidence's text, which for a table row is the row under its header.
@@ -99,10 +105,9 @@ impl Agent {
                 latest = published.or(latest);
             }
             if let Some((at, evidence)) = latest {
-                let typed_by = typed_by(&evidence);
-                captured.push(evidence.captured_at);
+                let (typed_by, captured_at) = (typed_by(&evidence), evidence.captured_at);
                 let fact = fact(evidence);
-                read.push(QuoteRead { note: crate::memory::fact_id(&fact), typed_by });
+                read.push(QuoteRead { note: crate::memory::fact_id(&fact), typed_by, captured_at });
                 if at == earlier.len() {
                     whole_current |= ranging.contains(quote);
                     current.push(fact);
@@ -119,8 +124,7 @@ impl Agent {
                 // A chart's bars and a product drawn as an image are in no text layer: the driver read the value off the
                 // screenshot it took, as the invariant allows, and the evidence says so.
                 let fact = Fact::read_from_image(&self.mask(quote), &capture.url, captured_at, png);
-                read.push(QuoteRead { note: crate::memory::fact_id(&fact), typed_by: None });
-                captured.push(captured_at);
+                read.push(QuoteRead { note: crate::memory::fact_id(&fact), typed_by: None, captured_at });
                 current.push(fact);
             } else {
                 missing.push(quote.clone());
@@ -129,8 +133,6 @@ impl Agent {
         if !missing.is_empty() || !unshown.is_empty() {
             return Err((missing, unshown));
         }
-        captured.extend(whole_before.iter().map(|at| earlier[*at].captured_at));
-        captured.extend(whole_current.then_some(capture.captured_at));
         // A page kept whole is read: its records are in the evidence, so one whose view was windowed to its viewport is
         // not read again.
         if whole_current {
@@ -167,7 +169,7 @@ impl Agent {
         state.mark_read(observation);
         self.end_read(state, capture, current, compose);
         state.compose |= compose;
-        Ok(DoneRead { quotes: read, captured })
+        Ok(DoneRead { quotes: read, pages: named })
     }
 
     /// Rebuild the notes a stopped run's composer is given by replaying every page the run met, in the order it met

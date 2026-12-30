@@ -43,7 +43,7 @@ use fastbrowse_core::models::{
 };
 use fastbrowse_core::page::{BrowserError, Control, Observation, Page};
 use fastbrowse_core::safety::{CredentialField, Redactor, credential_field, origin_of, secret_allowed, wall_kind};
-use fastbrowse_core::telemetry::{Ledger, Trace};
+use fastbrowse_core::telemetry::{BudgetExceeded, Ledger, Trace};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
@@ -367,33 +367,7 @@ impl Agent {
             };
             let ended = match outcome {
                 Ok(ended) => ended,
-                Err(None) => {
-                    let limit = ledger.stated().max_seconds.unwrap_or_default();
-                    let notes = slot.as_ref().map(|state| state.notes.clone()).unwrap_or_default();
-                    let mut result = self.partial_result(
-                        &notes,
-                        slot.as_ref(),
-                        &ledger,
-                        Status::BudgetExceeded,
-                        Some(time_limit(limit)),
-                        Some(BudgetStop { resource: BudgetResource::Seconds, limit }),
-                    );
-                    result.failure_kind = Some(BROWSING_TIME.into());
-                    (result, false, false)
-                }
-                Err(Some(reached)) => {
-                    let notes = slot.as_ref().map(|state| state.notes.clone()).unwrap_or_default();
-                    let mut result = self.partial_result(
-                        &notes,
-                        slot.as_ref(),
-                        &ledger,
-                        Status::BudgetExceeded,
-                        Some(reached.to_string()),
-                        Some(reached.budget.clone()),
-                    );
-                    result.failure_kind = Some(reached.failure_kind());
-                    (result, false, false)
-                }
+                Err(reached) => (self.out_of_budget(slot.as_mut(), &ledger, reached), false, false),
             };
             requested_frame = slot.as_ref().is_some_and(|state| state.output_intent.attaches_screenshot());
             changed = slot.as_ref().and_then(|state| finishing::changed_fields(&state.history));
@@ -654,6 +628,31 @@ impl Agent {
         Box::pin(self.run_loop(state, options.output_schema.as_deref(), options.until.as_ref())).await
     }
 
+    /// The result of a run cut short wherever it was, by its clock or, when `reached` names one, by another limit.
+    fn out_of_budget(
+        &self,
+        state: Option<&mut RunState>,
+        ledger: &Ledger,
+        reached: Option<BudgetExceeded>,
+    ) -> RunResult {
+        let (kind, error, budget) = match reached {
+            Some(reached) => (reached.failure_kind(), reached.to_string(), reached.budget),
+            None => {
+                let limit = ledger.stated().max_seconds.unwrap_or_default();
+                (BROWSING_TIME.into(), time_limit(limit), BudgetStop { resource: BudgetResource::Seconds, limit })
+            }
+        };
+        // Reached while a done was judged, it leaves what that done read in the notes, as a stop does.
+        let state = state.map(|state| {
+            state.forget_failed_replies();
+            &*state
+        });
+        let notes = state.map(|state| state.notes.clone()).unwrap_or_default();
+        let mut result = self.partial_result(&notes, state, ledger, Status::BudgetExceeded, Some(error), Some(budget));
+        result.failure_kind = Some(kind);
+        result
+    }
+
     /// The result of a run a step stopped: the error the loop raised, as the status it means.
     async fn stopped(&self, flow: Flow, mut state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
         // A limit reached while a done was judged leaves what it read in the notes.
@@ -910,8 +909,10 @@ impl Agent {
         let start = self.seen().artifact_start;
         let artifacts = self.page.artifacts();
         let screenshots = self.seen().screenshot_artifacts.clone();
-        // A file saved again is the same stored file, listed once.
-        let artifacts = crate::memory::unique(artifacts.into_iter().skip(start).chain(screenshots));
+        // A file saved again is the same stored file, listed once, whatever type the site served it as that time.
+        let mut stored = HashSet::new();
+        let mut artifacts: Vec<_> = artifacts.into_iter().skip(start).chain(screenshots).collect();
+        artifacts.retain(|artifact| stored.insert((artifact.uri.clone(), artifact.sha256.clone())));
         RunResult {
             browser: None,
             retryable: false,
