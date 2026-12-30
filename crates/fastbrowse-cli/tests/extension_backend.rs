@@ -524,6 +524,9 @@ async fn a_pdf_is_kept_and_its_tab_stays_with_the_run() {
         let observation = page.observe().await.unwrap_or_else(|error| panic!("{path}: {error}"));
         assert_eq!(observation.title, shown, "{path}");
         assert!(observation.viewport_text.contains(&text), "{path}: {}", observation.viewport_text);
+        let capture = page.capture().await.unwrap_or_else(|error| panic!("{path}: {error}"));
+        let file = capture.blocks.iter().find(|block| block.source_id.starts_with("download/")).expect("file block");
+        assert!(file.complete_source, "{path}: the server sent all of it: {:?}", file.heading_path);
         let outcomes: Vec<Saved> = session.downloads().into_iter().map(|download| download.outcome).collect();
         assert_eq!(outcomes, [Saved::Kept], "{path}: a redirect to the file is not a file of its own");
         session.close().await.expect("close");
