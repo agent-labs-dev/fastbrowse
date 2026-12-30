@@ -195,6 +195,10 @@
     "fingerprint": "b6ec61ecb7f0a792",
     "version": 8
   },
+  "mock-inline-download": {
+    "version": 3,
+    "fingerprint": "3a5753f543cbec8e"
+  },
   "mock-invoice-export": {
     "fingerprint": "f390cb827c3b2720",
     "version": 3
@@ -214,6 +218,10 @@
   "mock-notification-open": {
     "version": 1,
     "fingerprint": "a7f0c2831763597b"
+  },
+  "mock-notifications-cut-short": {
+    "version": 2,
+    "fingerprint": "d59848cbd27aee6b"
   },
   "mock-notifications-unread": {
     "version": 3,

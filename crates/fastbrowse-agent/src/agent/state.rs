@@ -297,6 +297,11 @@ impl Held {
     }
 }
 
+/// A file the run saved or refused, as a record beside its steps.
+pub(crate) fn download_record(line: &str) -> serde_json::Value {
+    serde_json::json!({"operation": "download", "effect": line})
+}
+
 /// A step the gate refused, with the page it was on and what it would have done, as the gate states a step to Jev.
 #[derive(Debug, Clone)]
 pub(crate) struct RefusedStep {
@@ -450,7 +455,7 @@ impl RunState {
 
     /// The files the run was told of, as records beside its steps.
     pub fn download_records(&self) -> impl Iterator<Item = serde_json::Value> {
-        self.downloads.iter().map(|line| serde_json::json!({"operation": "download", "effect": line}))
+        self.downloads.iter().map(|line| download_record(line))
     }
 
     /// Counts the step just sent as a commit the run made when it sent one and was executed: only a commit opens the

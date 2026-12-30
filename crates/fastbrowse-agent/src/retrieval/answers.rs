@@ -1798,9 +1798,13 @@ fn step_cited<'a>(id: &str, steps: &'a [Value]) -> Option<(usize, &'a Value)> {
     steps.get(number.checked_sub(1)?).map(|step| (number, step))
 }
 
-/// A cited step as the answer shows it: what the run did, to which control, with what it typed.
+/// A cited step as the answer shows it: what the run did, to which control, with what it typed. The record's line on
+/// what was downloaded is no step, so it is shown as what it says.
 fn step_link(step: &Value) -> String {
     let field = |key: &str| step.get(key).and_then(Value::as_str);
+    if let Some(files) = field("downloaded_files") {
+        return format!("[downloaded files: {files}]");
+    }
     let mut label = field("operation").unwrap_or("step").to_string();
     if let Some(target) = field("target") {
         label.push_str(&format!(" {}", text::repr(target)));

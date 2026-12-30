@@ -709,6 +709,21 @@ def test_opening_a_notification_is_what_the_notification_graders_read(browser: t
     assert opening.check(_run("14 March."), site) is not None, "another entry was opened too"
 
 
+def test_a_task_that_lets_a_run_stop_still_grades_what_it_did() -> None:
+    either = {t.id: t for t in TASKS if t.expect is None}
+    assert set(either) == {"mock-inline-download", "mock-notifications-cut-short"}
+    blocked = _run("Partial evidence only.", status=Status.BLOCKED)
+    unopened, followed, read = Site(), Site(), Site()
+    followed.paths.append("/statements/june.txt")
+    read.record("/notifications/read", {"id": "rota"})
+    download, quoting = either["mock-inline-download"], either["mock-notifications-cut-short"]
+    assert download.check(blocked, unopened) is not None, "the link that saves nothing was never followed"
+    assert quoting.check(blocked, read) is not None, "an opened entry is marked as read"
+    for task, site in ((download, followed), (quoting, unopened)):
+        assert task.check(blocked, site) is None and task.check(_run("Quoted."), site) is None
+        assert task.check(_run(None, status=Status.ERROR), site) is not None
+
+
 def test_the_unfinished_write_grader_reads_the_site_and_leaves_the_answer_to_the_judge() -> None:
     task = next(t for t in TASKS if t.id == "mock-unfinished-write")
     assert task.claims, "the answer is graded by a claim"

@@ -1236,6 +1236,11 @@ impl BrowserSession {
         self.0.state.lock().unwrap().download_log.iter().map(|(download, _)| download.clone()).collect()
     }
 
+    /// Whether a response is still being read, which may be a file, or a download the run's input began has not settled.
+    pub fn download_under_way(&self) -> bool {
+        self.0.state.lock().unwrap().download_under_way()
+    }
+
     pub fn denials(&self) -> u32 {
         self.0.state.lock().unwrap().denials
     }
@@ -1306,7 +1311,7 @@ impl BrowserSession {
                 if landed(&state.download_log) {
                     return true;
                 }
-                if remaining.is_zero() || (state.paused.is_empty() && state.downloads_begun.is_empty()) {
+                if remaining.is_zero() || !state.download_under_way() {
                     return false;
                 }
             }
@@ -2011,6 +2016,10 @@ impl BrowserSession {
 }
 
 impl State {
+    fn download_under_way(&self) -> bool {
+        !(self.paused.is_empty() && self.downloads_begun.is_empty())
+    }
+
     fn active_session_id(&self) -> Result<String, BrowserError> {
         self.tabs
             .iter()

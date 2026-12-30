@@ -1,5 +1,6 @@
 //! The loop's pure helpers and small state transitions. Whole chat-driven runs are in tests/chat_driver.rs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fastbrowse_core::BoxFuture;
@@ -13,8 +14,8 @@ use fastbrowse_core::models::{
     FactReader, LLMPurpose, Limits, Operation, Status, StepOutcome, StepResult,
 };
 use fastbrowse_core::page::{
-    ActResult, Action, BlockKind, BrowserError, Capture, Control, Failure, Media, Observation, Page, PageResult,
-    SourceField,
+    ActResult, Action, BlockKind, BrowserError, Capture, Control, Download, Failure, Media, Observation, Page,
+    PageResult, Saved, SourceField,
 };
 use fastbrowse_core::py::{dump::Dump, sha256_hex};
 use fastbrowse_core::telemetry::{Ledger, Trace};
@@ -200,11 +201,12 @@ fn what_the_last_actions_did_keeps_its_words_under_a_one_character_secret() {
         }))
         .unwrap(),
     );
-    let results = agent.results(&mut state);
+    let results = agent.results(&mut state, &agent.saving());
     let masked = agent.redactor().mask_text(&results);
     assert_eq!(
         masked,
-        "- click \"D[secret:pin]l[secret:pin]t[secret:pin]\": executed, the page changed; D[secret:pin]l[secret:pin]t[secret:pin]d th[secret:pin] row\n"
+        "- click \"D[secret:pin]l[secret:pin]t[secret:pin]\": executed, the page changed; D[secret:pin]l[secret:pin]t[secret:pin]d th[secret:pin] row\n\
+         These actions have saved no file to the run's downloads so far.\n"
     );
 }
 
@@ -3376,6 +3378,116 @@ async fn test_a_give_up_after_a_failed_send_keeps_the_status_and_carries_the_sen
     assert!(
         matches!(&result, Err(Flow::Stop(stop)) if stop.status == Status::NeedsLogin && stop.retryable && stop.rule == "SiteFailure/http-503"),
         "{result:?}"
+    );
+}
+
+/// A page that only lists what it saved.
+#[derive(Default)]
+struct Saves {
+    listed: Mutex<Vec<Download>>,
+    under_way: AtomicBool,
+}
+
+impl Page for Saves {
+    fn artifacts(&self) -> Vec<Artifact> {
+        Vec::new()
+    }
+
+    fn downloads(&self) -> Vec<Download> {
+        self.listed.lock().unwrap().clone()
+    }
+
+    fn download_under_way(&self) -> bool {
+        self.under_way.load(Ordering::SeqCst)
+    }
+
+    fn observe(&self) -> BoxFuture<'_, PageResult<Observation>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn document_changed<'a>(&'a self, _: &'a Observation) -> BoxFuture<'a, PageResult<bool>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn navigate<'a>(&'a self, _: &'a str, _: Option<&'a str>) -> BoxFuture<'a, PageResult<()>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn capture(&self) -> BoxFuture<'_, PageResult<Capture>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn act<'a>(&'a self, _: &'a Action, _: &'a Observation) -> BoxFuture<'a, PageResult<ActResult>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn redrawn<'a>(&'a self, _: &'a Observation, _: f64, _: Option<&'a str>) -> BoxFuture<'a, PageResult<bool>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn screenshot(&self) -> BoxFuture<'_, PageResult<Vec<u8>>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn withhold_frames(&self, _: bool) {}
+
+    fn address(&self) -> BoxFuture<'_, PageResult<String>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn response_status(&self) -> BoxFuture<'_, PageResult<Option<i64>>> {
+        unreachable!("only the list of files is read")
+    }
+
+    fn lifecycle_mark(&self) -> u64 {
+        unreachable!("only the list of files is read")
+    }
+
+    fn wait_for_lifecycle(&self, _: u64, _: f64) -> BoxFuture<'_, bool> {
+        unreachable!("only the list of files is read")
+    }
+}
+
+/// The composer of a run that gave up because a link saved nothing was shown only that click, and wrote that the file
+/// was downloaded (#1900). The record is the page's own list: a file saved by the last step before a stop, which the
+/// driver was never told of, was recorded as none.
+#[test]
+fn the_runs_record_says_what_it_downloaded_by_the_pages_own_list() {
+    let page = Arc::new(Saves::default());
+    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    assert!(agent.run_record(&state).is_empty(), "a run that did nothing has no record");
+    state.history.push(executed(Some(Operation::Navigate), Some("https://example.test/june.txt"), true));
+    assert_eq!(agent.run_record(&state), [json!({"downloaded_files": "none"})]);
+    page.under_way.store(true, Ordering::SeqCst);
+    let coming = json!({"downloaded_files": "none so far, and one may still be downloading"});
+    assert_eq!(agent.run_record(&state), [coming]);
+    page.listed.lock().unwrap().push(Download { name: "statement.txt".into(), outcome: Saved::Kept, unread: None });
+    let kept = json!({"operation": "download", "effect": "saved 'statement.txt'"});
+    assert_eq!(agent.run_record(&state), std::slice::from_ref(&kept), "untold");
+    let (untold, count) = agent.untold_downloads(&state, &page.downloads());
+    agent.told_downloads(&mut state, untold, count);
+    assert_eq!(agent.run_record(&state), [kept], "told, and recorded once");
+}
+
+/// The line that says nothing was downloaded is the run's record, not a step: a claim resting on it was published as
+/// "The release notes file was not downloaded. [step]".
+#[test]
+fn an_answer_citing_that_nothing_was_downloaded_shows_that_record() {
+    let page = Arc::new(Saves::default());
+    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(Vec::new())), Arc::new(ScriptedLLM));
+    let mut state = run_state();
+    state.history.push(executed(Some(Operation::Click), Some("Release notes"), true));
+    let claim = crate::retrieval::Claim::new("The file was not downloaded.", vec!["s2".into()]);
+    let linked = |state: &super::state::RunState| {
+        let steps = agent.run_record(state);
+        crate::retrieval::assemble_answer(std::slice::from_ref(&claim), &state.notes, &steps).linked_answer
+    };
+    assert_eq!(linked(&state), "The file was not downloaded. [downloaded files: none]");
+    page.under_way.store(true, Ordering::SeqCst);
+    assert_eq!(
+        linked(&state),
+        "The file was not downloaded. [downloaded files: none so far, and one may still be downloading]"
     );
 }
 
@@ -9638,11 +9750,11 @@ fn action_feedback_reports_observed_time_across_waits() {
         let mut action = executed(Some(operation), Some("Start"), false);
         action.timing = Some((start, at(200)));
         state.history.push(action);
-        agent.results(&mut state);
+        agent.results(&mut state, &agent.saving());
         let mut wait = executed(Some(Operation::Wait), None, true);
         wait.timing = Some((at(1500), at(5000)));
         state.history.push(wait);
-        let text = agent.redactor().mask_text(&agent.results(&mut state));
+        let text = agent.redactor().mask_text(&agent.results(&mut state, &agent.saving()));
         assert!(text.contains("step took 3500 ms"), "{text}");
         assert!(text.contains(&format!("5000 ms since the {} step began", operation.as_str())), "{text}");
     }

@@ -290,7 +290,7 @@ async def run_mock_task(
             task, base_url + task.start, cdp_url, downloads, secrets, limits, task.attachments
         )
         failure = task.check(result, site)
-        if failure is None and isinstance(result, RunResult) and result.status is not task.expect:
+        if failure is None and task.expect is not None and result.status is not task.expect:
             failure = f"status {result.status.value}, expected {task.expect.value}"
         if failure is None and task.claims:
             failure = await _judge_claims(task, result, None)
@@ -303,7 +303,7 @@ async def run_mock_task(
             "arm": "fastbrowse",
             "category": "mock",
             "suite": suite,
-            "expected_status": task.expect.value,
+            "expected_status": None if task.expect is None else task.expect.value,
             "providers": route,
             "events": events,
         } | (

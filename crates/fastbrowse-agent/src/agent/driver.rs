@@ -19,7 +19,7 @@ use fastbrowse_core::models::{
     Image, ImagesHeldReason, LLMPurpose, Operation, RunResult, SourceControl, Status, Steer, StepChoice, StepOutcome,
     UntilCheck,
 };
-use fastbrowse_core::page::{Control, Observation, Saved, Unread};
+use fastbrowse_core::page::{Control, Download, Observation, Saved, Unread};
 use fastbrowse_core::protocol::{SessionAction, SessionPage};
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use super::Agent;
 use super::notice::Notice;
 use super::render::{page_text, render_view};
-use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop};
+use super::state::{FailureCause, Flow, RunState, SiteFailure, Step, Stop, download_record};
 use super::states_nothing;
 use crate::error::AgentError;
 use crate::policy::{Commit, Decision, Given};
@@ -68,6 +68,12 @@ pub(super) struct Drafts {
     pub(super) quotes_page: bool,
 }
 
+/// The page's downloads at one moment: those listed, and whether one may still be on its way.
+pub(super) struct Saving {
+    under_way: bool,
+    listed: Vec<Download>,
+}
+
 /// The conversation a run holds with the driver model.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chat {
@@ -101,6 +107,9 @@ pub(super) struct Chat {
     pub(super) notices: Vec<Notice>,
     /// How many of the page's downloads the driver has been told of.
     pub(super) downloads_told: usize,
+    /// How many downloads the page had listed when the driver was last told what its actions did. Apart from
+    /// `downloads_told`, which a done held for a file moves on before the action that saved it is reported.
+    downloads_reported: usize,
     /// How many steps had been carried out when a done or give_up was last held for a download.
     pub(super) download_held: Option<usize>,
     /// Why the done just dispatched was refused, for `chat_loop` to tell one the driver repeats.
@@ -558,8 +567,9 @@ carried out once every field it names holds what it gives, with that control lef
 text is self-contained, read alone with its own quotes, so it names the record its values belong to, and is one \
 sentence unless a value it gives whole is longer. A passage the task asks to be told, such as a comment, a \
 description or a message, is written in text whole, from its first word to its last, however long: its subject, its \
-opening or a summary of it does not give it. When the page shows only part of such a passage, as a list that cuts a \
-preview short does, open it to read it whole where the task allows that. Where it does not, text gives the part shown \
+opening or a summary of it does not give it. The user sees nothing of the run but text: once no way is left to \
+something the task asks for, text says in words what was not done or not read. When the page shows only part of such a \
+passage, as a list that cuts a preview short does, open it to read it whole where the task allows that. Where it does not, text gives the part shown \
 and then says in words that the rest is not shown: the dots a page ends a preview with do not say it. Write every value in text, numbers in digits. \
 quotes are the passages of text it rests on, from the current page or any page shown to you before, each copied \
 exactly, one per passage. For a document title, quote the title itself as the decoded JSON string. \
@@ -1198,8 +1208,7 @@ impl Agent {
     /// Each file the run saved or refused that the driver has not been told of, as the notice that tells it and the
     /// line its history keeps, with the count [`Self::told_downloads`] records once the notices are sent. They come
     /// from the page's own list, so one that lands between two actions, or during another, is still told.
-    pub(super) fn untold_downloads(&self, state: &RunState) -> (Vec<(Notice, String)>, usize) {
-        let downloads = self.page.downloads();
+    pub(super) fn untold_downloads(&self, state: &RunState, downloads: &[Download]) -> (Vec<(Notice, String)>, usize) {
         let from = state.chat.downloads_told.max(self.seen().download_start);
         let untold = downloads.get(from..).unwrap_or_default();
         let told = untold
@@ -1248,7 +1257,7 @@ impl Agent {
     /// knowing it. Held once per step carried out: a page that keeps saving cannot hold the run open, and what lands
     /// past that is still recorded.
     pub(super) fn hold_for_downloads(&self, state: &mut RunState, ending: &'static str) -> bool {
-        let (downloads, count) = self.untold_downloads(state);
+        let (downloads, count) = self.untold_downloads(state, &self.page.downloads());
         if downloads.is_empty() {
             return false;
         }
@@ -1487,7 +1496,7 @@ impl Agent {
         // it found it: kept, the browser's first turn went without the task, the secret names and the notices.
         let untold = (
             state.chat.messages.len(),
-            state.chat.reported,
+            (state.chat.reported, state.chat.downloads_reported),
             state.chat.secrets_told.clone(),
             state.chat.notices.clone(),
             state.chat.images_told,
@@ -1545,7 +1554,8 @@ impl Agent {
         if let Some(used) = budget_used(&state.ledger, state.compose) {
             content.push(&used);
         }
-        let results = self.results(state);
+        let saving = self.saving();
+        let results = self.results(state, &saving);
         if !results.is_empty() {
             content.push_rule("What your last actions did:\n");
             content.push(&results);
@@ -1560,7 +1570,7 @@ impl Agent {
         for notice in state.chat.notices.drain(..) {
             notice.write_into(&mut content);
         }
-        let (downloads, downloads_told) = self.untold_downloads(state);
+        let (downloads, downloads_told) = self.untold_downloads(state, &saving.listed);
         for (notice, _) in &downloads {
             notice.write_into(&mut content);
         }
@@ -1611,8 +1621,9 @@ impl Agent {
                 Err(error) => {
                     let (messages, reported, secrets_told, notices, images_told) = untold;
                     state.chat.messages.truncate(messages);
-                    (state.chat.reported, state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
-                        (reported, secrets_told, notices, images_told);
+                    (state.chat.reported, state.chat.downloads_reported) = reported;
+                    (state.chat.secrets_told, state.chat.notices, state.chat.images_told) =
+                        (secrets_told, notices, images_told);
                     return Err(error);
                 }
             };
@@ -1691,7 +1702,8 @@ impl Agent {
                 notices.push(text.to_string());
             }
         }
-        let results = self.results(state);
+        let saving = self.saving();
+        let results = self.results(state, &saving);
         let results_text = results.as_str().trim();
         if !results_text.is_empty() {
             notices.push(format!("What your last actions did:\n{results_text}"));
@@ -1773,7 +1785,7 @@ impl Agent {
         state.keep_shown(capture, observation);
         state.chat.seen =
             observation.controls.iter().map(|control| (observation.document_key.clone(), control.id.clone())).collect();
-        let (downloads, downloads_told) = self.untold_downloads(state);
+        let (downloads, downloads_told) = self.untold_downloads(state, &saving.listed);
         for (notice, _) in &downloads {
             let mut line = Text::default();
             notice.write_into(&mut line);
@@ -1904,8 +1916,38 @@ impl Agent {
         Ok(whole)
     }
 
-    /// One line per step the model has not been told of: what it did, and whether the page changed.
-    pub(super) fn results(&self, state: &mut RunState) -> Text {
+    /// The page's downloads as they stand, read once for a turn: told from two readings, a file that settled between them
+    /// was named as saved beside a line that none was. Whether one is on its way is read first, so a file that settles
+    /// before the list is read is on it.
+    pub(super) fn saving(&self) -> Saving {
+        let under_way = self.page.download_under_way();
+        Saving { under_way, listed: self.page.downloads() }
+    }
+
+    /// What the run did, as the composer and the answer check are shown it: its steps, each file it saved or refused,
+    /// told to the driver or not, and whether there are none. Shown only the click on a link to a text file, the composer
+    /// named that file as downloaded in the answer of a run that gave up because nothing was (#1900). An address the run
+    /// opened is not among the steps, and it can be such a file too, so any step carried out brings the record.
+    pub(super) fn run_record(&self, state: &RunState) -> Vec<Value> {
+        let saving = self.saving();
+        let mut record = state.executed_steps();
+        let (untold, _) = self.untold_downloads(state, &saving.listed);
+        record.extend(untold.iter().map(|(_, line)| download_record(line)));
+        if !state.history.is_empty() && state.downloads.is_empty() && untold.is_empty() {
+            record.push(json!({"downloaded_files": if saving.under_way {
+                "none so far, and one may still be downloading"
+            } else {
+                "none"
+            }}));
+        }
+        record
+    }
+
+    /// One line per step the model has not been told of: what it did, and whether the page changed. Then whether they
+    /// have saved no file, or one may still be on its way. A link to a text file or a page opens it in the tab, and told
+    /// only where the link went, a driver asked to download it named the file from the address and reported it
+    /// downloaded (#1900).
+    pub(super) fn results(&self, state: &mut RunState, saving: &Saving) -> Text {
         // Each line's words are code's and what it quotes is redacted, so a one-character secret blanks none of the
         // words (#1631).
         let mut out = Text::default();
@@ -1961,6 +2003,15 @@ impl Agent {
             out.push_rule("\n");
         }
         state.chat.reported = state.history.len();
+        let listed = saving.listed.len();
+        let before = std::mem::replace(&mut state.chat.downloads_reported, listed).max(self.seen().download_start);
+        if !out.is_empty() && listed <= before {
+            out.push_rule(if saving.under_way {
+                "These actions have saved no file to the run's downloads yet, and one may still be downloading.\n"
+            } else {
+                "These actions have saved no file to the run's downloads so far.\n"
+            });
+        }
         out
     }
 
@@ -3168,6 +3219,14 @@ mod tests {
         assert!(SYSTEM.contains("give_up as site_failed once retrying has not cleared it"));
         assert!(SYSTEM.contains("sending it again can make it twice"));
         assert!(SYSTEM.contains("Your status is the run's status"));
+    }
+
+    /// Of nine recorded answers that quoted cut-off previews bare, most said "truncated" in `next`, which no person reads
+    /// (#1874). An answer naming a file the run never saved left that out of text the same way (#1900).
+    #[test]
+    fn the_driver_is_told_the_user_sees_only_text() {
+        assert!(SYSTEM.contains("The user sees nothing of the run but text"));
+        assert!(SYSTEM.contains("text says in words what was not done or not read"));
     }
 
     /// Asked to fill a form in for review, the driver took the Next to the form's second step for the control the task

@@ -2337,6 +2337,10 @@ impl Page for CdpPage {
         self.session.downloads()
     }
 
+    fn download_under_way(&self) -> bool {
+        self.session.download_under_way()
+    }
+
     fn keep_capture<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, PageResult<Option<Artifact>>> {
         Box::pin(async move {
             let sink = &self.session.0.artifact_sink;
