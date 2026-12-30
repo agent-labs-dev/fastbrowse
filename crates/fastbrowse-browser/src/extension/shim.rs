@@ -96,6 +96,9 @@ enum Route {
 struct Tabs {
     /// Tabs this run holds a debugger attachment to.
     attached: HashMap<i64, TabInfo>,
+    /// Tabs Chrome detached or closed. A tab in neither can still have a session: the extension attaches a popup, and
+    /// its first request can be paused, before it reports the popup.
+    gone: HashSet<i64>,
     /// Child sessions a tab's own auto-attach reported, by the tab they belong to.
     children: HashMap<String, i64>,
     discover: bool,
@@ -237,7 +240,7 @@ impl Relay {
         // A tab Chrome detached has no session left. Relayed, a command to it failed as a page mid-navigation does, so a
         // wait for that page to load asked again until its time was up (#1945).
         let known = match tab_of_top_session(session) {
-            Some(tab) => tabs.attached.contains_key(&tab).then_some(Route::Tab(tab)),
+            Some(tab) => (!tabs.gone.contains(&tab)).then_some(Route::Tab(tab)),
             None => tabs.children.get(session).map(|tab| Route::Child { tab: *tab, session: session.to_owned() }),
         };
         known.ok_or_else(|| format!("No session with given id: {session}"))
@@ -336,7 +339,9 @@ impl Relay {
                             )
                         })?;
                         let info = tab_info(&got);
-                        self.tabs.lock().unwrap().attached.insert(tab, info.clone());
+                        let mut tabs = self.tabs.lock().unwrap();
+                        tabs.gone.remove(&tab);
+                        tabs.attached.insert(tab, info.clone());
                         info
                     }
                 };
@@ -520,6 +525,7 @@ impl Relay {
                 let known = {
                     let mut tabs = self.tabs.lock().unwrap();
                     tabs.children.retain(|_, owner| *owner != tab);
+                    tabs.gone.insert(tab);
                     tabs.attached.remove(&tab).is_some()
                 };
                 if known {
@@ -534,7 +540,11 @@ impl Relay {
                 }
             }
             "tabRemoved" => {
-                let known = self.tabs.lock().unwrap().attached.remove(&tab).is_some();
+                let known = {
+                    let mut tabs = self.tabs.lock().unwrap();
+                    tabs.gone.insert(tab);
+                    tabs.attached.remove(&tab).is_some()
+                };
                 if known {
                     self.emit("Target.targetDestroyed", json!({"targetId": target_id(tab)}), None);
                 }
@@ -804,13 +814,6 @@ mod tests {
         }
     }
 
-    /// A relay whose run holds tab 7.
-    fn relay_with_tab(out: mpsc::UnboundedSender<String>) -> Arc<Relay> {
-        let relay = relay_to(out);
-        relay.tabs.lock().unwrap().attached.insert(7, TabInfo::default());
-        Arc::new(relay)
-    }
-
     fn frame(url: &str) -> Value {
         json!({"event": "cdp", "tabId": 7, "method": "Page.frameRequestedNavigation", "params": {"frameId": "F", "url": url}})
     }
@@ -889,7 +892,7 @@ mod tests {
     #[tokio::test]
     async fn a_native_navigation_denial_keeps_its_kind_through_the_relay() {
         let (out, mut to_extension) = mpsc::unbounded_channel();
-        let relay = relay_with_tab(out);
+        let relay = Arc::new(relay_to(out));
         let commanding = tokio::spawn({
             let relay = relay.clone();
             async move {
@@ -916,7 +919,7 @@ mod tests {
     /// Answer the one operation `method` sends to the extension with `error`, and return the CDP reply.
     async fn failed_reply(session: Option<&str>, method: &str, error: &str) -> Value {
         let (out, mut to_extension) = mpsc::unbounded_channel();
-        let relay = if session.is_some() { relay_with_tab(out) } else { Arc::new(relay_to(out)) };
+        let relay = Arc::new(relay_to(out));
         let mut message = json!({"id": 42, "method": method, "params": {"url": "https://example.test/"}});
         if method == "Target.attachToTarget" {
             message["params"] = json!({"targetId": target_id(7)});
@@ -973,12 +976,29 @@ mod tests {
     #[tokio::test]
     async fn a_detached_tab_answers_as_a_session_that_is_gone_and_is_asked_nothing_more() {
         let (out, mut to_extension) = mpsc::unbounded_channel();
-        let relay = relay_with_tab(out);
+        let relay = Arc::new(relay_to(out));
         assert_eq!(relay.event(&serde_json::from_str(DETACHED).unwrap()), None);
         let command = json!({"id": 42, "sessionId": top_session(7), "method": "Page.getFrameTree"});
         let reply = relay.command(command).await;
         assert_eq!(reply["error"]["code"], SESSION_NOT_FOUND, "{reply}");
         assert!(to_extension.try_recv().is_err(), "a command reached a tab the run no longer holds");
+    }
+
+    /// The extension turns a popup's interception on before it reports the popup, so the popup's first request can be
+    /// paused before the run knows the tab. Refused as a tab that is gone, the request was never let go.
+    #[tokio::test]
+    async fn a_request_paused_before_its_popup_is_reported_is_let_go() {
+        let (out, mut to_extension) = mpsc::unbounded_channel();
+        let relay = Arc::new(relay_to(out));
+        let paused = json!({"event": "cdp", "tabId": 8, "method": "Fetch.requestPaused", "params": {"requestId": "r"}});
+        assert_eq!(relay.event(&paused), None);
+        let command = json!({"id": 42, "sessionId": top_session(8), "method": "Fetch.continueRequest",
+            "params": {"requestId": "r"}});
+        let commanding = tokio::spawn(relay.command(command));
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(5), to_extension.recv()).await;
+        commanding.abort();
+        let sent: Value = serde_json::from_str(&sent.expect("the command was not relayed").unwrap()).unwrap();
+        assert_eq!((sent["tabId"].as_i64(), sent["method"].as_str()), (Some(8), Some("Fetch.continueRequest")));
     }
 
     #[tokio::test]

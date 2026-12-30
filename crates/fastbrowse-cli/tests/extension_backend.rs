@@ -444,7 +444,7 @@ async fn a_run_drives_a_tab_through_the_extension() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Serves an inline PDF at `/map.pdf` and the pages that frame, embed or link to it.
+/// Serves an inline PDF at `/map.pdf`, the pages that frame, embed or link to it, and an export that redirects to it.
 fn serve_pdf() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -458,7 +458,10 @@ fn serve_pdf() -> u16 {
             while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
                 line.clear();
             }
-            let (mime, body): (&str, &[u8]) = match request.split_whitespace().nth(1).unwrap_or("/") {
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let status = if path == "/export" { "302 Found\r\nlocation: /map.pdf" } else { "200 OK" };
+            let (mime, body): (&str, &[u8]) = match path {
+                "/export" => ("application/pdf", b""),
                 "/map.pdf" => ("application/pdf", include_bytes!("../../fastbrowse-browser/tests/fixtures/wind.pdf")),
                 "/frame" => {
                     ("text/html", b"<title>Framed</title><h1>Around the map</h1><iframe src=/map.pdf></iframe>")
@@ -467,7 +470,7 @@ fn serve_pdf() -> u16 {
                 _ => ("text/html", b"<title>Links</title><a href=/map.pdf>Open the map</a>"),
             };
             let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 body.len()
             );
             let _ = stream.write_all(&[head.as_bytes(), body].concat());
@@ -493,7 +496,9 @@ async fn a_pdf_is_kept_and_its_tab_stays_with_the_run() {
     let record = browser.record().await;
     let base = format!("http://127.0.0.1:{}", serve_pdf());
     let text = format!("[Downloaded file: map.pdf from {base}/map.pdf]\nFairbanks Wind");
-    for (path, shown) in [("/map.pdf", ""), ("/links", "Links"), ("/frame", "Framed"), ("/embed", "Embedded")] {
+    for (path, shown) in
+        [("/map.pdf", ""), ("/export", ""), ("/links", "Links"), ("/frame", "Framed"), ("/embed", "Embedded")]
+    {
         let (session, page) = open(&record, "pdf", &root.join("kept")).await;
         page.navigate(&format!("{base}{path}"), None).await.unwrap_or_else(|error| panic!("{path}: {error}"));
         if path == "/links" {
@@ -506,6 +511,8 @@ async fn a_pdf_is_kept_and_its_tab_stays_with_the_run() {
         let observation = page.observe().await.unwrap_or_else(|error| panic!("{path}: {error}"));
         assert_eq!(observation.title, shown, "{path}");
         assert!(observation.viewport_text.contains(&text), "{path}: {}", observation.viewport_text);
+        let outcomes: Vec<Saved> = session.downloads().into_iter().map(|download| download.outcome).collect();
+        assert_eq!(outcomes, [Saved::Kept], "{path}: a redirect to the file is not a file of its own");
         session.close().await.expect("close");
     }
 
