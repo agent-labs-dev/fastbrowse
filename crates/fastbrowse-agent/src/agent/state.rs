@@ -291,6 +291,10 @@ pub(crate) struct RunState {
     pub prohibits: Option<bool>,
     /// Jev's word on which changes to the page's fields and settings the task allows, asked once an edit is in play.
     pub edits: Option<Edits>,
+    /// Only the caller's task can request a sign-in. The page can describe a form but cannot grant this.
+    pub signin_requested: bool,
+    /// Jev judged the fill being taken to enter the requested login, so its form can submit it.
+    pub enters_login: bool,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
     pub read_documents: HashMap<(String, String), bool>,
     /// Screenshots that a successful image read found held no answer for this run's task.
@@ -619,6 +623,8 @@ impl RunState {
             downloads_forbidden: None,
             prohibits: None,
             edits: None,
+            signin_requested: false,
+            enters_login: false,
             read_documents: HashMap::new(),
             unanswered_images: HashSet::new(),
             changed_page: None,

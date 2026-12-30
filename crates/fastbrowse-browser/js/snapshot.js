@@ -1502,17 +1502,17 @@
     // HTMLInputElement where a method string belongs and `JSON.stringify` threw on React's circular fiber, which ended
     // the run as a browser error; a value that is not text is no more use to a caller than none.
     const shown = v => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
-    const semantics = JSON.stringify({
+    const semantics = {
       label: shown(submit ? labelOf(submit) : labelOf(form)),
       method: shown(submit?.getAttribute('formmethod') || form.method),
-      action: shown(submit?.getAttribute('formaction') || form.action),
+      action: shown(submit?.hasAttribute('formaction') ? submit.formAction : form.action),
       text: shown(innerTextOf(form)),
-    });
+    };
     return { disabled, semantics };
   });
   const submitSemantics = e => {
     const facts = submitFacts(e);
-    return facts && !facts.disabled ? facts.semantics : null;
+    return facts ? JSON.stringify({ ...facts.semantics, disabled: facts.disabled || undefined }) : null;
   };
 
   const framePath = doc => {
@@ -1746,6 +1746,7 @@
       frame_origin: e.ownerDocument.location.origin,
       frame_path: framePath(e.ownerDocument),
       form_id: fieldScope(source),
+      // A login can enable its button only after a fill. Keep its destination visible before then.
       submit_semantics: submitSemantics(e),
     };
     const group = fieldGroup(source);

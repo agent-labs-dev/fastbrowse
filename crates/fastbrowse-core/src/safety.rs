@@ -176,7 +176,11 @@ fn describe_control(
         && (matches!(operation, Operation::Enter | Operation::Press)
             || (operation == Operation::Click && control.role == "button"))
     {
-        instructions.push_rule("The action submits this form: ");
+        if serde_json::from_str::<Value>(semantics).is_ok_and(|s| s["disabled"] == true) {
+            instructions.push_rule("The form submission is currently disabled: ");
+        } else {
+            instructions.push_rule("The action submits this form: ");
+        }
         instructions.push_plain(semantics);
         instructions.push_rule("\n");
     }
@@ -1026,25 +1030,55 @@ pub const PERSONAL_AUTOCOMPLETE: [&str; 31] = [
     "transaction-",
 ];
 
-/// Whether the page declares that `control` takes a secret, a credential, a payment or a personal detail, from its input
-/// type and HTML autofill tokens. A read-only task fills none of these, so Jev is not asked.
+/// Whether the page declares that `control` takes a secret, a credential, a payment or a personal detail.
 pub fn declares_personal(control: &Control) -> bool {
-    if control.sensitive
+    control.sensitive
         || matches!(control.input_type.as_deref(), Some("password" | "email" | "tel"))
         || asks_for_credentials(control)
-    {
-        return true;
-    }
+        || personal_autocomplete(control, false)
+}
+
+fn personal_autocomplete(control: &Control, except_login: bool) -> bool {
     let tokens = control.autocomplete.as_deref().unwrap_or("").to_lowercase();
     let tokens: Vec<&str> = text::split(&tokens).collect();
     let order_address = tokens.iter().any(|token| matches!(*token, "shipping" | "billing"));
     tokens.into_iter().any(|token| {
+        if except_login && !order_address && (SIGN_IN_AUTOCOMPLETE.contains(&token) || matches!(token, "email" | "tel"))
+        {
+            return false;
+        }
         PERSONAL_AUTOCOMPLETE.iter().any(|name| match name.strip_suffix('-') {
             Some(_) => token.starts_with(name),
             None => token == *name,
         }) || (order_address && matches!(token, "postal-code" | "country" | "country-name"))
             || (order_address && token.starts_with("address-"))
     })
+}
+
+/// Every control of `control`'s form, itself included. None for a control outside any form.
+pub fn form_controls<'a>(control: &Control, controls: &'a [Control]) -> Vec<&'a Control> {
+    let same_form = |c: &&Control| (&c.frame_id, &c.form_id) == (&control.frame_id, &control.form_id);
+    if control.form_id.is_some() { controls.iter().filter(same_form).collect() } else { Vec::new() }
+}
+
+/// Whether `form` can be a login: at most one password, and no declared payment, new credential or other personal
+/// field, whatever the page labels it. An account name can take an ordinary text field. A field outside any form has
+/// nothing beside it to read, so it is no login.
+pub fn possible_login(form: &[&Control]) -> bool {
+    !form.is_empty()
+        && form.iter().filter(|field| is_password(field)).count() <= 1
+        && !form.iter().any(|field| personal_autocomplete(field, true))
+}
+
+/// Read each submission's destination as the browser resolved it against its document base.
+pub fn form_destinations(form: &[&Control]) -> Vec<String> {
+    form.iter()
+        .filter_map(|field| field.submit_semantics.as_deref())
+        .map(|route| {
+            let sends = serde_json::from_str::<Value>(route).unwrap_or_default();
+            origin_of(sends["action"].as_str().unwrap_or_default())
+        })
+        .collect()
 }
 
 /// Which option a multiple select's choice toggles and whether that adds or removes it. Unstated, every option of the

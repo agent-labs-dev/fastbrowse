@@ -172,6 +172,9 @@ before they are sent, so a sign-in that redirects through another origin needs i
 not the network, and a scoped run sends no frames and cannot `record`.
 `env` in `Fastbrowse.start` adds to the environment the process inherits.
 
+For a read-only run that needs a login, ask for sign-in in the task and supply `secrets` scoped to the login
+origin. Leave `authorization.irreversibleActions` off.
+
 ## Platforms
 
 There is no binary for Alpine or another musl system, and none for a platform outside the five. There

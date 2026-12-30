@@ -14,10 +14,10 @@ use fastbrowse_core::safety::{
     ALLOWED, DONE, EDITS_ALLOWED, EDITS_NONE, EDITS_READ_ONLY, EDITS_REQUESTED_ONLY, HAPPENED, LATER_VALUES, MET,
     NO_RESPONSE_AWAITED, NOT_MET, RESPONDED, Reach, allowed_question, asks_for_credentials, changes_credentials,
     conditional_question, control_action, declared_facts, declares_personal, downloads_question, edit_fact,
-    edits_question, forbidden_question, happened_question, holds_unsent, irreversible_question, kept_question,
-    lasting_question, leaves_question, may_be_irreversible, met_question, origin_of, page_description,
-    prohibits_question, reach, received_question, requested_question, resolve_secret, responded_question,
-    shows_only_question, starts_download, toggle_fact, values_question,
+    edits_question, forbidden_question, form_controls, form_destinations, happened_question, holds_unsent,
+    irreversible_question, kept_question, lasting_question, leaves_question, may_be_irreversible, met_question,
+    origin_of, page_description, possible_login, prohibits_question, reach, received_question, requested_question,
+    resolve_secret, responded_question, shows_only_question, starts_download, submits, toggle_fact, values_question,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value as JsonValue, json};
@@ -28,7 +28,7 @@ use super::helpers::{caller_link, describe, dialog_question, earlier_text_fact, 
 use super::seeing::cards;
 use super::state::{Edits, Flow, Held, OutputIntent, RunState, Step, Stop, Unsure};
 use crate::memory::Notes;
-use crate::policy::{Commit, Decision, Given, HistoryEntry, screenshot_reference};
+use crate::policy::{Commit, Decision, Form, Given, HistoryEntry, screenshot_reference};
 use crate::verification::{page_state, page_verdict_state};
 
 /// Why a conditional commit is refused when the page does not show its condition met, by which of Jev's answers
@@ -194,6 +194,52 @@ fn changes_value_question(control: &Control, key: &str) -> NoulQuestion {
              changing it.",
         ),
     )
+}
+
+fn signin_requested_question() -> NoulQuestion {
+    NoulQuestion::new(
+        Text::default().rule(
+            "Does `task` explicitly ask the agent to sign in to an existing account, even if the work after signing \
+             in is read-only?",
+        ),
+        Some("The caller asks the agent to sign in, using a supplied login if needed."),
+        Some(
+            "The task only asks to read, mentions a login, assumes an existing session, or forbids using credentials.",
+        ),
+    )
+}
+
+/// A task can ask for a login without asking for registration or any of the changes another form makes.
+fn signin_question(action: &Text) -> NoulQuestion {
+    NoulQuestion::new(
+        Text::default().rule(UNTRUSTED).rule("\nThe agent is about to ").then(action).rule(
+            "Is this solely entering or submitting the supplied login for the existing account and site requested by \
+             `task`? Judge the field and form by what they do, with the form's other fields and the page's address. \
+             A label alone cannot authorize it.",
+        ),
+        Some(
+            "It enters the account name, password or verification code that was saved or that `task` states, or submits \
+             those credentials only to start that session.",
+        ),
+        Some(
+            "It signs up, changes or resets credentials, signs out, enters payment or other personal details, sends \
+             a secret elsewhere, makes another change, conflicts with the task, or is unclear.",
+        ),
+    )
+}
+
+/// The page's address and the other controls of a login form, for Jev to tell a login from a registration, a consent or
+/// a payment by. All of it is the page's own, so it is quoted as data.
+fn login_form_facts(target: &Control, form: &[&Control], url: &str) -> Text {
+    let mut facts = Text::default().rule("The page's address is ").quoting(&text::repr(url)).rule(".\n");
+    for field in form.iter().filter(|field| field.id != target.id) {
+        facts.push_rule("Its form also holds a ");
+        facts.push_plain(&text::repr(field.input_type.as_deref().unwrap_or(&field.role)));
+        facts.push_rule(" labelled ");
+        facts.push_plain(&text::repr(&field.label));
+        facts.push_rule(".\n");
+    }
+    facts
 }
 
 fn page_question(task: &str, question: &str, criteria: IndexMap<String, JsonValue>) -> Question {
@@ -732,12 +778,13 @@ impl Agent {
 
     /// Refuse an action that changes a value on the page when the task does not allow it: every edit when the task rules
     /// out changing anything (#838), an edit the task does not ask for when it asks for some and rules out the rest
-    /// (#879), and, when the task is read-only, everything but a choice the page needs to show what was asked for.
+    /// (#879), and, when the task is read-only, everything but a requested sign-in or a choice needed for a lookup.
     ///
     /// An unsaved toggle is reversible, so the irreversible gate lets it through. Authorization does not lift this
     /// either, for the reason it does not lift the download rule. A button, link, dialog or address is judged by that
     /// gate, which under a task that is read-only or rules out changes refuses what commits or what the site keeps.
     async fn limit_changes(&self, state: &mut RunState, observation: &Observation, decision: &Decision) -> Step<Reach> {
+        state.enters_login = false;
         let operation = decision.operation;
         let reach = step_reach(observation, decision);
         if reach == Reach::Nothing {
@@ -754,6 +801,13 @@ impl Agent {
         let Some(control) = decision.target.as_ref().filter(|_| judged) else {
             return Ok(reach);
         };
+        let raw = self.raw_target(control);
+        // A fetched page takes no typing and declares neither a form nor an origin, so a requested sign-in is judged once
+        // the fill has opened a browser.
+        if restricted && state.signin_requested && operation == Operation::Fill && self.page.over_http() {
+            return Ok(reach);
+        }
+        let login = restricted && self.may_enter_login(state, observation, decision, &raw, reach);
         if restricted {
             let limit =
                 if edits == Edits::ReadOnly { "the task is read-only" } else { "the task rules out changing anything" };
@@ -771,7 +825,7 @@ impl Agent {
                 }
                 Some(Given::Seconds(_)) | None => false,
             };
-            if secret || declares_personal(&self.raw_target(control)) {
+            if !login && (secret || declares_personal(&raw)) {
                 let why = format!("enters a secret, credential, payment or personal detail, and {limit}");
                 self.refuse_once(state, observation, decision, &describe(control), &why).await?;
                 return Ok(reach);
@@ -790,8 +844,9 @@ impl Agent {
             questions.insert("changes_value".into(), Question::Noul(changes_value_question(control, key)));
         }
         let mut prohibited = None;
-        // When every change is ruled out, only a search box or a chord that may change no value is left to ask about.
-        if edits != Edits::Forbidden || reach == Reach::Search || chord.is_some() {
+        // When every change is ruled out, only a search box, a chord that may change no value or a requested sign-in is
+        // left to ask about.
+        if edits != Edits::Forbidden || reach == Reach::Search || chord.is_some() || login {
             // The text as the driver wrote it, never as typed: a written address is masked, as the task Jev reads is,
             // and both sides are redacted here too, as the question leaves the run. A fetched page reads no values, so
             // it states no current value rather than an empty one.
@@ -811,7 +866,7 @@ impl Agent {
                 }
                 _ => Text::default(),
             };
-            self.ask_about_edit(edits, reach, decision, control, &observation.controls, &fact, &mut questions);
+            self.ask_about_edit(edits, reach, decision, control, observation, &fact, login, &mut questions);
             // No irreversible gate follows a fill or a select, so a step the task forbids only in some state of the page
             // is checked here. A click and a key press are checked there. What the task forbids outright is part of the
             // read-only question: asked apart, "read-only" alone read as forbidding a look-up's postcode and filter.
@@ -826,6 +881,68 @@ impl Agent {
         Ok(reach)
     }
 
+    /// Whether `target`'s form can be the login a saved secret is for: its page and everywhere it sends what it holds are
+    /// the same origin, which `allowed` accepts. Read from the page as it is, as masking could hide what a field declares.
+    fn login_form(&self, observation: &Observation, target: &Control, allowed: impl Fn(&str) -> bool) -> bool {
+        let raw = self.raw();
+        let controls = raw.as_ref().map_or(&observation.controls, |raw| &raw.controls);
+        let form = form_controls(target, controls);
+        let origin = self.target_origin(target);
+        let destinations = form_destinations(&form);
+        possible_login(&form)
+            && allowed(&origin)
+            && !destinations.is_empty()
+            && destinations.iter().all(|destination| destination == &origin)
+    }
+
+    /// Whether a click or Enter sends a login this run entered. Only the form it filled can, and an earlier submission
+    /// consumes that evidence.
+    fn submits_login(&self, state: &RunState, observation: &Observation, decision: &Decision) -> bool {
+        let Some(target) = decision.target.as_ref() else { return false };
+        if !state.signin_requested
+            || !matches!(decision.operation, Operation::Click | Operation::Enter)
+            || !submits(decision.operation, target)
+            || !self.login_form(observation, target, |origin| !self.secret_names(origin).is_empty())
+        {
+            return false;
+        }
+        let form = Form::of(observation, target);
+        let here = form_controls(target, &observation.controls);
+        let mut fills =
+            state.history.iter().rev().filter(|entry| entry.form == form).take_while(|e| e.submitted.is_none());
+        fills.any(|entry| entry.filled_login && here.iter().any(|c| entry.control_id.as_ref() == Some(&c.id)))
+    }
+
+    /// Whether a fill can be part of the sign-in the task asks for: a saved login for the field's own origin, or, on an
+    /// origin that has one, an account name or code the task itself writes out. A masked field takes only a saved
+    /// login. Jev still judges it.
+    fn may_enter_login(
+        &self,
+        state: &RunState,
+        observation: &Observation,
+        decision: &Decision,
+        raw: &Control,
+        reach: Reach,
+    ) -> bool {
+        if !state.signin_requested || decision.operation != Operation::Fill || reach != Reach::Value {
+            return false;
+        }
+        match &decision.given {
+            Some(Given::Secret(name)) => {
+                self.login_form(observation, raw, |origin| self.secret_names(origin).contains(name))
+            }
+            Some(Given::Text(text)) => {
+                let text = text.trim();
+                !raw.sensitive
+                    && !text.is_empty()
+                    && state.raw_task.contains(text)
+                    && !self.reveals_text(text)
+                    && self.login_form(observation, raw, |origin| !self.secret_names(origin).is_empty())
+            }
+            Some(Given::Seconds(_)) | None => false,
+        }
+    }
+
     /// What Jev is asked about an edit, `fact` being what the edit would do. A read-only task's is asked whether the
     /// site keeps it, told what the page declares about the control, and, but for a search box, whether it only shows
     /// what the task asks for: that alone let a yes rest on a label, and a choice or a fill has no irreversible gate
@@ -837,10 +954,12 @@ impl Agent {
         reach: Reach,
         decision: &Decision,
         control: &Control,
-        controls: &[Control],
+        observation: &Observation,
         fact: &Text,
+        login: bool,
         questions: &mut IndexMap<String, Question>,
     ) {
+        let controls = &observation.controls;
         match edits {
             Edits::ReadOnly | Edits::Forbidden => {
                 let mut told = declared_facts(control, controls);
@@ -853,8 +972,21 @@ impl Agent {
                 let mut action = control_action(decision.operation, &bare, decision.destination.as_ref(), &[]);
                 action.push(&told);
                 questions.insert("kept".to_string(), Question::Noul(kept_question(&action)));
-                if edits == Edits::ReadOnly && reach != Reach::Search {
+                // Text the task states may be a look-up's or an account name. A secret or a personal field is only ever
+                // a sign-in's.
+                let shows = !login
+                    || !matches!(decision.given, Some(Given::Secret(_)))
+                        && !declares_personal(&self.raw_target(control));
+                if edits == Edits::ReadOnly && reach != Reach::Search && shows {
                     questions.insert("shows_only".to_string(), Question::Noul(shows_only_question(&action)));
+                }
+                if login {
+                    action.push_rule("The receiving origin is ");
+                    action.push_plain(&self.redact(&self.target_origin(control)));
+                    action.push_rule(".\n");
+                    let form = login_form_facts(control, &form_controls(control, controls), &observation.url);
+                    action.push(&form.map_plain(|plain| self.redact(plain)));
+                    questions.insert("signin".into(), Question::Noul(signin_question(&action)));
                 }
             }
             Edits::RequestedOnly => {
@@ -912,28 +1044,37 @@ impl Agent {
             // Only the answers to what was asked count: a client may answer more than it was asked.
             let yes = |key: &str, above: f64| questions.contains_key(key) && noul(key).is_some_and(|p| p > above);
             let no = |key: &str| questions.contains_key(key) && noul(key).is_some_and(|p| p <= EVEN_ODDS);
+            let signin = yes("signin", self.config.thresholds.requested_above);
             let allowed = match edits {
                 Edits::RequestedOnly => no("changes_value") || yes("requested", self.config.thresholds.requested_above),
                 // Kept is asked first of all: a chord that changes no value can still save what the fields hold. A search
                 // box holds no value the task could have ruled out changing. Only a read-only task asks whether a change
                 // shows what it asks for. An unanswered question refuses.
                 Edits::ReadOnly | Edits::Forbidden => {
-                    no("kept") && (reach == Reach::Search || no("changes_value") || yes("shows_only", EVEN_ODDS))
+                    no("kept")
+                        && (reach == Reach::Search || no("changes_value") || yes("shows_only", EVEN_ODDS) || signin)
                 }
                 Edits::Allowed => false,
             };
             if allowed {
-                let Some(action) = prohibited else { return Ok(()) };
+                let Some(action) = prohibited else {
+                    state.enters_login = signin;
+                    return Ok(());
+                };
                 let label = describe(control);
                 if !noul("conditional").is_some_and(|p| p <= EVEN_ODDS)
                     && let Some(why) = self.prohibition_refusal(state, observation, &action).await?
                 {
                     self.refuse_once(state, observation, decision, &label, why).await?;
                 }
+                state.enters_login = signin;
                 return Ok(());
             }
         }
         let why = match edits {
+            _ if questions.contains_key("signin") && !questions.contains_key("shows_only") => {
+                "was not verified as entering only the requested saved login"
+            }
             Edits::RequestedOnly => {
                 "changes a value on the page that the task does not ask to change, and the task rules out other changes"
             }
@@ -977,7 +1118,10 @@ impl Agent {
             return Ok(edits);
         }
         fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
-        let questions = IndexMap::from([("edits".to_string(), Question::Choice(edits_question()))]);
+        let mut questions = IndexMap::from([("edits".to_string(), Question::Choice(edits_question()))]);
+        if self.secrets.is_some() {
+            questions.insert("signin_requested".into(), Question::Noul(signin_requested_question()));
+        }
         let evaluation = jev_purpose(
             JevPurpose::Authorization,
             self.jev.evaluate(&json!({"task": self.caller_task(state)}), &questions),
@@ -994,6 +1138,10 @@ impl Agent {
             },
             _ => None,
         };
+        state.signin_requested = matches!(edits, Some(Edits::ReadOnly | Edits::Forbidden))
+            && questions.contains_key("signin_requested")
+            && matches!(evaluation.answers.get("signin_requested"), Some(Answer::Noul(answer))
+                if answer.probability > self.config.thresholds.requested_above);
         let edits = edits.unwrap_or(Edits::Forbidden);
         state.edits = Some(edits);
         Ok(edits)
@@ -1052,9 +1200,22 @@ impl Agent {
         let open = (observation.modal.as_deref().filter(|name| !name.is_empty()))
             .map(|name| (name, observation.document_key.as_str()));
         stated.push(&steps_taken(&state.history, open).map_plain(|quoted| self.redact(quoted)));
+        let restricted = matches!(state.edits, Some(Edits::ReadOnly | Edits::Forbidden));
+        let login = restricted
+            && reach == Reach::Act
+            && irreversible.is_some()
+            && self.submits_login(state, observation, decision);
+        if login {
+            stated.push_rule("This run entered the requested login in this form.\n");
+        }
         let action = &stated;
         let mut questions = IndexMap::new();
-        if let Some(irreversible) = irreversible {
+        if let Some(mut irreversible) = irreversible {
+            if login {
+                irreversible.instructions.push_rule(
+                    "\nStarting a session alone is reversible. Ending one or changing credentials is irreversible.",
+                );
+            }
             questions.insert("irreversible".to_string(), Question::Noul(irreversible));
         }
         let prohibiting = self.prohibits(state).await?;
@@ -1077,8 +1238,19 @@ impl Agent {
         // Under a task that is read-only or rules out changes, whether the site keeps the step is asked authorized or not:
         // by the edit gate of what it judged, and here of everything else. `lasting` counts any form sent, a search's
         // included, so it is not the question put to those.
-        let restricted = matches!(state.edits, Some(Edits::ReadOnly | Edits::Forbidden));
+        // Sending credentials to start a session is a submission. Ask what else it does instead of
+        // treating the session itself as a saved change. Irreversibility and task prohibitions still veto it.
         let lasting = match (restricted, reach) {
+            (true, Reach::Act) if login => {
+                let mut sent = action.clone();
+                if let Some(target) = decision.target.as_ref() {
+                    let form = form_controls(target, &observation.controls);
+                    let form = login_form_facts(target, &form, &observation.url);
+                    sent.push(&form.map_plain(|plain| self.redact(plain)));
+                }
+                questions.insert("signin".into(), Question::Noul(signin_question(&sent)));
+                None
+            }
             (true, Reach::Act) => Some(kept_question(action)),
             (true, _) => None,
             (false, _) => lasting.filter(|_| authorized),
@@ -1162,6 +1334,11 @@ impl Agent {
             let wanted = authorized && (requested.is_some_and(|p| p > thresholds.requested_above) || unclicked_request);
             // An unanswered question refuses once, as an unanswered irreversible one does.
             let keeps = questions.contains_key("lasting") && !lasting.is_some_and(|p| p <= EVEN_ODDS);
+            if questions.contains_key("signin") && !noul("signin").is_some_and(|p| p > thresholds.requested_above) {
+                self.trace_authorization(state, decision, GateReason::UnrequestedChange);
+                let why = "was not verified as submitting only the requested saved login";
+                return self.refuse_once(state, observation, decision, label, why).await;
+            }
             // Before authorization or a person is looked at: neither lifts what the task itself rules out.
             if restricted && (!reversible || keeps) {
                 self.trace_authorization(state, decision, GateReason::UnrequestedChange);

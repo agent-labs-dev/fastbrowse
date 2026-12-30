@@ -27,6 +27,9 @@ pub struct HistoryEntry {
     /// Entered value, redacted before storage; secrets are represented only by a marker.
     #[serde(default)]
     pub text: Option<String>,
+    /// Whether the fill entered part of the sign-in the task asks for, which its form can then submit.
+    #[serde(skip)]
+    pub filled_login: bool,
     /// What the action visibly did: the address, controls shown or removed, and values before and after.
     #[serde(default)]
     pub effect: Option<String>,
@@ -249,6 +252,7 @@ impl HistoryEntry {
             page_changed,
             note: None,
             text: None,
+            filled_login: false,
             effect: None,
             setting: None,
             added: false,

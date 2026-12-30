@@ -487,6 +487,7 @@ impl Agent {
         state.history.push(HistoryEntry {
             destination,
             text: typed,
+            filled_login: executed && std::mem::take(&mut state.enters_login),
             before,
             effect: effect_now,
             timing: executed.then_some((started, finished)),

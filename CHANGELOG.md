@@ -11,6 +11,7 @@ release. Older entries are kept verbatim rather than rewritten as the product mo
 
 ## [Unreleased]
 
+- A read-only task that asks to sign in can fill and submit a saved login for its declared origin, with an account name or code the task writes out. The rest of the task stays read-only.
 - A recording fits the closing card to the frame so a long answer leaves the task and outcome visible ([#1902](https://github.com/agent-labs-dev/fastbrowse/issues/1902)).
 - The agent looks for headings in the page body and quotes the opening words when it cannot find one. It receives the tab title separately ([#1943](https://github.com/agent-labs-dev/fastbrowse/issues/1943)).
 - The agent sees how long each step took and how far a scroll moved the page or a selected area. After a wait it also sees how much time has passed since the preceding action began.
