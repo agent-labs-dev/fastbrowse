@@ -218,6 +218,15 @@ impl RunState {
         }
     }
 
+    /// Drops what was read off failed replies, which only the done quoting it is judged on. Left in the notes by a
+    /// refused done, "Your message has been sent" was the whole answer of the next done that quoted nothing, and the
+    /// partial answer of a run that ended on that very failure.
+    pub fn forget_failed_replies(&mut self) {
+        let failed = &self.chat.failed_replies;
+        self.notes.retain(|_, fact| !fact.evidence.as_ref().is_some_and(|read| failed.contains(&read.captured_at)));
+        self.read_whole.retain(|page| !failed.contains(&page.captured_at));
+    }
+
     /// `stop`, the driver's own ending on the page at `url`, with a failure the site reported there or on a send carried
     /// as information: its kind and whether it can clear, which a harness reads to judge an interruption. An `error`
     /// over a status that cannot clear, such as a 404, reports no outage, so it keeps the driver's own rule.

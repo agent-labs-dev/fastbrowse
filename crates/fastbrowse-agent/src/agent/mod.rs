@@ -655,7 +655,11 @@ impl Agent {
     }
 
     /// The result of a run a step stopped: the error the loop raised, as the status it means.
-    async fn stopped(&self, flow: Flow, state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
+    async fn stopped(&self, flow: Flow, mut state: Option<&mut RunState>, ledger: &Ledger) -> RunResult {
+        // A limit reached while a done was judged leaves what it read in the notes.
+        if let Some(state) = state.as_deref_mut() {
+            state.forget_failed_replies();
+        }
         // Browser and other agent errors name their kind where `failed` reports them; a stop names its rule.
         let kind = match &flow {
             Flow::Stop(stop) => Some(stop.rule.clone()),

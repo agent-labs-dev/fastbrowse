@@ -178,7 +178,11 @@ impl Agent {
     /// page is recorded again, retired or not, since the replay works out what supersedes what itself: kept to the notes
     /// standing at the stop, a fare shown again after a later one retired it stayed retired, though it was shown last.
     pub(super) fn replay_sources(&self, state: &mut RunState) {
-        let sources = state.chat.sources.clone();
+        let mut sources = state.chat.sources.clone();
+        // A failed reply's words are not what became of the send, so an answer written at a stop is not given them.
+        sources.retain(|source| {
+            !matches!(source, Source::Page { capture, .. } if state.chat.failed_replies.contains(&capture.captured_at))
+        });
         let notes = |state: &RunState, ids: &[String]| -> Vec<Fact> {
             ids.iter().filter_map(|id| state.notes.facts_by_id().get(id).cloned()).collect()
         };

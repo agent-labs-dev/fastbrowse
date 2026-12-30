@@ -47,6 +47,19 @@ fn quoting(quote: &str) -> serde_json::Value {
     json!([{"text": "The message was sent.", "quotes": [quote], "pages": [], "tally": null, "within": null}])
 }
 
+/// The refused done left its quote in the notes, and a done that quotes nothing answers from the notes.
+#[tokio::test]
+async fn a_done_that_quotes_nothing_does_not_answer_from_the_refused_one() {
+    for intent in [super::super::state::OutputIntent::Text, super::super::state::OutputIntent::CarriedOut] {
+        let (agent, mut state, form) = after_failed_send(SENT);
+        state.output_intent = intent;
+        for claims in [quoting(SENT), json!([])] {
+            let told = done(&agent, &mut state, &form, claims.clone()).await;
+            assert!(told.contains(FAILED), "{intent:?} {claims}: {told}");
+        }
+    }
+}
+
 /// A second send that went through cleared the failure, and with it the refusal of the first one's page.
 #[tokio::test]
 async fn a_later_send_that_goes_through_is_not_shown_by_the_failed_ones_page() {
@@ -80,4 +93,39 @@ async fn a_count_over_the_failed_reply_alone_is_refused() {
         json!([{"text": "1 message was sent.", "quotes": [], "pages": [FORM], "tally": tally, "within": null}]);
     let told = done(&agent, &mut state, &elsewhere, claims).await;
     assert!(told.contains(FAILED), "{told}");
+}
+
+/// A run that gave up on the failed send answered "The site indicated the message was delivered": from the refused
+/// done's note, and from the page itself, which a stop reads whole when no done quoted it.
+#[tokio::test]
+async fn a_run_that_ends_on_the_failed_send_does_not_answer_with_its_page() {
+    for refused_first in [false, true] {
+        let (agent, mut state, form) = after_failed_send(SENT);
+        if refused_first {
+            done(&agent, &mut state, &form, quoting(SENT)).await;
+        }
+        // The reply is the last page met.
+        state.chat.sources.retain(|source| !format!("{source:?}").contains("Send the team"));
+        let ledger = state.ledger.clone();
+        let stop = Flow::Stop(super::super::state::Stop::new(Status::Error, "Chat/give-up", "The send failed"));
+        let result = agent.stopped(stop, Some(&mut state), &ledger).await;
+        assert!(state.notes.facts().iter().all(|fact| fact.text != SENT), "given to the answer: {:?}", state.notes);
+        assert!(!serde_json::to_string(&result).unwrap().contains(SENT), "{result:?}");
+    }
+}
+
+/// The page a send lands on is quoted for claims to cite, unless the site served it as a failure.
+#[tokio::test]
+async fn a_failed_replys_words_are_not_kept_as_the_sends_notice() {
+    for (status, kept) in [(200, 1), (503, 0)] {
+        let (agent, mut state, form) = after_failed_send("");
+        state.site_failure = None;
+        state.acted_from = Some(Observation { document_key: "form".into(), ..form });
+        state.committing = true;
+        // The words `FinishPage` captures.
+        let reply =
+            Observation { document_key: "reply".into(), viewport_text: "Record B: 34".into(), ..page(status, 30) };
+        agent.arrive(&mut state, &reply).await.unwrap();
+        assert_eq!(state.notes.facts().len(), kept, "{status}");
+    }
 }

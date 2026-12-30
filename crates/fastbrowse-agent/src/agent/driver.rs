@@ -140,7 +140,7 @@ pub(super) struct Chat {
     pub(super) rests_on_typing: Option<Drafts>,
     /// When each capture and screenshot of a failed reply (`RunState::mark_failed_reply`) was taken.
     pub(super) failed_replies: Vec<DateTime>,
-    /// Whether every page the done being judged cites is such a one. False when it cites none.
+    /// Whether every page the done being judged cites is such a one, or it cites none while a failed send stands.
     pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
@@ -1269,7 +1269,8 @@ impl Agent {
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
-        if shown.iter().any(|piece| piece.added) {
+        // What a failed reply says is not what became of the send, so no claim is given it to cite.
+        if shown.iter().any(|piece| piece.added) && !state.on_failed_reply(observation) {
             // A failed capture loses only the quotes: the step's effect still records what the page added.
             if let Ok(capture) = self.capture(observation).await {
                 self.record_sent_notice(state, &capture, &shown);
@@ -2149,19 +2150,22 @@ impl Agent {
                         Err(errors) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
+                            state.forget_failed_replies();
                             let errors = Notice::new().quoted(self, &errors.join("; "));
                             self.refuse(state, errors.rule(". Rewrite the answer."));
                             return Ok(None);
                         }
                     }
                 }
+                let send_failed = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
                 let failed = &state.chat.failed_replies;
-                state.chat.rests_on_failed_reply =
-                    !cited_pages.is_empty() && cited_pages.iter().all(|captured_at| failed.contains(captured_at));
+                state.chat.rests_on_failed_reply = (send_failed || !cited_pages.is_empty())
+                    && cited_pages.iter().all(|captured_at| failed.contains(captured_at));
                 let finished = self.finish(state, observation, until).await?;
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
+                    state.forget_failed_replies();
                     state.chat.answer = None;
                     state.chat.data = None;
                 }

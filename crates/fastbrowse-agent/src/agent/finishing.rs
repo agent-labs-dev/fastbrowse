@@ -171,9 +171,9 @@ impl Agent {
                 to an address the task or a page gave and carry on from there, or give up."
             } else if send_failed {
                 "The site's reply to what the run sent reports a failure, so the task is not done and whether it went \
-                through is unknown: sending it again can make it twice. Look for its result where the site shows it, or, \
-                when it is nowhere to see, give_up as site_failed: a sign-in or other wall met while looking for it does \
-                not change that the site's failure is what stops the task."
+                through is unknown: sending it again can make it twice. Look for its result where the site shows it and \
+                quote that, or, when it is nowhere to see, give_up as site_failed: a sign-in or other wall met while \
+                looking for it does not change that the site's failure is what stops the task."
             } else {
                 "The page reports that the site failed to deliver what was asked, so the task is not done from this page: \
                 open the page again with goto(its address), which loads it afresh, repeat the action that led to it, go \
