@@ -506,10 +506,6 @@ impl AgentSession {
         self.deadline
     }
 
-    pub fn is_terminal(&self) -> bool {
-        self.terminal.is_some()
-    }
-
     pub fn terminal_result(&self) -> Option<&RunResult> {
         self.terminal.as_ref()
     }
