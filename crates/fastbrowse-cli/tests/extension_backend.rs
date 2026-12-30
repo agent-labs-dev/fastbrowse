@@ -459,10 +459,16 @@ fn serve_pdf() -> u16 {
                 line.clear();
             }
             let path = request.split_whitespace().nth(1).unwrap_or("/");
-            let status = if path == "/export" { "302 Found\r\nlocation: /map.pdf" } else { "200 OK" };
+            let status = match path {
+                "/export" => "302 Found\r\nlocation: /map.pdf",
+                "/choices/map.pdf" => "300 Multiple Choices\r\nlocation: /links",
+                _ => "200 OK",
+            };
             let (mime, body): (&str, &[u8]) = match path {
                 "/export" => ("application/pdf", b""),
-                "/map.pdf" => ("application/pdf", include_bytes!("../../fastbrowse-browser/tests/fixtures/wind.pdf")),
+                "/map.pdf" | "/choices/map.pdf" => {
+                    ("application/pdf", include_bytes!("../../fastbrowse-browser/tests/fixtures/wind.pdf"))
+                }
                 "/frame" => {
                     ("text/html", b"<title>Framed</title><h1>Around the map</h1><iframe src=/map.pdf></iframe>")
                 }
@@ -495,10 +501,17 @@ async fn a_pdf_is_kept_and_its_tab_stays_with_the_run() {
     let browser = Browser::launch(&chrome, &root, &extension);
     let record = browser.record().await;
     let base = format!("http://127.0.0.1:{}", serve_pdf());
-    let text = format!("[Downloaded file: map.pdf from {base}/map.pdf]\nFairbanks Wind");
-    for (path, shown) in
-        [("/map.pdf", ""), ("/export", ""), ("/links", "Links"), ("/frame", "Framed"), ("/embed", "Embedded")]
-    {
+    // Chrome follows no `Location` on a 300, so that response's own PDF is what opens.
+    for (path, shown) in [
+        ("/map.pdf", ""),
+        ("/export", ""),
+        ("/choices/map.pdf", ""),
+        ("/links", "Links"),
+        ("/frame", "Framed"),
+        ("/embed", "Embedded"),
+    ] {
+        let opened = if path == "/choices/map.pdf" { path } else { "/map.pdf" };
+        let text = format!("[Downloaded file: map.pdf from {base}{opened}]\nFairbanks Wind");
         let (session, page) = open(&record, "pdf", &root.join("kept")).await;
         page.navigate(&format!("{base}{path}"), None).await.unwrap_or_else(|error| panic!("{path}: {error}"));
         if path == "/links" {

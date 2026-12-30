@@ -3645,10 +3645,11 @@ fn without_fragment(url: &str) -> String {
     url.split_once('#').map_or(url, |(address, _)| address).to_owned()
 }
 
-/// Where a redirect response sends the request, as an absolute address without its fragment.
+/// Where a redirect response sends the request, as an absolute address without its fragment. Only these statuses are
+/// redirects to Chrome (`HttpResponseHeaders::IsRedirectResponseCode`): any other 3xx answers with its own body.
 fn redirect_target(event: &Value, headers: &HashMap<String, String>, url: &str) -> Option<String> {
     let status = event["responseStatusCode"].as_u64()?;
-    let location = headers.get("location").filter(|_| (300..400).contains(&status))?;
+    let location = headers.get("location").filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308))?;
     Some(without_fragment(url::Url::parse(url).ok()?.join(location).ok()?.as_str()))
 }
 
