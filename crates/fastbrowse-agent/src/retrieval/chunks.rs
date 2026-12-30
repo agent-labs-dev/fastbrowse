@@ -75,8 +75,8 @@ pub(crate) fn evidence(page: &Page<'_>, block: &Block, start: i64, end: i64) -> 
 /// A span `draft` says is the run's own typing is given only when the page has no other: an editor left open above the
 /// message it published holds the same words, and only the message shows that the site took them.
 ///
-/// A quote of the document's title is given when the page's text has no such words: the driver is shown the title in
-/// the page's line, and refused a quote of it, a run asked for the title answered with the heading (#1857).
+/// A quote of the document's title is given when the page's text has no such words: the driver sees the title on
+/// its own line. When a title quote was refused, the driver answered with a heading instead (#1857).
 pub(crate) fn quoted(capture: &Capture, quote: &str, draft: &dyn Fn(&Evidence) -> bool) -> Option<Evidence> {
     if text::strip(quote).is_empty() {
         return None;
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(quote("Thank you").control_context, None);
     }
 
-    /// The driver quoted the title it was shown in the page's line and was refused, so a run asked for the title
+    /// The driver quoted the document title and was refused, so a run asked for the title
     /// answered with the heading (#1857). The page's own text still comes first, even where only the run typed it.
     #[test]
     fn a_quote_of_the_title_is_cut_from_it_only_when_the_text_has_no_such_words() {

@@ -1544,7 +1544,7 @@ impl Agent {
         // A page with something outside its viewport goes as the viewport and a screen each side, the rest named and
         // read by `read_text` and `read_controls`: sent whole, a Wikipedia article's 100k tokens went with every turn.
         let window = super::render::window_of(&capture);
-        let page = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window));
+        let page = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window, Some(&capture)));
         // A page the model was shown whole is read: it answers from what it saw. Counted unread, every page of a list
         // it paged through left the list unread, and code reopened page 2 after it answered from all ten.
         // A turn that fails keeps the screenshot for the next, so the request is counted with a copy of it.
@@ -1690,7 +1690,7 @@ impl Agent {
         let capture = self.capture(observation).await?;
         let text = page_text(&capture);
         let window = super::render::window_of(&capture);
-        let mut rendered = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window));
+        let mut rendered = self.redact(&super::render::render_view(&shown, &seen, Some(&text), window, Some(&capture)));
         let shown_reads: String = reads.iter().map(|read| read.render(read.lines.len())).collect();
         rendered.push_str(&self.redact(&shown_reads));
         self.record_shown(state, super::render::text_view(&text, window) + &shown_reads);

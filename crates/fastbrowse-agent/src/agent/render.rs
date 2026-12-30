@@ -13,7 +13,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// `observation` as lines, with `seen` the control ids of the page the driver looked at before. `text` is the page's
 /// captured text, the text a quote is checked against; without it the observation's visible text goes instead.
 pub(super) fn render(observation: &Observation, seen: &HashSet<String>, text: Option<&str>) -> String {
-    render_view(observation, seen, text, None)
+    render_view(observation, seen, text, None, None)
 }
 
 /// The lines of the page text a viewport window shows, as indexes into the text's lines, both included.
@@ -164,8 +164,13 @@ pub(super) fn render_view(
     seen: &HashSet<String>,
     text: Option<&str>,
     window: Option<Window>,
+    capture: Option<&Capture>,
 ) -> String {
     let mut out = format!("Page: {}\nDocument title: {}\n", observation.url, q(&observation.title));
+    // A title alone was quoted as a heading. Check the whole capture since a heading can be outside the window.
+    if capture.is_some_and(|page| !page.blocks.iter().any(|block| block.kind == BlockKind::Heading)) {
+        out += "No headings were found in the captured page text.\n";
+    }
     if let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
         out += &format!("A modal is open: {}. Controls behind it are not listed.\n", q(modal));
     }
@@ -669,9 +674,11 @@ mod tests {
             "controls": [near, below, far]
         }))
         .unwrap();
-        let capture = capture_of(20, &[8], &[]);
+        let mut capture = capture_of(20, &[8], &[]);
+        capture.blocks[0].kind = BlockKind::Heading;
         let text = page_text(&capture);
-        let shown = render_view(&observation, &HashSet::new(), Some(&text), window_of(&capture));
+        let shown = render_view(&observation, &HashSet::new(), Some(&text), window_of(&capture), Some(&capture));
+        assert!(!shown.contains("No headings"), "the heading is outside the window: {shown}");
         assert!(shown.contains("Page text, lines 16 to 18 of 39"), "{shown}");
         assert!(
             shown.contains("The first 15 lines and the last 21 are not shown: read_text(null, from, lines, null)"),
@@ -692,7 +699,9 @@ mod tests {
             "captured_at": "2026-11-18T00:00:00Z", "viewport_text": "Argo\n7\n3", "tabs": [], "controls": []
         }))
         .unwrap();
-        let text = render(&observation, &HashSet::new(), Some("| Argo | 7 | 3 | [flag icon] |"));
+        let capture = crate::retrieval::testing::capture(&[(BlockKind::Table, "| Argo | 7 | 3 | [flag icon] |")]);
+        let text = render_view(&observation, &HashSet::new(), Some(&page_text(&capture)), None, Some(&capture));
+        assert!(text.contains("No headings were found in the captured page text."));
         assert!(text.starts_with("Page: https://example.test/\nDocument title: \"t\"\n"), "{text}");
         assert!(text.ends_with("Page text:\n| Argo | 7 | 3 | [flag icon] |"), "{text}");
         assert!(!text.contains("Visible text"), "{text}");
