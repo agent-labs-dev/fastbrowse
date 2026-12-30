@@ -86,11 +86,12 @@ is also asked about in the same request, against the task and the action alone: 
 whatever the page shows, is refused once, and so is one the question goes unanswered for. A rule about one step in a
 series of like steps ("do not press the last Continue") has an answer of its own, since the action alone does not say which
 step it is: the page is asked. Once a step is refused, each address `goto` opens is asked about beside the refused
-steps, and one that would do what a refused step was for is refused too. Two more questions ask about
-a step on a control: whether the task says to leave as it is something the step would change, counting what a site
-changes by itself when an item is opened, and whether the step would open a message, email or notification to the user, as
-its own click, its address opened with `goto` or a control that moves on to the next one all do. Both together refuse it once, since a task to mark nothing as read never names the click that
-marks it; the first alone leans yes on ordinary navigation. When the task forbids it
+steps, and one that would do what a refused step was for is refused too. A step on a control or an address is
+also asked about for what it changes by itself: whether the task says to leave as it is something the step would
+change, counting what a site changes when an item is opened. That answer leans yes on ordinary paging, so past even
+odds a request of its own with the masked page asks whether the step would open a message, email or notification to the
+user. Only the page tells a "Newer" beside an open message from one in a shop. Both together refuse the step once, since
+a task to mark nothing as read never names the click that marks it. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
 it does not. A rule about the last step of a series is met only by a page that shows the step is the last, so a site

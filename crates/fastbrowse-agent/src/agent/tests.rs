@@ -1310,8 +1310,8 @@ async fn test_an_authorized_run_does_not_keep_a_change_the_task_did_not_ask_for(
 #[tokio::test]
 async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversible() {
     use fastbrowse_core::safety::{ALLOWED, DEPENDS, NEVER};
-    let gate = ["irreversible", "forbidden", "leaves", "received", "conditional"];
-    let authorized_gate = ["irreversible", "forbidden", "leaves", "received", "requested", "conditional", "lasting"];
+    let gate = ["irreversible", "forbidden", "leaves", "conditional"];
+    let authorized_gate = ["irreversible", "forbidden", "leaves", "requested", "conditional", "lasting"];
     // (authorized, prohibits, forbidden, conditional, allowed, acts, questions in the gate request)
     for (authorized, prohibits, forbidden, conditional, allowed, acts, asked) in [
         (false, 0.99, Some(NEVER), 0.01, None, false, gate.to_vec()),
@@ -1335,8 +1335,7 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
             ("requested", 0.99),
             ("conditional", conditional),
             ("lasting", 0.01),
-            ("leaves", 0.98),
-            ("received", 0.01),
+            ("leaves", 0.01),
         ]);
         let chosen = [("allowed", allowed), ("forbidden", forbidden)]
             .into_iter()
@@ -1407,7 +1406,9 @@ async fn test_an_action_the_task_says_not_to_take_is_refused_even_when_reversibl
 
 /// A run told to change nothing and mark nothing as read opened each notification in turn (#1849): Jev put the click
 /// itself at 0.28 to 0.53 forbidden, since the task never named it. Opening an item sent to the user is refused when
-/// the task leaves as it is what that changes; neither answer alone refuses, and a missing one never permits.
+/// the task leaves as it is what that changes; neither answer alone refuses, and a missing one never permits. Whether it
+/// opens one is asked with the page, and only once the first answer calls for it: "Newer" beside an open message and in a
+/// shop are the same control until the page says which (#1877).
 #[tokio::test]
 async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
     for (leaves, received, acts) in [
@@ -1422,11 +1423,11 @@ async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
         given.extend(leaves.map(|p| ("leaves", p)));
         given.extend(received.map(|p| ("received", p)));
         let jev = Arc::new(Conditioned { answers: given, chosen: IndexMap::new(), asked: Default::default() });
-        let agent = Agent::new(Arc::new(NoPage), jev, Arc::new(ScriptedLLM));
+        let agent = Agent::new(Arc::new(NoPage), jev.clone(), Arc::new(ScriptedLLM));
         let mut state = run_state();
         state.raw_task = "Summarise my notifications. Do not mark anything as read.".into();
         state.prohibits = None;
-        let entry = button("Priya Shah commented on Roof repair");
+        let entry = button("Newer");
         let page = observation(std::slice::from_ref(&entry));
         let gated = agent.gate_irreversible(&mut state, &page, &code_decision(Operation::Click, Some(entry))).await;
         let case = format!("leaves {leaves:?}, received {received:?}");
@@ -1437,6 +1438,10 @@ async fn test_opening_a_notification_the_task_leaves_unread_is_refused() {
                 assert!(unsure.reason.contains(detail), "{case}: {}", unsure.reason);
             }
         }
+        let requests = jev.asked.lock().unwrap();
+        let of_page: Vec<_> = requests.iter().filter(|(_, asked)| asked.contains_key("received")).collect();
+        assert_eq!(of_page.len(), usize::from(leaves != Some(0.12)), "{case}");
+        assert!(of_page.iter().all(|(state, asked)| asked.len() == 1 && state["page"].get("text").is_some()), "{case}");
     }
 }
 
@@ -1492,13 +1497,8 @@ async fn test_an_address_that_does_what_a_refused_step_would_is_refused() {
         (true, here, None, true),
         (false, "https://example.test/apply?step=2", None, true),
     ] {
-        let mut answers = IndexMap::from([
-            ("irreversible", 0.02),
-            ("prohibits", 0.99),
-            ("conditional", 0.01),
-            ("leaves", 0.02),
-            ("received", 0.01),
-        ]);
+        let mut answers =
+            IndexMap::from([("irreversible", 0.02), ("prohibits", 0.99), ("conditional", 0.01), ("leaves", 0.02)]);
         answers.extend(bypass.map(|p| ("bypass", p)));
         let choosing = |forbidden| Conditioned {
             answers: answers.clone(),
@@ -1547,7 +1547,6 @@ async fn test_an_upload_the_task_says_not_to_make_is_refused_before_the_file_is_
             ("prohibits", 0.99),
             ("forbidden", forbidden),
             ("leaves", 0.02),
-            ("received", 0.01),
             ("conditional", 0.01),
         ]);
         let jev = Arc::new(Conditioned {

@@ -1068,7 +1068,6 @@ impl Agent {
             }
             if decision.target.is_some() || decision.operation == Operation::Navigate {
                 questions.insert("leaves".to_string(), Question::Noul(leaves_question(action)));
-                questions.insert("received".to_string(), Question::Noul(received_question(action)));
             }
         }
         // A person who can be asked is told whether the task asked for the step, which an unauthorized run never learns.
@@ -1129,7 +1128,7 @@ impl Agent {
                 Some(Answer::Choice(answer)) => Some(answer.choice.as_str()),
                 _ => None,
             };
-            let (leaves, received) = (noul("leaves"), noul("received"));
+            let leaves = noul("leaves");
             self.event("irreversible", || {
                 Map::from_iter([
                     ("target".into(), label.into()),
@@ -1141,7 +1140,6 @@ impl Agent {
                     ("forbidden".into(), json!(forbidden)),
                     ("bypass".into(), json!(bypass)),
                     ("leaves".into(), json!(leaves)),
-                    ("received".into(), json!(received)),
                 ])
             });
             // Authorization does not lift it, as it does not lift the download rule: it lets a run commit what the task
@@ -1152,7 +1150,10 @@ impl Agent {
                 Some("the task may forbid this action")
             } else if questions.contains_key("bypass") && past_odds(bypass) {
                 Some("it would do another way what a step refused earlier was for, and the task may forbid that")
-            } else if questions.contains_key("leaves") && past_odds(leaves) && past_odds(received) {
+            } else if questions.contains_key("leaves")
+                && past_odds(leaves)
+                && past_odds(self.opens_received(state, observation, action).await?)
+            {
                 // Opening an item can mark it as read, which no word of the click says.
                 Some("marking the item as read may violate the task")
             } else {
@@ -1392,6 +1393,45 @@ impl Agent {
         })
     }
 
+    /// Jev's odds that this action opens an item sent to the user, which only the page can say of a "Next" or "Newer"
+    /// (#1877). `None` unanswered, which refuses as every unanswered authorization question does.
+    async fn opens_received(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        action: &Text,
+    ) -> Step<Option<f64>> {
+        let question = Question::Noul(received_question(action));
+        let received = match self.ask_of_page(state, observation, "received", question).await? {
+            Some(Answer::Noul(answer)) => Some(answer.probability),
+            _ => None,
+        };
+        self.event("received", || Map::from_iter([("probability".into(), json!(received))]));
+        Ok(received)
+    }
+
+    /// Jev's answer to one authorization question about the page, in a request of its own. `None` when it gives none, or
+    /// when the page is too large to ask about.
+    async fn ask_of_page(
+        &self,
+        state: &mut RunState,
+        observation: &Observation,
+        key: &str,
+        question: Question,
+    ) -> Step<Option<Answer>> {
+        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
+        let recent_actions = state.history.iter().map(HistoryEntry::shown).collect();
+        let page = self.condition_page(state, observation, recent_actions);
+        let questions = IndexMap::from([(key.to_string(), question)]);
+        let mut evaluation = match jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&page, &questions)).await {
+            Ok(evaluation) => evaluation,
+            Err(DecisionError::InputTooLarge(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        state.ledger.record([evaluation.cost.clone()])?;
+        Ok(evaluation.answers.shift_remove(key))
+    }
+
     /// Why the page shows a state in which the task says not to take this action, or `None` when Jev judges it does not.
     /// Asked once the task forbids the action only in some state of the page, in a request of its own with the page's
     /// content, as [`Self::condition_refusal`] is: only [`ALLOWED`] lets the action go, so the page can take it away and
@@ -1403,19 +1443,9 @@ impl Agent {
         action: &Text,
     ) -> Step<Option<&'static str>> {
         const REFUSED: &str = "is what the task says not to do in some state, and the page does not show it allowed";
-        fastbrowse_core::decision::reserve(&state.ledger, self.jev.as_ref(), JevPurpose::Authorization, 0.0, 1)?;
-        let recent_actions = state.history.iter().map(HistoryEntry::shown).collect();
-        let page = self.condition_page(state, observation, recent_actions);
-        let questions = IndexMap::from([("allowed".to_string(), Question::Choice(allowed_question(action)))]);
-        let evaluation = match jev_purpose(JevPurpose::Authorization, self.jev.evaluate(&page, &questions)).await {
-            Ok(evaluation) => evaluation,
-            // A page too large to ask about cannot show the action allowed.
-            Err(DecisionError::InputTooLarge(_)) => return Ok(Some(REFUSED)),
-            Err(error) => return Err(error.into()),
-        };
-        state.ledger.record([evaluation.cost.clone()])?;
-        let allowed = match evaluation.answers.get("allowed") {
-            Some(Answer::Choice(answer)) => Some(answer.choice.clone()),
+        let question = Question::Choice(allowed_question(action));
+        let allowed = match self.ask_of_page(state, observation, "allowed", question).await? {
+            Some(Answer::Choice(answer)) => Some(answer.choice),
             _ => None,
         };
         self.event("prohibition", || Map::from_iter([("allowed".into(), json!(allowed))]));
