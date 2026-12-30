@@ -15,12 +15,13 @@ use std::time::{Duration, Instant};
 
 use fastbrowse_browser::extension::SCHEME;
 use fastbrowse_browser::extension::protocol::EXTENSION_IDS;
+use fastbrowse_browser::helper::HelperCommand;
 use fastbrowse_browser::page::CdpPage;
 use fastbrowse_browser::session::{BrowserSession, SessionOptions};
 use fastbrowse_core::artifacts::DirectorySink;
 use fastbrowse_core::config::Config;
 use fastbrowse_core::models::{Attachment, BrowserConnection, Bytes, Operation};
-use fastbrowse_core::page::{Action, Observation};
+use fastbrowse_core::page::{Action, Observation, Saved};
 use serde_json::json;
 
 const FORM: &str = r#"<!doctype html><title>Form</title>
@@ -439,6 +440,82 @@ async fn a_run_drives_a_tab_through_the_extension() {
     let session = BrowserSession::new(connection, sink, options);
     let error = session.open().await.expect_err("a file run must stop without interception");
     assert!(error.to_string().contains("fastbrowse extension path"), "{error}");
+    drop(browser);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Serves an inline PDF at `/map.pdf` and the pages that frame, embed or link to it.
+fn serve_pdf() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let (mut request, mut line) = (String::new(), String::new());
+            if !reader.read_line(&mut request).is_ok_and(|n| n > 0) {
+                continue;
+            }
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let (mime, body): (&str, &[u8]) = match request.split_whitespace().nth(1).unwrap_or("/") {
+                "/map.pdf" => ("application/pdf", include_bytes!("../../fastbrowse-browser/tests/fixtures/wind.pdf")),
+                "/frame" => {
+                    ("text/html", b"<title>Framed</title><h1>Around the map</h1><iframe src=/map.pdf></iframe>")
+                }
+                "/embed" => ("text/html", b"<title>Embedded</title><embed src=/map.pdf type=application/pdf>"),
+                _ => ("text/html", b"<title>Links</title><a href=/map.pdf>Open the map</a>"),
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), body].concat());
+        }
+    });
+    port
+}
+
+/// #1945: Chrome shows a PDF in a viewer that is an extension of its own, and detaches `chrome.debugger` from the tab
+/// that shows it. The file was saved, and then the run lost its tab: opened directly, from a link or in a frame.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pdf_is_kept_and_its_tab_stays_with_the_run() {
+    let Some(chrome) = chrome_for_testing() else {
+        eprintln!("Chrome for Testing is not installed; skipping the PDF test");
+        return;
+    };
+    fastbrowse_browser::helper::register(HelperCommand::new(env!("CARGO_BIN_EXE_fastbrowse")));
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("extension-pdf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("root");
+    let extension = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fastbrowse-browser/extension");
+    let browser = Browser::launch(&chrome, &root, &extension);
+    let record = browser.record().await;
+    let base = format!("http://127.0.0.1:{}", serve_pdf());
+    let text = format!("[Downloaded file: map.pdf from {base}/map.pdf]\nFairbanks Wind");
+    for (path, shown) in [("/map.pdf", ""), ("/links", "Links"), ("/frame", "Framed"), ("/embed", "Embedded")] {
+        let (session, page) = open(&record, "pdf", &root.join("kept")).await;
+        page.navigate(&format!("{base}{path}"), None).await.unwrap_or_else(|error| panic!("{path}: {error}"));
+        if path == "/links" {
+            let observation = page.observe().await.expect("observe");
+            let link = control(&observation, "Open the map").id.clone();
+            let click = Action { target_id: Some(link), ..Action::new(Operation::Click) };
+            page.act(&click, &observation).await.expect("click");
+        }
+        assert!(session.download_settled(0, 5.0).await, "{path}: the PDF was not saved");
+        let observation = page.observe().await.unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert_eq!(observation.title, shown, "{path}");
+        assert!(observation.viewport_text.contains(&text), "{path}: {}", observation.viewport_text);
+        session.close().await.expect("close");
+    }
+
+    // A PDF the run refuses to hold does not reach the viewer either.
+    let options = SessionOptions { max_download_bytes: 10, ..SessionOptions::default() };
+    let (session, page) = open_with(&record, "large pdf", &root.join("refused"), options).await;
+    page.navigate(&format!("{base}/map.pdf"), None).await.expect("navigate");
+    assert!(matches!(session.downloads()[0].outcome, Saved::Refused(_)), "{:?}", session.downloads());
+    page.observe().await.expect("the tab stays with the run");
+    session.close().await.expect("close");
     drop(browser);
     let _ = std::fs::remove_dir_all(&root);
 }

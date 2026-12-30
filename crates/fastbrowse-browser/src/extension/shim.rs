@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 use super::protocol::{EXTENSION_IDS, HostRecord, MIN_EXTENSION_VERSION, PROTOCOL, required_methods};
-use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure};
+use crate::cdp::{Capabilities, Endpoint, Frame, ProtocolFailure, SESSION_NOT_FOUND};
 use crate::error::BrowserError;
 
 /// Domains the session enables with `<Domain>.enable`, which the extension must relay.
@@ -55,6 +55,9 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     picker_in_persons_browser: true,
     // The extension relays none of the methods that say where a frame is drawn.
     hides_frame_geometry: true,
+    // The viewer is an extension of Chrome's own, and Chrome detaches `chrome.debugger` from a tab the moment another
+    // extension's page appears in it, reporting `target_closed` for a tab that is still open (#1945).
+    pdf_viewer_ends_session: true,
 };
 
 const SERVER_ERROR: i64 = -32000;
@@ -230,14 +233,14 @@ impl Relay {
 
     fn route(&self, session: Option<&str>) -> Result<Route, String> {
         let Some(session) = session else { return Ok(Route::Browser) };
-        if let Some(tab) = tab_of_top_session(session) {
-            return Ok(Route::Tab(tab));
-        }
         let tabs = self.tabs.lock().unwrap();
-        match tabs.children.get(session) {
-            Some(tab) => Ok(Route::Child { tab: *tab, session: session.to_owned() }),
-            None => Err(format!("No session with given id: {session}")),
-        }
+        // A tab Chrome detached has no session left. Relayed, a command to it failed as a page mid-navigation does, so a
+        // wait for that page to load asked again until its time was up (#1945).
+        let known = match tab_of_top_session(session) {
+            Some(tab) => tabs.attached.contains_key(&tab).then_some(Route::Tab(tab)),
+            None => tabs.children.get(session).map(|tab| Route::Child { tab: *tab, session: session.to_owned() }),
+        };
+        known.ok_or_else(|| format!("No session with given id: {session}"))
     }
 
     /// One CDP command from the session code: its reply, as CDP returns it.
@@ -249,7 +252,8 @@ impl Relay {
         let route = self.route(session);
         let native = matches!(&route, Ok(Route::Tab(_) | Route::Child { .. }));
         let outcome = match route {
-            Err(error) => Err(error),
+            // As a DevTools socket answers it, so the caller knows the session is gone and not only its document.
+            Err(error) => return json!({"id": id, "error": {"code": SESSION_NOT_FOUND, "message": error}}),
             Ok(Route::Browser) => self.browser_command(&method, params).await,
             Ok(Route::Tab(tab)) => self.tab_command(tab, None, &method, params).await,
             Ok(Route::Child { tab, session }) => self.tab_command(tab, Some(session), &method, params).await,
@@ -649,7 +653,9 @@ pub async fn connect(record: &HostRecord, task: &str, trace: Trace) -> Result<Co
             });
         }
     });
-    let capabilities = Capabilities { keeps_run_tabs: hello["keepsRunTabs"].as_bool() == Some(true), ..CAPABILITIES };
+    // Only the desktop app says it keeps them, and it debugs its own web contents, not through an extension.
+    let desktop = hello["keepsRunTabs"].as_bool() == Some(true);
+    let capabilities = Capabilities { keeps_run_tabs: desktop, pdf_viewer_ends_session: !desktop, ..CAPABILITIES };
     Ok(Connection { endpoint: Endpoint { commands, frames, capabilities }, hello })
 }
 
@@ -798,6 +804,13 @@ mod tests {
         }
     }
 
+    /// A relay whose run holds tab 7.
+    fn relay_with_tab(out: mpsc::UnboundedSender<String>) -> Arc<Relay> {
+        let relay = relay_to(out);
+        relay.tabs.lock().unwrap().attached.insert(7, TabInfo::default());
+        Arc::new(relay)
+    }
+
     fn frame(url: &str) -> Value {
         json!({"event": "cdp", "tabId": 7, "method": "Page.frameRequestedNavigation", "params": {"frameId": "F", "url": url}})
     }
@@ -876,7 +889,7 @@ mod tests {
     #[tokio::test]
     async fn a_native_navigation_denial_keeps_its_kind_through_the_relay() {
         let (out, mut to_extension) = mpsc::unbounded_channel();
-        let relay = Arc::new(relay_to(out));
+        let relay = relay_with_tab(out);
         let commanding = tokio::spawn({
             let relay = relay.clone();
             async move {
@@ -903,7 +916,7 @@ mod tests {
     /// Answer the one operation `method` sends to the extension with `error`, and return the CDP reply.
     async fn failed_reply(session: Option<&str>, method: &str, error: &str) -> Value {
         let (out, mut to_extension) = mpsc::unbounded_channel();
-        let relay = Arc::new(relay_to(out));
+        let relay = if session.is_some() { relay_with_tab(out) } else { Arc::new(relay_to(out)) };
         let mut message = json!({"id": 42, "method": method, "params": {"url": "https://example.test/"}});
         if method == "Target.attachToTarget" {
             message["params"] = json!({"targetId": target_id(7)});
@@ -955,6 +968,17 @@ mod tests {
         // The shim writes a browser route's errors itself, so the same words there are not Chrome's answer.
         let own = failed_reply(None, "Target.createTarget", "uniqueContextId not found").await;
         assert!(own["error"].get("fastbrowseFailure").is_none(), "{own}");
+    }
+
+    #[tokio::test]
+    async fn a_detached_tab_answers_as_a_session_that_is_gone_and_is_asked_nothing_more() {
+        let (out, mut to_extension) = mpsc::unbounded_channel();
+        let relay = relay_with_tab(out);
+        assert_eq!(relay.event(&serde_json::from_str(DETACHED).unwrap()), None);
+        let command = json!({"id": 42, "sessionId": top_session(7), "method": "Page.getFrameTree"});
+        let reply = relay.command(command).await;
+        assert_eq!(reply["error"]["code"], SESSION_NOT_FOUND, "{reply}");
+        assert!(to_extension.try_recv().is_err(), "a command reached a tab the run no longer holds");
     }
 
     #[tokio::test]

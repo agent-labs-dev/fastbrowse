@@ -30,16 +30,14 @@ TASK = task_from_record(
 def test_a_recorded_live_run_reports_the_charge_the_worker_time_and_the_citations() -> None:
     run = json.loads(RUN.read_text())
     report = hosted_api.report_fields(run, wall=108.4)
-    outcome = hosted_api.outcome_of(run)
 
     assert report["status"] == "complete"
     assert report["dollars"] == pytest.approx(0.5742)
     assert report["seconds"] == pytest.approx(105.64)
     assert report["timing_basis"] is None
     assert report["input_tokens"] == sum(c["input_tokens"] for c in run["usage"]["components"].values())
-    assert outcome["final_url"] == run["final_url"]
     assert ("https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html", "A Light in the Attic") in {
-        (c["url"], c["quote"]) for c in outcome["citations"]
+        (c["url"], c["quote"]) for c in hosted_api.evidence_citations(run)
     }
 
 
@@ -154,7 +152,7 @@ async def test_the_hosted_api_simulator_answers_in_the_shapes_the_arm_reads() ->
     assert report["status"] == "complete"
     assert report["dollars"] == 0
     assert report["provenance"]["simulator"] is True
-    assert hosted_api.outcome_of(run)["citations"]
+    assert hosted_api.evidence_citations(run)
 
 
 async def test_a_run_accepted_as_the_attempt_is_cancelled_is_cancelled_too(monkeypatch: pytest.MonkeyPatch) -> None:

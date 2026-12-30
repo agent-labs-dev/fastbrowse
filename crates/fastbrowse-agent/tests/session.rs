@@ -351,7 +351,7 @@ async fn external_session_runs_batch_stops_on_page_change_and_completes_with_cit
         "external session should record zero LLM spend: {:?}",
         result.cost.lines
     );
-    assert!(session.is_terminal());
+    assert!(session.terminal_result().is_some());
 }
 
 /// A site that swaps its search field for another as it takes text leaves the id the batch named on no control: the
@@ -399,7 +399,7 @@ async fn external_session_give_up_preserves_status_and_reason() {
     let given_up = session.give_up(SessionGiveUpStatus::NeedsLogin, "Login wall requires MFA".into()).await.unwrap();
     assert_eq!(given_up.result.status, Status::NeedsLogin);
     assert!(given_up.result.error.as_deref().unwrap_or_default().contains("Login wall requires MFA"));
-    assert!(session.is_terminal());
+    assert!(session.terminal_result().is_some());
 }
 
 #[tokio::test]
@@ -511,7 +511,7 @@ async fn external_session_enforces_max_steps_on_refused_done_and_redacts_goto_cr
     assert!(!refused.accepted);
     let result = refused.result.expect("hitting max_steps on refused done must finalize session");
     assert_eq!(result.status, Status::BudgetExceeded);
-    assert!(session.is_terminal());
+    assert!(session.terminal_result().is_some());
 }
 
 #[tokio::test]

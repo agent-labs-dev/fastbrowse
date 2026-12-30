@@ -752,7 +752,10 @@ that setting is its owner's, and a file Chrome blocks this way goes unreported. 
 kept name is the response's `filename*` (RFC 5987), else the URL's path segment without its query, reduced
 to one safe path segment.
 A download the run kept or refused is aborted at the response, so Chrome saves no second copy in its own profile; a
-failed capture, and a PDF the viewer shows, continue. Chrome reads only the disposition's type, so `inline; filename="a.pdf"`
+failed capture, and a PDF the viewer shows, continue. Over the extension a PDF never continues, kept or not: Chrome's
+viewer is an extension of its own, and Chrome detaches `chrome.debugger` from a tab that shows it, in a frame
+included, so the run lost the tab. The tab keeps the page it had, as it does for any download. The desktop app debugs
+its own web contents and is not an extension, so a PDF continues there. Chrome reads only the disposition's type, so `inline; filename="a.pdf"`
 is shown, not downloaded.
 
 A PDF is kept the same way, inline or downloaded, and its text is read in a helper process: the host program run
