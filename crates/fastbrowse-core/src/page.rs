@@ -134,6 +134,10 @@ pub struct Control {
     /// the page enables it, and is shown so a Save that stays disabled after an edit is not read as no Save (#1415).
     #[serde(default, deserialize_with = "lax::opt_boolean", skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
+    /// A control whose style lets no pointer reach it (`pointer-events: none`), as a shop styles a size it does not
+    /// sell: nothing sent to a point on it lands, while a key still can.
+    #[serde(default, deserialize_with = "lax::opt_boolean", skip_serializing_if = "Option::is_none")]
+    pub no_pointer: Option<bool>,
     /// A field the page marks required (`required` or `aria-required`).
     #[serde(default, deserialize_with = "lax::opt_boolean")]
     pub required: Option<bool>,
@@ -229,6 +233,7 @@ impl Control {
             offscreen: false,
             screen: 0,
             disabled: None,
+            no_pointer: None,
             required: None,
             invalid: None,
             validation_message: None,

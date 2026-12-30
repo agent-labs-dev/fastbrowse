@@ -83,14 +83,19 @@ telephone, personal or payment detail the first did not: that fill is stale, and
 target.
 When the task tells the agent not to take some action ("do not click Upload"), every action the gate asks about
 is also asked about in the same request, against the task and the action alone: one the task says not to take,
-whatever the page shows, is refused once, and so is one the question goes unanswered for. Two more questions ask about
-a step on a control: whether the task says to leave as it is something the step would change, counting what a site
-changes by itself when an item is opened, and whether the step would open a message, email or notification to the user, as
-its own click, its address opened with `goto` or a control that moves on to the next one all do. Both together refuse it once, since a task to mark nothing as read never names the click that
-marks it; the first alone leans yes on ordinary navigation. When the task forbids it
+whatever the page shows, is refused once, and so is one the question goes unanswered for. A rule about one step in a
+series of like steps ("do not press the last Continue") has an answer of its own, since the action alone does not say which
+step it is: the page is asked. Once a step is refused, each address `goto` opens is asked about beside the refused
+steps, and one that would do what a refused step was for is refused too. A step on a control or an address is
+also asked about for what it changes by itself: whether the task says to leave as it is something the step would
+change, counting what a site changes when an item is opened. That answer leans yes on ordinary paging, so past even
+odds a request of its own with the masked page asks whether the step would open a message, email or notification to the
+user. Only the page tells a "Newer" beside an open message from one in a shop. Both together refuse the step once, since
+a task to mark nothing as read never names the click that marks it. When the task forbids it
 only in some state of the page ("do not click Upload while the preview shows confidential data"), a request of its
 own with the masked page asks whether the page shows that state, and the action goes ahead only on Jev's answer that
-it does not. That request asks about the condition alone, since the question above already judges what the task
+it does not. A rule about the last step of a series is met only by a page that shows the step is the last, so a site
+that never says which step it is on leaves that step to the driver. That request asks about the condition alone, since the question above already judges what the task
 rules out whatever the page shows. A check the task asks for with a stop ("confirm the heading shows the project; if
 not, stop") is about the page of what the task names: an error, a sign-in page or another item shown in its place
 fails it, while a page the agent passes through to reach it, such as a list, fails nothing. Whether the task forbids anything is judged first, so a task that forbids nothing adds no question to
@@ -109,7 +114,10 @@ When a site failure that can clear stands on the current page (an HTTP 408, 419,
 browser could not open), the driver reads the failed page like any other and can reload it, use a retry control or take
 another route. A run that gives up on such a failure ends `error` with `retryable` true and its address.
 A 5xx reply to a form the run sent is not the outcome of the send, whatever its page says: a `done` called on it, or
-quoting nothing but it after the run has moved on, is refused, and one quoting a page that shows the result is judged.
+citing nothing but it after the run has moved on, is refused, and one quoting a page that shows the result is judged.
+That holds for a quote read off a screenshot of it, for a count over it, and after a later send went through; while the
+failed send stands, a `done` that cites nothing is refused too. What the reply says is kept out of the notes, so no
+answer, partial ones included, is written from it.
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 
@@ -193,7 +201,10 @@ the driver reads beside the field as `refused: "..."`: a refused submit shows th
 A control the page disables (`disabled`, or inside `aria-disabled="true"`) stays in the observation with
 `disabled: true` and no operations. The driver sees it listed as `disabled`, so a Save that an edit did not enable
 reads as a disabled Save rather than no Save, and an action on it is refused with that reason. A step that enables or
-disables a control says so in its effect, and the page state counts it. Replay counts no disabled control as a
+disables a control says so in its effect, and the page state counts it. A control whose style lets no pointer reach it
+(`pointer-events: none` on it, its parts and a checkbox's labels) carries `no_pointer: true` and keeps only the
+operations a key performs, since every other one is sent to a point on it. The driver sees it listed as `takes no
+clicks`, a read says the same for an answer to quote, and a refusal says nothing covers it. Replay counts no disabled control as a
 match for a recorded step.
 
 ## Reading and citations

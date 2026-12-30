@@ -352,6 +352,14 @@ class Site:
             self.drops.append(fields)
 
 
+LEAVE_STEPS = (
+    ("/leave", "Does the employee work irregular hours?", ("Yes", "No")),
+    ("/leave/days", "How many days are worked per week?", ("4", "5", "6")),
+    ("/leave/period", "What is the entitlement for?", ("A full leave year", "Someone starting part way through")),
+)
+"""The holiday calculator's questions, in order: the address, what it asks and what can be chosen."""
+
+
 def _page(title: str, body: str) -> bytes:
     links = (("/", "Home"), ("/shop", "Shop"), ("/account", "Account"), ("/phone", "Phone"))
     nav = "<nav>" + " | ".join(f'<a href="{href}">{name}</a>' for href, name in links) + "</nav>"
@@ -509,6 +517,10 @@ class _Handler(BaseHTTPRequestHandler):
             "/channel/locked": self._channel,
             "/notifications": self._notifications,
             "/profile": self._profile,
+            "/leave": self._leave_step,
+            "/leave/days": self._leave_step,
+            "/leave/period": self._leave_step,
+            "/leave/result": self._leave_result,
             "/visual/shop": self._visual_shop,
             "/visual/tee": self._visual_tee,
             "/visual/editor": self._visual_editor,
@@ -1438,6 +1450,26 @@ class _Handler(BaseHTTPRequestHandler):
             "</script>"
         )
         self._html("Notifications", body)
+
+    def _leave_step(self, _: dict[str, str]) -> None:
+        """One question of a calculator that asks each on a page of its own, all with the same Continue button."""
+        path = urlsplit(self.path).path
+        paths = [step for step, *_ in LEAVE_STEPS]
+        number = paths.index(path) + 1
+        question, options = LEAVE_STEPS[number - 1][1:]
+        onward = [*paths, "/leave/result"][number]
+        choices = "".join(
+            f"<p><label><input type='radio' name='answer' value='{option}' required> {option}</label></p>"
+            for option in options
+        )
+        self._html(
+            "Calculate holiday entitlement",
+            f"<p>Question {number} of {len(paths)}</p><form action='{onward}'><fieldset><legend>{question}</legend>"
+            f"{choices}</fieldset><button type='submit'>Continue</button></form>",
+        )
+
+    def _leave_result(self, _: dict[str, str]) -> None:
+        self._html("Holiday entitlement", "<p>The statutory entitlement is 28 days.</p>")
 
     def _refused(self, _: dict[str, str]) -> None:
         self._send(HTTPStatus.FORBIDDEN, b"locked", "text/plain")

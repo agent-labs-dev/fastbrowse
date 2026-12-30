@@ -141,9 +141,9 @@ pub(super) struct Chat {
     pub(super) answer: Option<WrittenAnswer>,
     /// Which claims of the done being judged quote nothing but what the run typed. None when it quotes nothing.
     pub(super) rests_on_typing: Option<Drafts>,
-    /// When each page of `shown` that is a failed reply (`RunState::on_failed_reply`) was captured.
-    failed_replies: Vec<DateTime>,
-    /// Whether every quote of the done being judged is off such a page. False when it quotes nothing.
+    /// When each capture and screenshot of a failed reply (`RunState::mark_failed_reply`) was taken.
+    pub(super) failed_replies: Vec<DateTime>,
+    /// Whether every page the done being judged cites is such a one, or it cites none while a failed send stands.
     pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
@@ -159,9 +159,9 @@ pub(super) struct Chat {
     /// The screenshot the model took, sent with its next turn. Without one the driver read only text, and gave up stuck
     /// on a shop whose products were drawn as images with no alt text, a chart drawn on a canvas and an icon toolbar.
     image: Option<Vec<u8>>,
-    /// Each screenshot the model was shown, by the page state it shows: a quote no page text holds is read off the
-    /// latest of the page done is called on.
-    pictures: Vec<((String, String, String), Vec<u8>)>,
+    /// Each screenshot the model was shown, by its page's address and when that page was read: a quote no page text
+    /// holds is read off the latest of the page done is called on.
+    pictures: Vec<(String, DateTime, Vec<u8>)>,
     /// What `read_text` and `read_controls` showed since the last turn. It goes after the page in the next request, so
     /// it is cut with that page at the turn after, as the page's own render is: kept as a notice it was permanent, and a
     /// few long slices filled the context for the rest of the run.
@@ -216,9 +216,7 @@ fn budget_used(ledger: &fastbrowse_core::telemetry::Ledger, compose: bool) -> Op
 impl RunState {
     /// Keeps `capture`, of the page `observation` is, as the latest page shown to the driver.
     pub(super) fn keep_shown(&mut self, capture: fastbrowse_core::page::Capture, observation: &Observation) {
-        if self.on_failed_reply(observation) {
-            self.chat.failed_replies.push(capture.captured_at);
-        }
+        self.mark_failed_reply(observation, capture.captured_at);
         self.chat.keep(capture);
     }
 }
@@ -367,7 +365,7 @@ pub(super) enum Act {
 }
 
 impl Act {
-    /// The action as the model wrote it, for a note that names it: Rust's debug form showed the driver
+    /// The action as JSON, for a note that names it: Rust's debug form showed the driver
     /// `TypeSecret { id: "23", name: "username" }`, a shape it never writes.
     fn shown(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| format!("{self:?}"))
@@ -395,12 +393,29 @@ impl Act {
     }
 }
 
+/// The actions of a turn, each control's number held as the text a session host writes it as.
+///
+/// The schema asks for a number. Asked for a string beside lines that open `[25]`, a model whose reply no grammar holds
+/// to the schema copied the brackets, and nothing ran on that turn (#1903).
+fn numbered<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Act>, D::Error> {
+    let mut actions = Vec::<Value>::deserialize(deserializer)?;
+    for action in &mut actions {
+        for field in ["id", "to"] {
+            if let Some(id) = action.get_mut(field).filter(|id| id.is_number()) {
+                *id = Value::String(id.to_string());
+            }
+        }
+    }
+    actions.into_iter().map(|action| serde_json::from_value(action).map_err(serde::de::Error::custom)).collect()
+}
+
 #[derive(Debug, Deserialize)]
 struct Turn {
     /// What the last actions changed and what the model does next. Asked for before the actions: told only to act, the
     /// model clicked a datepicker's field again after its own Next had moved the popup to December, and asked first to
     /// say what changed it named the popup and picked its date (#1538).
     next: String,
+    #[serde(deserialize_with = "numbered")]
     actions: Vec<Act>,
 }
 
@@ -482,7 +497,10 @@ such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
 read_text and read_controls show. An id starting with `*` was not on \
-the page you last saw: it is what your last action opened or loaded. Controls in a layer drawn over the page, such \
+the page you last saw: it is what your last action opened or loaded. A control that takes no clicks is one the page \
+does not let a person choose as it stands. When the task needs it and no other step on the page opens it up, say in the \
+answer that the page does not let it be chosen, and never give what the page shows for another choice as its own. \
+Controls in a layer drawn over the page, such \
 as a popup, menu or calendar a control opened, are listed under their own heading.
 
 Answer first with `next`: in one or two sentences, what your last actions changed on the page and what you will do \
@@ -661,6 +679,9 @@ impl ResponseSchema for Actions {
     fn json_schema(&self) -> Value {
         let string = json!({"type": "string"});
         let nullable = json!({"type": ["string", "null"]});
+        // A control's number, never text: text can carry the brackets its line shows the number in (#1903).
+        let control = json!({"type": "integer", "minimum": 1});
+        let control_or_null = json!({"type": ["integer", "null"], "minimum": 1});
         // A claim's schema refers to its parts' definitions, which are kept at the root, where its references point.
         let mut claim = fastbrowse_core::schema::json_schema(&WrittenClaim::ty());
         let mut defs = match claim.as_object_mut().and_then(|claim| claim.remove("$defs")) {
@@ -686,17 +707,17 @@ impl ResponseSchema for Actions {
             done.push(("cites", json!({"type": "array", "items": cite})));
         }
         let tools = [
-            Actions::tool("click", &[("id", string.clone())]),
-            Actions::tool("type", &[("id", string.clone()), ("text", string.clone())]),
-            Actions::tool("edit", &[("id", string.clone()), ("old", string.clone()), ("new", string.clone())]),
-            Actions::tool("type_secret", &[("id", string.clone()), ("name", string.clone())]),
-            Actions::tool("select", &[("id", string.clone()), ("option", string.clone())]),
-            Actions::tool("key", &[("id", string.clone()), ("key", string.clone())]),
-            Actions::tool("drag", &[("id", string.clone()), ("to", nullable.clone())]),
-            Actions::tool("upload", &[("id", string.clone()), ("file", string.clone())]),
-            Actions::tool("hover", &[("id", string.clone())]),
+            Actions::tool("click", &[("id", control.clone())]),
+            Actions::tool("type", &[("id", control.clone()), ("text", string.clone())]),
+            Actions::tool("edit", &[("id", control.clone()), ("old", string.clone()), ("new", string.clone())]),
+            Actions::tool("type_secret", &[("id", control.clone()), ("name", string.clone())]),
+            Actions::tool("select", &[("id", control.clone()), ("option", string.clone())]),
+            Actions::tool("key", &[("id", control.clone()), ("key", string.clone())]),
+            Actions::tool("drag", &[("id", control.clone()), ("to", control_or_null.clone())]),
+            Actions::tool("upload", &[("id", control.clone()), ("file", string.clone())]),
+            Actions::tool("hover", &[("id", control.clone())]),
             Actions::tool("switch_tab", &[("tab", string.clone())]),
-            Actions::tool("scroll", &[("id", nullable.clone()), ("down", json!({"type": "boolean"}))]),
+            Actions::tool("scroll", &[("id", control_or_null.clone()), ("down", json!({"type": "boolean"}))]),
             Actions::tool("goto", &[("url", string.clone())]),
             Actions::tool(
                 "read_text",
@@ -1275,7 +1296,8 @@ impl Agent {
     pub(super) async fn arrive(&self, state: &mut RunState, observation: &Observation) -> Step {
         self.note_effect(state, observation);
         let shown = std::mem::take(&mut state.sent_text);
-        if shown.iter().any(|piece| piece.added) {
+        // What a failed reply says is not what became of the send, so no claim is given it to cite.
+        if shown.iter().any(|piece| piece.added) && !state.on_failed_reply(observation) {
             // A failed capture loses only the quotes: the step's effect still records what the page added.
             if let Ok(capture) = self.capture(observation).await {
                 self.record_sent_notice(state, &capture, &shown);
@@ -2057,20 +2079,21 @@ impl Agent {
                 }
                 state.chat.answer = None;
                 state.chat.rests_on_typing = None;
-                state.chat.rests_on_failed_reply = false;
+                let mut cited_pages = Vec::new();
                 if !answer.is_empty() || !cited_quotes.is_empty() {
                     let quotes: Vec<String> = crate::memory::unique(
                         answer.iter().flat_map(|claim| claim.quotes().iter().cloned()).chain(cited_quotes),
                     );
                     let capture = self.capture(observation).await?;
+                    state.mark_failed_reply(observation, capture.captured_at);
                     let earlier = std::mem::take(&mut state.chat.shown);
                     let ranging: Vec<String> = crate::memory::unique(
                         answer.iter().filter(|claim| claim.ranges()).flat_map(|claim| claim.quotes().iter().cloned()),
                     );
                     let pages: Vec<String> =
                         crate::memory::unique(answer.iter().flat_map(|claim| claim.pages().iter().cloned()));
-                    let pictured = state.chat.pictures.iter().rev().find(|((url, _, _), _)| *url == observation.url);
-                    let pictured = pictured.map(|(_, png)| png.clone());
+                    let pictured = state.chat.pictures.iter().rev().find(|(url, ..)| *url == observation.url);
+                    let pictured = pictured.map(|(_, captured_at, png)| (*captured_at, png.clone()));
                     let read = self.read_quoted(
                         state,
                         capture,
@@ -2080,12 +2103,15 @@ impl Agent {
                             quotes: &quotes,
                             ranging: &ranging,
                             pages: &pages,
-                            pictured: pictured.as_deref(),
+                            pictured: pictured.as_ref().map(|(captured_at, png)| (*captured_at, png.as_slice())),
                         },
                     );
                     state.chat.shown = earlier;
                     let read = match read {
-                        Ok(read) => read,
+                        Ok(read) => {
+                            cited_pages = read.captured;
+                            read.quotes
+                        }
                         Err((missing, unshown)) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
@@ -2147,8 +2173,6 @@ impl Agent {
                             .collect(),
                         quotes_page: typed_by(&quotes).is_none(),
                     });
-                    state.chat.rests_on_failed_reply = !read.is_empty()
-                        && read.iter().all(|read| state.chat.failed_replies.contains(&read.captured_at));
                     // Data cited with no claim written is answered by its quotes, drafted as a note-only done's is.
                     let written = if answer.is_empty() {
                         Ok(None)
@@ -2161,16 +2185,22 @@ impl Agent {
                         Err(errors) => {
                             self.stop_at_wall(state, observation).await?;
                             state.chat.data = None;
+                            state.forget_failed_replies();
                             let errors = Notice::new().quoted(self, &errors.join("; "));
                             self.refuse(state, errors.rule(". Rewrite the answer."));
                             return Ok(None);
                         }
                     }
                 }
+                let send_failed = state.site_failure.as_ref().is_some_and(|failure| failure.sent);
+                let failed = &state.chat.failed_replies;
+                state.chat.rests_on_failed_reply = (send_failed || !cited_pages.is_empty())
+                    && cited_pages.iter().all(|captured_at| failed.contains(captured_at));
                 let finished = self.finish(state, observation, until).await?;
                 // A refused done is no longer the answer: kept as one, a chart page whose title the driver quoted
                 // stalled with the screenshot that shows the bars never read.
                 if finished.is_none() {
+                    state.forget_failed_replies();
                     state.chat.answer = None;
                     state.chat.data = None;
                 }
@@ -2237,7 +2267,6 @@ impl Agent {
                 let placed = self.page.edges(&ids).await.unwrap_or_default();
                 match self.screenshots().await?.pop() {
                     Some(png) => {
-                        let key = read_key(observation);
                         let edges = self.page.edges(&ids).await.unwrap_or_default();
                         let marks: Vec<(String, Edges)> = listed
                             .into_iter()
@@ -2253,7 +2282,8 @@ impl Agent {
                             SCREENSHOT
                         }));
                         state.chat.image = Some(marked.unwrap_or_else(|| png.clone()));
-                        state.chat.pictures.push((key, png));
+                        state.mark_failed_reply(observation, observation.captured_at);
+                        state.chat.pictures.push((observation.url.clone(), observation.captured_at, png));
                     }
                     // A run that holds an address credential was told so once (`IMAGES_WITHHELD`).
                     None if self.images_withheld() => {}
@@ -2399,13 +2429,18 @@ impl Agent {
             && !crate::policy::takes(target, decision.operation)
         {
             state.chat.queue.clear();
-            state.chat.notices.push(
-                Notice::new()
-                    .quoted(self, &act.shown())
-                    .rule(" was refused: that control does not take ")
-                    .operation(decision.operation)
-                    .rule("; use an operation its line lists."),
-            );
+            let refused = Notice::new()
+                .quoted(self, &act.shown())
+                .rule(" was refused: that control does not take ")
+                .operation(decision.operation);
+            state.chat.notices.push(if target.no_pointer == Some(true) {
+                refused.rule(
+                    ". The page's style lets no pointer reach it, as pages often show a choice that is not available. \
+                     Nothing covers it, so closing something will not help.",
+                )
+            } else {
+                refused.rule("; use an operation its line lists.")
+            });
             return Ok(None);
         }
         // The driver plans the save in the turn it types, so it sees what it typed only once that is posted. That the text
@@ -2995,6 +3030,16 @@ mod tests {
         ));
     }
 
+    /// Shown that the 1024 GB size takes no clicks, the driver gave the price of the size already chosen as its price in 17
+    /// of 20 replays of that turn, and in 1 of 20 when told this (#1954).
+    #[test]
+    fn the_system_prompt_says_what_a_control_that_takes_no_clicks_means() {
+        assert!(SYSTEM.contains(
+            "say in the answer that the page does not let it be chosen, and never give what the page shows for another \
+             choice as its own."
+        ));
+    }
+
     /// Kept from opening a notification, 2 of 40 runs quoted its preview as if it were the whole text (#1874). Replayed
     /// on such turns, all 9 answers did so before, and 7 of 63 when told this.
     #[test]
@@ -3153,6 +3198,32 @@ mod tests {
         assert_eq!(
             turn.actions[4],
             Act::Terminal(TerminalAct::GiveUp { status: GiveUp::NeedsLogin, reason: "wall".into() })
+        );
+    }
+
+    /// A Claude model whose schema is stated in the prompt named `[25]` and `*[194]` where the id was a string (#1903).
+    #[test]
+    fn a_control_is_named_by_its_number() {
+        let schema = (Actions { record: None }).json_schema();
+        for tool in schema["properties"]["actions"]["items"]["anyOf"].as_array().unwrap() {
+            for field in ["id", "to"] {
+                if let Some(id) = tool["properties"].get(field) {
+                    let types = id["type"].as_array().cloned().unwrap_or_else(|| vec![id["type"].clone()]);
+                    assert!(types.contains(&json!("integer")) && !types.contains(&json!("string")), "{tool}");
+                }
+            }
+        }
+        let text = r#"{"next":"","actions":[{"tool":"click","id":25},{"tool":"drag","id":3,"to":4},
+            {"tool":"drag","id":3,"to":null},{"tool":"scroll","id":null,"down":true}]}"#;
+        let value = (Actions { record: None }).validate_json(text).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Turn>(value).unwrap().actions,
+            [
+                Act::Action(SessionAction::Click { id: "25".into() }),
+                Act::Action(SessionAction::Drag { id: "3".into(), to: Some("4".into()) }),
+                Act::Action(SessionAction::Drag { id: "3".into(), to: None }),
+                Act::Action(SessionAction::Scroll { id: None, down: true }),
+            ]
         );
     }
 
