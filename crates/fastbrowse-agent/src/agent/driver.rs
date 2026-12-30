@@ -455,9 +455,9 @@ const NOT_FIT: &str =
 
 /// The fixed instructions every request starts with, kept unchanged across a run so its prefix is cached.
 pub(super) const SYSTEM: &str = "You operate a web browser to complete the user's task. Each turn you are told what \
-your previous actions did, then the current page: its title and address, one line per control as \
+your previous actions did, then the current page: its address and document title, one line per control as \
 `[id] role \"label\" = \"value\" (states) can <operations>`, then its text, a heading's line starting `# ` and a block the page sets in bold, which often titles a section, \
-written `**like this**`. A line \
+written `**like this**`. The document title names the tab. A page can have a title without a heading. A line \
 such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items it is nested in, and `(end of list)` \
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
@@ -3037,6 +3037,7 @@ mod tests {
         assert!(SYSTEM.contains("a task that asks to have a page read for it is answered with what the page"));
         assert!(SYSTEM.contains("When done has a data field, data is the record the caller's schema describes"));
         assert!(SYSTEM.contains("refused when such a field cites none"));
+        assert!(SYSTEM.contains("A page can have a title without a heading."));
         assert!(SYSTEM.contains("A heading's `# ` and a bold block's `**` are not page text"));
         // Gallery titles quoted as their pictures' labels, and a page's address quoted as its text, were refused
         // (#1880).

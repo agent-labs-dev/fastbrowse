@@ -165,7 +165,7 @@ pub(super) fn render_view(
     text: Option<&str>,
     window: Option<Window>,
 ) -> String {
-    let mut out = format!("Page: {} {}\n", q(&observation.title), observation.url);
+    let mut out = format!("Page: {}\nDocument title: {}\n", observation.url, q(&observation.title));
     if let Some(modal) = observation.modal.as_deref().filter(|modal| !modal.is_empty()) {
         out += &format!("A modal is open: {}. Controls behind it are not listed.\n", q(modal));
     }
@@ -241,7 +241,7 @@ pub(super) fn text_view(text: &str, window: Option<Window>) -> String {
 /// What the driver reads of `capture`: every block but the capture's own observations and its title. Observations
 /// describe elements the control list already gives, links and fields with their values, or images the driver was never
 /// shown; with them a Google Flights page sent its ten city images' 200-character addresses every turn, and a run's
-/// input doubled. The title is on the page's first line already.
+/// input doubled. The document title is already shown beside the page address.
 ///
 /// A heading starts `# `: given the page's lines unmarked, a run asked for a new window's heading answered with its
 /// title, "Example of a new window", over the `h1` "Example of a new window page for Automation Testing Practice".
@@ -693,6 +693,7 @@ mod tests {
         }))
         .unwrap();
         let text = render(&observation, &HashSet::new(), Some("| Argo | 7 | 3 | [flag icon] |"));
+        assert!(text.starts_with("Page: https://example.test/\nDocument title: \"t\"\n"), "{text}");
         assert!(text.ends_with("Page text:\n| Argo | 7 | 3 | [flag icon] |"), "{text}");
         assert!(!text.contains("Visible text"), "{text}");
     }
@@ -707,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn a_heading_is_marked_and_the_title_left_to_the_page_line() {
+    fn a_heading_is_marked_and_the_document_title_stays_out_of_the_body() {
         let capture = crate::retrieval::testing::capture(&[
             (BlockKind::Heading, "Example of a new window page for Automation Testing Practice"),
             (BlockKind::Paragraph, "Body"),
