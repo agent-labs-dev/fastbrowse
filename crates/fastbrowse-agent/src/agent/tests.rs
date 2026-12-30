@@ -9187,6 +9187,22 @@ async fn test_an_unanswered_finish_on_a_sign_in_wall_ends_needs_login() {
     }
 }
 
+#[tokio::test]
+async fn test_a_request_for_input_on_a_password_page_checks_what_blocks_the_task() {
+    use super::driver::{Act, GiveUp, TerminalAct};
+    let mut password = Control::new("pw", "textbox", "Password", [Operation::Fill]);
+    password.input_type = Some("password".into());
+    let page = observation(&[password]);
+    for (probability, expected) in [(1.0, Status::NeedsLogin), (0.0, Status::NeedsInput)] {
+        let jev = Arc::new(WallJev(Arc::new(IntentJev::new("text")), probability));
+        let agent = Agent::new(Arc::new(Screenshots::default()), jev, Arc::new(ScriptedLLM));
+        let mut state = run_state();
+        let give_up = Act::Terminal(TerminalAct::GiveUp { status: GiveUp::NeedsInput, reason: "Missing input".into() });
+        let error = agent.dispatch(&mut state, &page, give_up, None, None).await.err();
+        assert!(matches!(error, Some(Flow::Stop(ref stop)) if stop.status == expected), "{error:?}");
+    }
+}
+
 /// A sign-in is filled with the secrets of its own frame's origin, so the stored secret decides by the credential
 /// field's origin and not the page's: an embedded sign-in with its own secret is a step, and a secret held only for the
 /// page leaves a sign-in embedded from another site a wall.
