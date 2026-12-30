@@ -905,8 +905,9 @@ impl Agent {
         };
         let start = self.seen().artifact_start;
         let artifacts = self.page.artifacts();
-        let mut artifacts = artifacts.get(start..).map(<[_]>::to_vec).unwrap_or_default();
-        artifacts.extend(self.seen().screenshot_artifacts.iter().cloned());
+        let screenshots = self.seen().screenshot_artifacts.clone();
+        // A file saved again is the same stored file, listed once.
+        let artifacts = crate::memory::unique(artifacts.into_iter().skip(start).chain(screenshots));
         RunResult {
             browser: None,
             retryable: false,
