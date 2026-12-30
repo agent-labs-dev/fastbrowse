@@ -421,15 +421,16 @@ fn parse_target_state(value: &Value) -> Result<TargetState, BrowserError> {
         Value::String(s) => Some(s.clone()),
         _ => return Err(bad(shape)),
     };
+    let connected = items[7].as_bool().ok_or_else(|| bad(shape))?;
     let point = parse_point(point, false)?;
     Ok((
         fingerprint,
         guard,
-        point,
+        if connected { point } else { Point::Gone },
         announced.as_bool().ok_or_else(|| bad(shape))?,
         opens.as_bool().ok_or_else(|| bad(shape))?,
         address.as_str().ok_or_else(|| bad(shape))?.to_owned(),
-        items[7].as_bool().ok_or_else(|| bad(shape))?,
+        connected,
         items.get(8).and_then(Value::as_bool).unwrap_or(false),
     ))
 }
@@ -2853,6 +2854,16 @@ impl CdpPage {
         // Guard validation and hit testing share a renderer task, so no page script can swap the verified control
         // between them. Stale controls must never be scrolled into view.
         let mut script = String::from("(async () => { ");
+        // The watch ping runs window listeners. Read the guard and point after synchronous updates.
+        if after_move {
+            script.push_str(&format!(
+                "const node = window.__fastbrowse?.nodes.get({local_id}); \
+                 const watched = !!node?.isConnected && \
+                 !node.ownerDocument.defaultView.dispatchEvent(new Event('fastbrowse-input-ping', {{cancelable: true}})); "
+            ));
+        } else {
+            script.push_str("const watched = false; ");
+        }
         if after_move && same_session {
             script.push_str(&format!("await {PRESENTED_JS}; "));
         }
@@ -2892,8 +2903,6 @@ impl CdpPage {
              (formTarget !== undefined && ['submit', 'image'].includes(r.property(e, 'type')) && \
              fresh(e.getAttribute('formtarget') ?? formTarget))); \
              const viewport = [innerWidth, innerHeight]; \
-             const watched = !!e?.isConnected && \
-             !e.ownerDocument.defaultView.dispatchEvent(new Event('fastbrowse-input-ping', {{cancelable: true}})); \
              return [fingerprint, guard, point, announced, opens, location.href, viewport, !!e?.isConnected, watched]; }})()"
         ));
         let state = async { self.measure(session_id, &script).await };
@@ -3137,6 +3146,12 @@ mod tests {
         assert!(Key::chord("Ctrl+Ctrl+a").is_err());
         assert!(Key::chord("Ctrl+").is_err());
         assert!(Key::chord("a+b").is_err());
+    }
+
+    #[test]
+    fn disconnected_control_loses_its_measured_point() {
+        let state = json!(["", "button", [10, 20], false, false, "", [800, 600], false, true]);
+        assert_eq!(parse_target_state(&state).unwrap().2, Point::Gone);
     }
 
     #[test]
