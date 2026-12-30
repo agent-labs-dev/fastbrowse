@@ -123,9 +123,9 @@ A 5xx reply to a form the run sent is not the outcome of the send, whatever its 
 the failed send stands is refused, and so is one with a claim or data field that cites nothing but it, whatever the
 claims beside that one cite. A claim that also quotes a page showing the result is judged. The reply is known by its
 document, so this holds for a quote read off a screenshot of it, for a count over it, and when the run goes back to it
-after a later send went through; while the failed send stands, a `done` that cites nothing is refused too. What the
-reply says is kept out of the notes, so no answer is written from it, a partial one a time or spending limit cuts short
-included.
+after a later send went through. While the failed send stands, a `done` that cites nothing is refused too, and so is one
+with a claim that cites nothing, such as a count that names no page. What the reply says is kept out of the notes, so no
+answer is written from it, a partial one a time or spending limit cuts short included.
 An editable search field can be filled directly, including when focusing it opens an editor. Opening or
 focusing the field does not enter a query.
 

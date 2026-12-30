@@ -24,6 +24,7 @@ use fastbrowse_core::protocol::{SessionAction, SessionPage};
 use fastbrowse_core::py::datetime::DateTime;
 use fastbrowse_core::py::text;
 use fastbrowse_core::safety::Redactor;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -152,8 +153,8 @@ pub(super) struct Chat {
     /// The documents those replies are, by `Observation::document_key`: gone back to after a later send went through, one
     /// still says what the failed send's site said (`RunState::on_failed_reply`).
     pub(super) failed_documents: HashSet<String>,
-    /// Whether some claim or cited field of the done being judged cites only such pages, or the done cites none while a
-    /// failed send stands.
+    /// Whether some claim or cited field of the done being judged cites only such pages, or, while a failed send stands,
+    /// some claim or the whole done cites none.
     pub(super) rests_on_failed_reply: bool,
     /// The worked values of each done the model was told code's checks dispute: sent again with the same values, a done
     /// stands (#1764), and changed ones are checked again.
@@ -2038,7 +2039,7 @@ impl Agent {
                 state.chat.data = None;
                 state.chat.unchecked = None;
                 let mut cited_quotes = Vec::new();
-                let mut cited_fields = Vec::new();
+                let mut cited_fields: IndexMap<&str, Vec<String>> = IndexMap::new();
                 let mut tallied_fields = Vec::new();
                 if let Some(record) = output_schema {
                     // The schema's error and the field names are the caller's words, quoted; the rest is code's.
@@ -2068,7 +2069,11 @@ impl Agent {
                         }
                     });
                     cited_quotes = cites.iter().flat_map(|cite| cite.quotes.iter().cloned()).collect();
-                    cited_fields = cites.iter().map(|cite| cite.quotes.as_slice()).collect();
+                    // A field is one claim however many entries cite it: judged apart, one quoting the 503 page refused
+                    // a field whose other entry quoted a page that loaded.
+                    for cite in cites.iter().filter(|cite| !cite.quotes.is_empty()) {
+                        cited_fields.entry(&cite.field).or_default().extend(cite.quotes.iter().cloned());
+                    }
                     match checked {
                         Ok(data) => state.chat.data = Some(data),
                         Err(error) => {
@@ -2212,24 +2217,28 @@ impl Agent {
                     let claims =
                         answer.iter().map(|claim| (claim.clone(), claim.quotes().iter().filter_map(note).collect()));
                     // Each claim is judged on its own pages: a delivery claim quoting only the 503 page passed beside one
-                    // that counted over a page which loaded.
+                    // that counted over a page which loaded. One that cites nothing, as a tally naming no page does, shows
+                    // no more than a done with no claim: it rests on the failed send while that stands.
                     let failed = &state.chat.failed_replies;
                     let counted = |page: &String| pages.iter().position(|p| p == page).map(|at| read.pages[at]);
                     let only_failed = |quoted: &[String], ranged: &[String]| {
                         let quoted = quoted.iter().filter_map(read_as).map(|read| read.captured_at);
                         let mut cited = quoted.chain(ranged.iter().filter_map(counted)).peekable();
-                        cited.peek().is_some() && cited.all(|captured_at| failed.contains(&captured_at))
+                        match cited.peek() {
+                            Some(_) => cited.all(|captured_at| failed.contains(&captured_at)),
+                            None => state.send_failed(),
+                        }
                     };
                     state.chat.rests_on_failed_reply =
                         answer.iter().any(|claim| only_failed(claim.quotes(), claim.pages()))
-                            || cited_fields.iter().any(|quoted| only_failed(quoted, &[]));
+                            || cited_fields.values().any(|quoted| only_failed(quoted, &[]));
                     // The steps that typed all a claim quotes, or none when it quotes other page text too.
                     let typed_by = |quoted: &[String]| quoted.iter().map(draft).collect::<Option<Vec<usize>>>();
                     state.chat.rests_on_typing = (!quotes.is_empty()).then(|| Drafts {
                         typed_by: answer
                             .iter()
                             .map(WrittenClaim::quotes)
-                            .chain(cited_fields)
+                            .chain(cited_fields.values().map(Vec::as_slice))
                             .filter_map(typed_by)
                             .flatten()
                             .collect(),

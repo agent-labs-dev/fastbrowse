@@ -57,24 +57,53 @@ async fn a_claim_resting_on_the_failed_reply_is_refused_beside_one_that_does_not
     assert!(told.contains(FAILED), "{told}");
 }
 
-/// A field of the caller's record is a claim too, whatever the fields beside it cite.
+/// A tally that named no page and quoted nothing cleared the refusal a done with no claim gets, alone or beside a claim
+/// the form carries.
 #[tokio::test]
-async fn a_field_resting_on_the_failed_reply_is_refused_beside_one_that_does_not() {
+async fn a_count_that_cites_nothing_is_refused_while_the_failed_send_stands() {
+    let tally = json!({"op": "count", "of": "message sent", "field": null, "written": "1"});
+    let count = json!({"text": "1 message was sent.", "quotes": [], "pages": [], "tally": tally, "within": null});
+    let form_claim = quoting("Send the team a message.")[0].clone();
+    for claims in [json!([count]), json!([count, form_claim])] {
+        let (agent, mut state, form) = after_failed_send(SENT);
+        state.output_intent = super::super::state::OutputIntent::CarriedOut;
+        let told = done(&agent, &mut state, &form, claims.clone()).await;
+        assert!(told.contains(FAILED), "{claims}: {told}");
+    }
+}
+
+/// Calls done with a record whose fields cite `cites`: what the driver is told back.
+async fn done_with_fields(cites: serde_json::Value) -> String {
     let (agent, mut state, form) = after_failed_send(SENT);
     let schema = fastbrowse_core::output_schema::output_model(&json!({"type": "object",
         "properties": {"outcome": {"type": "string"}, "form": {"type": "string"}}}))
     .unwrap();
-    let cites = json!([{"field": "outcome", "quotes": [SENT]},
-        {"field": "form", "quotes": ["Send the team a message."]}]);
     let act = super::super::driver::Act::Terminal(super::super::driver::TerminalAct::Done {
         answer: Vec::new(),
         numbered: false,
         data: Some(json!({"outcome": "sent", "form": "Send the team a message."})),
         cites: serde_json::from_value(cites).unwrap(),
     });
-    let ended = agent.dispatch(&mut state, &form, act, Some(&schema), None).await;
-    let told: String = state.chat.notices.iter().map(|notice| notice.text().to_string()).collect();
-    assert!(told.contains(FAILED), "{ended:?}: {told}");
+    // A done that is not refused goes on to the answer's own checks, which these tests script no reply for.
+    let _ = agent.dispatch(&mut state, &form, act, Some(&schema), None).await;
+    state.chat.notices.iter().map(|notice| notice.text().to_string()).collect()
+}
+
+/// A field of the caller's record is a claim too, whatever the fields beside it cite.
+#[tokio::test]
+async fn a_field_resting_on_the_failed_reply_is_refused_beside_one_that_does_not() {
+    let form = json!({"field": "form", "quotes": ["Send the team a message."]});
+    let told = done_with_fields(json!([{"field": "outcome", "quotes": [SENT]}, form])).await;
+    assert!(told.contains(FAILED), "{told}");
+}
+
+/// A field's passages can come in more than one entry, and it rests on all of them.
+#[tokio::test]
+async fn a_field_cited_in_two_entries_is_judged_on_both() {
+    let entry = |field: &str, quote: &str| json!({"field": field, "quotes": [quote]});
+    let form = "Send the team a message.";
+    let told = done_with_fields(json!([entry("outcome", SENT), entry("outcome", form), entry("form", form)])).await;
+    assert!(told.is_empty(), "{told}");
 }
 
 /// The refused done left its quote in the notes, and a done that quotes nothing answers from the notes.
