@@ -198,7 +198,10 @@ the driver reads beside the field as `refused: "..."`: a refused submit shows th
 A control the page disables (`disabled`, or inside `aria-disabled="true"`) stays in the observation with
 `disabled: true` and no operations. The driver sees it listed as `disabled`, so a Save that an edit did not enable
 reads as a disabled Save rather than no Save, and an action on it is refused with that reason. A step that enables or
-disables a control says so in its effect, and the page state counts it. Replay counts no disabled control as a
+disables a control says so in its effect, and the page state counts it. A control whose style lets no pointer reach it
+(`pointer-events: none` on it, its parts and a checkbox's labels) carries `no_pointer: true` and keeps only the
+operations a key performs, since every other one is sent to a point on it. The driver sees it listed as `takes no
+clicks`, a read says the same for an answer to quote, and a refusal says nothing covers it. Replay counts no disabled control as a
 match for a recorded step.
 
 ## Reading and citations

@@ -496,7 +496,10 @@ such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
 read_text and read_controls show. An id starting with `*` was not on \
-the page you last saw: it is what your last action opened or loaded. Controls in a layer drawn over the page, such \
+the page you last saw: it is what your last action opened or loaded. A control that takes no clicks is one the page \
+does not let a person choose as it stands. When the task needs it and no other step on the page opens it up, say in the \
+answer that the page does not let it be chosen, and never give what the page shows for another choice as its own. \
+Controls in a layer drawn over the page, such \
 as a popup, menu or calendar a control opened, are listed under their own heading.
 
 Answer first with `next`: in one or two sentences, what your last actions changed on the page and what you will do \
@@ -2407,13 +2410,18 @@ impl Agent {
             && !crate::policy::takes(target, decision.operation)
         {
             state.chat.queue.clear();
-            state.chat.notices.push(
-                Notice::new()
-                    .quoted(self, &act.shown())
-                    .rule(" was refused: that control does not take ")
-                    .operation(decision.operation)
-                    .rule("; use an operation its line lists."),
-            );
+            let refused = Notice::new()
+                .quoted(self, &act.shown())
+                .rule(" was refused: that control does not take ")
+                .operation(decision.operation);
+            state.chat.notices.push(if target.no_pointer == Some(true) {
+                refused.rule(
+                    ". The page's style lets no pointer reach it, as pages often show a choice that is not available. \
+                     Nothing covers it, so closing something will not help.",
+                )
+            } else {
+                refused.rule("; use an operation its line lists.")
+            });
             return Ok(None);
         }
         // The driver plans the save in the turn it types, so it sees what it typed only once that is posted. That the text
@@ -3000,6 +3008,16 @@ mod tests {
     fn the_system_prompt_says_a_repeated_refused_done_ends_the_run() {
         assert!(SYSTEM.contains(
             "a done refused twice: the same done, sent again unchanged on a page nothing has changed since it was refused."
+        ));
+    }
+
+    /// Shown that the 1024 GB size takes no clicks, the driver gave the price of the size already chosen as its price in 17
+    /// of 20 replays of that turn, and in 1 of 20 when told this (#1954).
+    #[test]
+    fn the_system_prompt_says_what_a_control_that_takes_no_clicks_means() {
+        assert!(SYSTEM.contains(
+            "say in the answer that the page does not let it be chosen, and never give what the page shows for another \
+             choice as its own."
         ));
     }
 

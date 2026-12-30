@@ -8021,6 +8021,36 @@ impl LLMClient for Heard {
 }
 
 #[tokio::test]
+async fn test_a_click_on_a_control_no_pointer_reaches_is_refused_with_that_reason() {
+    // Told a size swatch was covered by the box around it, runs closed banners and a chat window over nothing (#1954).
+    let size = Control { no_pointer: Some(true), ..Control::new("size", "button", "1024", []) };
+    let page = Arc::new(Unmoved {
+        now: at("https://shop.test/laptop", &[size]),
+        sent: Mutex::new(Vec::new()),
+        handed_over: Default::default(),
+        waits: Mutex::default(),
+        swap: Mutex::default(),
+        swap_on_capture: Mutex::default(),
+        waited_on: Mutex::default(),
+    });
+    let script = crate::scripted::steps("click 1024").unwrap();
+    let llm = Arc::new(Heard(driven(script.clone()), Mutex::default()));
+    let agent = Agent::new(page.clone(), Arc::new(ScriptedJev::new(script)), llm.clone());
+    let options = super::RunOptions {
+        start: Some("https://shop.test/laptop".into()),
+        limits: Some(Limits { max_steps: Some(2), ..Limits::default() }),
+        ..Default::default()
+    };
+    let _ = agent.run("Tell me the price of the 1024 size", options).await;
+    assert!(page.sent.lock().unwrap().iter().all(|(_, label)| label.as_deref() != Some("1024")));
+    let heard = llm.1.lock().unwrap().clone();
+    assert!(heard[0].contains(r#"button "1024" (takes no clicks)"#), "{}", heard[0]);
+    for told in ["does not take click", "lets no pointer reach it", "Nothing covers it"] {
+        assert!(heard[1].contains(told), "{}", heard[1]);
+    }
+}
+
+#[tokio::test]
 async fn test_a_disabled_save_is_listed_as_disabled_and_acting_on_it_is_refused_as_such() {
     // A disabled Save was left out of the driver's list, so it pressed Enter in the bio to submit the form and typed a
     // newline into the bio (#1561). Listed, it is marked disabled; a click, a key or a drop on it reaches no page.

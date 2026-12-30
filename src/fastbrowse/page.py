@@ -63,6 +63,8 @@ class Control(Frozen):
     the page and drawn over it, as a popup a page appends to `<body>` is. None for a control in the page itself."""
     disabled: bool | None = Field(default=None, exclude_if=lambda disabled: disabled is None)
     """A control the page has disabled: it offers no operation until the page enables it."""
+    no_pointer: bool | None = Field(default=None, exclude_if=lambda no_pointer: no_pointer is None)
+    """A control whose style lets no pointer reach it (`pointer-events: none`): no click, hover or drag lands on it."""
     required: bool | None = None
     """A field the page marks required (`required` or `aria-required`)."""
     invalid: bool | None = None
