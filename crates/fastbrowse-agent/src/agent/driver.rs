@@ -393,14 +393,21 @@ impl Act {
 /// The actions of a turn, each control's number held as the text a session host writes it as.
 ///
 /// The schema asks for a number. Asked for a string beside lines that open `[25]`, a model whose reply no grammar holds
-/// to the schema copied the brackets, and nothing ran on that turn (#1903).
+/// to the schema copied the brackets, and nothing ran on that turn (#1903). A provider that does not hold a reply to the
+/// schema can still send them, or a fraction, so anything but a number the page can list fails the reply, which is asked
+/// for again. Digits sent as text name the same control, with the `*` that marks one as new or without.
 fn numbered<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Act>, D::Error> {
     let mut actions = Vec::<Value>::deserialize(deserializer)?;
     for action in &mut actions {
         for field in ["id", "to"] {
-            if let Some(id) = action.get_mut(field).filter(|id| id.is_number()) {
-                *id = Value::String(id.to_string());
-            }
+            let Some(id) = action.get_mut(field).filter(|id| !id.is_null()) else { continue };
+            let number = id.as_u64().or_else(|| id.as_str()?.trim_start_matches('*').parse().ok()).filter(|n| *n > 0);
+            let Some(number) = number else {
+                return Err(serde::de::Error::custom(format!(
+                    "{field} is the number the page lists a control by, not {id}"
+                )));
+            };
+            *id = Value::String(number.to_string());
         }
     }
     actions.into_iter().map(|action| serde_json::from_value(action).map_err(serde::de::Error::custom)).collect()
@@ -494,9 +501,10 @@ such as `(item 1 of 2, in item 3 of 20)` starts each list item, naming the items
 ends them; these lines are not the page's words. A long page \
 is shown as its viewport and the screen above and below it, with a line naming the lines and controls left out, which \
 read_text and read_controls show. An id starting with `*` was not on \
-the page you last saw: it is what your last action opened or loaded. A control that takes no clicks is one the page \
-does not let a person choose as it stands. When the task needs it and no other step on the page opens it up, say in the \
-answer that the page does not let it be chosen, and never give what the page shows for another choice as its own. \
+the page you last saw: it is what your last action opened or loaded. A control that takes no clicks is one the page's \
+style lets no pointer reach, as pages often show a choice they do not offer. When the task needs it and nothing its line \
+lists and no other step on the page opens it up, say in the answer that it takes no clicks, and never give what the page \
+shows for another choice as its own. \
 Controls in a layer drawn over the page, such \
 as a popup, menu or calendar a control opened, are listed under their own heading.
 
@@ -3019,12 +3027,13 @@ mod tests {
     }
 
     /// Shown that the 1024 GB size takes no clicks, the driver gave the price of the size already chosen as its price in 17
-    /// of 20 replays of that turn, and in 1 of 20 when told this (#1954).
+    /// of 20 replays of that turn, and in none of 20 when told this (#1954). It is told of the pointer alone: a key can still
+    /// work a control no pointer reaches, and its line lists one where it does.
     #[test]
     fn the_system_prompt_says_what_a_control_that_takes_no_clicks_means() {
         assert!(SYSTEM.contains(
-            "say in the answer that the page does not let it be chosen, and never give what the page shows for another \
-             choice as its own."
+            "nothing its line lists and no other step on the page opens it up, say in the answer that it takes no clicks, \
+             and never give what the page shows for another choice as its own."
         ));
     }
 
@@ -3205,6 +3214,21 @@ mod tests {
                 Act::Action(SessionAction::Scroll { id: None, down: true }),
             ]
         );
+    }
+
+    /// A reply no grammar holds to the schema passed with `"[25]"` or `-3`, and the turn's actions named no control.
+    #[test]
+    fn an_id_no_page_lists_fails_the_reply() {
+        let turn = |id: Value| {
+            serde_json::from_value::<Turn>(json!({"next": "", "actions": [{"tool": "click", "id": id}]}))
+                .map(|turn| turn.actions)
+        };
+        for id in [json!("[25]"), json!(2.5), json!(-3), json!(0), json!("Save"), json!([25])] {
+            assert!(turn(id.clone()).is_err(), "{id}");
+        }
+        for id in ["25", "*25"] {
+            assert_eq!(turn(json!(id)).unwrap(), turn(json!(25)).unwrap());
+        }
     }
 
     #[test]

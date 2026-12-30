@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use fastbrowse_core::decision::{EVEN_ODDS, jev_takes_png};
 use fastbrowse_core::effects::{Drawing, Effect, SETTING_ROLES, Setting, drew, effect, rebuilt, state_key};
+use fastbrowse_core::llm::Text;
 use fastbrowse_core::models::{
     Decider, Event, Image, ImagesHeldEvent, ImagesHeldReason, Operation, Refuser, StepChoice, StepEvent, StepFailure,
     StepOutcome, StepResult,
@@ -12,13 +13,13 @@ use fastbrowse_core::models::{
 use fastbrowse_core::page::{ActResult, Action, BrowserError, Capture, Control, Observation};
 use fastbrowse_core::py::dump::Dump;
 use fastbrowse_core::py::text;
-use fastbrowse_core::safety::may_be_irreversible;
+use fastbrowse_core::safety::{control_action, may_be_irreversible};
 use serde_json::{Map, Value, json};
 
 use super::covered::{Covered, uncover};
 use super::finishing::UNREPORTED;
 use super::helpers::{decision_label, describe};
-use super::state::{DrawnFrom, FailureCause, Flow, RunState, SiteFailure, Step, Unsure, read_key};
+use super::state::{DrawnFrom, FailureCause, Flow, Held, RefusedStep, RunState, SiteFailure, Step, Unsure, read_key};
 
 use super::{Agent, REDRAW_WATCH_SECONDS, browsing_deadline};
 use crate::policy::{Commit, Decision, FieldChange, Form, HistoryEntry, Submitted};
@@ -1108,6 +1109,7 @@ impl Agent {
         label: &str,
         refuser: Refuser,
     ) -> Step {
+        state.note_refused(self.refused_step(observation, decision, label));
         let decided_by = Decider::Llm;
         let step = (
             decision.operation,
@@ -1118,6 +1120,29 @@ impl Agent {
             decided_by,
         );
         self.record_undone(state, observation, StepOutcome::Refused, step, Some(refuser)).await
+    }
+
+    /// The step `decision` would have taken, said as the gate says a step it asks about.
+    fn refused_step(&self, observation: &Observation, decision: &Decision, label: &str) -> RefusedStep {
+        let held = Held::new(observation, decision, label);
+        let mut step = match &decision.target {
+            Some(target) => {
+                control_action(decision.operation, target, decision.destination.as_ref(), &observation.controls)
+                    .map_plain(|plain| self.redact(plain))
+            }
+            None => Text::default()
+                .rule(match decision.operation {
+                    Operation::Navigate => "open the address ",
+                    Operation::Dialog => "accept the dialog ",
+                    _ => "act on ",
+                })
+                .quoting(&text::repr(&self.mask(label)))
+                .rule(".\n"),
+        };
+        if let Some(chord) = &held.chord {
+            step = step.rule("The exact key chord to press is ").quoting(&text::repr(&self.redact(chord))).rule(".\n");
+        }
+        RefusedStep { page: self.mask(&observation.url), held, step }
     }
 
     async fn record_undone(

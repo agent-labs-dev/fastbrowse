@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 
 use crate::error::AgentError;
 use crate::memory::{Fact, Notes, address};
-use crate::policy::{Form, HistoryEntry};
+use crate::policy::{Decision, Form, Given, HistoryEntry};
 use crate::retrieval::whole_page_facts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +255,45 @@ pub(crate) struct Held {
     pub frame_origin: Option<String>,
     pub href: Option<String>,
     pub address: Option<String>,
+    /// The key chord of a press: declining Enter in a field says nothing about Tab in it.
+    pub chord: Option<String>,
+}
+
+impl Held {
+    pub fn new(observation: &Observation, decision: &Decision, label: &str) -> Held {
+        let target = decision.target.as_ref();
+        Held {
+            operation: decision.operation,
+            page: observation.url.clone(),
+            label: label.to_string(),
+            context: target.and_then(|control| control.context.clone()),
+            form: target.and_then(|control| control.form_id.clone()),
+            frame_origin: target.and_then(|control| control.frame_origin.clone()),
+            href: target.and_then(|control| control.href.clone()),
+            address: decision.url.clone(),
+            chord: match &decision.given {
+                Some(Given::Text(chord)) if decision.operation == Operation::Press => Some(chord.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether `other` is this step under the same name, wherever it stands: a form that asks each question on a page of
+    /// its own has a Continue on every one, and each is judged as itself.
+    pub fn same_step(&self, other: &Held) -> bool {
+        self.operation == other.operation
+            && self.label == other.label
+            && self.address == other.address
+            && self.chord == other.chord
+    }
+}
+
+/// A step the gate refused, with the page it was on and what it would have done, as the gate states a step to Jev.
+#[derive(Debug, Clone)]
+pub(crate) struct RefusedStep {
+    pub held: Held,
+    pub page: String,
+    pub step: Text,
 }
 
 pub(crate) struct RunState {
@@ -315,9 +354,8 @@ pub(crate) struct RunState {
     pub downloads_forbidden: Option<bool>,
     /// Jev's word that the task tells the agent not to take some action, asked once the gate first asks about one.
     pub prohibits: Option<bool>,
-    /// The steps refused because the task may forbid them, each with the page it was on, so an address that would do
-    /// the same is told from other navigation.
-    pub refused: Vec<(String, Text)>,
+    /// The steps the gate refused, whatever refused them, so another step that would do the same is told from the rest.
+    pub refused: Vec<RefusedStep>,
     /// Jev's word on which changes to the page's fields and settings the task allows, asked once an edit is in play.
     pub edits: Option<Edits>,
     /// Pages read, by `read_key`, each with whether an action changed it since it was last read.
@@ -489,12 +527,16 @@ impl RunState {
         }
     }
 
-    /// Keep `step`, refused on `page` because the task may forbid it, once.
-    pub fn note_refused(&mut self, page: String, step: &Text) {
-        let refused = (page, step.clone());
-        if !self.refused.contains(&refused) {
-            self.refused.push(refused);
-        }
+    /// Keep `refused` once, as it was last tried.
+    pub fn note_refused(&mut self, refused: RefusedStep) {
+        self.forget_refused(&refused.held);
+        self.refused.push(refused);
+    }
+
+    /// Drop the refusal of a step now allowed on the same page: kept, the dialog that asks to confirm it would be refused
+    /// as another way to do it.
+    pub fn forget_refused(&mut self, held: &Held) {
+        self.refused.retain(|step| step.held.page != held.page || !step.held.same_step(held));
     }
 
     /// The page is read now: the notes hold what it shows. Every link known to
