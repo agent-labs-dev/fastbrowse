@@ -22,7 +22,7 @@ use fastbrowse_core::models::{
 use fastbrowse_core::page::{Control, Observation, Saved, Unread};
 use fastbrowse_core::protocol::{SessionAction, SessionPage};
 use fastbrowse_core::py::text;
-use fastbrowse_core::safety::Redactor;
+use fastbrowse_core::safety::{CredentialField, Redactor, credential_field};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -2177,6 +2177,17 @@ impl Agent {
                 let retryable = *status == GiveUp::SiteFailed;
                 if self.hold_for_downloads(state, "give_up") {
                     return Ok(None);
+                }
+                // A driver can ask for the missing password as ordinary input. Use the same wall check as
+                // finish: a password field alone cannot tell whether sign-in stands between the task and its answer.
+                if *status == GiveUp::NeedsInput
+                    && state.site_failure.as_ref().is_none_or(|failure| !failure.sent && failure.url != observation.url)
+                    && observation
+                        .controls
+                        .iter()
+                        .any(|control| credential_field(control) == Some(CredentialField::Password))
+                {
+                    self.stop_at_wall(state, observation).await?;
                 }
                 let stop =
                     Stop { wall, retryable, ..Stop::new(give_up_status(*status), "Chat/give-up", self.redact(reason)) };
